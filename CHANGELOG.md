@@ -2,6 +2,12 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.0.4]
+
+### 新增
+
+- 性能验证 A（T-P0-003）：`app/spikes/transport` 对比本地 HTTP 图片服务与 Tauri 自定义协议的封面墙、翻页、预加载、大图、取消和缓存表现。
+
 ## [0.0.3]
 
 ### 新增
