@@ -41,7 +41,7 @@ fn webview_data_dir(info: &AppInfo) -> io::Result<path::PathBuf> {
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .setup(|app| {
-            let info = config::app_info();
+            let info = config::app_info()?;
             let data_directory = webview_data_dir(&info)?;
             let window = app
                 .config()
