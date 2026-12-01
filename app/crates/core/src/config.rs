@@ -4,9 +4,10 @@ use serde::Serialize;
 use std::{
     env,
     ffi::OsString,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
+use thiserror::Error;
 
 /// 提供给界面的应用版本和目录状态。
 #[derive(Clone, Debug, Serialize)]
@@ -21,11 +22,22 @@ pub struct AppInfo {
     pub library_readable: bool,
 }
 
+/// 无法解析默认数据目录的原因。
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// 操作系统无法提供当前可执行文件的路径。
+    #[error("无法取得可执行文件路径：{0}")]
+    CurrentExecutable(#[from] io::Error),
+    /// 可执行文件的路径没有父目录。
+    #[error("无法取得可执行文件所在目录")]
+    MissingExecutableDirectory,
+}
+
 /// 读取当前进程的目录配置并探测资料库的可读性。
 ///
-/// # Panics
-/// 当未配置 `BENZI_DATA_DIR`，且系统无法提供可执行文件所在目录时终止启动。
-pub fn app_info() -> AppInfo {
+/// # Errors
+/// 未配置 `BENZI_DATA_DIR` 且无法取得可执行文件所在目录时返回错误。
+pub fn app_info() -> Result<AppInfo, ConfigError> {
     resolve(
         env::var_os("BENZI_LIBRARY"),
         env::var_os("BENZI_DATA_DIR"),
@@ -33,34 +45,34 @@ pub fn app_info() -> AppInfo {
     )
 }
 
-fn default_data_dir() -> PathBuf {
-    let exe = match env::current_exe() {
-        Ok(exe) => exe,
-        Err(error) => panic!("无法取得可执行文件路径：{error}"),
-    };
-    match exe.parent() {
-        Some(directory) => directory.join("data"),
-        None => panic!("无法取得可执行文件所在目录"),
-    }
+fn default_data_dir() -> Result<PathBuf, ConfigError> {
+    data_dir_for_executable(&env::current_exe()?)
+}
+
+fn data_dir_for_executable(executable: &Path) -> Result<PathBuf, ConfigError> {
+    executable
+        .parent()
+        .map(|directory| directory.join("data"))
+        .ok_or(ConfigError::MissingExecutableDirectory)
 }
 
 fn resolve(
     library: Option<OsString>,
     data_dir: Option<OsString>,
-    default_data_dir: impl FnOnce() -> PathBuf,
-) -> AppInfo {
+    default_data_dir: impl FnOnce() -> Result<PathBuf, ConfigError>,
+) -> Result<AppInfo, ConfigError> {
     let library = library.filter(|path| !path.is_empty()).map(PathBuf::from);
     let data_dir = data_dir
         .filter(|path| !path.is_empty())
-        .map_or_else(default_data_dir, PathBuf::from);
+        .map_or_else(default_data_dir, |path| Ok(PathBuf::from(path)))?;
     let library_readable = library.as_deref().is_some_and(is_readable_directory);
 
-    AppInfo {
+    Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_dir,
         library,
         library_readable,
-    }
+    })
 }
 
 fn is_readable_directory(path: &Path) -> bool {
@@ -77,12 +89,18 @@ mod tests {
         let expected_data_dir = executable.parent().unwrap().join("data");
         for library in [None, Some(OsString::new())] {
             for data_dir in [None, Some(OsString::new())] {
-                let info = resolve(library.clone(), data_dir, default_data_dir);
+                let info = resolve(library.clone(), data_dir, default_data_dir).unwrap();
                 assert_eq!(info.data_dir, expected_data_dir);
                 assert_eq!(info.library, None);
                 assert!(!info.library_readable);
             }
         }
+    }
+
+    #[test]
+    fn propagates_missing_executable_directory() {
+        let error = resolve(None, None, || data_dir_for_executable(Path::new(""))).unwrap_err();
+        assert!(matches!(error, ConfigError::MissingExecutableDirectory));
     }
 
     #[test]
@@ -93,7 +111,8 @@ mod tests {
             Some(library.clone().into_os_string()),
             Some(data_dir.clone().into_os_string()),
             || panic!("已配置数据目录"),
-        );
+        )
+        .unwrap();
         assert_eq!(info.data_dir, data_dir);
         assert_eq!(info.library, Some(library));
     }
@@ -101,12 +120,13 @@ mod tests {
     #[test]
     fn distinguishes_a_readable_directory_from_a_file() {
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let fallback = || crate_dir.join("data");
-        let directory_info = resolve(Some(crate_dir.as_os_str().to_owned()), None, fallback);
+        let fallback = || Ok(crate_dir.join("data"));
+        let directory_info =
+            resolve(Some(crate_dir.as_os_str().to_owned()), None, fallback).unwrap();
         assert!(directory_info.library_readable);
 
         let file = crate_dir.join("Cargo.toml");
-        let file_info = resolve(Some(file.into_os_string()), None, fallback);
+        let file_info = resolve(Some(file.into_os_string()), None, fallback).unwrap();
         assert!(!file_info.library_readable);
     }
 }
