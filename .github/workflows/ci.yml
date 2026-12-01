@@ -1,0 +1,56 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+      - "task/**"
+
+jobs:
+  check:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "24"
+      - name: Install Rust toolchain
+        run: |
+          $spec = Get-Content rust-toolchain.toml -Raw
+          $channel = [regex]::Match($spec, '(?m)^channel\s*=\s*"([^"]+)"').Groups[1].Value
+          rustup toolchain install $channel --component rustfmt --component clippy
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: rust-${{ runner.os }}-${{ hashFiles('app/rust-toolchain.toml', 'app/Cargo.lock') }}
+      - name: Enable Corepack
+        run: |
+          corepack enable
+          $packageManager = (Get-Content ui/package.json -Raw | ConvertFrom-Json).packageManager
+          corepack install -g $packageManager
+      - name: Locate pnpm store
+        id: pnpm
+        run: |
+          $store = pnpm.cmd -C ui store path
+          "path=$store" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ${{ steps.pnpm.outputs.path }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('app/ui/pnpm-lock.yaml') }}
+      - name: Install frontend dependencies
+        run: pnpm.cmd -C ui install --frozen-lockfile
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: pnpm.cmd -C ui lint
+      - run: pnpm.cmd -C ui typecheck
+      - run: pnpm.cmd -C ui test
+      - run: pnpm.cmd -C ui build
+      - run: cargo build -p benzi-manager
