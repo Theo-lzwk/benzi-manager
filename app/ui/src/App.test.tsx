@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 test("显示版本和 IPC 目录状态，并能来回切换主题", async () => {
   vi.mocked(invoke).mockResolvedValue({
-    version: "0.0.1",
+    version: "9.9.9-test",
     data_dir: "テスト/数据",
     library: "テスト/汉化",
     library_readable: true,
@@ -18,7 +18,10 @@ test("显示版本和 IPC 目录状态，并能来回切换主题", async () => 
   render(<App />);
 
   expect(
-    screen.getByRole("heading", { name: "本子管理器 v0.0.1" }),
+    screen.getByRole("heading", { name: `本子管理器 v${__APP_VERSION__}` }),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("heading", { name: "本子管理器 v9.9.9-test" }),
   ).toBeTruthy();
   expect(await screen.findByText("テスト/数据")).toBeTruthy();
   expect(screen.getByText("✔ 可读")).toBeTruthy();
