@@ -69,9 +69,20 @@ WMSGFILE="$(cygpath -w "$MSGFILE")"
 
 # 沙箱内不能写用户目录：Cargo 和 pnpm 的缓存放到数据目录（不在 C 盘）
 WDATA="$(cygpath -w "$DATA")"
-export CARGO_HOME="$WDATA\\cache\\cargo-home"
 export npm_config_store_dir="$WDATA\\cache\\pnpm-store"
-mkdir -p "$DATA/cache/cargo-home" "$DATA/cache/pnpm-store"
+export COREPACK_HOME="$WDATA\\cache\\corepack"
+mkdir -p "$DATA/cache/pnpm-store" "$DATA/cache/corepack"
+
+# 沙箱账户无法建立 Schannel TLS 连接，cargo 改走本机的 crates.io 镜像（crates-mirror.py，在沙箱外运行）。
+# 每个任务独立的端口和 CARGO_HOME，并行任务互不干扰。
+MIRROR_PORT=$((18700 + $(printf '%s' "$TASK" | cksum | cut -d' ' -f1) % 200))
+CH="$DATA/cache/cargo-home/$TASK"
+mkdir -p "$CH" "$DATA/cache/crates-mirror"
+printf '[source.crates-io]\nreplace-with = "benzi-mirror"\n\n[source.benzi-mirror]\nregistry = "sparse+http://127.0.0.1:%s/"\n' "$MIRROR_PORT" > "$CH/config.toml"
+export CARGO_HOME="$(cygpath -w "$CH")"
+python "$(cygpath -w "$ROOT/review/tools/crates-mirror.py")" "$MIRROR_PORT" "$WDATA\\cache\\crates-mirror" > "$LOG/crates-mirror.log" 2>&1 &
+MIRROR_PID=$!
+trap 'kill "$MIRROR_PID" 2>/dev/null || true' EXIT
 
 PREV=""
 if (( ROUND > 1 )); then
@@ -90,7 +101,10 @@ ${PREV}
 - **.git 目录在沙箱里是只读的**：可以用 git status / diff / log / ls-files / check-ignore 等只读命令，
   但不要执行 git init / remote / fetch / add / commit / checkout / switch / branch / reset 等写操作（会因权限失败）。
 - 分支已由总工程师准备好，当前分支：${BRANCH}。
-- CARGO_HOME 和 pnpm 存储目录已指向 ${WDATA}\\cache\\ 下（可写）。不要安装新的 Rust 工具链（沙箱内无法写入 ~/.rustup）。
+- CARGO_HOME（${CARGO_HOME}）和 pnpm 存储目录已指向数据目录下（可写）。不要安装新的 Rust 工具链（沙箱内无法写入 ~/.rustup）。
+- 沙箱里 cargo 直连 crates.io 会因 Schannel 报 SEC_E_NO_CREDENTIALS，所以 CARGO_HOME/config.toml 已把 crates.io 替换为本机镜像
+  （http://127.0.0.1:${MIRROR_PORT}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，**不要**修改这个 config.toml，也不要自己写下载脚本绕过；
+  Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。
 
 完成后：
 - 按 S001 第 9 节写 review/reviews/${TASK}-r${ROUND}-交付.md。
