@@ -1,0 +1,10 @@
+/本子管理器/
+/data/
+/review/samples/
+/app/target/
+/app/ui/node_modules/
+/app/ui/dist/
+/app/src-tauri/target/
+*.log
+.env
+.env.*
