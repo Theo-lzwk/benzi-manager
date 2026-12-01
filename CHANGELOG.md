@@ -2,6 +2,12 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.0.2]
+
+### 新增
+
+- 性能验证 C（T-P0-005）：`app/spikes/scan` 扫描遍历、增量检测、局部指纹、实时监控基准；`app/spikes/synthlib` 合成测试资料库生成器。
+
 ## [0.0.1]
 
 ### 新增
