@@ -2,6 +2,12 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.0.3]
+
+### 新增
+
+- 性能验证 B（T-P0-004）：`app/spikes/decode` 图片解码、缩放、WebP 编码、多线程吞吐、超大图缩放和缩略图存储（SQLite / 散文件）基准。
+
 ## [0.0.2]
 
 ### 新增
