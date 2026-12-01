@@ -2,6 +2,10 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.0.5]
+
+- 修复：界面测试不再写死版本号，升版本号后 CI 不再失败（T-P0-HF1）。
+
 ## [0.0.4]
 
 ### 新增
