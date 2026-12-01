@@ -79,7 +79,7 @@ if (( ROUND > 1 )); then
 fi
 
 cat > "$LOG/prompt.md" <<EOF
-你是本项目的程序员。请执行任务 ${TASK}（第 ${ROUND} 轮）。
+你是本项目的程序员。请执行任务 ${TASK}（第 ${ROUND} 轮）。本次运行的型号 / 推理档位：${MODEL} / ${EFFORT}（写进交付说明）。
 
 1. 先完整阅读 AGENTS.md（如果已存在）、review/specs/S001-工程规范.md（尤其第 3 节「绝对禁止」）和任务书 ${TASKFILE}。
 2. 严格按任务书执行，只修改任务书允许修改的路径。
