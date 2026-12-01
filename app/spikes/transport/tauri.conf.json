@@ -1,0 +1,14 @@
+{
+  "productName": "Transport Spike",
+  "version": "0.0.1",
+  "identifier": "com.benzi.spike.transport",
+  "build": { "frontendDist": "web" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src http://127.0.0.1:* http://benzi.localhost; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}
