@@ -1,0 +1,7 @@
+body { margin: 1rem; font: 16px system-ui, sans-serif; }
+h1 { font-size: 1.4rem; }
+#stage { display: flex; flex-wrap: wrap; }
+#stage img { width: 100px; height: 140px; object-fit: contain; }
+#stage.page img { width: auto; height: auto; max-width: 100%; max-height: 80vh; }
+table { border-collapse: collapse; }
+td, th { padding: .3rem .6rem; border: 1px solid #bbb; }

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "transport-spike"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = "=2.8.0"
+
+[dependencies]
+anyhow = "=1.0.105"
+dunce = "=1.0.5"
+axum = { version = "=0.8.6", default-features = false, features = ["http1", "tokio"] }
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "webp"] }
+rand = "=0.9.2"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.154"
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
+tauri = { version = "=2.13.0", features = ["custom-protocol"] }
+tokio = { version = "=1.54.1", features = ["fs", "net", "sync", "time"] }
+walkdir = "=2.5.1"
+
+[dev-dependencies]
+tower = { version = "=0.5.3", features = ["util"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
