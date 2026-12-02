@@ -250,14 +250,15 @@ fn backup(source: &Connection, data_dir: &Path, version: i32) -> Result<(), DbEr
         }
         return Err(error);
     }
-    prune_backups(&directory)
+    prune_backups(&directory, &destination)
 }
 
-fn prune_backups(directory: &Path) -> Result<(), DbError> {
+fn prune_backups(directory: &Path, current: &Path) -> Result<(), DbError> {
     let mut backups = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        if !entry.file_type()?.is_file() {
+        // 本次迁移的恢复点必须保留，即使系统时间比旧备份的时间早。
+        if entry.path() == current || !entry.file_type()?.is_file() {
             continue;
         }
         let name = entry.file_name();
@@ -283,7 +284,7 @@ fn prune_backups(directory: &Path) -> Result<(), DbError> {
         }
     }
     backups.sort_unstable();
-    for (_, path) in backups.iter().rev().skip(5) {
+    for (_, path) in backups.iter().rev().skip(4) {
         fs::remove_file(path)?;
     }
     Ok(())

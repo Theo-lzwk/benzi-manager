@@ -36,6 +36,11 @@ struct ReadLease<'a> {
 impl Drop for ReadLease<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
+            if !connection.is_autocommit() {
+                if let Err(error) = connection.execute_batch("ROLLBACK") {
+                    log::error!("归还读连接时回滚失败：{error}");
+                }
+            }
             let _ = self.destination.send(connection);
         }
     }
@@ -63,6 +68,13 @@ impl Database {
         }
         configure(&connection)?;
         migrate::apply(&mut connection, data_dir, kind, kind.migrations())?;
+        if kind == Kind::Thumbs {
+            // quick_check 只校验 SQLite 结构，缺少业务表或列的缓存也需要重建。
+            connection.prepare(
+                "SELECT edition_id,rev,page_index,width,height,bytes,created_at FROM covers",
+            )?;
+            connection.prepare("SELECT edition_id,rev,code,failed_at FROM cover_failures")?;
+        }
         Ok(connection)
     }
 
@@ -131,7 +143,12 @@ impl Database {
             connection: Some(connection),
             destination: &self.return_reader,
         };
-        f(lease.connection.as_ref().ok_or(DbError::Closed)?)
+        let reader = lease.connection.as_ref().ok_or(DbError::Closed)?;
+        if !reader.is_autocommit() {
+            // 上一次归还时回滚失败，不能把旧快照交给新的读者。
+            reader.execute_batch("ROLLBACK")?;
+        }
+        f(reader)
     }
 }
 
@@ -174,6 +191,22 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
+const THUMBS_SUFFIXES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
+
+fn check_thumbs_files(data_dir: &Path) -> Result<(), DbError> {
+    for suffix in THUMBS_SUFFIXES {
+        let path = data_dir.join(format!("{}{suffix}", Kind::Thumbs.file_name()));
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(DbError::InvalidArgument("缩略图库及其附属文件须为普通文件"));
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn quarantine_thumbs(data_dir: &Path) -> Result<(), DbError> {
     let instant = OffsetDateTime::now_utc();
     let mut offset = time::Duration::ZERO;
@@ -188,7 +221,7 @@ fn quarantine_thumbs(data_dir: &Path) -> Result<(), DbError> {
 
     // WAL 可能含有尚未检查点的缓存数据，保留与原库相同的后缀。
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for suffix in ["-wal", "-shm", "-journal", ""] {
+    for suffix in THUMBS_SUFFIXES {
         let from = data_dir.join(format!("{}{suffix}", Kind::Thumbs.file_name()));
         let mut archive_name = archive.as_os_str().to_os_string();
         archive_name.push(suffix);
@@ -285,6 +318,7 @@ impl ThumbsDb {
         fs::create_dir_all(data_dir)?;
         let data_dir = fs::canonicalize(data_dir)?;
         let path = data_dir.join(Kind::Thumbs.file_name());
+        check_thumbs_files(&data_dir)?;
         let existing = path.try_exists()?;
         let writer = match Database::prepare(&data_dir, Kind::Thumbs) {
             Ok(writer) => writer,
