@@ -1,0 +1,651 @@
+use super::{
+    discover::{covered, Changes},
+    issue,
+    listing::*,
+    now, root_available, ScanError, ScanMode, ScanOutcome, Session,
+};
+use crate::{
+    db::{
+        repo::{
+            editions::{
+                self, EditionFile, EditionFormat, EditionLocation, EditionStatus, Fingerprint,
+                NewEdition,
+            },
+            folders::{Dir, DirKind, DirSnapshot},
+            jobs,
+            scans::ScanIssue,
+            tags, DirId, EditionId, RootId, VolumeId, WorkId,
+        },
+        LibraryDb, MAX_BATCH_SIZE,
+    },
+    error::DbError,
+    fingerprint::{folder_fp, hash_pages, FP_ALGO},
+    pages::{list_folder_pages, mtime},
+};
+use rayon::prelude::*;
+use rusqlite::{params, OptionalExtension, Transaction};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+#[derive(Clone)]
+struct Old {
+    id: EditionId,
+    status: EditionStatus,
+    format: EditionFormat,
+    mtime: i64,
+    bytes: i64,
+    pages: i64,
+    fp: Option<[u8; 16]>,
+    algo: Option<i64>,
+}
+fn editions(db: &LibraryDb, root: RootId) -> Result<BTreeMap<String, Old>, DbError> {
+    db.read(|c| {
+        let mut q = c.prepare(
+            "SELECT rel_path,id,status,format,mtime_ns,size_bytes,page_count,fp,fp_algo
+             FROM editions WHERE root_id=?1",
+        )?;
+        let rows = q.query_map([root], |r| {
+            Ok((
+                r.get(0)?,
+                Old {
+                    id: r.get(1)?,
+                    status: r.get(2)?,
+                    format: r.get(3)?,
+                    mtime: r.get(4)?,
+                    bytes: r.get(5)?,
+                    pages: r.get(6)?,
+                    fp: r.get(7)?,
+                    algo: r.get(8)?,
+                },
+            ))
+        })?;
+        let editions = rows.collect::<rusqlite::Result<BTreeMap<String, _>>>()?;
+        if editions.keys().any(|p| !valid(p)) {
+            return Err(DbError::InvalidArgument("版本路径无效"));
+        }
+        Ok(editions)
+    })
+}
+fn stop(s: &mut Session<'_>) -> bool {
+    if s.cancelled() {
+        s.summary.status = ScanOutcome::Cancelled;
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn verify(s: &mut Session<'_>, ignore: &BTreeSet<String>) -> Result<(), ScanError> {
+    let cancel = s.cancel;
+    let base = &s.req.root_path;
+    let root = s.req.root_id;
+    let scope = s.req.subtree.as_deref().unwrap_or("");
+    let all = editions(s.db, root)?
+        .into_iter()
+        .filter(|(p, e)| e.status == EditionStatus::Ok && within(p, scope) && !covered(ignore, p))
+        .collect::<Vec<_>>();
+    for chunk in all.chunks(256) {
+        s.report("fingerprinting", Some(all.len()));
+        if stop(s) {
+            return Ok(());
+        }
+        let rows: Vec<_> = s.pool.install(|| {
+            chunk
+                .par_iter()
+                .filter_map(|(p, old)| {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return None;
+                    }
+                    let path = base.join(p);
+                    let result = (|| {
+                        let path = fs::canonicalize(path)?;
+                        if !path.starts_with(base) {
+                            return Err(ScanError::OutsideRoot);
+                        }
+                        let (fp, bytes, pages) = if old.format == EditionFormat::Folder {
+                            let mut pages = list_folder_pages(&path)?;
+                            (
+                                hash_pages(&path, &mut pages)?,
+                                pages.iter().map(|p| p.size as i64).sum(),
+                                pages.len() as i64,
+                            )
+                        } else {
+                            let index = crate::pages::zip_index(&path)?;
+                            (
+                                crate::fingerprint::index_fp(&index),
+                                index.file_size as i64,
+                                index.pages.len() as i64,
+                            )
+                        };
+                        Ok::<_, ScanError>((fp, bytes, pages, mtime(&fs::metadata(path)?)?))
+                    })();
+                    match result {
+                        Ok((fp, bytes, pages, _))
+                            if old.algo == Some(FP_ALGO)
+                                && old.fp == Some(fp)
+                                && old.bytes == bytes
+                                && old.pages == pages =>
+                        {
+                            None
+                        }
+                        other => Some((p.clone(), old.id, other)),
+                    }
+                })
+                .collect()
+        });
+        s.summary.stats.dirs_checked += chunk.len() as i64;
+        let scan = s.summary.scan_id;
+        let changed=s.db.write(move|tx|{
+            let mut changes=0;
+            let mut issues=Vec::new();
+            for (p,id,row) in rows{
+                match row{
+                    Ok((fp,size,pages,modified))=>{
+                        tx.prepare_cached("UPDATE editions SET fp=?2,fp_algo=?3,fp_at=?4,updated_at=?4,size_bytes=?5,page_count=?6,mtime_ns=?7 WHERE id=?1")?
+                            .execute(params![id,fp.as_slice(),FP_ALGO,now(),size,pages,modified])?;
+                        changes+=1;
+                    }
+                    Err(e)=>{
+                        issues.push(issue(&p,e.code()));
+                        if e.code()==crate::error::ErrorCode::CorruptFile { unreadable(tx,id,e.code())?; }
+                    }
+                }
+            }
+            crate::db::repo::scans::append_issues(tx,scan,&issues)?;
+            Ok(changes)
+        })?;
+        s.summary.stats.editions_updated += changed;
+    }
+    stop(s);
+    Ok(())
+}
+
+fn unreadable(
+    tx: &Transaction<'_>,
+    id: EditionId,
+    code: crate::error::ErrorCode,
+) -> Result<(), DbError> {
+    tx.prepare_cached("UPDATE editions SET status='unreadable',error_code=?2,fp=NULL,fp_algo=NULL,fp_at=NULL WHERE id=?1")?.execute((id,code))?;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(super) struct Item {
+    new: NewEdition,
+    old: Option<Old>,
+    error: Option<crate::error::ErrorCode>,
+    refresh: bool,
+}
+
+fn relink(tx: &Transaction<'_>, new: &NewEdition, time: i64) -> Result<Option<EditionId>, DbError> {
+    let Some(fp) = new.fingerprint else {
+        return Ok(None);
+    };
+    let candidate = tx
+        .prepare_cached(
+            "SELECT id FROM editions WHERE status='missing' AND fp=?1 AND fp_algo=?2 AND format=?3
+        ORDER BY missing_since DESC,id DESC LIMIT 1",
+        )?
+        .query_row(
+            params![fp.bytes.as_slice(), fp.algorithm, new.format],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = candidate {
+        super::reconcile::remember(tx, id)?;
+        editions::relink(tx, new, time)
+    } else {
+        Ok(None)
+    }
+}
+
+fn persist(
+    tx: &Transaction<'_>,
+    item: &Item,
+    volume: VolumeId,
+    time: i64,
+    match_missing: bool,
+) -> Result<(i64, i64, i64), DbError> {
+    let new = &item.new;
+    let (id, counts) = if let Some(old) = &item.old {
+        let f = new.file;
+        let returning = old.status == EditionStatus::Missing;
+        if returning {
+            super::reconcile::remember(tx, old.id)?;
+        }
+        let matched = returning
+            && old.format == new.format
+            && old.algo == Some(FP_ALGO)
+            && new.fingerprint.is_some_and(|fp| Some(fp.bytes) == old.fp);
+        let changed = old.status != EditionStatus::Ok
+            || old.format != new.format
+            || old.bytes != f.size_bytes
+            || old.pages != f.page_count
+            || old.mtime != f.mtime_ns
+            || new.fingerprint.is_some_and(|fp| Some(fp.bytes) != old.fp)
+            || item.error.is_some();
+        tx.prepare_cached("UPDATE editions SET dir_id=?2,format=?3,name=?4,size_bytes=?5,mtime_ns=?6,page_count=?7,
+            seen_scan_id=?8,status='ok',missing_since=NULL,error_code=NULL,updated_at=CASE WHEN ?9 THEN ?10 ELSE updated_at END WHERE id=?1")?
+            .execute(params![old.id,new.location.dir_id,new.format,new.location.name,f.size_bytes,f.mtime_ns,f.page_count,f.seen_scan_id,changed,time])?;
+        if new.fingerprint.is_some() || item.refresh || old.format != new.format {
+            editions::set_fingerprint(tx, old.id, new.fingerprint, time)?;
+        }
+        (
+            old.id,
+            (0, i64::from(changed && !matched), i64::from(matched)),
+        )
+    } else if let Some(id) = if match_missing {
+        relink(tx, new, time)?
+    } else {
+        None
+    } {
+        (id, (0, 0, 1))
+    } else {
+        let ids = editions::insert_batch(tx, std::slice::from_ref(new), time)?;
+        (*ids.first().ok_or(DbError::NotFound)?, (1, 0, 0))
+    };
+    if let Some(code) = item.error {
+        unreadable(tx, id, code)?;
+    } else if new.format == EditionFormat::Folder
+        && new.fingerprint.is_none()
+        && (item.old.is_none() || item.refresh)
+    {
+        jobs::enqueue(
+            tx,
+            &jobs::NewJob {
+                kind: jobs::JobKind::Fingerprint,
+                priority: 2,
+                resource: jobs::JobResource::Io(volume),
+                target: Some(jobs::JobTarget::Edition(id)),
+                dedupe_key: Some(format!("fingerprint:{}", id.0)),
+                payload: None,
+                max_attempts: 3,
+                not_before: None,
+            },
+            time,
+        )?;
+    }
+    Ok(counts)
+}
+
+fn write_dirs(
+    s: &mut Session<'_>,
+    changes: &Changes,
+    known: &BTreeMap<String, Dir>,
+    ignored_dirs: &BTreeSet<String>,
+) -> Result<BTreeMap<String, DirId>, ScanError> {
+    let mut ids: BTreeMap<_, _> = known.iter().map(|(p, d)| (p.clone(), d.id)).collect();
+    let root = s.req.root_id;
+    let scan = s.summary.scan_id;
+    let mut rows: Vec<_> = changes
+        .listed
+        .iter()
+        .map(|(p, l)| DirSnapshot {
+            root_id: root,
+            rel_path: p.clone(),
+            parent_id: None,
+            mtime_ns: i64::MIN,
+            kind: l.kind,
+            image_count: l.images,
+            subdir_count: l.children.len() as i64,
+            seen_scan_id: scan,
+        })
+        .collect();
+    // 保留 ignore 边界，解除规则时扫描器会检查该目录；规则生效期间父目录仍走快路径。
+    for p in ignored_dirs {
+        if !known.contains_key(p){
+            rows.push(DirSnapshot{root_id:root,rel_path:p.clone(),parent_id:None,mtime_ns:i64::MIN,
+                kind:DirKind::Other,image_count:0,subdir_count:0,seen_scan_id:scan});
+        }
+    }
+    // 实时监控可能直接上报多层新目录。补齐父键，父快照保留待检查时间，不扫描旁支。
+    let mut scope = s.req.subtree.as_deref().unwrap_or("");
+    while !scope.is_empty() && !rows.is_empty() {
+        scope = parent(scope);
+        if ids.contains_key(scope) {
+            break;
+        }
+        rows.push(DirSnapshot {
+            root_id: root,
+            rel_path: scope.into(),
+            parent_id: None,
+            mtime_ns: i64::MIN,
+            kind: DirKind::Other,
+            image_count: 0,
+            subdir_count: 0,
+            seen_scan_id: scan,
+        });
+    }
+    rows.sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    // 父路径按字节排序总在子路径之前。本批新建父的 ID 在同一事务内传递。
+    for chunk in rows.chunks(MAX_BATCH_SIZE) {
+        s.report("ingesting", None);
+        if stop(s) {
+            break;
+        }
+        let batch = chunk.to_vec();
+        let mut parents = BTreeMap::new();
+        for d in &batch {
+            let p = parent(&d.rel_path);
+            if let Some(&id) = ids.get(p) {
+                parents.insert(p.to_owned(), id);
+            }
+        }
+        let added = s.db.write(move |tx| {
+            let mut result = Vec::new();
+            for mut d in batch {
+                if !d.rel_path.is_empty() {
+                    d.parent_id = Some(*parents.get(parent(&d.rel_path)).ok_or(DbError::NotFound)?);
+                }
+                let list = crate::db::repo::folders::upsert_dirs(tx, std::slice::from_ref(&d))?;
+                let id = *list.first().ok_or(DbError::NotFound)?;
+                parents.insert(d.rel_path.clone(), id);
+                result.push((d.rel_path, id));
+            }
+            Ok(result)
+        })?;
+        ids.extend(added);
+    }
+    Ok(ids)
+}
+
+pub(super) fn write_items(
+    s: &mut Session<'_>,
+    items: Vec<Item>,
+    match_missing: bool,
+) -> Result<(), ScanError> {
+    let volume = s.volume;
+    let time = now();
+    for chunk in items.chunks(MAX_BATCH_SIZE) {
+        s.report("ingesting", None);
+        if stop(s) {
+            break;
+        }
+        let batch = chunk.to_vec();
+        let (added, updated, relinked) = s.db.write(move |tx| {
+            let mut total = (0, 0, 0);
+            for row in batch {
+                let (a, u, r) = persist(tx, &row, volume, time, match_missing)?;
+                total.0 += a;
+                total.1 += u;
+                total.2 += r;
+            }
+            Ok(total)
+        })?;
+        s.summary.stats.editions_added += added;
+        s.summary.stats.editions_updated += updated;
+        s.summary.stats.editions_relinked += relinked;
+    }
+    Ok(())
+}
+
+pub(super) fn apply(
+    s: &mut Session<'_>,
+    mut changes: Changes,
+    known: &BTreeMap<String, Dir>,
+    ignore: &BTreeSet<String>,
+) -> Result<(), ScanError> {
+    s.issues(std::mem::take(&mut changes.issues))?;
+    if stop(s) || (changes.removed.is_empty() && changes.listed.is_empty()) {
+        return Ok(());
+    }
+    let root = s.req.root_id;
+    let scope = s.req.subtree.as_deref().unwrap_or("");
+    let old = editions(s.db, root)?;
+    let mut found = BTreeSet::new();
+    for l in changes.listed.values() {
+        found.extend(l.editions.iter().map(|f| f.path.as_str()));
+    }
+    let missing: Vec<_> = old
+        .iter()
+        .filter(|(p, e)| {
+            if !within(p, scope)
+                || found.contains(p.as_str())
+                || covered(&changes.protected, p)
+                || e.status == EditionStatus::Missing
+            {
+                return false;
+            }
+            let dir = if e.format == EditionFormat::Folder {
+                p.as_str()
+            } else {
+                parent(p)
+            };
+            covered(&changes.removed, p)
+                || changes.listed.contains_key(dir)
+                || s.req.mode == ScanMode::Full
+        })
+        .map(|(_, e)| e.id)
+        .collect();
+    let candidates = !missing.is_empty()
+        || s.db.read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM editions WHERE status='missing')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+    let ignored_dirs=ignore.iter().filter(|p|{
+        if !within(p,scope) || (!p.is_empty() && covered(ignore,parent(p))) {return false;}
+        changes.listed.get(parent(p)).map_or_else(||known.contains_key(*p),|l|l.children.contains(leaf(p)))
+    }).cloned().collect::<BTreeSet<_>>();
+    let ids = write_dirs(s, &changes, known,&ignored_dirs)?;
+    if stop(s) {
+        return Ok(());
+    }
+    let mut observed = Vec::new();
+    for l in changes.listed.values_mut() {
+        observed.append(&mut l.editions);
+    }
+    let mut items = Vec::new();
+    let mut returning = Vec::new();
+    let mut additions = Vec::new();
+    let cancel = s.cancel;
+    let request = s.req;
+    for chunk in observed.chunks_mut(256) {
+        s.report("fingerprinting", None);
+        if stop(s) {
+            return Ok(());
+        }
+        s.pool.install(|| {
+            chunk.par_iter_mut().for_each(|f| {
+                if f.format == EditionFormat::Folder
+                    && old
+                        .get(&f.path)
+                        .is_none_or(|e| e.status == EditionStatus::Missing)
+                    && (request.mode != ScanMode::Full || candidates)
+                    && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    match folder_fp(&request.root_path.join(&f.path)) {
+                        Ok(fp) => f.fp = Some(fp),
+                        Err(e) => f.error = Some(e.code()),
+                    }
+                }
+            })
+        });
+        let mut issues = Vec::<ScanIssue>::new();
+        for f in chunk {
+            let prior = old.get(&f.path).cloned();
+            let (dir, name) = if f.format == EditionFormat::Folder {
+                if let Some(code) = f.error {
+                    issues.push(issue(&f.path, code));
+                }
+                (
+                    f.path.as_str(),
+                    if f.path.is_empty() {
+                        s.req
+                            .root_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("资料根目录")
+                    } else {
+                        leaf(&f.path)
+                    },
+                )
+            } else {
+                (
+                    parent(&f.path),
+                    Path::new(leaf(&f.path))
+                        .file_stem()
+                        .and_then(|n| n.to_str())
+                        .ok_or(ScanError::Unicode)?,
+                )
+            };
+            let refresh = f.format == EditionFormat::Folder
+                && prior.as_ref().is_some_and(|e| {
+                    e.mtime != f.mtime
+                        || e.pages != f.pages
+                        || e.bytes != f.bytes
+                        || e.status != EditionStatus::Ok
+                        || e.fp.is_none()
+                });
+            let new = NewEdition {
+                location: EditionLocation {
+                    root_id: root,
+                    dir_id: ids.get(dir).copied(),
+                    rel_path: f.path.clone(),
+                    name: name.to_owned(),
+                },
+                format: f.format,
+                file: EditionFile {
+                    size_bytes: f.bytes,
+                    mtime_ns: f.mtime,
+                    page_count: f.pages,
+                    seen_scan_id: s.summary.scan_id,
+                },
+                fingerprint: f.fp.map(|bytes| Fingerprint {
+                    bytes,
+                    algorithm: FP_ALGO,
+                }),
+            };
+            let item = Item {
+                new,
+                old: prior,
+                error: f.error,
+                refresh,
+            };
+            if item
+                .old
+                .as_ref()
+                .is_some_and(|e| e.status == EditionStatus::Missing)
+            {
+                returning.push(item);
+            } else if item.old.is_none() && candidates {
+                additions.push(item);
+            } else {
+                items.push(item);
+            }
+        }
+        s.issues(issues)?;
+    }
+    write_items(s, items, false)?;
+    if stop(s) {
+        return Ok(());
+    }
+    root_available(s.req)?;
+    returning.append(&mut additions);
+    super::reconcile::publish(s, &missing, returning)?;
+    if s.summary.status == ScanOutcome::Cancelled {
+        return Ok(());
+    }
+    let removed: Vec<_> = known
+        .iter()
+        .rev()
+        .filter(|(p, _)| {
+            covered(&changes.removed, p)
+                && !covered(&changes.protected, p)
+                && !ignored_dirs.contains(*p)
+                && !changes.listed.contains_key(*p)
+        })
+        .map(|(_, d)| d.id)
+        .collect();
+    s.db.write_batches(removed, |tx, rows| {
+        let mut q = tx.prepare_cached("DELETE FROM dirs WHERE id=?1")?;
+        for id in rows {
+            q.execute([id])?;
+        }
+        Ok(())
+    })?;
+    update_series(s, known, &changes)?;
+    // 仅在版本处理完整后发布目录时间。取消或中途失败留下的目录下次必然重查。
+    let mut times: BTreeMap<_, _> = changes
+        .listed
+        .iter()
+        .map(|(p, l)| (p.clone(), l.mtime))
+        .collect();
+    for p in ignored_dirs {
+        if known.get(&p).is_some_and(|d|d.snapshot.mtime_ns!=i64::MIN){times.insert(p,i64::MIN);}
+    }
+    for p in &changes.protected {
+        if !p.is_empty() && ids.contains_key(parent(p)) {
+            times.insert(parent(p).to_owned(), i64::MIN);
+        }
+    }
+    let times = times
+        .into_iter()
+        .filter_map(|(p, t)| ids.get(&p).map(|id| (*id, t)));
+    s.db.write_batches(times, |tx, rows| {
+        let mut q = tx.prepare_cached("UPDATE dirs SET mtime_ns=?2 WHERE id=?1")?;
+        for (id, t) in rows {
+            q.execute((id, t))?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn update_series(
+    s: &Session<'_>,
+    known: &BTreeMap<String, Dir>,
+    changes: &Changes,
+) -> Result<(), ScanError> {
+    let mut members = BTreeMap::new();
+    for (p, l) in &changes.listed {
+        if !p.is_empty() && l.images > 0 {
+            let par = parent(p);
+            let kind = changes
+                .listed
+                .get(par)
+                .map(|l| l.kind)
+                .or_else(|| known.get(par).map(|d| d.snapshot.kind));
+            members.insert(p.clone(), kind == Some(DirKind::Multivolume));
+        }
+        if l.kind == DirKind::Multivolume
+            || known
+                .get(p)
+                .is_some_and(|d| d.snapshot.kind == DirKind::Multivolume)
+        {
+            for name in &l.children {
+                members.insert(child(p, name), l.kind == DirKind::Multivolume);
+            }
+        }
+    }
+    let root = s.req.root_id;
+    let root_name = s
+        .req
+        .root_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("资料根目录")
+        .to_owned();
+    s.db.write_batches(members,move|tx,rows|{
+        use rusqlite::OptionalExtension;
+        for (p,attach) in rows{
+            let work:Option<WorkId>=tx.prepare_cached("SELECT work_id FROM editions WHERE root_id=?1 AND rel_path=?2 AND format='folder' AND status='ok'")?
+                .query_row((root,p),|r|r.get(0)).optional()?;
+            if let Some(work)=work{
+                tags::delete_series_source(tx,work,tags::SeriesSource::Folder)?;
+                if *attach {
+                    let name=leaf(parent(p));
+                    let id=tags::get_or_create_series(tx,if name.is_empty(){&root_name}else{name},tags::SeriesSource::Folder,now())?;
+                    tags::set_series(tx,tags::WorkSeries{work_id:work,series_id:id,ordinal:volume_name(leaf(p)).1,source:tags::SeriesSource::Folder})?;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
