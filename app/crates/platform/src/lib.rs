@@ -38,6 +38,15 @@ pub struct MountedVolume {
     pub serial: u32,
 }
 
+/// 一次盘符轮询返回的卷和单盘错误诊断。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MountedVolumes {
+    /// 按盘符排序，每个卷序列号保留第一个真实盘符。
+    pub volumes: Vec<MountedVolume>,
+    /// 查询失败的盘符和对应的 `PlatformError::code()`。
+    pub skipped: Vec<(PathBuf, &'static str)>,
+}
+
 /// 平台查询失败的原因。
 #[derive(Debug, Error)]
 pub enum PlatformError {
@@ -78,8 +87,9 @@ pub fn volume_of(path: &Path) -> Result<VolumeInfo, PlatformError> {
     }
 }
 
-/// 按 A–Z 查询有介质的盘符及卷序列号，无需打开卷设备。
-pub fn mounted_volumes() -> Result<Vec<MountedVolume>, PlatformError> {
+/// 按 A–Z 查询真实盘符及卷序列号，无需打开卷设备。
+/// 排除替代盘符和网络盘。单盘查询失败时记录诊断并继续轮询。
+pub fn mounted_volumes() -> Result<MountedVolumes, PlatformError> {
     #[cfg(windows)]
     {
         win::mounted_volumes()
@@ -90,15 +100,16 @@ pub fn mounted_volumes() -> Result<Vec<MountedVolume>, PlatformError> {
     }
 }
 
-/// 按卷序列号返回第一个匹配的盘符挂载点。
+/// 按卷序列号返回第一个匹配的真实盘符。单盘诊断可通过 `mounted_volumes` 获取。
 pub fn find_mount_by_serial(serial: u32) -> Result<Option<PathBuf>, PlatformError> {
     Ok(mounted_volumes()?
+        .volumes
         .into_iter()
         .find(|volume| volume.serial == serial)
         .map(|volume| volume.mount))
 }
 
-/// 拆分绝对路径，返回挂载点和以 '/' 分隔的 Unicode 相对路径。
+/// 规范化现存的绝对路径，返回实际卷挂载点和以 '/' 分隔的 Unicode 相对路径。
 /// 路径段不能含有相对导航符号，卷根的相对路径为空。
 pub fn split_volume_path(path: &Path) -> Result<(PathBuf, String), PlatformError> {
     #[cfg(windows)]

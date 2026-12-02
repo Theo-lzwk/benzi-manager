@@ -11,8 +11,12 @@ fn show(path: PathBuf) -> Result<(), PlatformError> {
         .filter(|name| name.as_bytes().get(1) == Some(&b':'))
         .unwrap_or("无盘符");
     println!("{drive} {:08X} {:?}", info.serial, info.bus_type);
-    for volume in mounted_volumes()? {
+    let mounted = mounted_volumes()?;
+    for volume in mounted.volumes {
         println!("{} {:08X}", volume.mount.display(), volume.serial);
+    }
+    for (mount, code) in mounted.skipped {
+        eprintln!("{} {code}", mount.display());
     }
     Ok(())
 }
