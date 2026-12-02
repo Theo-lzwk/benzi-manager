@@ -10,6 +10,7 @@
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "gen:ipc": "cd .. && cargo run -p benzi-ipc --bin gen-bindings",
     "tauri": "cd .. && tauri"
   },
   "dependencies": {
