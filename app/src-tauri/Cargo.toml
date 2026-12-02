@@ -8,8 +8,13 @@ license.workspace = true
 tauri-build = { version = "=2.8.0", features = [] }
 
 [dependencies]
-benzi-core = { path = "../crates/core", version = "=0.0.5" }
+benzi-ipc = { path = "../crates/ipc", version = "=0.0.6" }
+benzi-core = { path = "../crates/core", version = "=0.0.6" }
 tauri = { version = "=2.13.0", features = [] }
+
+[dev-dependencies]
+serde_json = "=1.0.154"
+tauri = { version = "=2.13.0", features = ["test"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
