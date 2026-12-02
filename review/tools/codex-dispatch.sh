@@ -236,6 +236,6 @@ if [[ "$KIND" == "impl" && -n "$SELFREVIEW" && $RC -eq 0 && "$COMMIT" == 已提�
   kill "$MIRROR_PID" 2>/dev/null || true; trap - EXIT; sleep 1
   SR_MODEL="${SELFREVIEW%%/*}"; SR_EFFORT="high"; [[ "$SELFREVIEW" == */* ]] && SR_EFFORT="${SELFREVIEW#*/}"
   echo; echo "===== 接着自审：$SR_MODEL / $SR_EFFORT ====="
-  exec "$0" -t "$TASK" -m "$SR_MODEL" -e "$SR_EFFORT" -r "$ROUND" -w "$WORKDIR" -k review
+  exec "$BASH" "$ROOT/review/tools/codex-dispatch.sh" -t "$TASK" -m "$SR_MODEL" -e "$SR_EFFORT" -r "$ROUND" -w "$WORKDIR" -k review
 fi
 exit "$RC"
