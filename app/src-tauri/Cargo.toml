@@ -8,8 +8,8 @@ license.workspace = true
 tauri-build = { version = "=2.8.0", features = [] }
 
 [dependencies]
-benzi-ipc = { path = "../crates/ipc", version = "=0.1.0" }
-benzi-core = { path = "../crates/core", version = "=0.1.0" }
+benzi-ipc = { path = "../crates/ipc", version = "=0.1.1" }
+benzi-core = { path = "../crates/core", version = "=0.1.1" }
 tauri = { version = "=2.13.0", features = [] }
 
 [dev-dependencies]
