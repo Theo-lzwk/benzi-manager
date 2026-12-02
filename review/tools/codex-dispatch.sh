@@ -3,6 +3,8 @@
 # 用法：review/tools/codex-dispatch.sh -t T-P0-001 -m gpt-6.1-terra [-e medium] [-r 1] [-w 工作目录] [-x 附加说明]
 #        [-k impl|review]        impl（默认）= 实现；review = Codex 自审（S001 §10，D1.5 起）
 #        [-s 型号[/档位]]         实现提交成功后，自动用这个型号接着跑一轮自审（档位默认 high）
+#        [-R 会话id]              续接被额度上限打断的那次运行（codex exec resume），工作区保留半截改动，不要求干净
+#                                 （codex-retry.sh 自动使用；会话 id 记在上一次日志的 meta.txt 的 thread= 行）
 # 日志：$BENZI_DATA_DIR/codex-runs/<任务>-r<轮次>[-review]-<时间戳>/{prompt.md,events.jsonl,stderr.log,last-message.md,commit-msg.txt,meta.txt}
 #
 # Codex 在 workspace-write 沙箱里运行：工作目录可写，资料库等其他位置由操作系统保证只读，
@@ -15,14 +17,15 @@ set -euo pipefail
 usage() { echo "用法: $0 -t <任务编号> -m <型号> [-e 推理档位] [-r 轮次] [-w 工作目录] [-x 附加说明] [-k impl|review] [-s 自审型号[/档位]]" >&2; exit 2; }
 die() { echo "$*" >&2; exit 1; }
 
-TASK="" MODEL="" EFFORT="medium" ROUND="1" WORKDIR="" EXTRA="" KIND="impl" SELFREVIEW=""
-while getopts "t:m:e:r:w:x:k:s:" o; do
+TASK="" MODEL="" EFFORT="medium" ROUND="1" WORKDIR="" EXTRA="" KIND="impl" SELFREVIEW="" RESUME=""
+while getopts "t:m:e:r:w:x:k:s:R:" o; do
   case "$o" in
     t) TASK="$OPTARG" ;; m) MODEL="$OPTARG" ;; e) EFFORT="$OPTARG" ;;
     r) ROUND="$OPTARG" ;; w) WORKDIR="$OPTARG" ;; x) EXTRA="$OPTARG" ;;
-    k) KIND="$OPTARG" ;; s) SELFREVIEW="$OPTARG" ;; *) usage ;;
+    k) KIND="$OPTARG" ;; s) SELFREVIEW="$OPTARG" ;; R) RESUME="$OPTARG" ;; *) usage ;;
   esac
 done
+[[ -z "$RESUME" || "$RESUME" =~ ^[0-9a-f-]{36}$ ]] || die "-R 需要会话 id（UUID）: $RESUME"
 [[ -n "$TASK" && -n "$MODEL" ]] || usage
 case "$KIND" in impl|review) ;; *) die "不允许的 -k: $KIND（impl 或 review）" ;; esac
 [[ "$KIND" == "review" && -n "$SELFREVIEW" ]] && die "-s 只能和 -k impl 一起用"
@@ -62,12 +65,13 @@ G() { git -C "$WORKDIR" -c core.quotepath=false "$@"; }
 BRANCH="$(G symbolic-ref --short HEAD 2>/dev/null || true)"
 if [[ "$TASK" == "T-P0-001" ]]; then EXPECT="main"; else EXPECT="task/$TASK"; fi
 [[ "$BRANCH" == "$EXPECT" ]] || die "当前分支是「$BRANCH」，应为「$EXPECT」。请先准备好分支 / worktree"
-if [[ "$TASK" != "T-P0-001" && -n "$(G status --porcelain)" ]]; then
+if [[ "$TASK" != "T-P0-001" && -z "$RESUME" && -n "$(G status --porcelain)" ]]; then
   die "工作区不干净，先提交或处理这些改动，避免被并入 Codex 的提交：$(G status --porcelain | head -n 5)"
 fi
 
 DATA="$(cygpath -u "$BENZI_DATA_DIR")"
 SUFFIX=""; [[ "$KIND" == "review" ]] && SUFFIX="-review"
+[[ -n "$RESUME" ]] && SUFFIX="$SUFFIX-resume"
 LOG="$DATA/codex-runs/${TASK}-r${ROUND}${SUFFIX}-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOG"
 MSGFILE="$LOG/commit-msg.txt"
@@ -118,7 +122,14 @@ COMMON_ENV="$(cat <<EOF
 EOF
 )"
 
-if [[ "$KIND" == "review" ]]; then
+if [[ -n "$RESUME" ]]; then
+cat > "$LOG/prompt.md" <<EOF
+刚才的运行因为 Codex 额度用完被打断，现在额度已恢复。请从中断处继续完成同一个任务（${TASK} 第 ${ROUND} 轮，$( [[ "$KIND" == "review" ]] && echo "自审" || echo "实现" )），之前的全部指示不变。
+工作区保留了你中断前的改动，先用 git status / git diff 确认当前状态，再接着做；已经完成的部分不要重做。
+**注意：提交信息文件的位置变了**，请写入 ${WMSGFILE}（之前那个路径作废）。
+这是无人值守运行：不要等待任何确认。
+EOF
+elif [[ "$KIND" == "review" ]]; then
 cat > "$LOG/prompt.md" <<EOF
 你是本项目的**审查员**，不是作者。任务 ${TASK} 第 ${ROUND} 轮的实现已经提交在当前分支 ${BRANCH} 上。
 请在总工程师审查之前做一轮**自审**：找出问题、修好能修的、把其余的写清楚。本次运行的型号 / 推理档位：${MODEL} / ${EFFORT}（写进自审报告）。
@@ -176,27 +187,47 @@ ADD_DIR=()
 case "$DATA/" in "$WORKDIR"/*) ;; *) ADD_DIR=(--add-dir "$WDATA") ;; esac
 
 {
-  echo "task=$TASK round=$ROUND kind=$KIND model=$MODEL effort=$EFFORT branch=$BRANCH"
+  echo "task=$TASK round=$ROUND kind=$KIND model=$MODEL effort=$EFFORT branch=$BRANCH selfreview=${SELFREVIEW:--} resume=${RESUME:--}"
   echo "workdir=$WORKDIR"
   echo "codex=$CODEX ($("$CODEX" --version 2>/dev/null | tr -d '\r'))"
   echo "start=$(date -Iseconds)"
 } > "$LOG/meta.txt"
 
 set +e
-"$CODEX" exec \
-  -m "$MODEL" \
-  -c "model_reasoning_effort=\"$EFFORT\"" \
-  -s workspace-write \
-  -c 'sandbox_workspace_write.network_access=true' \
-  -C "$(cygpath -w "$WORKDIR")" \
-  "${ADD_DIR[@]}" \
-  --skip-git-repo-check \
-  --json \
-  -o "$(cygpath -w "$LOG/last-message.md")" \
-  - < "$LOG/prompt.md" > "$LOG/events.jsonl" 2> "$LOG/stderr.log"
+if [[ -n "$RESUME" ]]; then
+  # resume 不接受 -s / -C / --add-dir：沙箱用 -c 配置，工作目录用 cd，额外可写目录用 writable_roots（TOML 字面量字符串）
+  RES_CFG=()
+  [[ ${#ADD_DIR[@]} -gt 0 ]] && RES_CFG=(-c "sandbox_workspace_write.writable_roots=['$WDATA']")
+  ( cd "$WORKDIR" && "$CODEX" exec resume \
+    -m "$MODEL" \
+    -c "model_reasoning_effort=\"$EFFORT\"" \
+    -c 'sandbox_mode="workspace-write"' \
+    -c 'sandbox_workspace_write.network_access=true' \
+    "${RES_CFG[@]}" \
+    --skip-git-repo-check \
+    --json \
+    -o "$(cygpath -w "$LOG/last-message.md")" \
+    "$RESUME" - < "$LOG/prompt.md" > "$LOG/events.jsonl" 2> "$LOG/stderr.log" )
+else
+  "$CODEX" exec \
+    -m "$MODEL" \
+    -c "model_reasoning_effort=\"$EFFORT\"" \
+    -s workspace-write \
+    -c 'sandbox_workspace_write.network_access=true' \
+    -C "$(cygpath -w "$WORKDIR")" \
+    "${ADD_DIR[@]}" \
+    --skip-git-repo-check \
+    --json \
+    -o "$(cygpath -w "$LOG/last-message.md")" \
+    - < "$LOG/prompt.md" > "$LOG/events.jsonl" 2> "$LOG/stderr.log"
+fi
 RC=$?
 set -e
 echo "end=$(date -Iseconds) exit=$RC" >> "$LOG/meta.txt"
+# 会话 id（额度中断后续接用）
+THREAD="$(grep -o '"thread_id":"[0-9a-f-]*"' "$LOG/events.jsonl" | head -n 1 | cut -d'"' -f4 || true)"
+[[ -z "$THREAD" && -n "$RESUME" ]] && THREAD="$RESUME"
+echo "thread=$THREAD" >> "$LOG/meta.txt"
 
 # ---- 沙箱外代为提交 ----
 COMMIT="未提交"
