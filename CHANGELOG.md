@@ -2,6 +2,12 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.0.6]
+
+### 新增
+
+- IPC 契约（T-P0-007）：新 crate `benzi-ipc` 定义 S002 的全部 IPC 类型、22 个命令和 6 个事件，由 `ts-rs` 生成 `app/ui/src/ipc/bindings.ts`；绑定过期或命令漏注册时测试失败。界面只能经 `src/ipc` 调用后端（ESLint 限制）。除 `app_info` 外的命令先注册为「尚未实现」占位。
+
 ## [0.0.5]
 
 - 修复：界面测试不再写死版本号，升版本号后 CI 不再失败（T-P0-HF1）。
