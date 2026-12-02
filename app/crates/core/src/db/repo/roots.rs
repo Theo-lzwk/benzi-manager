@@ -154,7 +154,7 @@ pub fn get(conn: &Connection, id: RootId) -> Result<Option<Root>, DbError> {
         .optional()?)
 }
 
-/// 在写事务中删除根及其版本和仅属于该根的作品。
+/// 在写事务中删除根及其版本和仅属于该根的作品，同时取消指向该根的排队任务。
 pub fn delete(tx: &Transaction<'_>, root: RootId) -> Result<bool, DbError> {
     tx.execute(
         "DELETE FROM works
@@ -162,7 +162,15 @@ pub fn delete(tx: &Transaction<'_>, root: RootId) -> Result<bool, DbError> {
          AND NOT EXISTS (SELECT 1 FROM editions WHERE work_id=works.id AND root_id<>?1)",
         [root],
     )?;
-    Ok(tx.execute("DELETE FROM roots WHERE id=?1", [root])? != 0)
+    if tx.execute("DELETE FROM roots WHERE id=?1", [root])? == 0 {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE jobs SET state='cancelled',updated_at=?2,finished_at=?2
+         WHERE target_kind='root' AND target_id=?1 AND state='queued'",
+        params![root, crate::db::migrate::now_ms()],
+    )?;
+    Ok(true)
 }
 
 /// 在写事务中更新扫描时间，只更新传入的时间字段。
