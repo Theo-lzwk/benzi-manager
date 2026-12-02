@@ -1,0 +1,294 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+macro_rules! ids {
+    ($($name:ident),+ $(,)?) => {$(
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, TS)]
+        #[serde(transparent)]
+        pub struct $name(#[ts(type = "number")] pub i64);
+    )+};
+}
+
+ids!(WorkId, EditionId, RootId, VolumeId, TagId, JobId);
+
+macro_rules! wire_enums {
+    ($($name:ident { $($variant:ident),+ $(,)? })+) => {$(
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($variant),+
+        }
+    )+};
+}
+
+wire_enums! {
+    BusType { Usb, Sata, Nvme, Sas, Scsi, Virtual, Unknown }
+    ScanMode { Incremental, Full, Verify }
+    SortKey { Added, Title, Rating, LastRead, PageCount, Random }
+    StatusFilter { Ok, Missing, All }
+    EditionStatus { Ok, Missing, Unreadable, Offline }
+    EditionFormat { Folder, Zip, Cbz }
+    TagNamespace { Author, Circle, Ip, Character, Content, Language, Group, Attribute, Source, Type, Personal }
+    TagSource { Manual, Plugin, Rule, Folder, Filename }
+    RatingSource { Manual, Folder }
+    SeriesSource { Manual, Folder, Rule }
+    DirKind { Book, Category, Multivolume, Other }
+    FolderMeaning {
+        None, Acquired, Event, Rating, Author, Circle, Type, PersonalTag,
+        Series, Single, AuthorContainer, TopicContainer, Ignore,
+    }
+    FolderRuleSource { Manual, Suggested }
+    ScanPhase { Listing, Checking, Ingesting, Fingerprinting }
+    ScanStatus { Ok, Partial, Failed, Cancelled }
+}
+
+macro_rules! wire_structs {
+    ($($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),+ $(,)? })+) => {$(
+        #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $name {
+            $($(#[$attr])* pub $field: $ty),+
+        }
+    )+};
+}
+
+wire_structs! {
+    AppInfo {
+        version: String,
+        data_dir: String,
+        library: Option<String>,
+        library_readable: bool,
+        schema_version: u32,
+    }
+    VolumeDto {
+        id: VolumeId,
+        serial_hex: String,
+        label: Option<String>,
+        mount_path: Option<String>,
+        online: bool,
+        bus_type: BusType,
+        seek_penalty: Option<bool>,
+    }
+    RootDto {
+        id: RootId,
+        volume_id: VolumeId,
+        display_name: String,
+        path: Option<String>,
+        last_known_path: String,
+        online: bool,
+        enabled: bool,
+        #[ts(type = "number")]
+        edition_count: u64,
+        #[ts(type = "number")]
+        missing_count: u64,
+        #[ts(type = "number | null")]
+        last_full_scan_at: Option<i64>,
+        #[ts(type = "number | null")]
+        last_check_at: Option<i64>,
+        scanning: bool,
+    }
+    LibraryQuery {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        text: Option<String>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        root_id: Option<RootId>,
+        include_tags: Vec<TagId>,
+        exclude_tags: Vec<TagId>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        rating_min: Option<f64>,
+        status: StatusFilter,
+        sort: SortKey,
+        descending: bool,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[ts(type = "number | null")]
+        random_seed: Option<u64>,
+    }
+    LibraryQueryResult {
+        ids: Vec<WorkId>,
+        #[ts(type = "number")]
+        total: u64,
+    }
+    TagChip {
+        id: TagId,
+        namespace: TagNamespace,
+        name: String,
+        source: TagSource,
+    }
+    WorkCard {
+        id: WorkId,
+        title: String,
+        rating: Option<f64>,
+        primary_edition_id: EditionId,
+        format: EditionFormat,
+        page_count: u32,
+        status: EditionStatus,
+        cover_rev: String,
+        tags: Vec<TagChip>,
+        #[ts(type = "number")]
+        added_at: i64,
+        #[ts(type = "number | null")]
+        last_read_at: Option<i64>,
+        progress_page: Option<u32>,
+    }
+    EditionDto {
+        id: EditionId,
+        root_id: RootId,
+        rel_path: String,
+        format: EditionFormat,
+        #[ts(type = "number")]
+        size_bytes: u64,
+        page_count: u32,
+        status: EditionStatus,
+        fingerprint: Option<String>,
+        #[ts(type = "number")]
+        added_at: i64,
+        #[ts(type = "number | null")]
+        missing_since: Option<i64>,
+    }
+    WorkDetail {
+        card: WorkCard,
+        editions: Vec<EditionDto>,
+        tags: Vec<WorkTagDto>,
+        series: Vec<WorkSeriesDto>,
+        folder_path: Vec<String>,
+        #[ts(type = "number | null")]
+        acquired_at: Option<i64>,
+        rating_source: Option<RatingSource>,
+    }
+    TagDto {
+        id: TagId,
+        namespace: TagNamespace,
+        name: String,
+        #[ts(type = "number")]
+        work_count: u64,
+    }
+    WorkTagDto {
+        tag: TagDto,
+        source: TagSource,
+        confidence: f64,
+        confirmed: bool,
+    }
+    WorkSeriesDto {
+        #[ts(type = "number")]
+        series_id: i64,
+        name: String,
+        ordinal: Option<f64>,
+        source: SeriesSource,
+    }
+    FolderRuleDto {
+        meaning: FolderMeaning,
+        value: Option<String>,
+        source: FolderRuleSource,
+    }
+    FolderNodeDto {
+        root_id: RootId,
+        rel_path: String,
+        name: String,
+        kind: DirKind,
+        #[ts(type = "number")]
+        book_count: u64,
+        has_children: bool,
+        rule: Option<FolderRuleDto>,
+        suggested: Option<FolderRuleDto>,
+    }
+    OpenEditionResult {
+        edition_id: EditionId,
+        page_count: u32,
+        start_page: u32,
+        rev: String,
+    }
+    JobsSummary {
+        #[ts(type = "[number, number, number, number]")]
+        queued: (u64, u64, u64, u64),
+        #[ts(type = "number")]
+        running: u64,
+        #[ts(type = "number")]
+        failed: u64,
+        paused: bool,
+    }
+    Settings {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        scan_threads: Option<u32>,
+        watch_quiet_secs: u32,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        thumb_threads: Option<u32>,
+        thumb_size: u32,
+        thumb_quality: u8,
+        heart_ratings: (u8, u8, u8),
+    }
+
+    AddRootArgs { path: String }
+    RemoveRootArgs { root_id: RootId }
+    RescanArgs { root_id: RootId, mode: ScanMode }
+    CardsArgs { ids: Vec<WorkId> }
+    WorkArgs { work_id: WorkId }
+    SetRatingArgs {
+        work_id: WorkId,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        rating: Option<f64>,
+    }
+    AddTagArgs { work_id: WorkId, namespace: TagNamespace, name: String }
+    RemoveTagArgs { work_id: WorkId, tag_id: TagId }
+    TagsListArgs {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        namespace: Option<TagNamespace>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        prefix: Option<String>,
+        limit: u32,
+    }
+    FoldersArgs {
+        root_id: RootId,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        parent: Option<String>,
+    }
+    FolderRuleArgs {
+        root_id: RootId,
+        rel_path: String,
+        meaning: FolderMeaning,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        value: Option<String>,
+    }
+    EditionArgs { edition_id: EditionId }
+    ProgressArgs { edition_id: EditionId, page: u32 }
+    ViewportArgs { edition_ids: Vec<EditionId> }
+    PauseArgs { paused: bool }
+
+    ScanProgress {
+        job_id: JobId,
+        root_id: RootId,
+        mode: ScanMode,
+        phase: ScanPhase,
+        #[ts(type = "number")]
+        dirs_done: u64,
+        #[ts(type = "number | null")]
+        dirs_total: Option<u64>,
+        #[ts(type = "number")]
+        editions_found: u64,
+    }
+    ScanSummary {
+        job_id: JobId,
+        root_id: RootId,
+        mode: ScanMode,
+        status: ScanStatus,
+        #[ts(type = "number")]
+        duration_ms: u64,
+        #[ts(type = "number")]
+        added: u64,
+        #[ts(type = "number")]
+        updated: u64,
+        #[ts(type = "number")]
+        missing: u64,
+        #[ts(type = "number")]
+        relinked: u64,
+        #[ts(type = "number")]
+        issues: u64,
+    }
+    LibraryChanged {
+        added: Vec<WorkId>,
+        updated: Vec<WorkId>,
+        removed: Vec<WorkId>,
+        reset: bool,
+    }
+    ThumbReady { items: Vec<ThumbReadyItem> }
+    ThumbReadyItem { edition_id: EditionId, rev: String }
+}
