@@ -354,3 +354,133 @@ pub fn summary(conn: &Connection, paused: bool) -> Result<JobsSummary, DbError> 
         },
     )?)
 }
+
+/// 枚举持久队列实际用到的资源，包括尚未登记入卷表的任务。
+pub fn queued_resources(conn: &Connection) -> Result<Vec<JobResource>, DbError> {
+    let mut stmt = conn.prepare("SELECT DISTINCT resource FROM jobs WHERE state='queued'")?;
+    let rows = stmt.query_map([], |row| JobResource::from_row(row, 0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 在同一事务中按各资源空位领取，批量提交、按优先级和 ID 交付。
+pub fn take_available(
+    tx: &Transaction<'_>,
+    slots: &[(JobResource, usize)],
+    max_priority: u8,
+    now: i64,
+) -> Result<Vec<Job>, DbError> {
+    if let [(resource, 1)] = slots {
+        if max_priority == 3 {
+            return Ok(take_next(tx, &[*resource], now)?.into_iter().collect());
+        }
+    }
+    let mut select = tx.prepare_cached(
+        "SELECT id FROM jobs WHERE state='queued' AND priority<=?1
+        AND resource=?2 AND (not_before IS NULL OR not_before<=?3) ORDER BY priority,id LIMIT ?4",
+    )?;
+    let mut ids = Vec::new();
+    for (resource, limit) in slots {
+        let limit = i64::try_from(*limit).unwrap_or(i64::MAX);
+        let rows = select.query_map(params![max_priority, resource.key(), now, limit], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        for row in rows {
+            ids.push(row?);
+        }
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut update = tx.prepare_cached(job_columns!(
+        "UPDATE jobs SET state='running', started_at=?1, updated_at=?1
+        WHERE id IN (SELECT value FROM json_each(?2)) RETURNING ",
+        ""
+    ))?;
+    let rows = update.query_map(params![now, serde_json::json!(ids).to_string()], as_job)?;
+    let mut jobs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    jobs.sort_unstable_by_key(|j| (j.task.priority, j.id));
+    Ok(jobs)
+}
+
+/// 查询可用资源中最早的延迟领取时间。调用方在同一快照内已经检查过就绪行。
+pub fn next_due(
+    conn: &Connection,
+    resources: &[JobResource],
+    max_priority: u8,
+    now: i64,
+) -> Result<Option<i64>, DbError> {
+    let keys: Vec<_> = resources.iter().map(|r| r.key()).collect();
+    Ok(conn.query_row(
+        "SELECT min(not_before) FROM jobs WHERE state='queued' AND priority<=?1
+        AND not_before>?2 AND resource IN (SELECT value FROM json_each(?3))",
+        params![max_priority, now, serde_json::json!(keys).to_string()],
+        |r| r.get(0),
+    )?)
+}
+
+/// 按去重键查找活跃任务。
+pub fn active_id(conn: &Connection, key: &str) -> Result<Option<JobId>, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM jobs WHERE dedupe_key=?1 AND state IN ('queued','running')",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// 明确取消排队中或运行中的任务。
+pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
+    Ok(tx.execute(
+        "UPDATE jobs SET state='cancelled',finished_at=?2,updated_at=?2
+        WHERE id=?1 AND state IN ('queued','running')",
+        params![id, now],
+    )? != 0)
+}
+
+/// 在一个事务里把当前可见的封面提级，把已离开视口的优先级 1 封面降级。
+pub fn set_visible(tx: &Transaction<'_>, kind: &str, ids: &[i64], now: i64) -> Result<(), DbError> {
+    tx.execute(
+        "WITH visible AS (SELECT value FROM json_each(?2))
+        UPDATE jobs SET priority=CASE WHEN target_id IN visible THEN 1 ELSE 3 END,updated_at=?3
+        WHERE state IN ('queued','running') AND kind=?1 AND
+        ((priority<>1 AND target_id IN visible) OR (priority=1 AND target_id NOT IN visible))",
+        params![kind, serde_json::json!(ids).to_string(), now],
+    )?;
+    Ok(())
+}
+
+/// 对仍在线但暂时不能继续的任务设置下一次尝试时间，保留失败次数。
+pub fn defer_requeue(tx: &Transaction<'_>, id: JobId, until: i64) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE jobs SET not_before=?2 WHERE id=?1 AND state='queued'",
+        params![id, until],
+    )?;
+    Ok(())
+}
+
+/// 卷状态变更时提前解除免计次退回的短暂等待，保留真正失败的退避时间。
+pub fn wake_requeued(tx: &Transaction<'_>) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE jobs SET not_before=NULL WHERE state='queued'
+        AND last_error='library_offline' AND not_before IS NOT NULL",
+        [],
+    )?;
+    Ok(())
+}
+
+/// 记下用户对运行中任务的取消请求，使关闭与重启之间也能区分取消和中断。
+pub fn request_cancel(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
+    tx.execute("UPDATE jobs SET last_error='cancelled',not_before=NULL,updated_at=?2 WHERE id=?1 AND state='running'", params![id,now])?;
+    Ok(())
+}
+
+/// 在启动恢复前落实上一次已经确认给用户的取消请求。
+pub fn recover_cancellations(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE jobs SET state='cancelled',finished_at=?1,updated_at=?1
+        WHERE state='running' AND last_error='cancelled' AND not_before IS NULL",
+        [now],
+    )?;
+    Ok(())
+}
