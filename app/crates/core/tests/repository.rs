@@ -645,7 +645,19 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
     let (candidate, deferred, io_job, failed_at) = db
         .write(|tx| {
             let cpu = JobResource::Cpu;
+            assert_eq!(
+                jobs::enqueue(tx, &job(None, 0, cpu), 10)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidArgument
+            );
             let candidate = jobs::enqueue(tx, &job(Some("cover:42"), 3, cpu), 10)?;
+            assert_eq!(
+                jobs::set_priority(tx, "cover:42", 0, 11)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidArgument
+            );
             let mut duplicate = job(Some("cover:42"), 1, JobResource::Db);
             duplicate.payload = None;
             assert_eq!(jobs::enqueue(tx, &duplicate, 11)?, candidate);
@@ -654,12 +666,12 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
                 tx,
                 &NewJob {
                     not_before: Some(100),
-                    ..job(None, 0, cpu)
+                    ..job(None, 1, cpu)
                 },
                 13,
             )?;
             let io = JobResource::Io(benzi_core::db::repo::VolumeId(9));
-            let io_job = jobs::enqueue(tx, &job(None, 0, io), 14)?;
+            let io_job = jobs::enqueue(tx, &job(None, 1, io), 14)?;
             assert_eq!(jobs::take_next(tx, &[], 20)?, None);
 
             let picked = jobs::take_next(tx, &[cpu], 20)?.unwrap();
@@ -670,7 +682,7 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
             assert_eq!(picked.task.resource, cpu);
             assert_eq!(picked.task.payload, Some(json!({"synthetic": true})));
             assert_eq!(
-                jobs::enqueue(tx, &job(Some("cover:42"), 0, cpu), 21)?,
+                jobs::enqueue(tx, &job(Some("cover:42"), 1, cpu), 21)?,
                 candidate
             );
             assert!(jobs::set_priority(tx, "cover:42", 2, 22)?);
@@ -734,7 +746,7 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
         })
         .unwrap();
     let summary = db.read(|c| jobs::summary(c, true)).unwrap();
-    assert_eq!(summary.queued, [1, 0, 0, 1]);
+    assert_eq!(summary.queued, [0, 1, 0, 1]);
     assert_eq!(
         (summary.running, summary.failed, summary.paused),
         (0, 1, true)
