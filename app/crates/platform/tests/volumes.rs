@@ -5,6 +5,7 @@ use std::fs;
 use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use benzi_platform::{
@@ -67,6 +68,7 @@ impl TempTree {
     }
 
     fn under(parent: &Path) -> Self {
+        static NEXT_TREE: AtomicUsize = AtomicUsize::new(0);
         if let Some(library) = env::var_os("BENZI_LIBRARY") {
             match fs::canonicalize(library) {
                 Ok(library) => assert!(
@@ -81,7 +83,11 @@ impl TempTree {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = parent.join(format!("benzi-platform-{}-{timestamp}", std::process::id()));
+        let sequence = NEXT_TREE.fetch_add(1, Ordering::Relaxed);
+        let root = parent.join(format!(
+            "benzi-platform-{}-{timestamp}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -127,6 +133,35 @@ fn handles_long_unicode_paths_and_missing_entries() {
             .code(),
         "not_found",
     );
+}
+
+#[test]
+fn verbatim_input_uses_windows_separator_rules() {
+    let tree = TempTree::new();
+    let child = tree.0.join("child");
+    fs::create_dir(&child).unwrap();
+    let extended = fs::canonicalize(&tree.0).unwrap();
+    let ordinary = PathBuf::from(child.to_str().unwrap().replace('\\', "/"));
+    assert_eq!(
+        split_volume_path(&ordinary).unwrap(),
+        split_volume_path(&child).unwrap()
+    );
+    let malformed = PathBuf::from(format!("{}/child", extended.display()));
+    assert!(fs::metadata(&malformed).is_err());
+    assert!(split_volume_path(&malformed).is_err());
+    assert!(volume_of(&malformed).is_err());
+}
+
+#[test]
+fn missing_dos_path_does_not_select_a_verbatim_only_name() {
+    let tree = TempTree::new();
+    let dotted = fs::canonicalize(&tree.0).unwrap().join("sample.");
+    fs::create_dir(&dotted).unwrap();
+    let dos = tree.0.join("sample.");
+    assert!(fs::canonicalize(&dos).is_err());
+    assert!(split_volume_path(&dotted).unwrap().1.ends_with("/sample."));
+    assert_eq!(split_volume_path(&dos).unwrap_err().code(), "not_found");
+    assert_eq!(volume_of(&dos).unwrap_err().code(), "not_found");
 }
 
 struct SubstDrive(String);
