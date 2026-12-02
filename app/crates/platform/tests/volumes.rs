@@ -2,13 +2,15 @@
 
 use std::env;
 use std::fs;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use benzi_platform::{
     find_mount_by_serial, mounted_volumes, split_volume_path, volume_of, BusType,
 };
+use windows::Win32::Storage::FileSystem::GetLogicalDrives;
 
 #[test]
 fn data_volume_and_drive_polling() {
@@ -22,6 +24,7 @@ fn data_volume_and_drive_polling() {
 
     let volumes = mounted_volumes().unwrap();
     let first = volumes
+        .volumes
         .iter()
         .find(|volume| volume.serial == info.serial)
         .unwrap();
@@ -60,12 +63,15 @@ struct TempTree(PathBuf);
 
 impl TempTree {
     fn new() -> Self {
-        let temp_dir = env::temp_dir();
+        Self::under(&env::temp_dir())
+    }
+
+    fn under(parent: &Path) -> Self {
         if let Some(library) = env::var_os("BENZI_LIBRARY") {
             match fs::canonicalize(library) {
                 Ok(library) => assert!(
-                    !fs::canonicalize(&temp_dir).unwrap().starts_with(library),
-                    "临时目录位于资料库内，无法创建长路径测试目录"
+                    !fs::canonicalize(parent).unwrap().starts_with(library),
+                    "临时目录位于资料库内，无法创建测试目录"
                 ),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => panic!("无法核实资料库位置：{error}"),
@@ -75,7 +81,7 @@ impl TempTree {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = temp_dir.join(format!("benzi-platform-{}-{timestamp}", std::process::id()));
+        let root = parent.join(format!("benzi-platform-{}-{timestamp}", std::process::id()));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -109,6 +115,129 @@ fn handles_long_unicode_paths_and_missing_entries() {
             (root_info.mount.clone(), expected_relative.clone()),
         );
     }
+    assert_eq!(
+        split_volume_path(&root_info.mount).unwrap(),
+        (root_info.mount.clone(), String::new()),
+    );
     let error = volume_of(&long_path.join("missing")).unwrap_err();
     assert_eq!(error.code(), "not_found");
+    assert_eq!(
+        split_volume_path(&long_path.join("missing"))
+            .unwrap_err()
+            .code(),
+        "not_found",
+    );
+}
+
+struct SubstDrive(String);
+
+impl SubstDrive {
+    fn new(target: &Path) -> Option<Self> {
+        // SAFETY: GetLogicalDrives 无参数，只读取当前逻辑盘符位图。
+        let drives = unsafe { GetLogicalDrives() };
+        assert_ne!(drives, 0, "读取逻辑盘符失败");
+        let letter = (b'A'..=b'Z').find(|&letter| drives & (1 << (letter - b'A')) == 0)?;
+        let drive = format!("{}:", char::from(letter));
+        let result = Command::new("subst.exe")
+            .arg(&drive)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "创建替代盘符失败：{}",
+            result.status
+        );
+        Some(Self(drive))
+    }
+
+    fn root(&self) -> PathBuf {
+        PathBuf::from(format!("{}\\", self.0))
+    }
+}
+
+impl Drop for SubstDrive {
+    fn drop(&mut self) {
+        let result = Command::new("subst.exe").args([&self.0, "/D"]).output();
+        if !std::thread::panicking() {
+            assert!(
+                result.is_ok_and(|output| output.status.success()),
+                "删除替代盘符失败"
+            );
+        }
+    }
+}
+
+#[test]
+fn subst_paths_round_trip_through_the_real_drive() {
+    let tree = TempTree::new();
+    let target = tree.0.join("目标Ａ");
+    fs::create_dir(&target).unwrap();
+    let Some(subst) = SubstDrive::new(&tree.0) else {
+        println!("跳过替代盘符测试：没有空闲盘符");
+        return;
+    };
+    let alias = subst.root().join("目标Ａ");
+    let info = volume_of(&alias).unwrap();
+    let expected = volume_of(&target).unwrap();
+    assert_eq!(volume_of(&subst.root()).unwrap().serial, expected.serial);
+    assert_eq!(info.mount, expected.mount);
+    assert_eq!(info.serial, expected.serial);
+    assert_eq!(info.bus_type, BusType::Unknown);
+    assert_eq!(info.seek_penalty, None);
+
+    let (mount, relative) = split_volume_path(&alias).unwrap();
+    assert_eq!(mount, expected.mount);
+    let found = find_mount_by_serial(info.serial).unwrap().unwrap();
+    let reconstructed = relative
+        .split('/')
+        .fold(found, |path, segment| path.join(segment));
+    assert_eq!(
+        fs::canonicalize(reconstructed).unwrap(),
+        fs::canonicalize(target).unwrap()
+    );
+
+    let mounted = mounted_volumes().unwrap();
+    let root = subst.root();
+    assert!(mounted.volumes.iter().all(|volume| volume.mount != root));
+    assert!(mounted.skipped.iter().all(|(mount, _)| *mount != root));
+}
+
+#[test]
+fn junction_paths_use_the_target_location() {
+    let tree = TempTree::new();
+    let target = tree.0.join("target");
+    fs::create_dir(&target).unwrap();
+    check_junction(&tree.0, &target);
+
+    // 若数据目录和系统临时目录在不同卷上，也验证跨卷联接。
+    if let Some(data_dir) = env::var_os("BENZI_DATA_DIR").map(PathBuf::from) {
+        if volume_of(&data_dir).unwrap().serial != volume_of(&tree.0).unwrap().serial {
+            let target = TempTree::under(&data_dir);
+            check_junction(&tree.0, &target.0);
+            println!("已验证跨卷目录联接");
+        }
+    }
+}
+
+fn check_junction(parent: &Path, target: &Path) {
+    let result = Command::new("cmd.exe")
+        .args(["/D", "/V:OFF", "/C"])
+        .raw_arg(r#"mklink /J link "%BENZI_TEST_JUNCTION_TARGET%""#)
+        .env("BENZI_TEST_JUNCTION_TARGET", target)
+        .current_dir(parent)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "创建目录联接失败：{}",
+        result.status
+    );
+    let link = parent.join("link");
+    assert_eq!(
+        split_volume_path(&link).unwrap(),
+        split_volume_path(target).unwrap()
+    );
+    assert_eq!(volume_of(&link).unwrap(), volume_of(target).unwrap());
+    fs::remove_dir(link).unwrap();
 }
