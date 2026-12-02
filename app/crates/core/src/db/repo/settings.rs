@@ -84,13 +84,13 @@ const THUMB_QUALITY: &str = "thumbs.quality";
 const HEART_RATINGS: &str = "folders.heart_ratings";
 
 fn read_value<T: DeserializeOwned>(
-    rows: &std::collections::HashMap<String, String>,
+    rows: &std::collections::HashMap<String, Vec<u8>>,
     key: &str,
     default: T,
     valid: impl FnOnce(&T) -> bool,
 ) -> T {
     if let Some(raw) = rows.get(key) {
-        match serde_json::from_str(raw) {
+        match serde_json::from_slice(raw) {
             Ok(value) if valid(&value) => return value,
             _ => log::warn!("设置 {key} 无效，已使用默认值"),
         }
@@ -132,7 +132,8 @@ pub fn get(conn: &Connection) -> Result<Settings, DbError> {
                 THUMB_QUALITY,
                 HEART_RATINGS
             ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            // 保留原始文本字节，使非法 UTF-8 和其他 JSON 错误都只影响当前键。
+            |r| Ok((r.get(0)?, r.get_ref(1)?.as_bytes()?.to_vec())),
         )?
         .collect::<rusqlite::Result<_>>()?;
     let default = Settings::default();
