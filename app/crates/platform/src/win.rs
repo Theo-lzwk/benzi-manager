@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::core::{Error, PCWSTR};
@@ -225,15 +226,17 @@ fn canonicalize(path: &Path) -> Result<PathBuf, PlatformError> {
     }
 
     // 未分配盘符的卷可能无法用 DOS 路径表示，改用同一对象的卷 GUID 路径。
-    let handle = OwnedHandle::open(
-        &extended_path(path)?,
-        FILE_READ_ATTRIBUTES.0,
-        FILE_FLAG_BACKUP_SEMANTICS,
-    )
-    .map_err(|error| win_error(error, "打开待规范化的路径"))?;
+    // 两次查询都按原路径的 Win32 规则打开，避免把普通路径改成含义不同的扩展路径。
+    let file = std::fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .map_err(|error| io_error(error, "打开待规范化的路径"))?;
     let mut path = vec![0; MAX_PATH_UNITS];
     // SAFETY: 句柄有效，path 独占可写，绑定传入 UTF-16 缓冲区长度。
-    let len = unsafe { GetFinalPathNameByHandleW(handle.0, &mut path, VOLUME_NAME_GUID) } as usize;
+    let len = unsafe {
+        GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut path, VOLUME_NAME_GUID)
+    } as usize;
     if len == 0 {
         // SAFETY: 读取同一线程上刚失败的 GetFinalPathNameByHandleW 设置的错误码。
         return Err(os_error(unsafe { GetLastError() }.0, "规范化卷 GUID 路径"));
@@ -309,12 +312,11 @@ pub(super) fn split_volume_path(path: &Path) -> Result<(PathBuf, String), Platfo
     {
         return Err(PlatformError::InvalidArgument("路径含 NUL、'.' 或 '..'"));
     }
-    let path = PathBuf::from(text.replace('/', r"\"));
-    let (_, mut parts) = root_and_parts(&path)?;
+    let (_, mut parts) = root_and_parts(path)?;
     parts.try_for_each(|part| relative_name(part).map(|_| ()))?;
 
     let _mode = ErrorMode::suppress_dialogs()?;
-    let resolved = canonicalize(&path)?;
+    let resolved = canonicalize(path)?;
     let mount = resolved_mount(&resolved)?;
     let relative = relative_to_mount(&resolved, &mount)?;
     Ok((mount, relative))
