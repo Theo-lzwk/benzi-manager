@@ -1,14 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod ipc;
+
 use benzi_core::config::{self, AppInfo};
 use std::{io, path};
-use tauri::{Manager, State, WebviewWindowBuilder};
-
-#[tauri::command]
-fn app_info(info: State<'_, AppInfo>) -> AppInfo {
-    info.inner().clone()
-}
+use tauri::{Manager, WebviewWindowBuilder};
 
 fn webview_data_dir(info: &AppInfo) -> io::Result<path::PathBuf> {
     let directory = path::absolute(info.data_dir.join("webview2"))?;
@@ -39,7 +36,7 @@ fn webview_data_dir(info: &AppInfo) -> io::Result<path::PathBuf> {
 }
 
 fn main() -> tauri::Result<()> {
-    tauri::Builder::default()
+    ipc::register(tauri::Builder::default())
         .setup(|app| {
             let info = config::app_info()?;
             let data_directory = webview_data_dir(&info)?;
@@ -55,6 +52,5 @@ fn main() -> tauri::Result<()> {
                 .build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_info])
         .run(tauri::generate_context!())
 }

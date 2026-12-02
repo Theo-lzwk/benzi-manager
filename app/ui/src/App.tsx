@@ -1,14 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { commands, type AppInfo } from "./ipc";
 import "./theme/tokens.css";
 import "./App.css";
-
-interface AppInfo {
-  version: string;
-  data_dir: string;
-  library: string | null;
-  library_readable: boolean;
-}
 
 export function App() {
   const [info, setInfo] = useState<AppInfo>();
@@ -17,7 +10,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void invoke<AppInfo>("app_info").then(
+    void commands.appInfo().then(
       (result) => {
         if (active) setInfo(result);
       },
@@ -51,11 +44,11 @@ export function App() {
         {info ? (
           <dl className="directories">
             <dt>数据目录</dt>
-            <dd className="path">{info.data_dir}</dd>
+            <dd className="path">{info.dataDir}</dd>
             <dt>资料库</dt>
             <dd>
-              <span className={info.library_readable ? "readable" : "status"}>
-                {info.library_readable
+              <span className={info.libraryReadable ? "readable" : "status"}>
+                {info.libraryReadable
                   ? "✔ 可读"
                   : info.library === null
                     ? "未配置"

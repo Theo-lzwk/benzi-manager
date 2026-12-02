@@ -1,0 +1,114 @@
+use crate::dto::*;
+use ts_rs::TS;
+
+/// 命令签名的唯一来源。回调可据此生成元数据和 Tauri 命令。
+#[macro_export]
+macro_rules! ipc_commands {
+    ($callback:ident) => {
+        $callback! {
+            state app_info() -> AppInfo;
+            async roots_list() -> Vec<RootDto>;
+            async roots_add(AddRootArgs) -> RootDto;
+            async roots_remove(RemoveRootArgs) -> ();
+            async roots_rescan(RescanArgs) -> JobId;
+            async volumes_list() -> Vec<VolumeDto>;
+            async library_query(LibraryQuery) -> LibraryQueryResult;
+            async library_cards(CardsArgs) -> Vec<WorkCard>;
+            async work_get(WorkArgs) -> WorkDetail;
+            async work_set_rating(SetRatingArgs) -> ();
+            async work_add_tag(AddTagArgs) -> WorkTagDto;
+            async work_remove_tag(RemoveTagArgs) -> ();
+            async tags_list(TagsListArgs) -> Vec<TagDto>;
+            async folders_list(FoldersArgs) -> Vec<FolderNodeDto>;
+            async folder_rule_set(FolderRuleArgs) -> JobId;
+            async edition_open(EditionArgs) -> OpenEditionResult;
+            async progress_set(ProgressArgs) -> ();
+            sync covers_set_viewport(ViewportArgs) -> ();
+            sync jobs_summary() -> JobsSummary;
+            sync jobs_set_paused(PauseArgs) -> ();
+            sync settings_get() -> Settings;
+            async settings_set(Settings) -> Settings;
+        }
+    };
+}
+
+pub(crate) struct WireType {
+    pub name: fn() -> String,
+    pub collect: fn(&mut crate::generate::Declarations),
+}
+
+impl WireType {
+    const fn of<T: TS + 'static>() -> Self {
+        Self {
+            name: T::name,
+            collect: crate::generate::collect_signature::<T>,
+        }
+    }
+}
+
+/// 一个 IPC 命令的线上签名。
+pub struct Command {
+    pub name: &'static str,
+    pub(crate) args: Option<WireType>,
+    pub(crate) returns: WireType,
+}
+
+impl Command {
+    /// 返回参数的 TypeScript 类型名，无参数时返回空值。
+    pub fn args_type(&self) -> Option<String> {
+        self.args.as_ref().map(|args| (args.name)())
+    }
+
+    /// 返回成功结果的 TypeScript 类型名。
+    pub fn return_type(&self) -> String {
+        (self.returns.name)()
+    }
+}
+
+macro_rules! command_table {
+    ($($kind:ident $name:ident($($args:ty)?) -> $returns:ty;)+) => {
+        /// 所有受支持的 IPC 命令。
+        pub static COMMANDS: &[Command] = &[
+            $(Command {
+                name: stringify!($name),
+                args: command_table!(@args $($args)?),
+                returns: WireType::of::<$returns>(),
+            }),+
+        ];
+    };
+    (@args $args:ty) => { Some(WireType::of::<$args>()) };
+    (@args) => { None };
+}
+
+ipc_commands!(command_table);
+
+/// 一个 IPC 事件的线上签名。
+pub struct Event {
+    pub name: &'static str,
+    pub(crate) payload: WireType,
+}
+
+impl Event {
+    /// 返回事件载荷的 TypeScript 类型名。
+    pub fn payload_type(&self) -> String {
+        (self.payload.name)()
+    }
+}
+
+macro_rules! event_table {
+    ($($name:literal => $payload:ty),+ $(,)?) => {
+        /// 所有受支持的 IPC 事件。
+        pub static EVENTS: &[Event] = &[
+            $(Event { name: $name, payload: WireType::of::<$payload>() }),+
+        ];
+    };
+}
+
+event_table! {
+    "scan:progress" => ScanProgress,
+    "scan:finished" => ScanSummary,
+    "library:changed" => LibraryChanged,
+    "thumb:ready" => ThumbReady,
+    "jobs:summary" => JobsSummary,
+    "volume:changed" => VolumeDto,
+}
