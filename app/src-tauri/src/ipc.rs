@@ -74,6 +74,70 @@ mod tests {
         WebviewWindowBuilder,
     };
 
+    fn request(command: &str, body: Value) -> InvokeRequest {
+        let origin = if cfg!(any(windows, target_os = "android")) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: origin.parse().unwrap(),
+            body: body.into(),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_preserve_long_unicode_names_and_reject_unpaired_surrogates() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+
+        let path = format!(r"\\?\C:\{}全角", r"テスト\数据\".repeat(50));
+        assert_eq!(path_string(Path::new(&path)).unwrap(), path);
+
+        let invalid = PathBuf::from(OsString::from_wide(&[0xd800]));
+        assert_eq!(
+            path_string(&invalid).unwrap_err().code,
+            ErrorCode::PathNotUnicode
+        );
+    }
+
+    #[test]
+    fn main_window_can_listen_and_unlisten_with_app_permissions() {
+        let app = mock_builder()
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .data_directory(std::env::temp_dir())
+            .build()
+            .unwrap();
+        let event = EVENTS[0].name;
+        let id: u32 = get_ipc_response(
+            &webview,
+            request(
+                "plugin:event|listen",
+                json!({
+                    "event": event, "target": { "kind": "Any" }, "handler": 1
+                }),
+            ),
+        )
+        .unwrap()
+        .deserialize()
+        .unwrap();
+        get_ipc_response(
+            &webview,
+            request(
+                "plugin:event|unlisten",
+                json!({ "event": event, "eventId": id }),
+            ),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn invokes_every_command_through_the_registered_handler() {
         let info = benzi_core::config::AppInfo {
@@ -92,11 +156,6 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        let url = if cfg!(any(windows, target_os = "android")) {
-            "http://tauri.localhost"
-        } else {
-            "tauri://localhost"
-        };
         let stub = json!({
             "code": "not_implemented",
             "message": "此功能尚未实现",
@@ -111,18 +170,7 @@ mod tests {
                 }),
                 None => json!({}),
             };
-            let result = get_ipc_response(
-                &webview,
-                InvokeRequest {
-                    cmd: command.name.into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    url: url.parse().unwrap(),
-                    body: body.into(),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.into(),
-                },
-            );
+            let result = get_ipc_response(&webview, request(command.name, body));
             if command.name == "app_info" {
                 let value: Value = result.unwrap().deserialize().unwrap();
                 assert_eq!(
