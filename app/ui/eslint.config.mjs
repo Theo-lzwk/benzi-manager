@@ -13,7 +13,7 @@ export default [
     rules: reactHooks.configs.recommended.rules,
   },
   {
-    files: ["src/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"],
+    files: ["**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"],
     ignores: ["src/ipc/**"],
     rules: {
       "no-restricted-imports": [
