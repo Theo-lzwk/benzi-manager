@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Claude 调度 Codex 执行任务书（无人值守）。
 # 用法：review/tools/codex-dispatch.sh -t T-P0-001 -m gpt-6.1-terra [-e medium] [-r 1] [-w 工作目录] [-x 附加说明]
-# 日志：$BENZI_DATA_DIR/codex-runs/<任务>-r<轮次>-<时间戳>/{prompt.md,events.jsonl,stderr.log,last-message.md,commit-msg.txt,meta.txt}
+#        [-k impl|review]        impl（默认）= 实现；review = Codex 自审（S001 §10，D1.5 起）
+#        [-s 型号[/档位]]         实现提交成功后，自动用这个型号接着跑一轮自审（档位默认 high）
+# 日志：$BENZI_DATA_DIR/codex-runs/<任务>-r<轮次>[-review]-<时间戳>/{prompt.md,events.jsonl,stderr.log,last-message.md,commit-msg.txt,meta.txt}
 #
 # Codex 在 workspace-write 沙箱里运行：工作目录可写，资料库等其他位置由操作系统保证只读，
 # 但沙箱也把 .git 设为只读，所以 Codex 不能提交。做法（D1.2 起）：
@@ -10,17 +12,20 @@
 #   运行后：本脚本执行 git add -A，检查暂存区没有禁止的路径，再以 Codex 的提交信息提交（不推送）。
 set -euo pipefail
 
-usage() { echo "用法: $0 -t <任务编号> -m <型号> [-e 推理档位] [-r 轮次] [-w 工作目录] [-x 附加说明]" >&2; exit 2; }
+usage() { echo "用法: $0 -t <任务编号> -m <型号> [-e 推理档位] [-r 轮次] [-w 工作目录] [-x 附加说明] [-k impl|review] [-s 自审型号[/档位]]" >&2; exit 2; }
 die() { echo "$*" >&2; exit 1; }
 
-TASK="" MODEL="" EFFORT="medium" ROUND="1" WORKDIR="" EXTRA=""
-while getopts "t:m:e:r:w:x:" o; do
+TASK="" MODEL="" EFFORT="medium" ROUND="1" WORKDIR="" EXTRA="" KIND="impl" SELFREVIEW=""
+while getopts "t:m:e:r:w:x:k:s:" o; do
   case "$o" in
     t) TASK="$OPTARG" ;; m) MODEL="$OPTARG" ;; e) EFFORT="$OPTARG" ;;
-    r) ROUND="$OPTARG" ;; w) WORKDIR="$OPTARG" ;; x) EXTRA="$OPTARG" ;; *) usage ;;
+    r) ROUND="$OPTARG" ;; w) WORKDIR="$OPTARG" ;; x) EXTRA="$OPTARG" ;;
+    k) KIND="$OPTARG" ;; s) SELFREVIEW="$OPTARG" ;; *) usage ;;
   esac
 done
 [[ -n "$TASK" && -n "$MODEL" ]] || usage
+case "$KIND" in impl|review) ;; *) die "不允许的 -k: $KIND（impl 或 review）" ;; esac
+[[ "$KIND" == "review" && -n "$SELFREVIEW" ]] && die "-s 只能和 -k impl 一起用"
 
 # 只允许 S001 附录 C 中的型号和档位
 case "$MODEL" in gpt-6.2-astra|gpt-6.2-sol|gpt-6.1-terra|gpt-6-luna) ;; *) die "不允许的型号: $MODEL" ;; esac
@@ -62,7 +67,8 @@ if [[ "$TASK" != "T-P0-001" && -n "$(G status --porcelain)" ]]; then
 fi
 
 DATA="$(cygpath -u "$BENZI_DATA_DIR")"
-LOG="$DATA/codex-runs/${TASK}-r${ROUND}-$(date +%Y%m%d-%H%M%S)"
+SUFFIX=""; [[ "$KIND" == "review" ]] && SUFFIX="-review"
+LOG="$DATA/codex-runs/${TASK}-r${ROUND}${SUFFIX}-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOG"
 MSGFILE="$LOG/commit-msg.txt"
 WMSGFILE="$(cygpath -w "$MSGFILE")"
@@ -83,12 +89,68 @@ export CARGO_HOME="$(cygpath -w "$CH")"
 python "$(cygpath -w "$ROOT/review/tools/crates-mirror.py")" "$MIRROR_PORT" "$WDATA\\cache\\crates-mirror" > "$LOG/crates-mirror.log" 2>&1 &
 MIRROR_PID=$!
 trap 'kill "$MIRROR_PID" 2>/dev/null || true' EXIT
+for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$MIRROR_PORT/config.json" && break; sleep 0.5; done
+
+# 在沙箱外预取依赖：沙箱里经镜像拉索引很慢、pnpm 无法安装，先在这里准备好（失败不阻塞，写进日志）
+if [[ -f "$WORKDIR/app/Cargo.lock" ]]; then
+  ( cd "$WORKDIR/app" && cargo fetch --locked ) > "$LOG/prefetch-cargo.log" 2>&1 || echo "cargo fetch 失败，见 prefetch-cargo.log" >&2
+fi
+if [[ -f "$WORKDIR/app/ui/package.json" ]]; then
+  ( cd "$WORKDIR/app" && pnpm -C ui install --frozen-lockfile ) > "$LOG/prefetch-pnpm.log" 2>&1 || echo "pnpm install 失败，见 prefetch-pnpm.log" >&2
+fi
 
 PREV=""
 if (( ROUND > 1 )); then
   PREV="3. 先阅读上一轮审查记录 review/reviews/${TASK}-r$((ROUND-1))-审查.md，逐条处理其中的「必须修改」，并在交付说明里逐条说明处理方式。"
 fi
 
+BASE="$(G merge-base main HEAD 2>/dev/null || echo main)"
+COMMON_ENV="$(cat <<EOF
+运行环境说明（重要）：
+- 你在 Codex 沙箱中运行。工作目录可写；工作目录之外（包括资料库、用户目录 ~/.cargo、~/.rustup）只读。
+- **.git 目录在沙箱里是只读的**：可以用 git status / diff / log / ls-files / check-ignore 等只读命令，
+  但不要执行 git init / remote / fetch / add / commit / checkout / switch / branch / reset 等写操作（会因权限失败）。
+- 分支已由总工程师准备好，当前分支：${BRANCH}。
+- CARGO_HOME（${CARGO_HOME}）和 pnpm 存储目录已指向数据目录下（可写），依赖已在沙箱外预取。不要安装新的 Rust 工具链。
+- cargo 的 crates.io 已替换为本机镜像（http://127.0.0.1:${MIRROR_PORT}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，
+  **不要**修改 CARGO_HOME/config.toml，也不要自己写下载脚本绕过；Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。
+- 不要同时运行多个 cargo 命令（会互相等待包缓存锁），依次执行。
+EOF
+)"
+
+if [[ "$KIND" == "review" ]]; then
+cat > "$LOG/prompt.md" <<EOF
+你是本项目的**审查员**，不是作者。任务 ${TASK} 第 ${ROUND} 轮的实现已经提交在当前分支 ${BRANCH} 上。
+请在总工程师审查之前做一轮**自审**：找出问题、修好能修的、把其余的写清楚。本次运行的型号 / 推理档位：${MODEL} / ${EFFORT}（写进自审报告）。
+
+1. 阅读 AGENTS.md、review/specs/S001-工程规范.md（第 3、5、10 节）、任务书 ${TASKFILE}、交付说明 review/reviews/${TASK}-r${ROUND}-交付.md。
+2. 用只读命令查看本轮全部改动：git diff ${BASE}..HEAD（以及 git diff ${BASE}..HEAD --stat）。**以代码为准，不要只信交付说明。**
+3. 逐项检查：
+   a. 任务书的验收标准逐条：有没有对应的实现，以及测试或数据作为证据。
+   b. S001 第 3 节「绝对禁止」：资料库只读、不出现真实文件名、只改允许的路径、禁止 unwrap / expect / panic! 等。
+   c. 正确性：边界条件、错误处理、并发与取消、资源释放、Windows 路径（长路径、非 ASCII）。
+   d. 测试是否真的覆盖验收标准；有没有为了通过而写的空测试或被跳过的测试。
+   e. 新增依赖的许可证是否在 S001 允许的范围内。
+   f. 依次运行 AGENTS.md「常用命令」里的全部质量关卡，记录结果。
+4. 处理发现的问题：
+   - 明确、局部、在任务书允许的路径内就能改好的：直接修改，并重跑相关检查。
+   - 涉及设计取舍、和规格冲突、或者改动较大的：不改，写进自审报告。
+   - 不要修改交付说明（它记录的是作者的说法）。
+5. 写 review/reviews/${TASK}-r${ROUND}-自审.md，保持简短、只写事实：
+   - 第一行下面写：型号 / 推理档位；结论（建议通过 / 建议不通过）。
+   - 验收标准逐条表：# / 标准 / 结果 / 证据（文件:行号 或 测试名）。
+   - 发现的问题表：# / 严重度（必须修改 / 建议 / 小问题）/ 位置（文件:行号）/ 描述 / 处理（已修复 / 未修复及原因）。
+   - 质量关卡结果（每条命令一行：通过 / 失败 + 关键输出）。
+   - 「请总工程师重点看」：最多 5 条，每条带文件:行号和理由。
+6. 把提交信息写入文件 ${WMSGFILE}（UTF-8；有代码修改用 fix: …，只有报告用 review: …；空一行后正文第一行写 \`Task: ${TASK}-r${ROUND}-自审\`）。
+   调度脚本会在你结束后提交。不要推送、合并或打标签。
+这是无人值守运行：不要等待任何确认。
+
+${COMMON_ENV}
+
+${EXTRA}
+EOF
+else
 cat > "$LOG/prompt.md" <<EOF
 你是本项目的程序员。请执行任务 ${TASK}（第 ${ROUND} 轮）。本次运行的型号 / 推理档位：${MODEL} / ${EFFORT}（写进交付说明）。
 
@@ -96,15 +158,7 @@ cat > "$LOG/prompt.md" <<EOF
 2. 严格按任务书执行，只修改任务书允许修改的路径。
 ${PREV}
 
-运行环境说明（重要）：
-- 你在 Codex 沙箱中运行。工作目录可写；工作目录之外（包括资料库、用户目录 ~/.cargo、~/.rustup）只读。
-- **.git 目录在沙箱里是只读的**：可以用 git status / diff / log / ls-files / check-ignore 等只读命令，
-  但不要执行 git init / remote / fetch / add / commit / checkout / switch / branch / reset 等写操作（会因权限失败）。
-- 分支已由总工程师准备好，当前分支：${BRANCH}。
-- CARGO_HOME（${CARGO_HOME}）和 pnpm 存储目录已指向数据目录下（可写）。不要安装新的 Rust 工具链（沙箱内无法写入 ~/.rustup）。
-- 沙箱里 cargo 直连 crates.io 会因 Schannel 报 SEC_E_NO_CREDENTIALS，所以 CARGO_HOME/config.toml 已把 crates.io 替换为本机镜像
-  （http://127.0.0.1:${MIRROR_PORT}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，**不要**修改这个 config.toml，也不要自己写下载脚本绕过；
-  Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。
+${COMMON_ENV}
 
 完成后：
 - 按 S001 第 9 节写 review/reviews/${TASK}-r${ROUND}-交付.md。
@@ -115,13 +169,14 @@ ${PREV}
 
 ${EXTRA}
 EOF
+fi
 
 # 数据目录不在工作目录内时（例如 git worktree），额外授予写权限
 ADD_DIR=()
 case "$DATA/" in "$WORKDIR"/*) ;; *) ADD_DIR=(--add-dir "$WDATA") ;; esac
 
 {
-  echo "task=$TASK round=$ROUND model=$MODEL effort=$EFFORT branch=$BRANCH"
+  echo "task=$TASK round=$ROUND kind=$KIND model=$MODEL effort=$EFFORT branch=$BRANCH"
   echo "workdir=$WORKDIR"
   echo "codex=$CODEX ($("$CODEX" --version 2>/dev/null | tr -d '\r'))"
   echo "start=$(date -Iseconds)"
@@ -174,5 +229,13 @@ if [[ -s "$LOG/last-message.md" ]]; then
 else
   echo "----- stderr 末尾 -----"
   tail -n 20 "$LOG/stderr.log"
+fi
+
+# 实现提交成功后自动接一轮自审（exec 不会触发 EXIT trap，先手动停掉镜像，自审那次会重新启动）
+if [[ "$KIND" == "impl" && -n "$SELFREVIEW" && $RC -eq 0 && "$COMMIT" == 已提交* ]]; then
+  kill "$MIRROR_PID" 2>/dev/null || true; trap - EXIT; sleep 1
+  SR_MODEL="${SELFREVIEW%%/*}"; SR_EFFORT="high"; [[ "$SELFREVIEW" == */* ]] && SR_EFFORT="${SELFREVIEW#*/}"
+  echo; echo "===== 接着自审：$SR_MODEL / $SR_EFFORT ====="
+  exec "$0" -t "$TASK" -m "$SR_MODEL" -e "$SR_EFFORT" -r "$ROUND" -w "$WORKDIR" -k review
 fi
 exit "$RC"
