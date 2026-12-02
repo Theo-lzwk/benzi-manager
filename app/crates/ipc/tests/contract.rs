@@ -1,0 +1,148 @@
+use benzi_ipc::{
+    generate::{bindings, bindings_path},
+    *,
+};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::{json, Value};
+use std::{collections::HashSet, fmt::Debug, fs};
+
+#[test]
+fn bindings_up_to_date() {
+    let generated = bindings().unwrap();
+    let saved = fs::read(bindings_path()).unwrap_or_default();
+    assert!(
+        generated.as_bytes() == saved,
+        "bindings.ts 已过期，请在 app/ 下运行 cargo run -p benzi-ipc --bin gen-bindings"
+    );
+    assert!(!generated.contains("bigint"));
+}
+
+fn round_trip<T: Debug + PartialEq + DeserializeOwned + Serialize>(name: &str, expected: &Value) {
+    let decoded: T =
+        serde_json::from_value(expected.clone()).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    assert_eq!(&encoded, expected, "{name}");
+    assert_eq!(serde_json::from_value::<T>(encoded).unwrap(), decoded);
+}
+
+#[test]
+fn dto_json_round_trips_match_wire_fixtures() {
+    let fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
+    macro_rules! check {
+        ($($dto:ident),+ $(,)?) => {
+            $(round_trip::<$dto>(stringify!($dto), &fixtures[stringify!($dto)]);)+
+        };
+    }
+    check!(
+        AppInfo,
+        VolumeDto,
+        RootDto,
+        LibraryQuery,
+        LibraryQueryResult,
+        TagChip,
+        WorkCard,
+        EditionDto,
+        WorkDetail,
+        TagDto,
+        WorkTagDto,
+        WorkSeriesDto,
+        FolderRuleDto,
+        FolderNodeDto,
+        OpenEditionResult,
+        JobsSummary,
+        Settings,
+        AddRootArgs,
+        RemoveRootArgs,
+        RescanArgs,
+        CardsArgs,
+        WorkArgs,
+        SetRatingArgs,
+        AddTagArgs,
+        RemoveTagArgs,
+        TagsListArgs,
+        FoldersArgs,
+        FolderRuleArgs,
+        EditionArgs,
+        ProgressArgs,
+        ViewportArgs,
+        PauseArgs,
+        ScanProgress,
+        ScanSummary,
+        LibraryChanged,
+        ThumbReady,
+        ThumbReadyItem,
+        IpcError,
+    );
+    round_trip::<RatingSource>("RatingSource", &json!("manual"));
+    round_trip::<WorkId>("WorkId", &json!(3));
+    round_trip::<EditionId>("EditionId", &json!(4));
+    round_trip::<RootId>("RootId", &json!(2));
+    round_trip::<VolumeId>("VolumeId", &json!(1));
+    round_trip::<TagId>("TagId", &json!(5));
+    round_trip::<JobId>("JobId", &json!(7));
+}
+
+#[test]
+fn nullable_command_fields_must_be_present() {
+    assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3})).is_err());
+    assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3, "rating": null})).is_ok());
+}
+
+#[test]
+fn error_shape_and_retryability_match_the_contract() {
+    for code in [
+        "invalid_argument",
+        "not_found",
+        "already_exists",
+        "conflict",
+        "path_not_allowed",
+        "library_offline",
+        "permission_denied",
+        "io",
+        "unsupported_format",
+        "corrupt_file",
+        "path_not_unicode",
+        "database",
+        "db_too_new",
+        "migration_failed",
+        "busy",
+        "cancelled",
+        "timeout",
+        "not_implemented",
+        "internal",
+    ] {
+        let variant: ErrorCode = serde_json::from_value(json!(code)).unwrap();
+        let retryable = matches!(code, "io" | "busy" | "timeout" | "library_offline");
+        let error = IpcError::new(variant, "操作失败").with_detail("测试详情");
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({
+                "code": code,
+                "message": "操作失败",
+                "detail": "测试详情",
+                "retryable": retryable,
+            })
+        );
+    }
+}
+
+#[test]
+fn command_and_event_names_are_unique() {
+    assert_eq!(COMMANDS.len(), 22);
+    assert_eq!(EVENTS.len(), 6);
+    let mut names = HashSet::new();
+    for command in COMMANDS {
+        assert!(names.insert(command.name), "命令重名：{}", command.name);
+        assert!(
+            command.name.split('_').all(|word| {
+                !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase())
+            }),
+            "命令名不是 snake_case：{}",
+            command.name
+        );
+    }
+    names.clear();
+    for event in EVENTS {
+        assert!(names.insert(event.name), "事件重名：{}", event.name);
+    }
+}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "src-tauri"]
+members = ["crates/core", "crates/ipc", "src-tauri"]
 exclude = ["spikes/*"]
 resolver = "2"
 
