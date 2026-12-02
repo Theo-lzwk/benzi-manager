@@ -1,0 +1,356 @@
+//! 调度器持久任务及状态转换。
+
+use super::{text_enum, EditionId, JobId, RootId, VolumeId, WorkId};
+use crate::error::{DbError, ErrorCode};
+use rusqlite::{params, types::Type, Connection, OptionalExtension, Row, Transaction};
+use serde_json::Value;
+
+text_enum! {
+    /// 要持久化的任务类型。
+    JobKind {
+        Fingerprint => "fingerprint", Cover => "cover", ScanFull => "scan_full",
+        ScanIncremental => "scan_incremental", Verify => "verify",
+        ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc",
+    }
+}
+
+text_enum! {
+    /// 已持久化的任务状态。
+    JobState { Queued => "queued", Running => "running", Done => "done", Failed => "failed", Cancelled => "cancelled" }
+}
+
+/// 任务使用的资源池。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JobResource {
+    Cpu,
+    Db,
+    Io(VolumeId),
+}
+
+impl JobResource {
+    fn key(self) -> String {
+        match self {
+            Self::Cpu => "cpu".to_owned(),
+            Self::Db => "db".to_owned(),
+            Self::Io(id) => format!("io:{}", id.0),
+        }
+    }
+
+    fn from_row(row: &Row<'_>, index: usize) -> rusqlite::Result<Self> {
+        let resource: String = row.get(index)?;
+        match resource.as_str() {
+            "cpu" => Ok(Self::Cpu),
+            "db" => Ok(Self::Db),
+            key => key
+                .strip_prefix("io:")
+                .and_then(|id| id.parse().ok())
+                .map(|id| Self::Io(VolumeId(id)))
+                .ok_or_else(|| {
+                    rusqlite::Error::InvalidColumnType(index, "resource".into(), Type::Text)
+                }),
+        }
+    }
+}
+
+/// 任务指向的实体。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JobTarget {
+    Edition(EditionId),
+    Root(RootId),
+    Work(WorkId),
+}
+
+impl JobTarget {
+    fn columns(self) -> (&'static str, i64) {
+        match self {
+            Self::Edition(id) => ("edition", id.0),
+            Self::Root(id) => ("root", id.0),
+            Self::Work(id) => ("work", id.0),
+        }
+    }
+
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Option<Self>> {
+        let kind: Option<String> = row.get(5)?;
+        let id: Option<i64> = row.get(6)?;
+        match (kind.as_deref(), id) {
+            (None, None) => Ok(None),
+            (Some("edition"), Some(id)) => Ok(Some(Self::Edition(EditionId(id)))),
+            (Some("root"), Some(id)) => Ok(Some(Self::Root(RootId(id)))),
+            (Some("work"), Some(id)) => Ok(Some(Self::Work(WorkId(id)))),
+            _ => Err(rusqlite::Error::InvalidColumnType(
+                5,
+                "target_kind".into(),
+                Type::Text,
+            )),
+        }
+    }
+}
+
+/// 新任务入队的参数。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewJob {
+    pub kind: JobKind,
+    pub priority: u8,
+    pub resource: JobResource,
+    pub target: Option<JobTarget>,
+    pub dedupe_key: Option<String>,
+    pub payload: Option<Value>,
+    pub max_attempts: i64,
+    pub not_before: Option<i64>,
+}
+
+/// 持久任务的参数、状态与执行记录。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    pub id: JobId,
+    pub task: NewJob,
+    pub state: JobState,
+    pub checkpoint: Option<Value>,
+    pub attempts: i64,
+    pub last_error: Option<ErrorCode>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+macro_rules! job_columns {
+    ($before:literal, $after:literal $(,)?) => {
+        concat!(
+            $before,
+            "id,kind,priority,state,resource,target_kind,target_id,dedupe_key,payload,checkpoint,
+             attempts,max_attempts,not_before,last_error,created_at,updated_at,started_at,finished_at",
+            $after
+        )
+    };
+}
+
+fn read_json(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<Value>> {
+    row.get::<_, Option<String>>(column)?
+        .map(|raw| {
+            serde_json::from_str(&raw).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(err))
+            })
+        })
+        .transpose()
+}
+
+fn as_job(r: &Row<'_>) -> rusqlite::Result<Job> {
+    Ok(Job {
+        id: r.get(0)?,
+        task: NewJob {
+            kind: r.get(1)?,
+            priority: r.get(2)?,
+            resource: JobResource::from_row(r, 4)?,
+            target: JobTarget::from_row(r)?,
+            dedupe_key: r.get(7)?,
+            payload: read_json(r, 8)?,
+            max_attempts: r.get(11)?,
+            not_before: r.get(12)?,
+        },
+        state: r.get(3)?,
+        checkpoint: read_json(r, 9)?,
+        attempts: r.get(10)?,
+        last_error: r.get(13)?,
+        created_at: r.get(14)?,
+        updated_at: r.get(15)?,
+        started_at: r.get(16)?,
+        finished_at: r.get(17)?,
+    })
+}
+
+fn check_priority(priority: u8) -> Result<(), DbError> {
+    if !(1..=3).contains(&priority) {
+        return Err(DbError::InvalidArgument("持久任务优先级须为 1 至 3"));
+    }
+    Ok(())
+}
+
+/// 在写事务中入队。遇到同键的活跃任务时保留内容，只在优先级提升时更新。
+pub fn enqueue(tx: &Transaction<'_>, job: &NewJob, now: i64) -> Result<JobId, DbError> {
+    check_priority(job.priority)?;
+    if job.max_attempts < 1 {
+        return Err(DbError::InvalidArgument("最大尝试次数至少为 1"));
+    }
+    let target = job.target.map(JobTarget::columns);
+    Ok(tx.query_row(
+        "INSERT INTO jobs(kind,priority,state,resource,target_kind,target_id,dedupe_key,payload,
+            max_attempts,not_before,created_at,updated_at)
+         VALUES (?1,?2,'queued',?3,?4,?5,?6,?7,?8,?9,?10,?10)
+         ON CONFLICT(dedupe_key) WHERE state IN ('queued','running') DO UPDATE SET
+            priority=min(jobs.priority,excluded.priority),
+            updated_at=CASE WHEN excluded.priority<jobs.priority THEN excluded.updated_at ELSE jobs.updated_at END
+         RETURNING id",
+        params![job.kind, job.priority, job.resource.key(), target.map(|t| t.0), target.map(|t| t.1),
+            job.dedupe_key, job.payload.as_ref().map(Value::to_string), job.max_attempts, job.not_before, now],
+        |r| r.get(0),
+    )?)
+}
+
+/// 在读连接上按 ID 读取持久任务。
+pub fn get(conn: &Connection, id: JobId) -> Result<Option<Job>, DbError> {
+    Ok(conn
+        .query_row(
+            job_columns!("SELECT ", " FROM jobs WHERE id=?1"),
+            [id],
+            as_job,
+        )
+        .optional()?)
+}
+
+/// 在写事务中原子领取当前可执行、优先级最高的任务。领取不增加尝试次数。
+pub fn take_next(
+    tx: &Transaction<'_>,
+    resources: &[JobResource],
+    now: i64,
+) -> Result<Option<Job>, DbError> {
+    if resources.is_empty() {
+        return Ok(None);
+    }
+    let resources = serde_json::json!(resources
+        .iter()
+        .map(|resource| resource.key())
+        .collect::<Vec<_>>());
+    Ok(tx.query_row(job_columns!(
+        "UPDATE jobs SET state='running',started_at=?2,updated_at=?2
+         WHERE id=(SELECT id FROM jobs WHERE state='queued' AND (not_before IS NULL OR not_before<=?2)
+             AND resource IN (SELECT value FROM json_each(?1)) ORDER BY priority,id LIMIT 1)
+         RETURNING ", "",
+    ), params![resources.to_string(), now], as_job).optional()?)
+}
+
+/// 在写事务中完成一条运行中的任务。
+pub fn complete(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
+    Ok(tx.execute(
+        "UPDATE jobs SET state='done',finished_at=?2,updated_at=?2,not_before=NULL,last_error=NULL
+         WHERE id=?1 AND state='running'",
+        params![id, now],
+    )? != 0)
+}
+
+/// 在写事务中记录运行中任务失败，并按 2^attempts × 10 秒退避或终止任务。
+/// 卷离线时走免计次的退回流程。
+pub fn fail(
+    tx: &Transaction<'_>,
+    id: JobId,
+    error: ErrorCode,
+    now: i64,
+) -> Result<Option<JobState>, DbError> {
+    if error == ErrorCode::LibraryOffline {
+        return Ok(return_offline(tx, id, now)?.then_some(JobState::Queued));
+    }
+    let counters: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT attempts,max_attempts FROM jobs WHERE id=?1 AND state='running'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((attempts, maximum)) = counters else {
+        return Ok(None);
+    };
+    let attempts = attempts.saturating_add(1);
+    let (state, next, finished) = if attempts >= maximum {
+        (JobState::Failed, None, Some(now))
+    } else {
+        let multiplier = 1_i64 << attempts.clamp(0, 62);
+        let retry_at = now.saturating_add(multiplier.saturating_mul(10_000));
+        (JobState::Queued, Some(retry_at), None)
+    };
+    tx.execute(
+        "UPDATE jobs SET state=?2,attempts=?3,not_before=?4,finished_at=?5,last_error=?6,
+         updated_at=?7,started_at=CASE WHEN ?2='queued' THEN NULL ELSE started_at END WHERE id=?1",
+        params![id, state, attempts, next, finished, error, now],
+    )?;
+    Ok(Some(state))
+}
+
+/// 在写事务中将离线卷的运行任务退回队列，保留次数和检查点。
+pub fn return_offline(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
+    Ok(tx.execute(
+        "UPDATE jobs SET state='queued',not_before=NULL,started_at=NULL,updated_at=?2,last_error=?3
+         WHERE id=?1 AND state='running'",
+        params![id, now, ErrorCode::LibraryOffline],
+    )? != 0)
+}
+
+/// 在写事务中调整同一去重键的活跃任务优先级。
+pub fn set_priority(
+    tx: &Transaction<'_>,
+    key: &str,
+    priority: u8,
+    now: i64,
+) -> Result<bool, DbError> {
+    check_priority(priority)?;
+    Ok(tx.execute(
+        "UPDATE jobs SET priority=?2,updated_at=?3
+         WHERE dedupe_key=?1 AND state IN ('queued','running') AND priority<>?2",
+        params![key, priority, now],
+    )? != 0)
+}
+
+/// 在写事务中保存或清除运行中任务的 JSON 检查点。
+pub fn set_checkpoint(
+    tx: &Transaction<'_>,
+    id: JobId,
+    checkpoint: Option<&Value>,
+    now: i64,
+) -> Result<bool, DbError> {
+    Ok(tx.execute(
+        "UPDATE jobs SET checkpoint=?2,updated_at=?3 WHERE id=?1 AND state='running'",
+        params![id, checkpoint.map(Value::to_string), now],
+    )? != 0)
+}
+
+/// 在程序启动的写事务中把上次未结束的任务退回队列，保留次数与检查点。
+pub fn requeue_running(tx: &Transaction<'_>, now: i64) -> Result<usize, DbError> {
+    Ok(tx.execute(
+        "UPDATE jobs SET state='queued',started_at=NULL,updated_at=?1 WHERE state='running'",
+        [now],
+    )?)
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// 在写事务中清理超过保留期的终态任务。
+pub fn prune(tx: &Transaction<'_>, now: i64) -> Result<usize, DbError> {
+    Ok(tx.execute(
+        "DELETE FROM jobs
+         WHERE (state IN ('done','cancelled') AND coalesce(finished_at,updated_at)<?1)
+         OR (state='failed' AND coalesce(finished_at,updated_at)<?2)",
+        params![
+            now.saturating_sub(7 * DAY_MS),
+            now.saturating_sub(30 * DAY_MS)
+        ],
+    )?)
+}
+
+/// 队列统计，暂停状态由调度器提供。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JobsSummary {
+    pub queued: [i64; 4],
+    pub running: i64,
+    pub failed: i64,
+    pub paused: bool,
+}
+
+/// 在读连接上统计各优先级排队数量，以及运行和失败数量。
+pub fn summary(conn: &Connection, paused: bool) -> Result<JobsSummary, DbError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FILTER(WHERE state='queued' AND priority=0),
+                count(*) FILTER(WHERE state='queued' AND priority=1),
+                count(*) FILTER(WHERE state='queued' AND priority=2),
+                count(*) FILTER(WHERE state='queued' AND priority=3),
+                count(*) FILTER(WHERE state='running'),count(*) FILTER(WHERE state='failed')
+         FROM jobs WHERE state IN ('queued','running','failed')",
+        [],
+        |r| {
+            Ok(JobsSummary {
+                queued: [r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?],
+                running: r.get(4)?,
+                failed: r.get(5)?,
+                paused,
+            })
+        },
+    )?)
+}
