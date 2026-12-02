@@ -1,0 +1,176 @@
+// 自动生成，勿手改。
+// 在 app/ 下运行 cargo run -p benzi-ipc --bin gen-bindings
+
+import { call, listenRaw } from "./runtime";
+
+export type AddRootArgs = { path: string, };
+
+export type AddTagArgs = { workId: WorkId, namespace: TagNamespace, name: string, };
+
+export type AppInfo = { version: string, dataDir: string, library: string | null, libraryReadable: boolean, schemaVersion: number, };
+
+export type BusType = "usb" | "sata" | "nvme" | "sas" | "scsi" | "virtual" | "unknown";
+
+export type CardsArgs = { ids: Array<WorkId>, };
+
+export type DirKind = "book" | "category" | "multivolume" | "other";
+
+export type EditionArgs = { editionId: EditionId, };
+
+export type EditionDto = { id: EditionId, rootId: RootId, relPath: string, format: EditionFormat, sizeBytes: number, pageCount: number, status: EditionStatus, fingerprint: string | null, addedAt: number, missingSince: number | null, };
+
+export type EditionFormat = "folder" | "zip" | "cbz";
+
+export type EditionId = number;
+
+export type EditionStatus = "ok" | "missing" | "unreadable" | "offline";
+
+export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "library_offline" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "internal";
+
+export type FolderMeaning = "none" | "acquired" | "event" | "rating" | "author" | "circle" | "type" | "personal_tag" | "series" | "single" | "author_container" | "topic_container" | "ignore";
+
+export type FolderNodeDto = { rootId: RootId, relPath: string, name: string, kind: DirKind, bookCount: number, hasChildren: boolean, rule: FolderRuleDto | null, suggested: FolderRuleDto | null, };
+
+export type FolderRuleArgs = { rootId: RootId, relPath: string, meaning: FolderMeaning, value: string | null, };
+
+export type FolderRuleDto = { meaning: FolderMeaning, value: string | null, source: FolderRuleSource, };
+
+export type FolderRuleSource = "manual" | "suggested";
+
+export type FoldersArgs = { rootId: RootId, parent: string | null, };
+
+export type IpcError = { code: ErrorCode, message: string, detail: string | null, retryable: boolean, };
+
+export type JobId = number;
+
+export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, };
+
+export type LibraryChanged = { added: Array<WorkId>, updated: Array<WorkId>, removed: Array<WorkId>, reset: boolean, };
+
+export type LibraryQuery = { text: string | null, rootId: RootId | null, includeTags: Array<TagId>, excludeTags: Array<TagId>, ratingMin: number | null, status: StatusFilter, sort: SortKey, descending: boolean, randomSeed: number | null, };
+
+export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
+
+export type OpenEditionResult = { editionId: EditionId, pageCount: number, startPage: number, rev: string, };
+
+export type PauseArgs = { paused: boolean, };
+
+export type ProgressArgs = { editionId: EditionId, page: number, };
+
+export type RatingSource = "manual" | "folder";
+
+export type RemoveRootArgs = { rootId: RootId, };
+
+export type RemoveTagArgs = { workId: WorkId, tagId: TagId, };
+
+export type RescanArgs = { rootId: RootId, mode: ScanMode, };
+
+export type RootDto = { id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
+
+export type RootId = number;
+
+export type ScanMode = "incremental" | "full" | "verify";
+
+export type ScanPhase = "listing" | "checking" | "ingesting" | "fingerprinting";
+
+export type ScanProgress = { jobId: JobId, rootId: RootId, mode: ScanMode, phase: ScanPhase, dirsDone: number, dirsTotal: number | null, editionsFound: number, };
+
+export type ScanStatus = "ok" | "partial" | "failed" | "cancelled";
+
+export type ScanSummary = { jobId: JobId, rootId: RootId, mode: ScanMode, status: ScanStatus, durationMs: number, added: number, updated: number, missing: number, relinked: number, issues: number, };
+
+export type SeriesSource = "manual" | "folder" | "rule";
+
+export type SetRatingArgs = { workId: WorkId, rating: number | null, };
+
+export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], };
+
+export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
+
+export type StatusFilter = "ok" | "missing" | "all";
+
+export type TagChip = { id: TagId, namespace: TagNamespace, name: string, source: TagSource, };
+
+export type TagDto = { id: TagId, namespace: TagNamespace, name: string, workCount: number, };
+
+export type TagId = number;
+
+export type TagNamespace = "author" | "circle" | "ip" | "character" | "content" | "language" | "group" | "attribute" | "source" | "type" | "personal";
+
+export type TagSource = "manual" | "plugin" | "rule" | "folder" | "filename";
+
+export type TagsListArgs = { namespace: TagNamespace | null, prefix: string | null, limit: number, };
+
+export type ThumbReady = { items: Array<ThumbReadyItem>, };
+
+export type ThumbReadyItem = { editionId: EditionId, rev: string, };
+
+export type ViewportArgs = { editionIds: Array<EditionId>, };
+
+export type VolumeDto = { id: VolumeId, serialHex: string, label: string | null, mountPath: string | null, online: boolean, busType: BusType, seekPenalty: boolean | null, };
+
+export type VolumeId = number;
+
+export type WorkArgs = { workId: WorkId, };
+
+export type WorkCard = { id: WorkId, title: string, rating: number | null, primaryEditionId: EditionId, format: EditionFormat, pageCount: number, status: EditionStatus, coverRev: string, tags: Array<TagChip>, addedAt: number, lastReadAt: number | null, progressPage: number | null, };
+
+export type WorkDetail = { card: WorkCard, editions: Array<EditionDto>, tags: Array<WorkTagDto>, series: Array<WorkSeriesDto>, folderPath: Array<string>, acquiredAt: number | null, ratingSource: RatingSource | null, };
+
+export type WorkId = number;
+
+export type WorkSeriesDto = { seriesId: number, name: string, ordinal: number | null, source: SeriesSource, };
+
+export type WorkTagDto = { tag: TagDto, source: TagSource, confidence: number, confirmed: boolean, };
+
+export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","library_offline","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","internal"];
+
+export const commands = {
+  appInfo: (): Promise<AppInfo> => call("app_info"),
+  rootsList: (): Promise<Array<RootDto>> => call("roots_list"),
+  rootsAdd: (args: AddRootArgs): Promise<RootDto> => call("roots_add", { args }),
+  rootsRemove: (args: RemoveRootArgs): Promise<null> => call("roots_remove", { args }),
+  rootsRescan: (args: RescanArgs): Promise<JobId> => call("roots_rescan", { args }),
+  volumesList: (): Promise<Array<VolumeDto>> => call("volumes_list"),
+  libraryQuery: (args: LibraryQuery): Promise<LibraryQueryResult> => call("library_query", { args }),
+  libraryCards: (args: CardsArgs): Promise<Array<WorkCard>> => call("library_cards", { args }),
+  workGet: (args: WorkArgs): Promise<WorkDetail> => call("work_get", { args }),
+  workSetRating: (args: SetRatingArgs): Promise<null> => call("work_set_rating", { args }),
+  workAddTag: (args: AddTagArgs): Promise<WorkTagDto> => call("work_add_tag", { args }),
+  workRemoveTag: (args: RemoveTagArgs): Promise<null> => call("work_remove_tag", { args }),
+  tagsList: (args: TagsListArgs): Promise<Array<TagDto>> => call("tags_list", { args }),
+  foldersList: (args: FoldersArgs): Promise<Array<FolderNodeDto>> => call("folders_list", { args }),
+  folderRuleSet: (args: FolderRuleArgs): Promise<JobId> => call("folder_rule_set", { args }),
+  editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),
+  progressSet: (args: ProgressArgs): Promise<null> => call("progress_set", { args }),
+  coversSetViewport: (args: ViewportArgs): Promise<null> => call("covers_set_viewport", { args }),
+  jobsSummary: (): Promise<JobsSummary> => call("jobs_summary"),
+  jobsSetPaused: (args: PauseArgs): Promise<null> => call("jobs_set_paused", { args }),
+  settingsGet: (): Promise<Settings> => call("settings_get"),
+  settingsSet: (args: Settings): Promise<Settings> => call("settings_set", { args }),
+};
+
+export const EVENTS = {
+  scanProgress: "scan:progress",
+  scanFinished: "scan:finished",
+  libraryChanged: "library:changed",
+  thumbReady: "thumb:ready",
+  jobsSummary: "jobs:summary",
+  volumeChanged: "volume:changed",
+} as const;
+
+export type EventPayloads = {
+  [EVENTS.scanProgress]: ScanProgress;
+  [EVENTS.scanFinished]: ScanSummary;
+  [EVENTS.libraryChanged]: LibraryChanged;
+  [EVENTS.thumbReady]: ThumbReady;
+  [EVENTS.jobsSummary]: JobsSummary;
+  [EVENTS.volumeChanged]: VolumeDto;
+};
+
+export function onEvent<K extends keyof EventPayloads>(
+  name: K,
+  handler: (payload: EventPayloads[K]) => void,
+): Promise<() => void> {
+  return listenRaw(name, handler);
+}
