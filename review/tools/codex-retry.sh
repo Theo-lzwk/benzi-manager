@@ -24,7 +24,7 @@ if [[ "${1:-}" == "--at" ]]; then sleep_until "$2"; shift 2; fi
 ARGS=("$@")
 
 for attempt in $(seq 1 10); do
-  OUT="$(bash "$DISPATCH" "${ARGS[@]}" 2>&1)"; RC=$?
+  OUT="$("$BASH" "$DISPATCH" "${ARGS[@]}" 2>&1)"; RC=$?
   echo "$OUT"
   # exec 接自审时会打印两段「日志:」，取最后一段
   LOG="$(printf '%s\n' "$OUT" | sed -n 's/^日志: //p' | tail -n 1)"
