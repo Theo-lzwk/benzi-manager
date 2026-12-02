@@ -218,6 +218,19 @@ fn current_schemas_match_tables_and_indexes() {
     let thumbs = ThumbsDb::open(dir.path()).unwrap();
     lib.read(|conn| {
         check_schema(conn, LIBRARY_TABLES, INDEXES);
+        // table_info 能核对主键列，AUTOINCREMENT 需从表定义核对。
+        let root_pk: i64 = conn.query_row(
+            "SELECT pk FROM pragma_table_info('roots') WHERE name='id'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(root_pk, 1);
+        let roots_ddl: String = conn.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='roots'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
         assert_eq!(integer_pragma(conn, "user_version"), 1);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
