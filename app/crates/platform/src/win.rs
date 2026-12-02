@@ -12,11 +12,11 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::{
     BusTypeFileBackedVirtual, BusTypeNvme, BusTypeSas, BusTypeSata, BusTypeScsi, BusTypeUsb,
-    BusTypeVirtual, CreateFileW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationByHandleW,
+    BusTypeVirtual, CreateFileW, GetDriveTypeW, GetFinalPathNameByHandleW, GetLogicalDrives,
     GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, QueryDosDeviceW,
     FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
-    STORAGE_BUS_TYPE,
+    STORAGE_BUS_TYPE, VOLUME_NAME_GUID,
 };
 use windows::Win32::System::Diagnostics::Debug::{
     GetThreadErrorMode, SetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX,
@@ -30,7 +30,7 @@ use windows::Win32::System::Ioctl::{
 use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use windows::Win32::System::IO::DeviceIoControl;
 
-use crate::{BusType, MountedVolume, PlatformError, VolumeInfo};
+use crate::{BusType, MountedVolume, MountedVolumes, PlatformError, VolumeInfo};
 
 const MAX_PATH_UNITS: usize = 32768;
 
@@ -187,16 +187,6 @@ fn root_and_parts(path: &Path) -> Result<(PathBuf, std::path::Components<'_>), P
     Ok((root, parts))
 }
 
-fn drive_letter(root: &Path) -> Option<u8> {
-    match root.components().next()? {
-        Component::Prefix(prefix) => match prefix.kind() {
-            Prefix::Disk(letter) => Some(letter),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MountKind {
     Local,
@@ -204,31 +194,69 @@ enum MountKind {
     Subst,
 }
 
-fn mount_kind(root: &Path) -> Result<MountKind, PlatformError> {
-    if matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::UNC(_, _)))
-    {
-        return Ok(MountKind::Remote);
-    }
-    let Some(letter) = drive_letter(root) else {
-        return Ok(MountKind::Local);
-    };
-    let root = wide(root.as_os_str())?;
-    // SAFETY: root 是活到调用完成的 NUL 结尾盘符根路径。
+fn drive_kind(root: &[u16; 4], target: &mut [u16]) -> Result<MountKind, PlatformError> {
+    // SAFETY: root 是调用期间有效的 NUL 结尾盘符根路径。
     if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == DRIVE_REMOTE {
         return Ok(MountKind::Remote);
     }
-    let drive = [u16::from(letter), u16::from(b':'), 0];
-    let mut target = vec![0; MAX_PATH_UNITS];
-    // SAFETY: drive 以 NUL 结尾；target 是可写缓冲区，绑定会传入其长度。
-    if unsafe { QueryDosDeviceW(PCWSTR(drive.as_ptr()), Some(&mut target)) } != 0
-        && until_nul(&target).starts_with(&[92, 63, 63, 92])
-    {
+    let drive = [root[0], root[1], 0];
+    // SAFETY: drive 以 NUL 结尾；target 可写，绑定会传入其长度。
+    let len = unsafe { QueryDosDeviceW(PCWSTR(drive.as_ptr()), Some(target)) } as usize;
+    if len == 0 {
+        // SAFETY: 读取同一线程上刚失败的 QueryDosDeviceW 设置的错误码。
+        return Err(os_error(unsafe { GetLastError() }.0, "查询盘符设备映射"));
+    }
+    let subst_prefix = (*br"\??\").map(u16::from);
+    // 多字符串的第一项是当前映射。
+    if target[..len].starts_with(&subst_prefix) {
         return Ok(MountKind::Subst);
     }
     Ok(MountKind::Local)
 }
 
-fn local_mount(path: &[u16]) -> Result<PathBuf, PlatformError> {
+fn wide_drive_root(letter: u8) -> [u16; 4] {
+    [letter, b':', b'\\', 0].map(u16::from)
+}
+
+fn canonicalize(path: &Path) -> Result<PathBuf, PlatformError> {
+    match std::fs::canonicalize(path).map_err(|error| io_error(error, "规范化路径")) {
+        Err(PlatformError::NotFound) => {}
+        result => return result,
+    }
+
+    // 未分配盘符的卷可能无法用 DOS 路径表示，改用同一对象的卷 GUID 路径。
+    let handle = OwnedHandle::open(
+        &extended_path(path)?,
+        FILE_READ_ATTRIBUTES.0,
+        FILE_FLAG_BACKUP_SEMANTICS,
+    )
+    .map_err(|error| win_error(error, "打开待规范化的路径"))?;
+    let mut path = vec![0; MAX_PATH_UNITS];
+    // SAFETY: 句柄有效，path 独占可写，绑定传入 UTF-16 缓冲区长度。
+    let len = unsafe { GetFinalPathNameByHandleW(handle.0, &mut path, VOLUME_NAME_GUID) } as usize;
+    if len == 0 {
+        // SAFETY: 读取同一线程上刚失败的 GetFinalPathNameByHandleW 设置的错误码。
+        return Err(os_error(unsafe { GetLastError() }.0, "规范化卷 GUID 路径"));
+    }
+    let path = path
+        .get(..len)
+        .filter(|path| path.len() < MAX_PATH_UNITS)
+        .ok_or(PlatformError::InvalidArgument("卷 GUID 路径过长"))?;
+    Ok(PathBuf::from(OsString::from_wide(path)))
+}
+
+fn is_unc(root: &Path) -> bool {
+    matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::UNC(_, _)))
+}
+
+fn resolved_mount(path: &Path) -> Result<PathBuf, PlatformError> {
+    let (root, _) = root_and_parts(path)?;
+    // UNC 共享和 GUID 路径的前缀已经确定了根。
+    if !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+    {
+        return Ok(root);
+    }
+    let path = extended_path(path)?;
     let mut mount = vec![0; MAX_PATH_UNITS];
     // SAFETY: path 以 NUL 结尾且切片有效，mount 在调用期间独占可写。
     unsafe { GetVolumePathNameW(PCWSTR(path.as_ptr()), &mut mount) }
@@ -238,6 +266,36 @@ fn local_mount(path: &[u16]) -> Result<PathBuf, PlatformError> {
     root.extend(parts);
     root.push("");
     Ok(root)
+}
+
+fn relative_name(part: Component<'_>) -> Result<&str, PlatformError> {
+    match part {
+        Component::Normal(name) => name
+            .to_str()
+            .filter(|name| !name.contains([':', '\\', '/']))
+            .ok_or(PlatformError::InvalidArgument(
+                "相对路径含非法字符或无效 Unicode",
+            )),
+        _ => Err(PlatformError::InvalidArgument("无效的相对路径段")),
+    }
+}
+
+fn relative_to_mount(path: &Path, mount: &Path) -> Result<String, PlatformError> {
+    let (root, mut parts) = root_and_parts(path)?;
+    let (mount_root, mount_parts) = root_and_parts(mount)?;
+    if root != mount_root
+        || !mount_parts
+            .into_iter()
+            .all(|part| parts.next() == Some(part))
+    {
+        return Err(PlatformError::InvalidArgument(
+            "挂载点不在规范化路径的前缀中",
+        ));
+    }
+    Ok(parts
+        .map(relative_name)
+        .collect::<Result<Vec<_>, _>>()?
+        .join("/"))
 }
 
 pub(super) fn split_volume_path(path: &Path) -> Result<(PathBuf, String), PlatformError> {
@@ -252,35 +310,17 @@ pub(super) fn split_volume_path(path: &Path) -> Result<(PathBuf, String), Platfo
         return Err(PlatformError::InvalidArgument("路径含 NUL、'.' 或 '..'"));
     }
     let path = PathBuf::from(text.replace('/', r"\"));
-    let (root, parts) = root_and_parts(&path)?;
-    let relative = parts
-        .map(|part| match part {
-            Component::Normal(name) => name.to_str().filter(|name| !name.contains(':')).ok_or(
-                PlatformError::InvalidArgument("相对路径含 ':' 或无效 Unicode"),
-            ),
-            _ => Err(PlatformError::InvalidArgument("无效的相对路径段")),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let (_, mut parts) = root_and_parts(&path)?;
+    parts.try_for_each(|part| relative_name(part).map(|_| ()))?;
 
     let _mode = ErrorMode::suppress_dialogs()?;
-    let mount = if mount_kind(&root)? == MountKind::Local {
-        match local_mount(&extended_path(&root.join(relative.join(r"\")))?) {
-            Ok(mount) => mount,
-            Err(PlatformError::NotFound) => root.clone(),
-            Err(error) => return Err(error),
-        }
-    } else {
-        root.clone()
-    };
-    let (mount_root, mount_parts) = root_and_parts(&mount)?;
-    let mount_depth = mount_parts.count();
-    if root != mount_root || mount_depth > relative.len() {
-        return Err(PlatformError::InvalidArgument("挂载点不在指定路径的前缀中"));
-    }
-    Ok((mount, relative[mount_depth..].join("/")))
+    let resolved = canonicalize(&path)?;
+    let mount = resolved_mount(&resolved)?;
+    let relative = relative_to_mount(&resolved, &mount)?;
+    Ok((mount, relative))
 }
 
-pub(super) fn mounted_volumes() -> Result<Vec<MountedVolume>, PlatformError> {
+pub(super) fn mounted_volumes() -> Result<MountedVolumes, PlatformError> {
     let _mode = ErrorMode::suppress_dialogs()?;
     // SAFETY: GetLogicalDrives 无参数，只读取当前逻辑盘符位图。
     let drives = unsafe { GetLogicalDrives() };
@@ -289,35 +329,54 @@ pub(super) fn mounted_volumes() -> Result<Vec<MountedVolume>, PlatformError> {
         return Err(os_error(unsafe { GetLastError() }.0, "枚举逻辑盘符"));
     }
 
-    let mut volumes = Vec::with_capacity(drives.count_ones() as usize);
+    let mut target = vec![0; MAX_PATH_UNITS];
+    Ok(poll_drives(drives, |letter| {
+        query_drive(letter, &mut target)
+    }))
+}
+
+fn poll_drives(
+    drives: u32,
+    mut query: impl FnMut(u8) -> Result<Option<u32>, PlatformError>,
+) -> MountedVolumes {
+    let mut result = MountedVolumes::default();
     for letter in b'A'..=b'Z' {
         if drives & (1 << (letter - b'A')) == 0 {
             continue;
         }
-        let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
-        let mut serial = 0;
-        // SAFETY: root 以 NUL 结尾，serial 可写；只请求序列号。
-        let result = unsafe {
-            GetVolumeInformationW(
-                PCWSTR(root.as_ptr()),
-                None,
-                Some(&mut serial),
-                None,
-                None,
-                None,
-            )
-        }
-        .map_err(|error| win_error(error, "读取盘符的卷序列号"));
-        match result {
-            Ok(()) => volumes.push(MountedVolume {
-                mount: drive_root(letter),
-                serial,
-            }),
-            Err(PlatformError::NotFound) => {}
-            Err(error) => return Err(error),
+        match query(letter) {
+            Ok(Some(serial)) if !result.volumes.iter().any(|volume| volume.serial == serial) => {
+                result.volumes.push(MountedVolume {
+                    mount: drive_root(letter),
+                    serial,
+                });
+            }
+            Err(error) => result.skipped.push((drive_root(letter), error.code())),
+            Ok(_) => {}
         }
     }
-    Ok(volumes)
+    result
+}
+
+fn query_drive(letter: u8, target: &mut [u16]) -> Result<Option<u32>, PlatformError> {
+    let root = wide_drive_root(letter);
+    if drive_kind(&root, target)? != MountKind::Local {
+        return Ok(None);
+    }
+    let mut serial = 0;
+    // SAFETY: root 以 NUL 结尾，serial 可写；只请求序列号。
+    unsafe {
+        GetVolumeInformationW(
+            PCWSTR(root.as_ptr()),
+            None,
+            Some(&mut serial),
+            None,
+            None,
+            None,
+        )
+    }
+    .map_err(|error| win_error(error, "读取盘符的卷序列号"))?;
+    Ok(Some(serial))
 }
 
 pub(super) fn volume_of(path: &Path) -> Result<VolumeInfo, PlatformError> {
@@ -326,54 +385,36 @@ pub(super) fn volume_of(path: &Path) -> Result<VolumeInfo, PlatformError> {
     }
     let _mode = ErrorMode::suppress_dialogs()?;
     let path = std::path::absolute(path).map_err(|error| io_error(error, "解析绝对路径"))?;
-    let (root, mut parts) = root_and_parts(&path)?;
-    let path_wide = extended_path(&path)?;
-    let kind = mount_kind(&root)?;
-    // 根路径由卷信息查询验证；其他路径单独检查是否实际存在。
-    if parts.next().is_some() {
-        std::fs::metadata(&path).map_err(|error| io_error(error, "查询路径属性"))?;
-    }
-    let mount = if kind == MountKind::Local {
-        local_mount(&path_wide)?
-    } else {
-        root
-    };
+    let resolved = canonicalize(&path)?;
+    let mount = resolved_mount(&resolved)?;
+    let (input_root, _) = root_and_parts(&path)?;
+    let query_device = match input_root.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(letter) => {
+                let mut target = vec![0; MAX_PATH_UNITS];
+                drive_kind(&wide_drive_root(letter), &mut target)? == MountKind::Local
+            }
+            Prefix::UNC(_, _) => false,
+            _ => true,
+        },
+        _ => true,
+    } && !is_unc(&mount);
     let mount_wide = extended_path(&mount)?;
     let mut serial = 0;
     let mut label = [0; 261];
     let mut fs_name = [0; 261];
-    let result = if kind == MountKind::Subst {
-        let handle = OwnedHandle::open(
-            &path_wide,
-            FILE_READ_ATTRIBUTES.0,
-            FILE_FLAG_BACKUP_SEMANTICS,
+    // SAFETY: mount_wide 是 NUL 结尾的卷根，serial 以及两个 UTF-16 缓冲区均独占可写。
+    unsafe {
+        GetVolumeInformationW(
+            PCWSTR(mount_wide.as_ptr()),
+            Some(&mut label),
+            Some(&mut serial),
+            None,
+            None,
+            Some(&mut fs_name),
         )
-        .map_err(|error| win_error(error, "打开替代盘符上的路径"))?;
-        // SAFETY: handle 仍有效，serial 以及两个 UTF-16 缓冲区均独占可写。
-        unsafe {
-            GetVolumeInformationByHandleW(
-                handle.0,
-                Some(&mut label),
-                Some(&mut serial),
-                None,
-                None,
-                Some(&mut fs_name),
-            )
-        }
-    } else {
-        // SAFETY: mount_wide 是 NUL 结尾的卷根，serial 以及两个 UTF-16 缓冲区均独占可写。
-        unsafe {
-            GetVolumeInformationW(
-                PCWSTR(mount_wide.as_ptr()),
-                Some(&mut label),
-                Some(&mut serial),
-                None,
-                None,
-                Some(&mut fs_name),
-            )
-        }
-    };
-    result.map_err(|error| win_error(error, "读取卷信息"))?;
+    }
+    .map_err(|error| win_error(error, "读取卷信息"))?;
 
     let mut info = VolumeInfo {
         mount,
@@ -384,7 +425,7 @@ pub(super) fn volume_of(path: &Path) -> Result<VolumeInfo, PlatformError> {
         bus_type: BusType::Unknown,
         seek_penalty: None,
     };
-    if kind == MountKind::Local {
+    if !is_unc(&info.mount) {
         let mut guid = [0; 261];
         // SAFETY: mount_wide 以 NUL 结尾且活到调用完成，guid 独占可写。
         if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount_wide.as_ptr()), &mut guid) }
@@ -392,7 +433,7 @@ pub(super) fn volume_of(path: &Path) -> Result<VolumeInfo, PlatformError> {
         {
             info.guid_path = optional_text(&guid);
         }
-        if let Some(guid) = &info.guid_path {
+        if let Some(guid) = info.guid_path.as_ref().filter(|_| query_device) {
             let device = guid.trim_end_matches('\\');
             if let Some(volume) = open_device(device) {
                 query_properties(&volume, &mut info);
@@ -556,12 +597,48 @@ mod tests {
                 r"\\synthetic-host\share\",
                 "中文",
             ),
+            (r"\\?\C:\mounted\日本語", r"C:\mounted\", "日本語"),
         ] {
             assert_eq!(
-                split_volume_path(Path::new(input)).unwrap(),
-                (PathBuf::from(mount), relative.to_owned()),
+                relative_to_mount(Path::new(input), Path::new(mount)).unwrap(),
+                relative,
             );
         }
+        assert!(relative_to_mount(Path::new(r"C:\mounted\child"), Path::new(r"C:\other")).is_err());
+    }
+
+    #[test]
+    fn polling_keeps_other_drives_and_reports_failures() {
+        let drives = 0b111111;
+        let result = poll_drives(drives, |letter| match letter {
+            b'A' => Ok(Some(10)),
+            b'B' => Err(os_error(ERROR_NOT_READY.0, "轮询测试")),
+            b'C' => Err(PlatformError::PermissionDenied),
+            b'D' => Ok(Some(10)),
+            b'E' => Ok(None),
+            b'F' => Ok(Some(20)),
+            _ => panic!("查询了不在位图中的盘符"),
+        });
+        assert_eq!(
+            result.volumes,
+            [
+                MountedVolume {
+                    mount: drive_root(b'A'),
+                    serial: 10
+                },
+                MountedVolume {
+                    mount: drive_root(b'F'),
+                    serial: 20
+                }
+            ]
+        );
+        assert_eq!(
+            result.skipped,
+            [
+                (drive_root(b'B'), "not_found"),
+                (drive_root(b'C'), "permission_denied")
+            ]
+        );
     }
 
     #[test]
