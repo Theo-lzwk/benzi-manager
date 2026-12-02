@@ -210,6 +210,10 @@ pub(super) fn timestamp(time: OffsetDateTime) -> String {
 fn backup(source: &Connection, data_dir: &Path, version: i32) -> Result<(), DbError> {
     let directory = data_dir.join("backups");
     fs::create_dir_all(&directory)?;
+    // 备份和保留策略都只能作用于数据目录内，不能沿符号链接或目录联接清理文件。
+    if !fs::symlink_metadata(&directory)?.is_dir() {
+        return Err(DbError::InvalidArgument("备份路径须为普通目录"));
+    }
     let instant = OffsetDateTime::now_utc();
     let mut offset = time::Duration::ZERO;
     let (destination, pending) = loop {

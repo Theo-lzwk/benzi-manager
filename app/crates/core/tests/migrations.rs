@@ -389,6 +389,41 @@ fn backup_failure_stops_upgrade() {
 }
 
 #[test]
+fn redirected_backup_directory_stops_upgrade() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let target = dir.path().join("target");
+    drop(LibraryDb::open(&data).unwrap());
+    fs::create_dir(&target).unwrap();
+    #[cfg(windows)]
+    {
+        // 目录联接可用普通用户权限创建，相对路径限定在本次临时目录内。
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j", "backups", r"..\target"])
+            .current_dir(&data)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, data.join("backups")).unwrap();
+    assert_eq!(
+        fs::canonicalize(data.join("backups")).unwrap(),
+        fs::canonicalize(&target).unwrap()
+    );
+    let mut conn = Connection::open(data.join("library.db")).unwrap();
+    let error = apply_library(
+        &mut conn,
+        &data,
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::MigrationFailed);
+    assert_eq!(integer_pragma(&conn, "user_version"), 1);
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+}
+
+#[test]
 fn altered_history_newer_version_and_invalid_identity_are_rejected() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("library.db");

@@ -260,6 +260,21 @@ const REV1: &str = "0123456789abcdef";
 const REV2: &str = "fedcba9876543210";
 
 #[test]
+fn library_rejects_directories_at_database_paths_before_opening() {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(format!("library.db{suffix}"));
+        fs::create_dir(&path).unwrap();
+        assert_eq!(
+            LibraryDb::open(dir.path()).err().unwrap().code(),
+            ErrorCode::InvalidArgument
+        );
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn thumbs_open_preserves_directories_at_database_paths() {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let dir = tempdir().unwrap();
