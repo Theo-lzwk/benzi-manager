@@ -1,0 +1,290 @@
+//! SQLite 迁移、校验与在线备份。
+
+use crate::error::DbError;
+use rusqlite::{
+    backup::{Backup, StepResult},
+    params, Connection, OpenFlags, TransactionBehavior,
+};
+use std::{fs, path::Path, time::Duration};
+use time::OffsetDateTime;
+use twox_hash::xxhash3_64;
+
+const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[Migration {
+    version: 1,
+    name: "init",
+    sql: include_str!("../../migrations/library/0001_init.sql"),
+}];
+
+const THUMBS_MIGRATIONS: &[Migration<'static>] = &[Migration {
+    version: 1,
+    name: "init",
+    sql: include_str!("../../migrations/thumbs/0001_init.sql"),
+}];
+
+/// 一条连续编号的数据库迁移。
+#[derive(Clone, Copy)]
+pub struct Migration<'a> {
+    pub version: i32,
+    pub name: &'a str,
+    pub sql: &'a str,
+}
+
+impl Migration<'_> {
+    fn checksum(&self) -> String {
+        format!("{:016x}", xxhash3_64::Hasher::oneshot(self.sql.as_bytes()))
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Kind {
+    Library,
+    Thumbs,
+}
+
+impl Kind {
+    pub(super) const fn file_name(self) -> &'static str {
+        match self {
+            Self::Library => "library.db",
+            Self::Thumbs => "thumbs.db",
+        }
+    }
+
+    const fn application_id(self) -> i32 {
+        match self {
+            Self::Library => 0x425A4C31,
+            Self::Thumbs => 0x425A5431,
+        }
+    }
+
+    pub(super) const fn migrations(self) -> &'static [Migration<'static>] {
+        match self {
+            Self::Library => LIBRARY_MIGRATIONS,
+            Self::Thumbs => THUMBS_MIGRATIONS,
+        }
+    }
+}
+
+/// 返回内置的主库迁移，可追加测试迁移后交给 [`apply_library`]。
+pub const fn library_migrations() -> &'static [Migration<'static>] {
+    LIBRARY_MIGRATIONS
+}
+
+/// 在主库写连接上应用指定迁移列表。
+/// 调用方需提供该连接对应的数据目录，并在启动写线程前调用。
+pub fn apply_library(
+    connection: &mut Connection,
+    data_dir: &Path,
+    migrations: &[Migration<'_>],
+) -> Result<(), DbError> {
+    apply(connection, data_dir, Kind::Library, migrations)
+}
+
+pub(super) fn inspect(
+    connection: &Connection,
+    kind: Kind,
+    migrations: &[Migration<'_>],
+) -> Result<i32, DbError> {
+    let (application_id, found, has_schema): (i32, i32, bool) = connection.query_row(
+        "SELECT application_id,user_version,EXISTS(SELECT 1 FROM sqlite_schema)
+         FROM pragma_application_id(),pragma_user_version()",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let supported = migrations.last().map_or(0, |migration| migration.version);
+    if application_id != kind.application_id() {
+        let empty = application_id == 0 && found == 0 && !has_schema;
+        if !empty {
+            return Err(DbError::WrongApplication);
+        }
+    }
+    if found > supported {
+        return Err(DbError::TooNew { found, supported });
+    }
+    if found < 0 {
+        return Err(DbError::MigrationHistory);
+    }
+    Ok(found)
+}
+
+pub(super) fn apply(
+    connection: &mut Connection,
+    data_dir: &Path,
+    kind: Kind,
+    migrations: &[Migration<'_>],
+) -> Result<(), DbError> {
+    if migrations.is_empty()
+        || (1..)
+            .zip(migrations)
+            .any(|(version, m)| m.version != version)
+    {
+        return Err(DbError::MigrationOrder);
+    }
+    let mut backed_up = false;
+    loop {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = inspect(&tx, kind, migrations)?;
+        let applied = version as usize;
+        if kind == Kind::Library && applied > 0 {
+            validate_history(&tx, &migrations[..applied]).map_err(migration_error)?;
+        }
+        let Some(migration) = migrations.get(applied) else {
+            return Ok(());
+        };
+
+        if kind == Kind::Library && !backed_up {
+            if version > 0 {
+                // 保留写锁，用独立读连接复制迁移前的已提交快照。
+                let path = tx
+                    .path()
+                    .filter(|path| !path.is_empty())
+                    .ok_or(DbError::InvalidArgument("备份需要文件型数据库"))?;
+                let source = super::open_sqlite(Path::new(path), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                source.busy_timeout(Duration::from_secs(5))?;
+                backup(&source, data_dir, version).map_err(migration_error)?;
+            }
+            backed_up = true;
+        }
+
+        let migrate_one = || {
+            tx.execute_batch(migration.sql)?;
+            if version == 0 {
+                tx.pragma_update(None, "application_id", kind.application_id())?;
+                if kind == Kind::Library {
+                    super::repo::settings::initialize_meta(&tx)?;
+                }
+            }
+            if kind == Kind::Library {
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, checksum, applied_at, app_version)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![migration.version, migration.name, migration.checksum(), now_ms(), env!("CARGO_PKG_VERSION")],
+                )?;
+            }
+            tx.pragma_update(None, "user_version", migration.version)?;
+            tx.commit()?;
+            Ok(())
+        };
+        migrate_one().map_err(migration_error)?;
+    }
+}
+
+fn validate_history(connection: &Connection, migrations: &[Migration<'_>]) -> Result<(), DbError> {
+    let mut statement =
+        connection.prepare("SELECT version, checksum FROM schema_migrations ORDER BY version")?;
+    let mut rows = statement.query([])?;
+    for migration in migrations {
+        let row = rows.next()?.ok_or(DbError::MigrationHistory)?;
+        if row.get::<_, i32>(0)? != migration.version
+            || row.get::<_, String>(1)? != migration.checksum()
+        {
+            return Err(DbError::MigrationHistory);
+        }
+    }
+    if rows.next()?.is_some() {
+        return Err(DbError::MigrationHistory);
+    }
+    Ok(())
+}
+
+fn migration_error(error: DbError) -> DbError {
+    DbError::Migration(Box::new(error))
+}
+
+pub(super) fn now_ms() -> i64 {
+    let now = OffsetDateTime::now_utc();
+    now.unix_timestamp() * 1_000 + i64::from(now.millisecond())
+}
+
+pub(super) fn timestamp(time: OffsetDateTime) -> String {
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        time.year(),
+        u8::from(time.month()),
+        time.day(),
+        time.hour(),
+        time.minute(),
+        time.second()
+    )
+}
+
+fn backup(source: &Connection, data_dir: &Path, version: i32) -> Result<(), DbError> {
+    let directory = data_dir.join("backups");
+    fs::create_dir_all(&directory)?;
+    let instant = OffsetDateTime::now_utc();
+    let mut offset = time::Duration::ZERO;
+    let (destination, pending) = loop {
+        let path = directory.join(format!(
+            "library-v{version}-{}.db",
+            timestamp(instant + offset)
+        ));
+        if !path.try_exists()? {
+            let pending = path.with_extension("db.pending");
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&pending)
+            {
+                Ok(_) => break (path, pending),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        offset += time::Duration::SECOND;
+    };
+
+    // 备份完成后才发布，避免中断留下的文件挤掉可用备份。
+    let copy = || -> Result<(), DbError> {
+        {
+            let mut target = super::open_sqlite(&pending, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let backup = Backup::new(source, &mut target)?;
+            if backup.step(-1)? != StepResult::Done {
+                return Err(DbError::BackupIncomplete);
+            }
+        }
+        fs::rename(&pending, &destination)?;
+        Ok(())
+    };
+    if let Err(error) = copy() {
+        if let Err(cleanup) = fs::remove_file(&pending) {
+            log::warn!("无法清除不完整的数据库备份：{cleanup}");
+        }
+        return Err(error);
+    }
+    prune_backups(&directory)
+}
+
+fn prune_backups(directory: &Path) -> Result<(), DbError> {
+    let mut backups = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some((version, stamp)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("library-v"))
+            .and_then(|name| name.strip_suffix(".db"))
+            .and_then(|name| name.split_once('-'))
+        else {
+            continue;
+        };
+        if version.parse::<u32>().is_ok()
+            && stamp.len() == 15
+            && stamp.bytes().enumerate().all(|(index, byte)| {
+                if index == 8 {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_digit()
+                }
+            })
+        {
+            backups.push((stamp.to_owned(), entry.path()));
+        }
+    }
+    backups.sort_unstable();
+    for (_, path) in backups.iter().rev().skip(5) {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}

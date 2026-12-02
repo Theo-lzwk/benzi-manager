@@ -1,0 +1,148 @@
+//! 独立缩略图库中的封面与生成失败缓存。
+
+use super::EditionId;
+use crate::error::{DbError, ErrorCode};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+/// 读取封面时返回的版本号与编码数据。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Cover {
+    pub rev: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 存入缩略图库的封面及其生成参数。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NewCover {
+    pub edition_id: EditionId,
+    pub cover: Cover,
+    pub page_index: i64,
+    pub width: i64,
+    pub height: i64,
+    pub created_at: i64,
+}
+
+fn check_rev(rev: &str) -> Result<(), DbError> {
+    if rev.len() != 16
+        || !rev
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(DbError::InvalidArgument("封面版本号须为 16 位小写十六进制"));
+    }
+    Ok(())
+}
+
+/// 在缩略图库写事务中插入或替换封面，并清除旧的失败记录。
+pub fn put(tx: &Transaction<'_>, cover: &NewCover) -> Result<(), DbError> {
+    check_rev(&cover.cover.rev)?;
+    tx.execute(
+        "INSERT INTO covers(edition_id,rev,page_index,width,height,bytes,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(edition_id) DO UPDATE SET
+         rev=excluded.rev,page_index=excluded.page_index,width=excluded.width,height=excluded.height,
+         bytes=excluded.bytes,created_at=excluded.created_at",
+        params![cover.edition_id, cover.cover.rev, cover.page_index, cover.width, cover.height,
+            cover.cover.bytes, cover.created_at],
+    )?;
+    tx.execute(
+        "DELETE FROM cover_failures WHERE edition_id=?1",
+        [cover.edition_id],
+    )?;
+    Ok(())
+}
+
+/// 在缩略图库读连接上读取封面版本号与编码数据。
+pub fn get(conn: &Connection, edition: EditionId) -> Result<Option<Cover>, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT rev,bytes FROM covers WHERE edition_id=?1",
+            [edition],
+            |r| {
+                Ok(Cover {
+                    rev: r.get(0)?,
+                    bytes: r.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// 在缩略图库读连接上只取封面版本号。
+pub fn get_rev(conn: &Connection, edition: EditionId) -> Result<Option<String>, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT rev FROM covers WHERE edition_id=?1",
+            [edition],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// 在缩略图库写事务中删除指定版本的封面；失败标记仍可用于抑制重试。
+pub fn delete(tx: &Transaction<'_>, edition: EditionId) -> Result<bool, DbError> {
+    Ok(tx.execute("DELETE FROM covers WHERE edition_id=?1", [edition])? != 0)
+}
+
+/// 某个版本生成封面失败的标记。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverFailure {
+    pub edition_id: EditionId,
+    pub rev: String,
+    pub code: ErrorCode,
+    pub failed_at: i64,
+}
+
+/// 在缩略图库写事务中记录失败，版本号更新时替换旧标记。
+pub fn record_failure(tx: &Transaction<'_>, failure: &CoverFailure) -> Result<(), DbError> {
+    check_rev(&failure.rev)?;
+    tx.execute(
+        "INSERT INTO cover_failures(edition_id,rev,code,failed_at) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(edition_id) DO UPDATE SET rev=excluded.rev,code=excluded.code,failed_at=excluded.failed_at
+         WHERE cover_failures.rev<>excluded.rev",
+        params![failure.edition_id, failure.rev, failure.code, failure.failed_at],
+    )?;
+    Ok(())
+}
+
+/// 在缩略图库读连接上按 edition_id 与当前 rev 查询失败标记。
+pub fn get_failure(
+    conn: &Connection,
+    edition: EditionId,
+    rev: &str,
+) -> Result<Option<CoverFailure>, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT rev,code,failed_at FROM cover_failures WHERE edition_id=?1 AND rev=?2",
+            params![edition, rev],
+            |r| {
+                Ok(CoverFailure {
+                    edition_id: edition,
+                    rev: r.get(0)?,
+                    code: r.get(1)?,
+                    failed_at: r.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// 清理时各表移除的记录数。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OrphansRemoved {
+    pub covers: usize,
+    pub failures: usize,
+}
+
+/// 在缩略图库写事务中删除有效 ID 集合之外的封面和失败标记。
+pub fn prune_orphans(tx: &Transaction<'_>, live: &[EditionId]) -> Result<OrphansRemoved, DbError> {
+    let ids = serde_json::json!(live.iter().map(|id| id.0).collect::<Vec<_>>()).to_string();
+    let covers = tx.execute(
+        "DELETE FROM covers WHERE edition_id NOT IN (SELECT value FROM json_each(?1))",
+        [&ids],
+    )?;
+    let failures = tx.execute(
+        "DELETE FROM cover_failures WHERE edition_id NOT IN (SELECT value FROM json_each(?1))",
+        [&ids],
+    )?;
+    Ok(OrphansRemoved { covers, failures })
+}
