@@ -1,0 +1,570 @@
+use benzi_core::{
+    db::{
+        migrate::{apply_library, library_migrations, Migration},
+        repo::settings,
+        LibraryDb, ThumbsDb,
+    },
+    error::ErrorCode,
+};
+use rusqlite::{Connection, OptionalExtension};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use tempfile::tempdir;
+
+const LIBRARY_TABLES: &[(&str, &str)] = &[
+    ("meta", "key:TEXT value:TEXT"),
+    ("schema_migrations", "version:INTEGER name:TEXT checksum:TEXT applied_at:INTEGER app_version:TEXT"),
+    ("volumes", "id:INTEGER serial:INTEGER guid_path:TEXT label:TEXT fs_name:TEXT bus_type:TEXT seek_penalty:INTEGER last_mount:TEXT last_seen_at:INTEGER"),
+    ("roots", "id:INTEGER volume_id:INTEGER rel_path:TEXT display_name:TEXT enabled:INTEGER added_at:INTEGER last_full_scan_at:INTEGER last_check_at:INTEGER"),
+    ("dirs", "id:INTEGER root_id:INTEGER parent_id:INTEGER rel_path:TEXT mtime_ns:INTEGER kind:TEXT image_count:INTEGER subdir_count:INTEGER seen_scan_id:INTEGER"),
+    ("works", "id:INTEGER kind:TEXT title:TEXT title_norm:TEXT rating:INTEGER rating_source:TEXT acquired_at:INTEGER created_at:INTEGER updated_at:INTEGER"),
+    ("editions", "id:INTEGER work_id:INTEGER root_id:INTEGER dir_id:INTEGER rel_path:TEXT name:TEXT format:TEXT size_bytes:INTEGER mtime_ns:INTEGER page_count:INTEGER fp:BLOB fp_algo:INTEGER fp_at:INTEGER status:TEXT missing_since:INTEGER error_code:TEXT added_at:INTEGER updated_at:INTEGER seen_scan_id:INTEGER"),
+    ("progress", "edition_id:INTEGER page:INTEGER page_count:INTEGER updated_at:INTEGER"),
+    ("tags", "id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT created_at:INTEGER"),
+    ("work_tags", "work_id:INTEGER tag_id:INTEGER source:TEXT confidence:REAL confirmed:INTEGER created_at:INTEGER"),
+    ("tag_vetoes", "work_id:INTEGER tag_id:INTEGER created_at:INTEGER"),
+    ("series", "id:INTEGER name:TEXT name_norm:TEXT source:TEXT created_at:INTEGER"),
+    ("work_series", "work_id:INTEGER series_id:INTEGER ordinal:REAL source:TEXT"),
+    ("folder_rules", "id:INTEGER root_id:INTEGER rel_path:TEXT meaning:TEXT value:TEXT source:TEXT updated_at:INTEGER"),
+    ("jobs", "id:INTEGER kind:TEXT priority:INTEGER state:TEXT resource:TEXT target_kind:TEXT target_id:INTEGER dedupe_key:TEXT payload:TEXT checkpoint:TEXT attempts:INTEGER max_attempts:INTEGER not_before:INTEGER last_error:TEXT created_at:INTEGER updated_at:INTEGER started_at:INTEGER finished_at:INTEGER"),
+    ("scan_runs", "id:INTEGER root_id:INTEGER mode:TEXT status:TEXT threads:INTEGER started_at:INTEGER finished_at:INTEGER duration_ms:INTEGER dirs_checked:INTEGER dirs_changed:INTEGER editions_added:INTEGER editions_updated:INTEGER editions_missing:INTEGER editions_relinked:INTEGER issues:INTEGER"),
+    ("scan_issues", "id:INTEGER scan_id:INTEGER rel_path:TEXT code:TEXT detail:TEXT"),
+    ("settings", "key:TEXT value:TEXT updated_at:INTEGER"),
+];
+
+const THUMBS_TABLES: &[(&str, &str)] = &[
+    ("covers", "edition_id:INTEGER rev:TEXT page_index:INTEGER width:INTEGER height:INTEGER bytes:BLOB created_at:INTEGER"),
+    ("cover_failures", "edition_id:INTEGER rev:TEXT code:TEXT failed_at:INTEGER"),
+];
+
+const INDEXES: &[(&str, &str, &str, bool, bool)] = &[
+    ("meta", "sqlite_autoindex_meta_1", "key", true, false),
+    (
+        "volumes",
+        "sqlite_autoindex_volumes_1",
+        "serial",
+        true,
+        false,
+    ),
+    (
+        "roots",
+        "sqlite_autoindex_roots_1",
+        "volume_id rel_path",
+        true,
+        false,
+    ),
+    (
+        "dirs",
+        "sqlite_autoindex_dirs_1",
+        "root_id rel_path",
+        true,
+        false,
+    ),
+    ("dirs", "dirs_parent", "parent_id", false, false),
+    ("works", "works_title_norm", "title_norm", false, false),
+    (
+        "editions",
+        "sqlite_autoindex_editions_1",
+        "root_id rel_path",
+        true,
+        false,
+    ),
+    ("editions", "editions_work", "work_id", false, false),
+    ("editions", "editions_dir", "dir_id", false, false),
+    ("editions", "editions_fp", "fp", false, true),
+    ("editions", "editions_added", "added_at", false, false),
+    (
+        "tags",
+        "sqlite_autoindex_tags_1",
+        "namespace name_norm",
+        true,
+        false,
+    ),
+    (
+        "work_tags",
+        "sqlite_autoindex_work_tags_1",
+        "work_id tag_id",
+        true,
+        false,
+    ),
+    ("work_tags", "work_tags_tag", "tag_id", false, false),
+    (
+        "tag_vetoes",
+        "sqlite_autoindex_tag_vetoes_1",
+        "work_id tag_id",
+        true,
+        false,
+    ),
+    (
+        "series",
+        "sqlite_autoindex_series_1",
+        "name_norm",
+        true,
+        false,
+    ),
+    (
+        "work_series",
+        "sqlite_autoindex_work_series_1",
+        "work_id series_id",
+        true,
+        false,
+    ),
+    (
+        "work_series",
+        "work_series_series",
+        "series_id ordinal",
+        false,
+        false,
+    ),
+    (
+        "folder_rules",
+        "sqlite_autoindex_folder_rules_1",
+        "root_id rel_path",
+        true,
+        false,
+    ),
+    ("jobs", "jobs_dedupe", "dedupe_key", true, true),
+    ("jobs", "jobs_pick", "state priority id", false, false),
+    ("scan_issues", "scan_issues_scan", "scan_id", false, false),
+    (
+        "settings",
+        "sqlite_autoindex_settings_1",
+        "key",
+        true,
+        false,
+    ),
+];
+
+fn check_schema(
+    conn: &Connection,
+    tables: &[(&str, &str)],
+    indexes: &[(&str, &str, &str, bool, bool)],
+) {
+    let count: usize = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, tables.len());
+    for &(table, columns) in tables {
+        let mut stmt = conn
+            .prepare("SELECT name || ':' || type FROM pragma_table_info(?1) ORDER BY cid")
+            .unwrap();
+        let actual = stmt
+            .query_map([table], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join(" ");
+        assert_eq!(actual, columns, "{table}");
+        let (strict, without_rowid): (bool, bool) = conn
+            .query_row(
+                "SELECT strict,wr FROM pragma_table_list WHERE name=?1 AND schema='main'",
+                [table],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(strict, "{table}");
+        assert_eq!(
+            without_rowid,
+            matches!(table, "work_tags" | "tag_vetoes" | "work_series")
+        );
+        let mut stmt = conn
+            .prepare("SELECT name, \"unique\", partial FROM pragma_index_list(?1) ORDER BY name")
+            .unwrap();
+        let actual = stmt
+            .query_map([table], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let mut expected = Vec::new();
+        for &(_, name, columns, unique, partial) in indexes.iter().filter(|index| index.0 == table)
+        {
+            expected.push((name.to_owned(), unique, partial));
+            let mut stmt = conn
+                .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
+                .unwrap();
+            let indexed = stmt
+                .query_map([name], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join(" ");
+            assert_eq!(indexed, columns, "{table}.{name}");
+        }
+        expected.sort();
+        assert_eq!(actual, expected, "{table}");
+    }
+}
+
+fn integer_pragma(conn: &Connection, name: &str) -> i32 {
+    conn.pragma_query_value(None, name, |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn current_schemas_match_tables_and_indexes() {
+    let dir = tempdir().unwrap();
+    let lib = LibraryDb::open(dir.path()).unwrap();
+    let thumbs = ThumbsDb::open(dir.path()).unwrap();
+    lib.read(|conn| {
+        check_schema(conn, LIBRARY_TABLES, INDEXES);
+        // table_info 能核对主键列，AUTOINCREMENT 需从表定义核对。
+        let root_pk: i64 = conn.query_row(
+            "SELECT pk FROM pragma_table_info('roots') WHERE name='id'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(root_pk, 1);
+        let roots_ddl: String = conn.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='roots'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
+        assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
+        assert_eq!(integer_pragma(conn, "user_version"), 1);
+        assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
+        assert_eq!(integer_pragma(conn, "query_only"), 1);
+        assert_eq!(integer_pragma(conn, "synchronous"), 1);
+        assert_eq!(integer_pragma(conn, "busy_timeout"), 5_000);
+        assert_eq!(integer_pragma(conn, "mmap_size"), 268_435_456);
+        assert_eq!(integer_pragma(conn, "cache_size"), -65_536);
+        assert_eq!(integer_pragma(conn, "temp_store"), 2);
+        let journal: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        assert_eq!(journal, "wal");
+        assert!(conn.execute("DELETE FROM meta", []).is_err());
+        let sqlite = rusqlite::version_number();
+        assert!(sqlite >= 3_045_000, "{sqlite}");
+        Ok(())
+    })
+    .unwrap();
+    thumbs
+        .read(|conn| {
+            check_schema(conn, THUMBS_TABLES, &[]);
+            assert_eq!(integer_pragma(conn, "application_id"), 1_113_216_049);
+            assert_eq!(integer_pragma(conn, "user_version"), 1);
+            Ok(())
+        })
+        .unwrap();
+    let error = lib.write(|tx| {
+        assert_eq!(integer_pragma(tx, "foreign_keys"), 1);
+        tx.execute("INSERT INTO roots(volume_id,rel_path,display_name,added_at) VALUES (999,'','test',0)", [])?;
+        Ok(())
+    }).unwrap_err();
+    assert!(
+        matches!(&error, benzi_core::error::DbError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
+        if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+    );
+    assert!(!dir.path().join("backups").exists());
+}
+
+fn v2(sql: &'static str) -> Vec<Migration<'static>> {
+    let mut migrations = library_migrations().to_vec();
+    migrations.push(Migration {
+        version: 2,
+        name: "synthetic_v2",
+        sql,
+    });
+    migrations
+}
+
+fn backup_files(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn injected_upgrade_keeps_a_pre_migration_snapshot_including_wal() {
+    let dir = tempdir().unwrap();
+    let library = LibraryDb::open(dir.path()).unwrap();
+    library
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES ('synthetic','committed')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    let uuid = settings::get_meta(&conn).unwrap().db_uuid;
+    let migrations = v2("CREATE TABLE synthetic_upgrade(id INTEGER PRIMARY KEY) STRICT;");
+    apply_library(&mut conn, dir.path(), &migrations).unwrap();
+    assert_eq!(integer_pragma(&conn, "user_version"), 2);
+    assert_eq!(settings::get_meta(&conn).unwrap().db_uuid, uuid);
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+    let history: (String, String) = conn
+        .query_row(
+            "SELECT name,checksum FROM schema_migrations WHERE version=2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        history,
+        (
+            "synthetic_v2".into(),
+            format!(
+                "{:016x}",
+                twox_hash::xxhash3_64::Hasher::oneshot(migrations[1].sql.as_bytes())
+            )
+        )
+    );
+    let files = backup_files(dir.path());
+    assert_eq!(files.len(), 1);
+    let file = files[0].file_name().unwrap().to_str().unwrap();
+    assert!(file.starts_with("library-v1-") && file.ends_with(".db"));
+    assert_eq!(file.len(), "library-v1-00000000-000000.db".len());
+    let snapshot = Connection::open(&files[0]).unwrap();
+    assert_eq!(integer_pragma(&snapshot, "user_version"), 1);
+    let value: String = snapshot
+        .query_row("SELECT value FROM meta WHERE key='synthetic'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(value, "committed");
+    assert!(snapshot.prepare("SELECT * FROM synthetic_upgrade").is_err());
+    apply_library(&mut conn, dir.path(), &migrations).unwrap();
+    assert_eq!(backup_files(dir.path()), files);
+}
+
+#[test]
+fn broken_migration_rolls_back_ddl_and_version() {
+    let dir = tempdir().unwrap();
+    drop(LibraryDb::open(dir.path()).unwrap());
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    let migrations =
+        v2("CREATE TABLE synthetic_upgrade(id INTEGER); INSERT INTO nonexistent VALUES (1);");
+    let error = apply_library(&mut conn, dir.path(), &migrations).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::MigrationFailed);
+    assert_eq!(integer_pragma(&conn, "user_version"), 1);
+    assert!(conn.prepare("SELECT * FROM synthetic_upgrade").is_err());
+    let version = conn
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version=2",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+        .unwrap();
+    assert_eq!(version, None);
+    assert_eq!(backup_files(dir.path()).len(), 1);
+    drop(conn);
+    assert!(LibraryDb::open(dir.path()).is_ok());
+}
+
+#[test]
+fn backup_failure_stops_upgrade() {
+    let dir = tempdir().unwrap();
+    drop(LibraryDb::open(dir.path()).unwrap());
+    fs::write(dir.path().join("backups"), b"synthetic").unwrap();
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    let error = apply_library(
+        &mut conn,
+        dir.path(),
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::MigrationFailed);
+    assert_eq!(integer_pragma(&conn, "user_version"), 1);
+    assert!(conn.prepare("SELECT * FROM synthetic_upgrade").is_err());
+}
+
+#[test]
+fn redirected_backup_directory_stops_upgrade() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let target = dir.path().join("target");
+    drop(LibraryDb::open(&data).unwrap());
+    fs::create_dir(&target).unwrap();
+    #[cfg(windows)]
+    {
+        // 目录联接可用普通用户权限创建，相对路径限定在本次临时目录内。
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j", "backups", r"..\target"])
+            .current_dir(&data)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, data.join("backups")).unwrap();
+    assert_eq!(
+        fs::canonicalize(data.join("backups")).unwrap(),
+        fs::canonicalize(&target).unwrap()
+    );
+    let mut conn = Connection::open(data.join("library.db")).unwrap();
+    let error = apply_library(
+        &mut conn,
+        &data,
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::MigrationFailed);
+    assert_eq!(integer_pragma(&conn, "user_version"), 1);
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+}
+
+#[test]
+fn altered_history_newer_version_and_invalid_identity_are_rejected() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    drop(LibraryDb::open(dir.path()).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("UPDATE schema_migrations SET checksum='bad'", [])
+        .unwrap();
+    assert_eq!(
+        LibraryDb::open(dir.path()).err().unwrap().code(),
+        ErrorCode::MigrationFailed
+    );
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    assert_eq!(
+        LibraryDb::open(dir.path()).err().unwrap().code(),
+        ErrorCode::DbTooNew
+    );
+    conn.pragma_update(None, "application_id", 42).unwrap();
+    assert_eq!(
+        LibraryDb::open(dir.path()).err().unwrap().code(),
+        ErrorCode::Database
+    );
+    conn.pragma_update(None, "application_id", 0).unwrap();
+    conn.pragma_update(None, "user_version", 0).unwrap();
+    assert_eq!(
+        LibraryDb::open(dir.path()).err().unwrap().code(),
+        ErrorCode::Database
+    );
+}
+
+#[test]
+fn backups_keep_the_five_latest_across_versions() {
+    let dir = tempdir().unwrap();
+    drop(LibraryDb::open(dir.path()).unwrap());
+    let backups = dir.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    for (version, year) in [
+        (9, 2000),
+        (7, 2001),
+        (5, 2002),
+        (4, 2003),
+        (3, 2004),
+        (2, 2005),
+    ] {
+        fs::write(
+            backups.join(format!("library-v{version}-{year}0101-123456.db")),
+            [],
+        )
+        .unwrap();
+    }
+    let unrelated = backups.join("unrelated.db");
+    fs::write(&unrelated, []).unwrap();
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(
+        &mut conn,
+        dir.path(),
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap();
+    for name in [
+        "library-v9-20000101-123456.db",
+        "library-v7-20010101-123456.db",
+    ] {
+        assert!(!backups.join(name).exists());
+    }
+    assert!(unrelated.exists());
+    assert_eq!(backup_files(dir.path()).len(), 6);
+}
+
+#[test]
+fn clock_rollback_preserves_the_current_pre_migration_backup() {
+    let dir = tempdir().unwrap();
+    drop(LibraryDb::open(dir.path()).unwrap());
+    let backups = dir.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    for day in 1..=5 {
+        fs::write(
+            backups.join(format!("library-v1-9999010{day}-000000.db")),
+            [],
+        )
+        .unwrap();
+    }
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(
+        &mut conn,
+        dir.path(),
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap();
+    let files = backup_files(dir.path());
+    assert_eq!(files.len(), 5);
+    let fresh = files
+        .iter()
+        .find(|path| path.metadata().unwrap().len() > 0)
+        .unwrap();
+    let snapshot = Connection::open(fresh).unwrap();
+    assert_eq!(integer_pragma(&snapshot, "user_version"), 1);
+    assert_eq!(
+        settings::get_meta(&snapshot).unwrap(),
+        settings::get_meta(&conn).unwrap()
+    );
+}
+
+#[test]
+fn long_unicode_data_paths_support_both_databases_and_backups() {
+    let dir = tempdir().unwrap();
+    let component = "合成テスト".repeat(14);
+    let data_dir = (0..6).fold(dir.path().to_path_buf(), |path, _| path.join(&component));
+    drop(LibraryDb::open(&data_dir).unwrap());
+    drop(ThumbsDb::open(&data_dir).unwrap());
+
+    let data_dir = fs::canonicalize(data_dir).unwrap();
+    let library = data_dir.join("library.db");
+    #[cfg(windows)]
+    let mut conn = Connection::open_with_flags_and_vfs(
+        &library,
+        rusqlite::OpenFlags::default(),
+        "win32-longpath",
+    )
+    .unwrap();
+    #[cfg(not(windows))]
+    let mut conn = Connection::open(&library).unwrap();
+    apply_library(
+        &mut conn,
+        &data_dir,
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap();
+    assert_eq!(integer_pragma(&conn, "user_version"), 2);
+    assert_eq!(backup_files(&data_dir).len(), 1);
+}
+
+#[test]
+fn public_error_codes_match_wire_contract() {
+    let expected = "invalid_argument not_found already_exists conflict path_not_allowed library_offline permission_denied io unsupported_format corrupt_file path_not_unicode database db_too_new migration_failed busy cancelled timeout not_implemented internal";
+    for wire in expected.split_whitespace() {
+        let code = ErrorCode::parse(wire).unwrap();
+        assert_eq!(code.as_str(), wire);
+        assert_eq!(
+            code.is_retryable(),
+            matches!(wire, "io" | "busy" | "timeout" | "library_offline")
+        );
+    }
+    assert_eq!(ErrorCode::parse("unknown"), None);
+}
