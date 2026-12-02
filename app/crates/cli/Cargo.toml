@@ -1,0 +1,18 @@
+[package]
+name = "benzi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "benzi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "=1.0.105"
+benzi-core = { path = "../core" }
+same-file = "=1.0.6"
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+tempfile = "=3.23.0"

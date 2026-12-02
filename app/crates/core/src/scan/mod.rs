@@ -1,0 +1,258 @@
+//! 并行扫描资料根目录，将结果交给主库的专用写线程。
+mod discover;
+mod error;
+mod ingest;
+mod listing;
+mod reconcile;
+pub(crate) use listing::linked;
+
+pub use crate::db::repo::scans::{ScanMode, ScanOutcome, ScanStats};
+use crate::{
+    db::{
+        repo::{
+            folders, roots,
+            scans::{self, ScanIssue},
+            RootId, ScanRunId, VolumeId,
+        },
+        LibraryDb,
+    },
+    error::{DbError, ErrorCode},
+};
+pub use error::ScanError;
+use rayon::ThreadPool;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug)]
+pub struct ScanRequest {
+    pub root_id: RootId,
+    pub root_path: PathBuf,
+    pub mode: ScanMode,
+    pub threads: usize,
+    pub subtree: Option<String>,
+}
+#[derive(Debug, Clone)]
+pub struct ScanProgress {
+    pub root_id: RootId,
+    pub mode: ScanMode,
+    pub phase: &'static str,
+    pub dirs_done: usize,
+    pub dirs_total: Option<usize>,
+    pub editions_found: usize,
+}
+#[derive(Debug)]
+pub struct ScanSummary {
+    pub scan_id: ScanRunId,
+    pub root_id: RootId,
+    pub mode: ScanMode,
+    pub status: ScanOutcome,
+    pub duration_ms: i64,
+    pub stats: ScanStats,
+    pub files_listed: usize,
+    pub unsupported_archives: usize,
+}
+
+fn now() -> i64 {
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+fn issue(path: &str, code: ErrorCode) -> ScanIssue {
+    ScanIssue {
+        rel_path: path.into(),
+        code,
+        detail: None,
+    }
+}
+
+struct Session<'a> {
+    db: &'a LibraryDb,
+    req: &'a ScanRequest,
+    cancel: &'a AtomicBool,
+    progress: &'a dyn Fn(ScanProgress),
+    last: Option<Instant>,
+    pool: ThreadPool,
+    summary: ScanSummary,
+    volume: VolumeId,
+    found: usize,
+}
+impl Session<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+    fn report(&mut self, phase: &'static str, total: Option<usize>) {
+        if self
+            .last
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+        {
+            return;
+        }
+        self.last = Some(Instant::now());
+        (self.progress)(ScanProgress {
+            root_id: self.req.root_id,
+            mode: self.req.mode,
+            phase,
+            dirs_done: self.summary.stats.dirs_checked as usize,
+            dirs_total: total,
+            editions_found: self.found,
+        });
+    }
+    fn issues(&self, issues: Vec<ScanIssue>) -> Result<(), ScanError> {
+        let scan = self.summary.scan_id;
+        Ok(self
+            .db
+            .write_batches(issues, move |tx, rows| scans::append_issues(tx, scan, rows))?)
+    }
+    fn execute(&mut self) -> Result<(), ScanError> {
+        let root = self.req.root_id;
+        let rules = self.db.read(|c| folders::list_rules(c, root))?;
+        let ignore = rules
+            .into_iter()
+            .filter_map(|r| {
+                (r.rule.meaning == folders::FolderMeaning::Ignore).then_some(r.rule.rel_path)
+            })
+            .collect::<BTreeSet<_>>();
+        if self.req.mode == ScanMode::Verify {
+            return ingest::verify(self, &ignore);
+        }
+        let known: BTreeMap<_, _> = self
+            .db
+            .read(|c| folders::list_dirs(c, root))?
+            .into_iter()
+            .map(|d| (d.snapshot.rel_path.clone(), d))
+            .collect();
+        if known.keys().any(|p| !listing::valid(p)) {
+            return Err(ScanError::Invalid);
+        }
+        let changes = discover::discover(self, &known, &ignore)?;
+        ingest::apply(self, changes, &known, &ignore)
+    }
+}
+
+// 同一主库上的重新关联可能跨根，避免两个扫描同时消费同一个失效候选。
+static ACTIVE: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+struct Lease(usize);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Ok(mut set) = ACTIVE.lock() {
+            set.remove(&self.0);
+        }
+    }
+}
+/// 在调用方的后台线程上运行一次扫描；回调由该线程节流发送。
+pub fn run_scan(
+    db: &LibraryDb,
+    req: &ScanRequest,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(ScanProgress),
+) -> Result<ScanSummary, ScanError> {
+    let scope = req.subtree.as_deref().unwrap_or("");
+    if !listing::valid(scope)
+        || scope.split('/').any(crate::pages::skip)
+        || req.threads == 0
+        || req.threads > u32::MAX as usize
+    {
+        return Err(ScanError::Invalid);
+    }
+    root_available(req)?;
+    let request = ScanRequest {
+        root_path: fs::canonicalize(&req.root_path)?,
+        ..req.clone()
+    };
+    let req = &request;
+    let key = std::ptr::from_ref(db).addr();
+    if !ACTIVE.lock().map_err(|_| DbError::Closed)?.insert(key) {
+        return Err(ScanError::Busy);
+    }
+    let _lease = Lease(key);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(req.threads)
+        .build()?;
+    let root = req.root_id;
+    let mode = req.mode;
+    let threads = req.threads as u32;
+    let volume = db.read(|c| {
+        Ok(
+            c.query_row("SELECT volume_id FROM roots WHERE id=?1", [root], |r| {
+                r.get(0)
+            })?,
+        )
+    })?;
+    let start = Instant::now();
+    let id = db.write(move |tx| scans::start(tx, root, mode, threads, now()))?;
+    let mut s = Session {
+        db,
+        req,
+        cancel,
+        progress,
+        last: None,
+        pool,
+        volume,
+        found: 0,
+        summary: ScanSummary {
+            scan_id: id,
+            root_id: root,
+            mode,
+            status: ScanOutcome::Ok,
+            duration_ms: 0,
+            stats: ScanStats::default(),
+            files_listed: 0,
+            unsupported_archives: 0,
+        },
+    };
+    let result = s.execute();
+    s.summary.duration_ms = start.elapsed().as_millis() as i64;
+    let duration = s.summary.duration_ms;
+    s.summary.stats.issues = db.read(|c| {
+        Ok(c.query_row(
+            "SELECT count(*) FROM scan_issues WHERE scan_id=?1",
+            [id],
+            |r| r.get(0),
+        )?)
+    })?;
+    let stats = s.summary.stats;
+    let status = if result.is_err() {
+        ScanOutcome::Failed
+    } else if s.summary.status == ScanOutcome::Cancelled {
+        ScanOutcome::Cancelled
+    } else if stats.issues > 0 {
+        ScanOutcome::Partial
+    } else {
+        ScanOutcome::Ok
+    };
+    s.summary.status = status;
+    let whole = req.subtree.is_none();
+    db.write(move |tx| {
+        let time = now();
+        scans::finish(tx, id, status, time, duration, stats)?;
+        if whole && status == ScanOutcome::Ok && mode != ScanMode::Verify {
+            roots::update_scan_times(
+                tx,
+                root,
+                (mode == ScanMode::Full).then_some(time),
+                Some(time),
+            )?;
+        }
+        Ok(())
+    })?;
+    result?;
+    Ok(s.summary)
+}
+
+fn root_available(req: &ScanRequest) -> Result<(), ScanError> {
+    fs::read_dir(&req.root_path)
+        .and_then(|mut iter| iter.next().transpose().map(drop))
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                e.into()
+            } else {
+                ScanError::Offline
+            }
+        })
+}
