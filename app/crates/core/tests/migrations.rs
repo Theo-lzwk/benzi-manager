@@ -445,6 +445,40 @@ fn backups_keep_the_five_latest_across_versions() {
 }
 
 #[test]
+fn clock_rollback_preserves_the_current_pre_migration_backup() {
+    let dir = tempdir().unwrap();
+    drop(LibraryDb::open(dir.path()).unwrap());
+    let backups = dir.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    for day in 1..=5 {
+        fs::write(
+            backups.join(format!("library-v1-9999010{day}-000000.db")),
+            [],
+        )
+        .unwrap();
+    }
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(
+        &mut conn,
+        dir.path(),
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap();
+    let files = backup_files(dir.path());
+    assert_eq!(files.len(), 5);
+    let fresh = files
+        .iter()
+        .find(|path| path.metadata().unwrap().len() > 0)
+        .unwrap();
+    let snapshot = Connection::open(fresh).unwrap();
+    assert_eq!(integer_pragma(&snapshot, "user_version"), 1);
+    assert_eq!(
+        settings::get_meta(&snapshot).unwrap(),
+        settings::get_meta(&conn).unwrap()
+    );
+}
+
+#[test]
 fn long_unicode_data_paths_support_both_databases_and_backups() {
     let dir = tempdir().unwrap();
     let component = "合成テスト".repeat(14);
