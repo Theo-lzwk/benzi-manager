@@ -4,7 +4,7 @@
 #   --at HH:MM  先等到这个时间（本地时间，已过则视为明天）再开始。
 # 处理：
 #   - 本次运行的 events.jsonl 里出现 "usage limit" → 读出 "try again at H:MM AM/PM"，
-#     把工作区里被打断的半截改动存成 <日志目录>/interrupted-partial.diff，还原工作区（git checkout + clean，忽略的文件保留），
+#     把工作区里被打断的半截改动存成 <日志目录>/interrupted-partial.diff（新建文件打包为 interrupted-untracked.tar），还原工作区（git checkout + clean，忽略的文件保留），
 #     睡到恢复时间 + 2 分钟，再派同一轮；如果被打断的是自审（kind=review），只重跑自审。
 #   - 其他结果（成功或真正的失败）直接返回调度脚本的退出码。
 set -uo pipefail
@@ -29,7 +29,8 @@ for attempt in $(seq 1 10); do
   # exec 接自审时会打印两段「日志:」，取最后一段
   LOG="$(printf '%s\n' "$OUT" | sed -n 's/^日志: //p' | tail -n 1)"
   if [[ -n "$LOG" && -f "$LOG/events.jsonl" ]] && grep -q 'usage limit' "$LOG/events.jsonl"; then
-    WHEN="$(grep -o 'try again at [0-9]*:[0-9]* [AP]M' "$LOG/events.jsonl" | tail -n 1 | sed 's/try again at //')"
+    # 两种格式："try again at 7:52 PM" 或 "try again at Dec 3rd, 2026 1:32 AM"（去掉序数后缀和逗号，交给 date -d）
+    WHEN="$(grep -o 'try again at [A-Za-z0-9 ,:]*[AP]M' "$LOG/events.jsonl" | tail -n 1 | sed -E -e 's/try again at //' -e 's/([0-9])(st|nd|rd|th)\b/\1/' -e 's/,//g')"
     META="$LOG/meta.txt"
     TASK="$(sed -n 's/.*task=\([^ ]*\).*/\1/p' "$META" | head -n 1)"
     ROUND="$(sed -n 's/.* round=\([^ ]*\).*/\1/p' "$META" | head -n 1)"
@@ -40,6 +41,10 @@ for attempt in $(seq 1 10); do
     echo "[codex-retry] 额度用完（$TASK r$ROUND $KIND），恢复时间 ${WHEN:-未知}"
     git -C "$WD" diff > "$LOG/interrupted-partial.diff" 2>/dev/null || true
     git -C "$WD" ls-files --others --exclude-standard > "$LOG/interrupted-untracked.txt" 2>/dev/null || true
+    # 新建的文件（未跟踪）会被下面的 clean 删掉，先把内容打包保存
+    if [[ -s "$LOG/interrupted-untracked.txt" ]]; then
+      tar -C "$WD" -cf "$LOG/interrupted-untracked.tar" -T "$LOG/interrupted-untracked.txt" 2>/dev/null || true
+    fi
     git -C "$WD" checkout -- . && git -C "$WD" clean -fdq
     if [[ "$KIND" == "review" ]]; then
       ARGS=(-t "$TASK" -m "$MODEL" -e "$EFFORT" -r "$ROUND" -w "$WD" -k review)
