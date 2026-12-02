@@ -191,14 +191,14 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
-const THUMBS_SUFFIXES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
+const DATABASE_SUFFIXES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
 
-fn check_thumbs_files(data_dir: &Path) -> Result<(), DbError> {
-    for suffix in THUMBS_SUFFIXES {
-        let path = data_dir.join(format!("{}{suffix}", Kind::Thumbs.file_name()));
+fn check_database_files(data_dir: &Path, kind: Kind) -> Result<(), DbError> {
+    for suffix in DATABASE_SUFFIXES {
+        let path = data_dir.join(format!("{}{suffix}", kind.file_name()));
         match fs::symlink_metadata(path) {
             Ok(metadata) if !metadata.is_file() => {
-                return Err(DbError::InvalidArgument("缩略图库及其附属文件须为普通文件"));
+                return Err(DbError::InvalidArgument("数据库及其附属文件须为普通文件"));
             }
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
@@ -221,7 +221,7 @@ fn quarantine_thumbs(data_dir: &Path) -> Result<(), DbError> {
 
     // WAL 可能含有尚未检查点的缓存数据，保留与原库相同的后缀。
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for suffix in THUMBS_SUFFIXES {
+    for suffix in DATABASE_SUFFIXES {
         let from = data_dir.join(format!("{}{suffix}", Kind::Thumbs.file_name()));
         let mut archive_name = archive.as_os_str().to_os_string();
         archive_name.push(suffix);
@@ -295,6 +295,7 @@ impl LibraryDb {
         let data_dir = data_dir.as_ref();
         fs::create_dir_all(data_dir)?;
         let data_dir = fs::canonicalize(data_dir)?;
+        check_database_files(&data_dir, Kind::Library)?;
         let writer = Database::prepare(&data_dir, Kind::Library)?;
         Database::start(
             &data_dir.join(Kind::Library.file_name()),
@@ -318,7 +319,7 @@ impl ThumbsDb {
         fs::create_dir_all(data_dir)?;
         let data_dir = fs::canonicalize(data_dir)?;
         let path = data_dir.join(Kind::Thumbs.file_name());
-        check_thumbs_files(&data_dir)?;
+        check_database_files(&data_dir, Kind::Thumbs)?;
         let existing = path.try_exists()?;
         let writer = match Database::prepare(&data_dir, Kind::Thumbs) {
             Ok(writer) => writer,

@@ -120,6 +120,22 @@ fn settings_and_meta_round_trip_and_invalid_keys_fall_back_individually() {
     assert_eq!(db.read(settings::get).unwrap(), saved);
 
     db.write(|tx| {
+        tx.execute(
+            "UPDATE settings SET value=CAST(x'FF' AS TEXT) WHERE key='scan.threads'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        db.read(settings::get).unwrap(),
+        Settings {
+            scan_threads: None,
+            ..saved
+        }
+    );
+
+    db.write(|tx| {
         tx.execute_batch(
             "UPDATE settings SET value='0' WHERE key='scan.threads';
              UPDATE settings SET value='false' WHERE key='scan.watch_quiet_secs';
