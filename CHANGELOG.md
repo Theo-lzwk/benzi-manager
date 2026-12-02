@@ -2,6 +2,19 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.1.0]
+
+进入 P1。
+
+### 新增
+
+- 平台层（T-P1-001）：新 crate `benzi-platform`，提供 `volume_of`、`mounted_volumes`、`find_mount_by_serial`、`split_volume_path`，用来按卷序列号识别外置盘、在盘符变化后找回根目录。路径先解析为真实路径（处理 subst 盘符和目录联接），只返回真实盘符，单个盘符出错时跳过并记录。轮询一次约 0.2 ms。附带示例 `volinfo`。
+
+### 规格
+
+- S002 D1.3：roots 自增 id、删根取消排队任务、设置取值范围、缩略图库被锁时不重建。
+- S002 D1.4：访问资料库一律用扩展路径（`\\?\`），避免名字末尾的 `.` 和空格被 Win32 去掉。
+
 ## [0.0.6]
 
 ### 新增
