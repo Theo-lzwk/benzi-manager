@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use benzi_platform::{
-    find_mount_by_serial, mounted_volumes, split_volume_path, volume_of, BusType, PlatformError,
+    find_mount_by_serial, mounted_volumes, split_volume_path, volume_of, BusType,
 };
 
 #[test]
@@ -46,13 +46,12 @@ fn library_is_usb_without_seek_penalty() {
         println!("跳过卷设备检查：未设置 BENZI_LIBRARY");
         return;
     };
-    let info = match volume_of(Path::new(&library)) {
-        Err(PlatformError::NotFound) => {
-            println!("跳过卷设备检查：资料库路径不存在");
-            return;
-        }
-        result => result.unwrap(),
-    };
+    let library = Path::new(&library);
+    if !library.try_exists().unwrap() {
+        println!("跳过卷设备检查：资料库路径不存在");
+        return;
+    }
+    let info = volume_of(library).unwrap();
     assert_eq!(info.bus_type, BusType::Usb);
     assert_eq!(info.seek_penalty, Some(false));
 }
@@ -61,12 +60,22 @@ struct TempTree(PathBuf);
 
 impl TempTree {
     fn new() -> Self {
+        let temp_dir = env::temp_dir();
+        if let Some(library) = env::var_os("BENZI_LIBRARY") {
+            match fs::canonicalize(library) {
+                Ok(library) => assert!(
+                    !fs::canonicalize(&temp_dir).unwrap().starts_with(library),
+                    "临时目录位于资料库内，无法创建长路径测试目录"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("无法核实资料库位置：{error}"),
+            }
+        }
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            env::temp_dir().join(format!("benzi-platform-{}-{timestamp}", std::process::id()));
+        let root = temp_dir.join(format!("benzi-platform-{}-{timestamp}", std::process::id()));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
