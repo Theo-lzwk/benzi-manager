@@ -263,7 +263,8 @@ else
 fi
 
 # 实现提交成功后自动接一轮自审（exec 不会触发 EXIT trap，先手动停掉镜像，自审那次会重新启动）
-if [[ "$KIND" == "impl" && -n "$SELFREVIEW" && $RC -eq 0 && "$COMMIT" == 已提交* ]]; then
+# 续接时 Codex 可能发现上次其实已经做完并提交（额度只卡在最后一条消息），这时没有新改动，也照样接自审
+if [[ "$KIND" == "impl" && -n "$SELFREVIEW" && $RC -eq 0 && ( "$COMMIT" == 已提交* || ( -n "$RESUME" && "$COMMIT" == "没有可提交的改动" ) ) ]]; then
   kill "$MIRROR_PID" 2>/dev/null || true; trap - EXIT; sleep 1
   SR_MODEL="${SELFREVIEW%%/*}"; SR_EFFORT="high"; [[ "$SELFREVIEW" == */* ]] && SR_EFFORT="${SELFREVIEW#*/}"
   echo; echo "===== 接着自审：$SR_MODEL / $SR_EFFORT ====="
