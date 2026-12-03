@@ -265,7 +265,7 @@ fn offline_cancel_ignore_and_rediscover() {
     f.run(Incremental);
     f.sql("INSERT INTO folder_rules(root_id,rel_path,meaning,source,updated_at) VALUES(1,'分类','ignore','manual',0)");
     assert_eq!(f.run(Incremental).stats.editions_missing, 1);
-    assert_eq!(f.run(Incremental).stats.dirs_changed,0);
+    assert_eq!(f.run(Incremental).stats.dirs_changed, 0);
     f.sql("DELETE FROM folder_rules");
     f.run(Incremental);
     assert_eq!(
