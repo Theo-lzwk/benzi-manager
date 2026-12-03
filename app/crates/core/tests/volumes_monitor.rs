@@ -86,6 +86,50 @@ fn db(dir: PathBuf) -> Arc<LibraryDb> {
 }
 
 #[test]
+fn stop_and_drop_discard_queued_volume_events() {
+    const WAIT: Duration = Duration::from_secs(5);
+    for explicit_stop in [true, false] {
+        let tmp = tempdir().unwrap();
+        let probe = Arc::new(Probe::default());
+        let (entered, callbacks) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let paused = Mutex::new(paused);
+        let mut monitor = VolumeMonitor::start(
+            db(tmp.path().join("db")),
+            probe.clone(),
+            Duration::from_secs(60),
+            Box::new(move |event| {
+                entered.send(event).unwrap();
+                paused.lock().unwrap().recv_timeout(WAIT).unwrap();
+            }),
+        )
+        .unwrap();
+
+        probe.mount(Some(tmp.path()));
+        monitor.check_now().unwrap();
+        assert!(callbacks.recv_timeout(WAIT).unwrap().mount.is_some());
+        probe.mount(None);
+        monitor.check_now().unwrap();
+        assert!(!monitor.is_online(VolumeId(1)));
+
+        if explicit_stop {
+            monitor.stop();
+            probe.mount(Some(tmp.path()));
+            monitor.check_now().unwrap();
+            assert!(monitor.is_online(VolumeId(1)));
+        } else {
+            drop(monitor);
+            probe.mount(Some(tmp.path()));
+        }
+        resume.send(()).unwrap();
+        assert_eq!(
+            callbacks.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+}
+
+#[test]
 fn mount_lifecycle_changes_generation_and_never_marks_editions_missing() {
     let tmp = tempdir().unwrap();
     let db = db(tmp.path().join("db"));
