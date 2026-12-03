@@ -11,11 +11,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "=1.0.105"
 benzi-core = { path = "../core" }
+rayon = "=1.11.0"
 rusqlite = { version = "=0.37.0", features = ["bundled"] }
 same-file = "=1.0.6"
 serde_json = "=1.0.154"
-
-[dev-dependencies]
 tempfile = "=3.23.0"
 
 [target.'cfg(windows)'.dependencies]
