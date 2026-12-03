@@ -101,6 +101,37 @@ fn three_interleaved_books_each_emit_one_candidate() {
 }
 
 #[test]
+fn stop_and_drop_discard_pending_and_later_filesystem_events() {
+    for explicit_stop in [true, false] {
+        let root = tempdir().unwrap();
+        let (mut watcher, rx) = watch(root.path(), None);
+        write_page(root.path(), "first", 0);
+        rx.recv_timeout(WAIT).unwrap();
+
+        write_page(root.path(), "pending", 0);
+        if explicit_stop {
+            watcher.stop();
+        } else {
+            drop(watcher);
+        }
+        write_page(root.path(), "after-stop", 0);
+        assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+    }
+}
+
+#[test]
+fn removing_the_watched_directory_terminates_monitoring() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let (_watcher, rx) = watch(&root, None);
+    fs::remove_dir(&root).unwrap();
+    let (_, batch) = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(batch.scope, WatchScope::Terminated);
+    assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+}
+
+#[test]
 fn one_hundred_consecutive_books_are_all_reported_once() {
     let root = tempdir().unwrap();
     let (_watcher, rx) = watch(root.path(), None);
@@ -161,20 +192,25 @@ fn copy_is_ingested_only_after_quiet_and_only_for_its_subtree() {
     let db = database(&tmp.path().join("db"));
     write_page(&root, "untouched", 0);
     let (tx, rx) = mpsc::channel();
+    let (enqueue, queued) = mpsc::channel::<WatchBatch>();
     let serial = benzi_platform::volume_of(&root).unwrap().serial;
     let scan_root = root.clone();
     let scan_db = db.clone();
-    let _watcher = RootWatcher::start_with_db(
+    let scanner = thread::spawn(move || {
+        for batch in queued {
+            for req in batch.into_scan_requests(scan_root.clone(), 2, Some(serial)) {
+                let result = run_scan(&scan_db, &req, &AtomicBool::new(false), &|_| {});
+                let _ = tx.send((req.subtree, result));
+            }
+        }
+    });
+    let watcher = RootWatcher::start_with_db(
         ROOT,
         root.clone(),
         db.clone(),
         Some(QUIET),
         Box::new(move |batch| {
-            let requests = batch.into_scan_requests(scan_root.clone(), 2, Some(serial));
-            for req in requests {
-                let result = run_scan(&scan_db, &req, &AtomicBool::new(false), &|_| {});
-                let _ = tx.send((req.subtree, result));
-            }
+            let _ = enqueue.send(batch);
         }),
     )
     .unwrap();
@@ -200,4 +236,6 @@ fn copy_is_ingested_only_after_quiet_and_only_for_its_subtree() {
         })
         .unwrap();
     assert_eq!(editions, [("incoming".into(), 25)]);
+    drop(watcher);
+    scanner.join().unwrap();
 }

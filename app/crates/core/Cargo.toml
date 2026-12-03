@@ -19,7 +19,7 @@ twox-hash = { version = "=2.1.2", default-features = false, features = ["xxhash3
 unicode-normalization = "=0.1.24"
 
 [target.'cfg(windows)'.dependencies]
-windows-file-watcher = "=0.2.6"
+notify = { version = "=8.2.2", default-features = false }
 
 [dev-dependencies]
 tempfile = "=3.23.0"

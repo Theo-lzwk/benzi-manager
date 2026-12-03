@@ -1,4 +1,6 @@
 //! 按卷序列号解析已入库的根目录，并为任务调度器提供卷状态。
+//!
+//! 回调只应做入队等短操作。停止或释放会丢弃待投递事件，已经开始的回调可以完成。
 
 use crate::{
     db::{
@@ -10,6 +12,7 @@ use crate::{
     },
     error::DbError,
     jobs::{default_io_limit, VolumeState},
+    watch::callback::CallbackState,
 };
 use benzi_platform::{volume_path, MountedVolumes, PlatformError};
 use std::{
@@ -95,15 +98,21 @@ struct Observation {
 struct Monitor {
     db: Arc<LibraryDb>,
     platform: Arc<dyn VolumeProbe>,
-    changes: mpsc::Sender<VolumeEvent>,
+    changes: mpsc::Sender<Delivery>,
     poll_lock: Mutex<()>,
     snapshot: RwLock<Snapshot>,
+}
+
+enum Delivery {
+    Changed(VolumeEvent),
+    Stop,
 }
 
 /// 定期刷新卷和根目录状态。释放时通知轮询线程退出。
 pub struct VolumeMonitor {
     monitor: Arc<Monitor>,
-    stop: mpsc::Sender<()>,
+    stop: Option<mpsc::Sender<()>>,
+    callbacks: Arc<CallbackState>,
 }
 
 impl VolumeMonitor {
@@ -126,13 +135,6 @@ impl VolumeMonitor {
             snapshot: RwLock::default(),
         });
         monitor.check_now()?;
-        thread::Builder::new()
-            .name("benzi-volume-events".into())
-            .spawn(move || {
-                for event in changed {
-                    on_change(event);
-                }
-            })?;
         let (stop, rx) = mpsc::channel();
         let worker = Arc::clone(&monitor);
         thread::Builder::new()
@@ -144,7 +146,26 @@ impl VolumeMonitor {
                     }
                 }
             })?;
-        Ok(Self { monitor, stop })
+        let callbacks = Arc::new(CallbackState::default());
+        let event_callbacks = Arc::clone(&callbacks);
+        thread::Builder::new()
+            .name("benzi-volume-events".into())
+            .spawn(move || {
+                for delivery in changed {
+                    let Delivery::Changed(event) = delivery else {
+                        break;
+                    };
+                    if event_callbacks.is_stopped() {
+                        break;
+                    }
+                    event_callbacks.run(|| on_change(event));
+                }
+            })?;
+        Ok(Self {
+            monitor,
+            stop: Some(stop),
+            callbacks,
+        })
     }
 
     /// 返回最近一次轮询确认在线的根目录。扫描或打开前先调用 `check_now`。
@@ -163,11 +184,20 @@ impl VolumeMonitor {
     pub fn check_now(&self) -> Result<(), VolumeMonitorError> {
         self.monitor.check_now()
     }
+
+    /// 停止后台轮询和新回调。仍可用 `check_now` 手动刷新快照。
+    pub fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            self.callbacks.stop();
+            let _ = stop.send(());
+            let _ = self.monitor.changes.send(Delivery::Stop);
+        }
+    }
 }
 
 impl Drop for VolumeMonitor {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        self.stop();
     }
 }
 
@@ -200,7 +230,7 @@ impl Monitor {
     fn check_now(&self) -> Result<(), VolumeMonitorError> {
         let _poll = self.poll_lock.lock().map_err(|_| DbError::Closed)?;
         for event in self.refresh()? {
-            let _ = self.changes.send(event);
+            let _ = self.changes.send(Delivery::Changed(event));
         }
         Ok(())
     }
