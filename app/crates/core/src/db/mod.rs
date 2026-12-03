@@ -1,0 +1,337 @@
+//! 主库与缩略图库的连接管理。
+
+pub mod migrate;
+pub mod repo;
+
+use crate::error::DbError;
+use migrate::{timestamp, Kind};
+use rusqlite::{Connection, OpenFlags, Transaction};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{mpsc, Mutex},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use time::OffsetDateTime;
+
+/// 扫描等批量操作的单事务条数上限。
+pub const MAX_BATCH_SIZE: usize = 1_000;
+const READERS: usize = 4;
+
+type WriteTask = Box<dyn FnOnce(&mut Connection) + Send>;
+
+struct Database {
+    writes: Option<mpsc::Sender<WriteTask>>,
+    writer: Option<JoinHandle<()>>,
+    readers: Mutex<mpsc::Receiver<Connection>>,
+    return_reader: mpsc::Sender<Connection>,
+}
+
+struct ReadLease<'a> {
+    connection: Option<Connection>,
+    destination: &'a mpsc::Sender<Connection>,
+}
+
+impl Drop for ReadLease<'_> {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            if !connection.is_autocommit() {
+                if let Err(error) = connection.execute_batch("ROLLBACK") {
+                    log::error!("归还读连接时回滚失败：{error}");
+                }
+            }
+            let _ = self.destination.send(connection);
+        }
+    }
+}
+
+impl Database {
+    fn prepare(data_dir: &Path, kind: Kind) -> Result<Connection, DbError> {
+        let mut connection = open_sqlite(&data_dir.join(kind.file_name()), OpenFlags::default())?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        migrate::inspect(&connection, kind, kind.migrations())?;
+        if kind == Kind::Thumbs {
+            let result: String =
+                connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            if result != "ok" {
+                return Err(DbError::Sqlite(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    Some(result),
+                )));
+            }
+        }
+        let journal: String =
+            connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            return Err(DbError::Sqlite(rusqlite::Error::InvalidQuery));
+        }
+        configure(&connection)?;
+        migrate::apply(&mut connection, data_dir, kind, kind.migrations())?;
+        if kind == Kind::Thumbs {
+            // quick_check 只校验 SQLite 结构，缺少业务表或列的缓存也需要重建。
+            connection.prepare(
+                "SELECT edition_id,rev,page_index,width,height,bytes,created_at FROM covers",
+            )?;
+            connection.prepare("SELECT edition_id,rev,code,failed_at FROM cover_failures")?;
+        }
+        Ok(connection)
+    }
+
+    fn start(path: &Path, writer: Connection, name: &str) -> Result<Self, DbError> {
+        let (return_reader, readers) = mpsc::channel();
+        for _ in 0..READERS {
+            let reader = open_sqlite(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            configure(&reader)?;
+            reader.pragma_update(None, "query_only", true)?;
+            return_reader.send(reader).map_err(|_| DbError::Closed)?;
+        }
+
+        let (writes, requests) = mpsc::channel::<WriteTask>();
+        let writer = thread::Builder::new().name(name.into()).spawn(move || {
+            let mut writer = writer;
+            for request in requests {
+                request(&mut writer);
+            }
+        })?;
+        Ok(Self {
+            writes: Some(writes),
+            writer: Some(writer),
+            readers: Mutex::new(readers),
+            return_reader,
+        })
+    }
+
+    fn write<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
+    ) -> Result<R, DbError> {
+        if self
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.thread().id() == thread::current().id())
+        {
+            return Err(DbError::ReentrantWrite);
+        }
+        let (result, receiver) = mpsc::channel();
+        let request = Box::new(move |connection: &mut Connection| {
+            let outcome = (|| {
+                let tx = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let value = f(&tx)?;
+                tx.commit()?;
+                Ok(value)
+            })();
+            let _ = result.send(outcome);
+        });
+        self.writes
+            .as_ref()
+            .ok_or(DbError::Closed)?
+            .send(request)
+            .map_err(|_| DbError::Closed)?;
+        receiver.recv().map_err(|_| DbError::Closed)?
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&Connection) -> Result<R, DbError>) -> Result<R, DbError> {
+        let connection = self
+            .readers
+            .lock()
+            .map_err(|_| DbError::Closed)?
+            .recv()
+            .map_err(|_| DbError::Closed)?;
+        let lease = ReadLease {
+            connection: Some(connection),
+            destination: &self.return_reader,
+        };
+        let reader = lease.connection.as_ref().ok_or(DbError::Closed)?;
+        if !reader.is_autocommit() {
+            // 上一次归还时回滚失败，不能把旧快照交给新的读者。
+            reader.execute_batch("ROLLBACK")?;
+        }
+        f(reader)
+    }
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        // 先释放只读连接，让最后关闭的写连接能回写 WAL。
+        if let Ok(readers) = self.readers.get_mut() {
+            for connection in readers.try_iter() {
+                drop(connection);
+            }
+        }
+        // 关闭发送端后，迭代器会消费完队列再退出。
+        drop(self.writes.take());
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+fn open_sqlite(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    #[cfg(windows)]
+    {
+        Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")
+    }
+    #[cfg(not(windows))]
+    {
+        Connection::open_with_flags(path, flags)
+    }
+}
+
+fn configure(connection: &Connection) -> Result<(), DbError> {
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.execute_batch(
+        "PRAGMA synchronous=NORMAL;
+         PRAGMA foreign_keys=ON;
+         PRAGMA mmap_size=268435456;
+         PRAGMA cache_size=-65536;
+         PRAGMA temp_store=MEMORY;",
+    )?;
+    Ok(())
+}
+
+const DATABASE_SUFFIXES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
+
+fn check_database_files(data_dir: &Path, kind: Kind) -> Result<(), DbError> {
+    for suffix in DATABASE_SUFFIXES {
+        let path = data_dir.join(format!("{}{suffix}", kind.file_name()));
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(DbError::InvalidArgument("数据库及其附属文件须为普通文件"));
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn quarantine_thumbs(data_dir: &Path) -> Result<(), DbError> {
+    let instant = OffsetDateTime::now_utc();
+    let mut offset = time::Duration::ZERO;
+    let original = data_dir.join(Kind::Thumbs.file_name());
+    let archive = loop {
+        let archive = data_dir.join(format!("thumbs.db.broken-{}", timestamp(instant + offset)));
+        if !archive.try_exists()? {
+            break archive;
+        }
+        offset += time::Duration::SECOND;
+    };
+
+    // WAL 可能含有尚未检查点的缓存数据，保留与原库相同的后缀。
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for suffix in DATABASE_SUFFIXES {
+        let from = data_dir.join(format!("{}{suffix}", Kind::Thumbs.file_name()));
+        let mut archive_name = archive.as_os_str().to_os_string();
+        archive_name.push(suffix);
+        let to = PathBuf::from(archive_name);
+        match fs::rename(&from, &to) {
+            Ok(()) => moved.push((from, to)),
+            Err(error) if from != original && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                for (from, to) in moved.into_iter().rev() {
+                    if let Err(restore) = fs::rename(to, from) {
+                        log::error!("无法恢复缩略图库文件：{restore}");
+                    }
+                }
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+macro_rules! database_access {
+    () => {
+        /// 在线程独占的写连接上执行一次事务，提交后返回结果。
+        /// 闭包返回错误时回滚。闭包应只通过传入的事务访问本库。
+        pub fn write<R: Send + 'static>(
+            &self,
+            f: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
+        ) -> Result<R, DbError> {
+            self.0.write(f)
+        }
+
+        /// 从连接池借用一个只读连接执行查询。闭包应复用传入的连接。
+        pub fn read<R>(
+            &self,
+            f: impl FnOnce(&Connection) -> Result<R, DbError>,
+        ) -> Result<R, DbError> {
+            self.0.read(f)
+        }
+
+        /// 按最多 1,000 条分批提交，每批一个事务。
+        /// 后续批次失败时，此前已提交的批次保留。
+        pub fn write_batches<T: Send + 'static, F>(
+            &self,
+            items: impl IntoIterator<Item = T>,
+            write_batch: F,
+        ) -> Result<(), DbError>
+        where
+            F: Fn(&Transaction<'_>, &[T]) -> Result<(), DbError> + Send + Sync + 'static,
+        {
+            let mut items = items.into_iter();
+            let write_batch = std::sync::Arc::new(write_batch);
+            loop {
+                let batch: Vec<_> = items.by_ref().take(MAX_BATCH_SIZE).collect();
+                if batch.is_empty() {
+                    return Ok(());
+                }
+                let write_batch = write_batch.clone();
+                self.write(move |tx| write_batch(tx, &batch))?;
+            }
+        }
+    };
+}
+
+/// 持久化主库，包含一个写线程和四个读连接。
+pub struct LibraryDb(Database);
+
+impl LibraryDb {
+    /// 从应用配置的数据目录打开或创建主库，并应用内置迁移。
+    /// 同一应用共享这个实例来访问主库。
+    pub fn open(data_dir: impl AsRef<Path>) -> Result<Self, DbError> {
+        let data_dir = data_dir.as_ref();
+        fs::create_dir_all(data_dir)?;
+        let data_dir = fs::canonicalize(data_dir)?;
+        check_database_files(&data_dir, Kind::Library)?;
+        let writer = Database::prepare(&data_dir, Kind::Library)?;
+        Database::start(
+            &data_dir.join(Kind::Library.file_name()),
+            writer,
+            "benzi-library",
+        )
+        .map(Self)
+    }
+
+    database_access!();
+}
+
+/// 可重建的缩略图库，含独立的写线程和读连接池。
+pub struct ThumbsDb(Database);
+
+impl ThumbsDb {
+    /// 从应用配置的数据目录打开缓存库，无法打开的已有缓存会归档后重建。
+    /// 同一应用共享这个实例来访问缓存库。
+    pub fn open(data_dir: impl AsRef<Path>) -> Result<Self, DbError> {
+        let data_dir = data_dir.as_ref();
+        fs::create_dir_all(data_dir)?;
+        let data_dir = fs::canonicalize(data_dir)?;
+        let path = data_dir.join(Kind::Thumbs.file_name());
+        check_database_files(&data_dir, Kind::Thumbs)?;
+        let existing = path.try_exists()?;
+        let writer = match Database::prepare(&data_dir, Kind::Thumbs) {
+            Ok(writer) => writer,
+            Err(error) if existing && error.code() != crate::error::ErrorCode::Busy => {
+                log::warn!("缩略图库将归档并重建：{error:?}");
+                quarantine_thumbs(&data_dir)?;
+                Database::prepare(&data_dir, Kind::Thumbs)?
+            }
+            Err(error) => return Err(error),
+        };
+        Database::start(&path, writer, "benzi-thumbs").map(Self)
+    }
+
+    database_access!();
+}
