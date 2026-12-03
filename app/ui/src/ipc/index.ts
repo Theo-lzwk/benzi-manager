@@ -1,3 +1,4 @@
 export * from "./bindings";
+export { pickFolder } from "./dialog";
 export { coverUrl, pageUrl } from "./protocol";
-export { isIpcError } from "./runtime";
+export { isIpcError, toIpcError } from "./runtime";

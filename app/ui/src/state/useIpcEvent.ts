@@ -1,0 +1,37 @@
+import { useEffect, useEffectEvent } from "react";
+import { onEvent, type EventPayloads } from "../ipc";
+import { useFeedback } from "./feedback";
+
+export function useIpcEvent<K extends keyof EventPayloads>(
+  name: K,
+  handler: (payload: EventPayloads[K]) => void,
+) {
+  const { report } = useFeedback();
+  const receive = useEffectEvent(handler);
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void onEvent(name, (payload) => {
+      if (active) receive(payload);
+    }).then(
+      (stop) => {
+        const release = async () => {
+          try {
+            await stop();
+          } catch (error) {
+            report(error);
+          }
+        };
+        if (active) unsubscribe = release;
+        else void release();
+      },
+      (error: unknown) => {
+        if (active) report(error);
+      },
+    );
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [name, report]);
+}
