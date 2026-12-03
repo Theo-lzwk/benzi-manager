@@ -70,6 +70,70 @@ fn protected_library_and_nested_output_refused() {
 }
 
 #[test]
+fn watch_bench_refuses_library_even_inside_data_and_refuses_outside_data() {
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let library = data.join("readonly");
+    let nested = library.join("nested");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(&outside).unwrap();
+    for (path, reason) in [
+        (&nested, "禁止写入资料库"),
+        (&outside, "测试目录必须在数据目录下"),
+    ] {
+        let output = cli(
+            &library,
+            &data,
+            &[
+                "watch-bench",
+                "--dir",
+                path.to_str().unwrap(),
+                "--books",
+                "1",
+                "--quiet-ms",
+                "50",
+            ],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+        assert!(fs::read_dir(path).unwrap().next().is_none());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn watch_bench_reports_last_write_latency_and_no_missing_books() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("synthetic");
+    let library = tmp.path().join("readonly");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(&library).unwrap();
+    let output = cli(
+        &library,
+        tmp.path(),
+        &[
+            "watch-bench",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--books",
+            "3",
+            "--quiet-ms",
+            "300",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("p50=") && stdout.contains("p95="));
+    assert!(stdout.contains("missing=0  early=0"));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+}
+
+#[test]
 fn mutation_reuses_baseline_and_cold_uses_one_round() {
     let tmp = tempdir().unwrap();
     let root = tmp.path().join("data/合成");

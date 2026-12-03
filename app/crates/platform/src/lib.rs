@@ -122,3 +122,24 @@ pub fn split_volume_path(path: &Path) -> Result<(PathBuf, String), PlatformError
         Err(PlatformError::Unsupported)
     }
 }
+
+/// 在挂载点下逐段拼接卷相对路径，Windows 上返回扩展路径。
+/// 保留名字末尾的点和空格，无需访问文件系统。
+pub fn volume_path(mount: &Path, rel_path: &str) -> Result<PathBuf, PlatformError> {
+    if !mount.is_absolute() {
+        return Err(PlatformError::InvalidArgument("需要绝对挂载路径"));
+    }
+    #[cfg(windows)]
+    let mut path = win::extended_mount(mount)?;
+    #[cfg(not(windows))]
+    let mut path = mount.to_owned();
+    if !rel_path.is_empty() {
+        for part in rel_path.split(['\\', '/']) {
+            if matches!(part, "" | "." | "..") || part.contains([':', '\0']) {
+                return Err(PlatformError::InvalidArgument("无效卷相对路径"));
+            }
+            path.push(part);
+        }
+    }
+    Ok(path)
+}
