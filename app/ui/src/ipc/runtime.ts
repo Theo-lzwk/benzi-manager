@@ -29,24 +29,31 @@ function errorDetail(error: unknown): string {
   }
 }
 
+export function toIpcError(error: unknown): IpcError {
+  if (isIpcError(error)) return error;
+  return {
+    code: "internal",
+    message: "未知错误",
+    detail: errorDetail(error),
+    retryable: false,
+  };
+}
+
 export async function call<T>(cmd: string, payload?: InvokeArgs): Promise<T> {
   try {
     return await invoke<T>(cmd, payload);
   } catch (error) {
-    if (isIpcError(error)) throw error;
-    const normalized: IpcError = {
-      code: "internal",
-      message: "未知错误",
-      detail: errorDetail(error),
-      retryable: false,
-    };
-    throw normalized;
+    throw toIpcError(error);
   }
 }
 
-export function listenRaw<T>(
+export async function listenRaw<T>(
   name: string,
   handler: (payload: T) => void,
 ): Promise<() => void> {
-  return listen<T>(name, (event) => handler(event.payload));
+  try {
+    return await listen<T>(name, (event) => handler(event.payload));
+  } catch (error) {
+    throw toIpcError(error);
+  }
 }
