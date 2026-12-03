@@ -286,7 +286,7 @@ macro_rules! database_access {
 }
 
 /// 持久化主库，包含一个写线程和四个读连接。
-pub struct LibraryDb(Database);
+pub struct LibraryDb(Database, PathBuf);
 
 impl LibraryDb {
     /// 从应用配置的数据目录打开或创建主库，并应用内置迁移。
@@ -297,12 +297,13 @@ impl LibraryDb {
         let data_dir = fs::canonicalize(data_dir)?;
         check_database_files(&data_dir, Kind::Library)?;
         let writer = Database::prepare(&data_dir, Kind::Library)?;
-        Database::start(
-            &data_dir.join(Kind::Library.file_name()),
-            writer,
-            "benzi-library",
-        )
-        .map(Self)
+        let path = fs::canonicalize(data_dir.join(Kind::Library.file_name()))?;
+        Ok(Self(Database::start(&path, writer, "benzi-library")?, path))
+    }
+
+    /// 返回此主库文件的规范化路径。
+    pub fn path(&self) -> &Path {
+        &self.1
     }
 
     database_access!();

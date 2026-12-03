@@ -71,7 +71,7 @@ fn protected_library_and_nested_output_refused() {
 #[test]
 fn mutation_reuses_baseline_and_cold_uses_one_round() {
     let tmp = tempdir().unwrap();
-    let root = tmp.path().join("合成");
+    let root = tmp.path().join("data/合成");
     sample(&root);
     let protected = tmp.path().join("只读");
     fs::create_dir(&protected).unwrap();
@@ -133,4 +133,193 @@ fn mutation_reuses_baseline_and_cold_uses_one_round() {
     assert_eq!(r["added"], 2);
     assert_eq!(r["missing"], 6);
     assert_eq!(r["relinked"], 4);
+}
+
+#[test]
+fn mutate_requires_data_descendant_and_disjoint_registered_roots() {
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let library = data.join("protected");
+    let registered = data.join("registered");
+    for p in [&library, &registered] {
+        sample(p);
+    }
+    let db = benzi_core::db::LibraryDb::open(&data).unwrap();
+    #[cfg(windows)]
+    let (mount, rel, serial) = {
+        let (mount, rel) = benzi_platform::split_volume_path(&registered).unwrap();
+        (
+            mount,
+            rel,
+            benzi_platform::volume_of(&registered).unwrap().serial,
+        )
+    };
+    #[cfg(not(windows))]
+    let (mount, rel, serial) = (data.clone(), "registered".to_owned(), 1u32);
+    db.write(move |tx| {
+        tx.execute("INSERT INTO volumes(serial,last_mount,last_seen_at) VALUES(?1,?2,0)",
+            rusqlite::params![serial,mount.to_str().unwrap()])?;
+        tx.execute("INSERT INTO roots(volume_id,rel_path,display_name,enabled,added_at) VALUES(1,?1,'测试',0,0)",[rel])?;
+        Ok(())
+    }).unwrap();
+    let outside = tmp.path().join("outside");
+    let inside_library = library.join("inner");
+    let inside_registered = registered.join("inner");
+    for p in [&outside, &inside_library, &inside_registered] {
+        sample(p);
+    }
+    for (p, reason) in [
+        (&outside, "BENZI_DATA_DIR"),
+        (&data, "BENZI_DATA_DIR"),
+        (&inside_library, "资料库"),
+        (&inside_registered, "已登记"),
+        (&registered, "已登记"),
+    ] {
+        let result = cli(
+            &library,
+            &data,
+            &[
+                "synth-mutate",
+                "--library",
+                p.to_str().unwrap(),
+                "--percent",
+                "100",
+            ],
+        );
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(reason),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    // 从有合法合成布局的祖先也不能移动或删除已登记根目录。
+    let ancestor = data.join("ancestor");
+    sample(&ancestor);
+    fs::rename(&registered, ancestor.join("registered")).unwrap();
+    db.write(|tx| {
+        let rel: String = tx.query_row("SELECT rel_path FROM roots", [], |r| r.get(0))?;
+        let rel = format!("{}ancestor/registered", rel.trim_end_matches("registered"));
+        tx.execute("UPDATE roots SET rel_path=?1", [rel])?;
+        Ok(())
+    })
+    .unwrap();
+    let result = cli(
+        &library,
+        &data,
+        &["synth-mutate", "--library", ancestor.to_str().unwrap()],
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("已登记"));
+}
+
+#[test]
+fn partial_file_baseline_reports_counts_and_rechecks_saved_scan() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let data = tmp.path().join("data");
+    sample(&root);
+    fs::write(root.join("broken.zip"), b"zip").unwrap();
+    let out = tmp.path().join("report.json");
+    let result = cli(
+        &root,
+        &data,
+        &[
+            "scan-bench",
+            "--library",
+            root.to_str().unwrap(),
+            "--mode",
+            "full",
+            "--threads",
+            "1",
+            "--rounds",
+            "1",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(out).unwrap()).unwrap();
+    let run = &report["runs"][0]["runs"][0];
+    assert_eq!(run["status"], "partial");
+    assert_eq!(run["issues_by_code"]["corrupt_file"], 1);
+    let base = data.join("bench/T-P1-002");
+    let dir = fs::read_dir(base)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir())
+        .unwrap();
+    let db = benzi_core::db::LibraryDb::open(dir.join("baseline")).unwrap();
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO scan_issues(scan_id,rel_path,code) VALUES(1,'sub','io')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let result = cli(
+        &root,
+        &data,
+        &[
+            "scan-bench",
+            "--library",
+            root.to_str().unwrap(),
+            "--mode",
+            "incremental",
+            "--threads",
+            "1",
+            "--rounds",
+            "1",
+        ],
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("io"));
+}
+
+#[cfg(windows)]
+#[test]
+fn directory_issue_rejects_full_and_incremental_setup() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let data = tmp.path().join("data");
+    sample(&root);
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x02000000)
+        .open(root.join("分類－00"))
+        .unwrap();
+    for (mode, cache) in [("incremental", "hot"), ("full", "cold")] {
+        let result = cli(
+            &root,
+            &data,
+            &[
+                "scan-bench",
+                "--library",
+                root.to_str().unwrap(),
+                "--mode",
+                mode,
+                "--cache",
+                cache,
+                "--threads",
+                "1",
+                "--rounds",
+                "1",
+            ],
+        );
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("目录级"),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
 }

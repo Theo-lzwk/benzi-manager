@@ -136,8 +136,8 @@ impl Session<'_> {
 }
 
 // 同一主库上的重新关联可能跨根，避免两个扫描同时消费同一个失效候选。
-static ACTIVE: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
-struct Lease(usize);
+static ACTIVE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+struct Lease(PathBuf);
 impl Drop for Lease {
     fn drop(&mut self) {
         if let Ok(mut set) = ACTIVE.lock() {
@@ -166,8 +166,12 @@ pub fn run_scan(
         ..req.clone()
     };
     let req = &request;
-    let key = std::ptr::from_ref(db).addr();
-    if !ACTIVE.lock().map_err(|_| DbError::Closed)?.insert(key) {
+    let key = db.path().to_owned();
+    if !ACTIVE
+        .lock()
+        .map_err(|_| DbError::Closed)?
+        .insert(key.clone())
+    {
         return Err(ScanError::Busy);
     }
     let _lease = Lease(key);

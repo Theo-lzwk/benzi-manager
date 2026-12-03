@@ -454,15 +454,24 @@ fn replacing_category_with_a_file_confirms_descendants_missing() {
     assert_eq!(f.num("SELECT count(*) FROM dirs"), 1);
 }
 
-#[test]
-fn cancellation_between_missing_batches_restores_first_batch() {
-    let f = Fixture::new();
+fn prepare_publish_batches(f: &Fixture) {
+    f.write("旧址/1.jpg", b"original");
     f.run(Full);
-    f.sql("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1200)
+    f.run(Verify);
+    fs::rename(f.root.join("旧址"), f.root.join("新址")).unwrap();
+    f.write("另一本/1.jpg", b"new");
+    f.sql("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1100)
         INSERT INTO works(title,title_norm,created_at,updated_at) SELECT '测试','测试',0,0 FROM n;
         INSERT INTO editions(work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,page_count,added_at,updated_at,seen_scan_id)
-        SELECT id,1,printf('旧册%04d',id),'测试','folder',1,0,1,0,0,1 FROM works;
-        CREATE TRIGGER hold_second_batch AFTER UPDATE OF status ON editions WHEN NEW.id=1100 AND NEW.status='missing'
+        SELECT id,1,printf('absent%04d.zip',id),'测试','zip',1,0,1,0,0,1 FROM works WHERE id>1;
+        UPDATE dirs SET mtime_ns=-1");
+}
+
+#[test]
+fn cancel_after_first_batch_completes_publication() {
+    let f = Fixture::new();
+    prepare_publish_batches(&f);
+    f.sql("CREATE TRIGGER hold_second_batch AFTER UPDATE OF status ON editions WHEN NEW.id=1100 AND NEW.status='missing'
         BEGIN SELECT sum(i) FROM (WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT i FROM n); END;");
     let cancel = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -476,13 +485,130 @@ fn cancellation_between_missing_batches_restores_first_batch() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let s = worker.join().unwrap();
-        assert_eq!(s.status, ScanOutcome::Cancelled);
-        assert_eq!(s.stats.editions_missing, 0);
+        assert!(cancel.load(Ordering::Acquire));
+        assert_eq!(s.status, ScanOutcome::Ok);
+        assert_eq!(s.stats.editions_missing, 1101);
+        assert_eq!((s.stats.editions_relinked, s.stats.editions_added), (1, 1));
         assert_eq!(
-            f.num("SELECT count(*) FROM editions WHERE status='ok'"),
-            1200
+            f.num("SELECT count(*) FROM editions WHERE status='missing'"),
+            1100
         );
     });
+}
+
+#[test]
+fn failed_publication_recovers_on_incremental_retry() {
+    let clean = Fixture::new();
+    let retry = Fixture::new();
+    prepare_publish_batches(&clean);
+    prepare_publish_batches(&retry);
+    let reference = clean.run(Incremental);
+    retry.sql(
+        "CREATE TRIGGER fail_batch BEFORE UPDATE OF status ON editions
+        WHEN NEW.id=1050 AND NEW.status='missing' BEGIN SELECT RAISE(ABORT,'injected'); END",
+    );
+    assert!(run_scan(
+        &retry.db,
+        &retry.req(Incremental, 8, None),
+        &AtomicBool::new(false),
+        &|_| {}
+    )
+    .is_err());
+    assert_eq!(
+        retry.num("SELECT count(*) FROM editions WHERE status='missing'"),
+        1000
+    );
+    retry.sql("DROP TRIGGER fail_batch");
+    let second = retry.run(Incremental);
+    assert_eq!(second.stats.editions_relinked, 1);
+    assert_eq!(
+        second.stats.editions_relinked,
+        reference.stats.editions_relinked
+    );
+    for query in [
+        "SELECT count(*) FROM editions",
+        "SELECT count(*) FROM works",
+        "SELECT count(*) FROM editions WHERE status='missing'",
+    ] {
+        assert_eq!(retry.num(query), clean.num(query));
+    }
+    let identities =
+        "SELECT id||':'||work_id||':'||rel_path||':'||status FROM editions ORDER BY id";
+    assert_eq!(retry.strings(identities), clean.strings(identities));
+    assert_eq!(retry.run(Incremental).stats.editions_added, 0);
+}
+
+#[test]
+fn two_handles_to_one_database_return_busy() {
+    let f = Fixture::new();
+    let second = LibraryDb::open(f._tmp.path().join("db/.")).unwrap();
+    let req = f.req(Full, 1, None);
+    let cancel = AtomicBool::new(false);
+    let called = AtomicBool::new(false);
+    run_scan(&f.db, &req, &cancel, &|_| {
+        let error = std::thread::scope(|scope| {
+            scope
+                .spawn(|| run_scan(&second, &req, &cancel, &|_| {}))
+                .join()
+                .unwrap()
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Busy);
+        called.store(true, Ordering::Relaxed);
+    })
+    .unwrap();
+    assert!(called.load(Ordering::Relaxed));
+    assert!(run_scan(&second, &req, &cancel, &|_| {}).is_ok());
+}
+
+#[test]
+fn replacement_at_missing_path_has_its_own_user_data() {
+    for fingerprinted in [true, false] {
+        let f = Fixture::new();
+        f.write("原址/1.jpg", b"old");
+        f.run(Full);
+        if fingerprinted {
+            f.run(Verify);
+        }
+        f.sql("UPDATE works SET rating=19,rating_source='manual';
+            INSERT INTO tags(namespace,name,name_norm,created_at) VALUES('personal','测试','测试',0);
+            INSERT INTO work_tags(work_id,tag_id,source,created_at) VALUES(1,1,'manual',0);
+            INSERT INTO progress(edition_id,page,page_count,updated_at) VALUES(1,0,1,0)");
+        let parked = f._tmp.path().join("暂存");
+        fs::rename(f.root.join("原址"), &parked).unwrap();
+        assert_eq!(f.run(Incremental).stats.editions_missing, 1);
+        f.write("原址/1.jpg", if fingerprinted { b"new" } else { b"old" });
+        let result = f.run(Incremental);
+        assert_eq!(
+            (result.stats.editions_added, result.stats.editions_relinked),
+            (1, 0)
+        );
+        assert_eq!(
+            f.num(
+                "SELECT count(*) FROM editions e JOIN works w ON w.id=e.work_id
+            LEFT JOIN work_tags t ON t.work_id=w.id LEFT JOIN progress p ON p.edition_id=e.id
+            WHERE e.rel_path='原址' AND e.status='ok' AND e.id<>1 AND w.id<>1 AND w.rating IS NULL
+            AND t.tag_id IS NULL AND p.page IS NULL"
+            ),
+            1
+        );
+        assert_eq!(
+            f.num(
+                "SELECT count(*) FROM editions e JOIN works w ON w.id=e.work_id
+            JOIN work_tags t ON t.work_id=w.id JOIN progress p ON p.edition_id=e.id
+            WHERE e.id=1 AND e.status='missing' AND w.rating=19 AND t.tag_id=1 AND p.page=0"
+            ),
+            1
+        );
+        if fingerprinted {
+            fs::rename(parked, f.root.join("新址")).unwrap();
+            assert_eq!(f.run(Incremental).stats.editions_relinked, 1);
+            assert_eq!(
+                f.num("SELECT id FROM editions WHERE rel_path='新址' AND status='ok'"),
+                1
+            );
+        }
+    }
 }
 
 #[cfg(any(windows, unix))]

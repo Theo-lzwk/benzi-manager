@@ -1,4 +1,4 @@
-use super::{env_path, safe_output, Args};
+use super::{env_path, existing_ancestor, read_database, require_outside, safe_output, Args};
 use anyhow::{ensure, Context, Result};
 use std::{
     fs,
@@ -110,14 +110,88 @@ fn delete_book(book: &Path) -> Result<()> {
     Ok(())
 }
 
+fn disjoint(root: &Path, protected: &Path) -> Result<()> {
+    // 先判定受保护路径是否落在目标内，也覆盖数据库中尚不存在的子目录。
+    let ancestor = existing_ancestor(protected)?;
+    let resolved = fs::canonicalize(ancestor)?;
+    require_outside(&resolved, root)?;
+    if ancestor == protected {
+        require_outside(root, &resolved)?;
+    }
+    Ok(())
+}
+
+fn mutation_root(path: &Path) -> Result<PathBuf> {
+    let data = fs::canonicalize(env_path("BENZI_DATA_DIR")?)?;
+    let library = fs::canonicalize(env_path("BENZI_LIBRARY")?)?;
+    let root = safe_output(path, std::slice::from_ref(&library))?;
+    ensure!(
+        root.is_dir() && root != data && root.starts_with(&data),
+        "合成库必须位于 BENZI_DATA_DIR 的子目录内"
+    );
+    require_outside(&library, &root)?;
+    let database = data.join("library.db");
+    if !database.try_exists()? {
+        return Ok(root);
+    }
+    let db = read_database(&database)?;
+    let mut stmt = db.prepare(
+        "SELECT v.serial,v.last_mount,r.rel_path FROM roots r
+        JOIN volumes v ON v.id=r.volume_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, u32>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    #[cfg(windows)]
+    let target_volume = benzi_platform::volume_of(&root)?;
+    for row in rows {
+        let (serial, last_mount, rel) = row?;
+        #[cfg(windows)]
+        let mount = if serial == target_volume.serial {
+            // 根目录以卷序列号定位，即使盘符已变也保护当前挂载点。
+            target_volume.mount.clone()
+        } else if let Some(mount) = benzi_platform::find_mount_by_serial(serial)? {
+            mount
+        } else if let Some(mount) = last_mount {
+            let mount = PathBuf::from(mount);
+            if !mount.try_exists()? {
+                continue;
+            }
+            mount
+        } else {
+            continue;
+        };
+        #[cfg(not(windows))]
+        let mount = {
+            let _ = serial;
+            PathBuf::from(last_mount.context("无法确认已登记根目录的挂载点")?)
+        };
+        ensure!(mount.is_absolute(), "已登记根目录的挂载点无效");
+        let mut protected = fs::canonicalize(mount)?;
+        if !rel.is_empty() {
+            for part in rel.split('/') {
+                ensure!(
+                    !matches!(part, "" | "." | "..") && !part.contains(['\\', ':', '\0']),
+                    "已登记根目录的相对路径无效"
+                );
+                protected.push(part);
+            }
+        }
+        disjoint(&root, &protected).context("合成库与已登记根目录重叠或无法确认边界")?;
+    }
+    Ok(root)
+}
+
 pub(super) fn run(path: PathBuf, mut opts: Args) -> Result<()> {
     let percent = opts.string("--percent", "1")?.parse::<f64>()?;
     let seed = opts.string("--seed", "42")?.parse::<u64>()?;
     opts.finish()?;
     ensure!(percent > 0. && percent <= 100., "变更比例须在 (0,100] 内");
-    let protected = env_path("BENZI_LIBRARY")?;
-    let root = safe_output(&path, std::slice::from_ref(&protected))?;
-    safe_output(&protected, std::slice::from_ref(&root))?;
+    let root = mutation_root(&path)?;
     let (mut books, authors) = catalog(&root)?;
     let n = ((books.len() as f64 * percent / 100.).round() as usize).max(1);
     let mut state = seed;

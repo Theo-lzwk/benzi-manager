@@ -23,7 +23,7 @@ use crate::{
     pages::{list_folder_pages, mtime},
 };
 use rayon::prelude::*;
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Transaction};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -175,33 +175,11 @@ fn unreadable(
 }
 
 #[derive(Clone)]
-pub(super) struct Item {
+struct Item {
     new: NewEdition,
     old: Option<Old>,
     error: Option<crate::error::ErrorCode>,
     refresh: bool,
-}
-
-fn relink(tx: &Transaction<'_>, new: &NewEdition, time: i64) -> Result<Option<EditionId>, DbError> {
-    let Some(fp) = new.fingerprint else {
-        return Ok(None);
-    };
-    let candidate = tx
-        .prepare_cached(
-            "SELECT id FROM editions WHERE status='missing' AND fp=?1 AND fp_algo=?2 AND format=?3
-        ORDER BY missing_since DESC,id DESC LIMIT 1",
-        )?
-        .query_row(
-            params![fp.bytes.as_slice(), fp.algorithm, new.format],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(id) = candidate {
-        super::reconcile::remember(tx, id)?;
-        editions::relink(tx, new, time)
-    } else {
-        Ok(None)
-    }
 }
 
 fn persist(
@@ -212,16 +190,32 @@ fn persist(
     match_missing: bool,
 ) -> Result<(i64, i64, i64), DbError> {
     let new = &item.new;
-    let (id, counts) = if let Some(old) = &item.old {
+    let mut prior = item.old.as_ref();
+    if let Some(old) = prior.filter(|e| e.status == EditionStatus::Missing) {
+        // 失效版本只凭指纹认回；在写事务中读取当前指纹，包含后台刚提交的结果。
+        let matched = if let Some(fp) = new.fingerprint {
+            tx.prepare_cached(
+                "SELECT format=?2 AND fp_algo IS ?3 AND fp IS ?4 FROM editions WHERE id=?1",
+            )?
+            .query_row(
+                params![old.id, new.format, fp.algorithm, fp.bytes.as_slice()],
+                |r| r.get::<_, bool>(0),
+            )?
+        } else {
+            false
+        };
+        if !matched {
+            // 唯一键要求让出原址。点目录不会被扫描，保留旧路径后缀供辨认；
+            // 不访问磁盘，旧 ID、指纹和用户数据都能供日后重新关联。
+            tx.prepare_cached("UPDATE editions SET dir_id=NULL,
+                rel_path='.benzi-missing/' || id || CASE WHEN rel_path='' THEN '' ELSE '/' || rel_path END
+                WHERE id=?1 AND status='missing'")?.execute([old.id])?;
+            prior = None;
+        }
+    }
+    let (id, counts) = if let Some(old) = prior {
         let f = new.file;
         let returning = old.status == EditionStatus::Missing;
-        if returning {
-            super::reconcile::remember(tx, old.id)?;
-        }
-        let matched = returning
-            && old.format == new.format
-            && old.algo == Some(FP_ALGO)
-            && new.fingerprint.is_some_and(|fp| Some(fp.bytes) == old.fp);
         let changed = old.status != EditionStatus::Ok
             || old.format != new.format
             || old.bytes != f.size_bytes
@@ -237,10 +231,10 @@ fn persist(
         }
         (
             old.id,
-            (0, i64::from(changed && !matched), i64::from(matched)),
+            (0, i64::from(changed && !returning), i64::from(returning)),
         )
-    } else if let Some(id) = if match_missing {
-        relink(tx, new, time)?
+    } else if let Some(id) = if match_missing && item.old.is_none() {
+        editions::relink(tx, new, time)?
     } else {
         None
     } {
@@ -362,33 +356,24 @@ fn write_dirs(
     Ok(ids)
 }
 
-pub(super) fn write_items(
-    s: &mut Session<'_>,
-    items: Vec<Item>,
-    match_missing: bool,
-) -> Result<(), ScanError> {
+fn write_batch(s: &mut Session<'_>, items: &[Item], match_missing: bool) -> Result<(), ScanError> {
     let volume = s.volume;
     let time = now();
-    for chunk in items.chunks(MAX_BATCH_SIZE) {
-        s.report("ingesting", None);
-        if stop(s) {
-            break;
+    s.report("ingesting", None);
+    let batch = items.to_vec();
+    let (added, updated, relinked) = s.db.write(move |tx| {
+        let mut total = (0, 0, 0);
+        for row in batch {
+            let (a, u, r) = persist(tx, &row, volume, time, match_missing)?;
+            total.0 += a;
+            total.1 += u;
+            total.2 += r;
         }
-        let batch = chunk.to_vec();
-        let (added, updated, relinked) = s.db.write(move |tx| {
-            let mut total = (0, 0, 0);
-            for row in batch {
-                let (a, u, r) = persist(tx, &row, volume, time, match_missing)?;
-                total.0 += a;
-                total.1 += u;
-                total.2 += r;
-            }
-            Ok(total)
-        })?;
-        s.summary.stats.editions_added += added;
-        s.summary.stats.editions_updated += updated;
-        s.summary.stats.editions_relinked += relinked;
-    }
+        Ok(total)
+    })?;
+    s.summary.stats.editions_added += added;
+    s.summary.stats.editions_updated += updated;
+    s.summary.stats.editions_relinked += relinked;
     Ok(())
 }
 
@@ -463,9 +448,9 @@ pub(super) fn apply(
     for l in changes.listed.values_mut() {
         observed.append(&mut l.editions);
     }
-    let mut items = Vec::new();
-    let mut returning = Vec::new();
+    let mut updates = Vec::new();
     let mut additions = Vec::new();
+    let mut returning = Vec::new();
     let cancel = s.cancel;
     let request = s.req;
     for chunk in observed.chunks_mut(256) {
@@ -550,29 +535,32 @@ pub(super) fn apply(
                 error: f.error,
                 refresh,
             };
-            if item
-                .old
-                .as_ref()
-                .is_some_and(|e| e.status == EditionStatus::Missing)
-            {
-                returning.push(item);
-            } else if item.old.is_none() && candidates {
-                additions.push(item);
-            } else {
-                items.push(item);
+            match &item.old {
+                Some(e) if e.status == EditionStatus::Missing => returning.push(item),
+                Some(_) => updates.push(item),
+                None => additions.push(item),
             }
         }
         s.issues(issues)?;
     }
-    write_items(s, items, false)?;
+    for batch in updates.chunks(MAX_BATCH_SIZE) {
+        if stop(s) {
+            return Ok(());
+        }
+        write_batch(s, batch, false)?;
+    }
+    root_available(s.req)?;
     if stop(s) {
         return Ok(());
     }
-    root_available(s.req)?;
-    returning.append(&mut additions);
-    super::reconcile::publish(s, &missing, returning)?;
-    if s.summary.status == ScanOutcome::Cancelled {
-        return Ok(());
+    // 此处为发布边界。之后只操作数据库，即使收到取消也完成全部批次。
+    super::reconcile::mark_missing(s, &missing)?;
+    // 优先确认原址返回的版本，再把剩余失效候选交给新路径。
+    for batch in returning
+        .chunks(MAX_BATCH_SIZE)
+        .chain(additions.chunks(MAX_BATCH_SIZE))
+    {
+        write_batch(s, batch, candidates)?;
     }
     let removed: Vec<_> = known
         .iter()
