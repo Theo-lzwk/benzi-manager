@@ -71,6 +71,43 @@ pub fn list_volumes(conn: &Connection) -> Result<Vec<Volume>, DbError> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// 记录挂载点和最后一次确认卷在线的时间。离线时保留最近的挂载点。
+pub fn record_mount(
+    tx: &Transaction<'_>,
+    id: VolumeId,
+    mount: Option<&str>,
+    seen_at: i64,
+    details: Option<&VolumeInfo>,
+) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE volumes SET last_mount=coalesce(?2,last_mount),
+         last_seen_at=max(last_seen_at,?3) WHERE id=?1",
+        params![id, mount, seen_at],
+    )?;
+    if let Some(info) = details {
+        tx.execute(
+            "UPDATE volumes SET guid_path=?2,label=?3,fs_name=?4,bus_type=?5,seek_penalty=?6
+             WHERE id=?1",
+            params![
+                id,
+                info.guid_path,
+                info.label,
+                info.fs_name,
+                info.bus_type,
+                info.seek_penalty
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// 列出根目录的位置（根 ID、卷 ID、卷相对路径），无需统计版本。
+pub fn list_locations(conn: &Connection) -> Result<Vec<(RootId, VolumeId, String)>, DbError> {
+    let mut stmt = conn.prepare("SELECT id,volume_id,rel_path FROM roots ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// 新增根目录所需的信息。
 #[derive(Clone, Debug)]
 pub struct NewRoot {

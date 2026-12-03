@@ -120,6 +120,7 @@ dependencies = [
 name = "benzi-core"
 version = "0.1.4"
 dependencies = [
+ "benzi-platform",
  "encoding_rs",
  "getrandom 0.4.3",
  "log",
@@ -132,6 +133,7 @@ dependencies = [
  "time",
  "twox-hash",
  "unicode-normalization",
+ "windows-file-watcher",
 ]
 
 [[package]]
@@ -1534,6 +1536,12 @@ checksum = "f4200d433cbd5178df7797c9c2e75b348b728e39631cf14520d1e2fc424201f4"
 dependencies = [
  "cfb",
 ]
+
+[[package]]
+name = "io-buffers"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea876d0acdb5e4846b69a92433dc39eec0eb6fd1f041189effc51c98facd5fd8"
 
 [[package]]
 name = "ipnet"
@@ -3927,6 +3935,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "win-error-codes"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c07f1170435fb85c67f974ef6cb2df831a025a366ffb407c70a044e3d366439"
+
+[[package]]
+name = "win-handles-sys"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cc5af90e594f9bcafad8fbe66c5c254885b6e70aeff3d84d58479274cb2b4b"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "win-shared-os-owned-handle"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e2b59af67831285aa278b195c524e8a9d1532c90be9cc9c91e7bebf43561218"
+
+[[package]]
+name = "win-sync-sys"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a879a1309bfe1b6b0e9b0db598fc7d8046d9c9c38ae71abae0a0a3e4ec6ee0b9"
+dependencies = [
+ "win-handles-sys",
+ "win-shared-os-owned-handle",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "win-text-sys"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25545fa5f01f05661d4ceaf1dea5b5dac93cc80f28980108facdaaa533cb247a"
+dependencies = [
+ "win-error-codes",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "win-time-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccbdeedb7cdb28990babc08deda7976e18830d05e83caa5f41a4319804b94133"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4008,6 +4067,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-file-watcher"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b64dc27019c68ea92424b929ea3f56affc81cdcbab7f68d24c1e1141139e003"
+dependencies = [
+ "log",
+ "win-handles-sys",
+ "win-shared-os-owned-handle",
+ "win-text-sys",
+ "windows-overlapped-io-sys",
+ "windows-sys 0.61.2",
+ "windows-threadpool-sys",
+ "wtf-string",
+]
+
+[[package]]
 name = "windows-future"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4060,6 +4135,17 @@ checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
 dependencies = [
  "windows-core",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-overlapped-io-sys"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d21d60e265dd389c2c374db5a7bbfa399d257c6a7caf93ad849c9ddabc5954"
+dependencies = [
+ "io-buffers",
+ "win-shared-os-owned-handle",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4153,6 +4239,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-threadpool-sys"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36d4eff20c87d79766cf0788bb9ed34fc90ff21d699b144297735ed5fe64f874"
+dependencies = [
+ "win-shared-os-owned-handle",
+ "win-sync-sys",
+ "win-time-sys",
+ "windows-overlapped-io-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4332,6 +4431,15 @@ dependencies = [
  "windows-core",
  "windows-version",
  "x11-dl",
+]
+
+[[package]]
+name = "wtf-string"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "395437ce07c297d776d3ca78e4d2a5cba9f41d74791947746b01737eca5e03d2"
+dependencies = [
+ "windows-core",
 ]
 
 [[package]]

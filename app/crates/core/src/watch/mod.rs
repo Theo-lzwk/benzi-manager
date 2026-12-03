@@ -1,0 +1,137 @@
+//! 递归接收只读目录通知，在候选子树停止变化后发出增量扫描范围。
+
+#[cfg(windows)]
+mod windows;
+
+use crate::{
+    db::{repo::RootId, LibraryDb},
+    error::DbError,
+    scan::{ScanMode, ScanRequest},
+};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use thiserror::Error;
+
+/// 某个根目录中已静默的扫描范围。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WatchBatch {
+    pub root_id: RootId,
+    pub scope: WatchScope,
+}
+
+/// 定向检查若干目录，或在事件丢失时检查整个根。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WatchScope {
+    /// 根相对路径，空字符串表示根目录本身收到定向通知。
+    Directories(Vec<String>),
+    Rescan,
+}
+
+impl WatchBatch {
+    /// 使用调用方刚解析的根路径和卷身份构造增量扫描请求。
+    pub fn into_scan_requests(
+        self,
+        root_path: PathBuf,
+        threads: usize,
+        expected_serial: Option<u32>,
+    ) -> Vec<ScanRequest> {
+        let scopes = match self.scope {
+            WatchScope::Directories(paths) => paths.into_iter().map(Some).collect(),
+            WatchScope::Rescan => vec![None],
+        };
+        scopes
+            .into_iter()
+            .map(|subtree| ScanRequest {
+                root_id: self.root_id,
+                root_path: root_path.clone(),
+                mode: ScanMode::Incremental,
+                threads,
+                subtree,
+                expected_serial,
+            })
+            .collect()
+    }
+}
+
+/// 根监控启动失败。
+#[derive(Debug, Error)]
+pub enum WatchError {
+    #[error("无法监控资料根目录")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("当前平台不支持根目录监控")]
+    Unsupported,
+}
+
+/// 持有一个根目录的递归监控。
+pub struct RootWatcher {
+    #[cfg(windows)]
+    worker: Option<windows::Worker>,
+}
+
+type Ready = Box<dyn Fn(WatchBatch) + Send + Sync>;
+
+impl RootWatcher {
+    /// 监控一个绝对目录。没有目录快照时，按新目录的规则合并候选。
+    pub fn start(
+        root_id: RootId,
+        root_path: PathBuf,
+        quiet: Duration,
+        on_ready: Ready,
+    ) -> Result<Self, WatchError> {
+        Self::start_inner(root_id, root_path, quiet, None, on_ready)
+    }
+
+    /// 根据主库快照识别已知的书和多卷目录。静默时间为空时读取应用设置。
+    pub fn start_with_db(
+        root_id: RootId,
+        root_path: PathBuf,
+        db: Arc<LibraryDb>,
+        quiet: Option<Duration>,
+        on_ready: Ready,
+    ) -> Result<Self, WatchError> {
+        let quiet = match quiet {
+            Some(quiet) => quiet,
+            None => Duration::from_secs(u64::from(
+                db.read(crate::db::repo::settings::get)?.watch_quiet_secs,
+            )),
+        };
+        Self::start_inner(root_id, root_path, quiet, Some(db), on_ready)
+    }
+
+    fn start_inner(
+        root_id: RootId,
+        root_path: PathBuf,
+        quiet: Duration,
+        db: Option<Arc<LibraryDb>>,
+        on_ready: Ready,
+    ) -> Result<Self, WatchError> {
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                worker: Some(windows::Worker::start(
+                    root_id, root_path, quiet, db, on_ready,
+                )?),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (root_id, root_path, quiet, db, on_ready);
+            Err(WatchError::Unsupported)
+        }
+    }
+
+    /// 请求停止监控，最多等待 900 毫秒。已经开始的回调可以继续完成。
+    pub fn stop(&mut self) {
+        #[cfg(windows)]
+        if let Some(worker) = self.worker.take() {
+            worker.stop();
+        }
+    }
+}
+
+impl Drop for RootWatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

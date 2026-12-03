@@ -1,0 +1,203 @@
+#![cfg(windows)]
+
+use benzi_core::{
+    db::{repo::RootId, LibraryDb},
+    scan::{run_scan, ScanMode, ScanRequest},
+    watch::{RootWatcher, WatchBatch, WatchScope},
+};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    sync::{
+        atomic::AtomicBool,
+        mpsc::{self, Receiver, RecvTimeoutError},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::tempdir;
+
+const QUIET: Duration = Duration::from_millis(300);
+const WAIT: Duration = Duration::from_secs(10);
+const ROOT: RootId = RootId(1);
+
+fn watch(
+    root: &Path,
+    db: Option<Arc<LibraryDb>>,
+) -> (RootWatcher, Receiver<(Instant, WatchBatch)>) {
+    let (tx, rx) = mpsc::channel();
+    let callback = Box::new(move |batch| {
+        let _ = tx.send((Instant::now(), batch));
+    });
+    let guard = match db {
+        Some(db) => RootWatcher::start_with_db(ROOT, root.to_owned(), db, Some(QUIET), callback),
+        None => RootWatcher::start(ROOT, root.to_owned(), QUIET, callback),
+    }
+    .unwrap();
+    (guard, rx)
+}
+
+fn expect_paths(rx: &Receiver<(Instant, WatchBatch)>, names: &[&str]) {
+    let expected: BTreeSet<_> = names.iter().map(|s| s.to_string()).collect();
+    let mut found = BTreeSet::new();
+    let start = Instant::now();
+    while found.len() < expected.len() {
+        let (_, batch) = rx
+            .recv_timeout(WAIT.saturating_sub(start.elapsed()))
+            .unwrap_or_else(|_| {
+                panic!("监控未收到 {} 个目录", expected.difference(&found).count())
+            });
+        assert_eq!(batch.root_id, ROOT);
+        let WatchScope::Directories(paths) = batch.scope else {
+            panic!("收到意外的全根检查")
+        };
+        for path in paths {
+            assert!(expected.contains(&path), "意外目录 {path}");
+            assert!(found.insert(path), "重复目录通知");
+        }
+    }
+    assert_eq!(rx.recv_timeout(QUIET * 2), Err(RecvTimeoutError::Timeout));
+}
+
+fn write_page(root: &Path, name: &str, page: usize) {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{page:03}.jpg")), [page as u8]).unwrap();
+}
+
+#[test]
+fn fifty_pages_wait_for_quiet_after_the_final_write() {
+    let root = tempdir().unwrap();
+    let (mut watcher, rx) = watch(root.path(), None);
+    for page in 0..50 {
+        if page > 0 {
+            thread::sleep(Duration::from_millis(20));
+        }
+        write_page(root.path(), "合成册", page);
+        assert!(rx.try_recv().is_err(), "写入过程中发出了扫描请求");
+    }
+    let last_write = Instant::now();
+    let (ready, batch) = rx.recv_timeout(WAIT).unwrap();
+    assert!(ready.duration_since(last_write) >= QUIET);
+    assert_eq!(batch.scope, WatchScope::Directories(vec!["合成册".into()]));
+    assert_eq!(rx.recv_timeout(QUIET * 2), Err(RecvTimeoutError::Timeout));
+    let stop_at = Instant::now();
+    watcher.stop();
+    assert!(stop_at.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn three_interleaved_books_each_emit_one_candidate() {
+    let root = tempdir().unwrap();
+    let (_watcher, rx) = watch(root.path(), None);
+    for page in 0..5 {
+        for name in ["first", "second", "third"] {
+            write_page(root.path(), name, page);
+        }
+    }
+    expect_paths(&rx, &["first", "second", "third"]);
+}
+
+#[test]
+fn one_hundred_consecutive_books_are_all_reported_once() {
+    let root = tempdir().unwrap();
+    let (_watcher, rx) = watch(root.path(), None);
+    let names: Vec<_> = (0..100).map(|n| format!("book-{n:03}")).collect();
+    for name in &names {
+        write_page(root.path(), name, 0);
+    }
+    expect_paths(&rx, &names.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+fn database(path: &Path) -> Arc<LibraryDb> {
+    let db = Arc::new(LibraryDb::open(path).unwrap());
+    db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,1,0);
+             INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES(1,1,'','测试',0);",
+        )?;
+        Ok(())
+    }).unwrap();
+    db
+}
+
+#[test]
+fn directory_delete_and_rename_check_the_parent() {
+    let tmp = tempdir().unwrap();
+    let db = database(&tmp.path().join("db"));
+    let root = tmp.path().join("root");
+    write_page(&root, "group/old", 0);
+    write_page(&root, "group/other", 0);
+    run_scan(
+        &db,
+        &ScanRequest {
+            root_id: ROOT,
+            root_path: root.clone(),
+            mode: ScanMode::Full,
+            threads: 1,
+            subtree: None,
+            expected_serial: None,
+        },
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap();
+    let (_watcher, rx) = watch(&root, Some(db));
+
+    write_page(&root, "group/other", 1);
+    expect_paths(&rx, &["group/other"]);
+    fs::remove_dir_all(root.join("group/old")).unwrap();
+    expect_paths(&rx, &["group"]);
+    fs::rename(root.join("group/other"), root.join("group/new")).unwrap();
+    expect_paths(&rx, &["group"]);
+}
+
+#[test]
+fn copy_is_ingested_only_after_quiet_and_only_for_its_subtree() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let db = database(&tmp.path().join("db"));
+    write_page(&root, "untouched", 0);
+    let (tx, rx) = mpsc::channel();
+    let serial = benzi_platform::volume_of(&root).unwrap().serial;
+    let scan_root = root.clone();
+    let scan_db = db.clone();
+    let _watcher = RootWatcher::start_with_db(
+        ROOT,
+        root.clone(),
+        db.clone(),
+        Some(QUIET),
+        Box::new(move |batch| {
+            let requests = batch.into_scan_requests(scan_root.clone(), 2, Some(serial));
+            for req in requests {
+                let result = run_scan(&scan_db, &req, &AtomicBool::new(false), &|_| {});
+                let _ = tx.send((req.subtree, result));
+            }
+        }),
+    )
+    .unwrap();
+    for i in 0..25 {
+        if i > 0 {
+            thread::sleep(Duration::from_millis(20));
+        }
+        write_page(&root, "incoming", i);
+        let count: i64 = db
+            .read(|conn| Ok(conn.query_row("SELECT count(*) FROM editions", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    let (subtree, result) = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(subtree.as_deref(), Some("incoming"));
+    assert_eq!(result.unwrap().stats.editions_added, 1);
+    let editions = db
+        .read(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT rel_path,page_count FROM editions ORDER BY rel_path")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap();
+    assert_eq!(editions, [("incoming".into(), 25)]);
+}
