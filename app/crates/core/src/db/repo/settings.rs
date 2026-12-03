@@ -84,13 +84,13 @@ const THUMB_QUALITY: &str = "thumbs.quality";
 const HEART_RATINGS: &str = "folders.heart_ratings";
 
 fn read_value<T: DeserializeOwned>(
-    rows: &std::collections::HashMap<String, String>,
+    rows: &std::collections::HashMap<String, Vec<u8>>,
     key: &str,
     default: T,
     valid: impl FnOnce(&T) -> bool,
 ) -> T {
     if let Some(raw) = rows.get(key) {
-        match serde_json::from_str(raw) {
+        match serde_json::from_slice(raw) {
             Ok(value) if valid(&value) => return value,
             _ => log::warn!("设置 {key} 无效，已使用默认值"),
         }
@@ -99,19 +99,19 @@ fn read_value<T: DeserializeOwned>(
 }
 
 fn valid_threads(threads: &Option<u32>) -> bool {
-    threads.is_none_or(|n| n > 0)
+    threads.is_none_or(|n| (1..=64).contains(&n))
 }
 
 fn valid_quiet_secs(seconds: &u32) -> bool {
-    *seconds > 0
+    (1..=60).contains(seconds)
 }
 
 fn valid_size(size: &u32) -> bool {
-    (1..=16_383).contains(size)
+    (128..=1024).contains(size)
 }
 
 fn valid_quality(quality: &u32) -> bool {
-    *quality <= 100
+    (1..=100).contains(quality)
 }
 
 fn valid_ratings(ratings: &[u32; 3]) -> bool {
@@ -132,7 +132,8 @@ pub fn get(conn: &Connection) -> Result<Settings, DbError> {
                 THUMB_QUALITY,
                 HEART_RATINGS
             ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            // 保留原始文本字节，使非法 UTF-8 和其他 JSON 错误都只影响当前键。
+            |r| Ok((r.get(0)?, r.get_ref(1)?.as_bytes()?.to_vec())),
         )?
         .collect::<rusqlite::Result<_>>()?;
     let default = Settings::default();
@@ -151,8 +152,8 @@ pub fn get(conn: &Connection) -> Result<Settings, DbError> {
     })
 }
 
-/// 在写事务中校验并保存整组设置，保留其他版本所用的键。
-pub fn set(tx: &Transaction<'_>, settings: &Settings, updated_at: i64) -> Result<(), DbError> {
+/// 写入前校验整组设置；超出范围返回 `invalid_argument`，无需数据库连接。
+pub fn validate(settings: &Settings) -> Result<(), DbError> {
     if !valid_threads(&settings.scan_threads)
         || !valid_quiet_secs(&settings.watch_quiet_secs)
         || !valid_threads(&settings.thumb_threads)
@@ -162,6 +163,12 @@ pub fn set(tx: &Transaction<'_>, settings: &Settings, updated_at: i64) -> Result
     {
         return Err(DbError::InvalidArgument("设置的值超出允许范围"));
     }
+    Ok(())
+}
+
+/// 在写事务中校验并保存整组设置，保留其他版本所用的键。
+pub fn set(tx: &Transaction<'_>, settings: &Settings, updated_at: i64) -> Result<(), DbError> {
+    validate(settings)?;
     let values: [(&str, Value); 6] = [
         (SCAN_THREADS, json!(settings.scan_threads)),
         (WATCH_QUIET_SECS, json!(settings.watch_quiet_secs)),

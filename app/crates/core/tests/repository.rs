@@ -15,7 +15,7 @@ use benzi_core::{
         },
         LibraryDb,
     },
-    error::ErrorCode,
+    error::{DbError, ErrorCode},
 };
 use rusqlite::Transaction;
 use serde_json::json;
@@ -120,6 +120,22 @@ fn settings_and_meta_round_trip_and_invalid_keys_fall_back_individually() {
     assert_eq!(db.read(settings::get).unwrap(), saved);
 
     db.write(|tx| {
+        tx.execute(
+            "UPDATE settings SET value=CAST(x'FF' AS TEXT) WHERE key='scan.threads'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        db.read(settings::get).unwrap(),
+        Settings {
+            scan_threads: None,
+            ..saved
+        }
+    );
+
+    db.write(|tx| {
         tx.execute_batch(
             "UPDATE settings SET value='0' WHERE key='scan.threads';
              UPDATE settings SET value='false' WHERE key='scan.watch_quiet_secs';
@@ -137,6 +153,59 @@ fn settings_and_meta_round_trip_and_invalid_keys_fall_back_individually() {
             ..Settings::default()
         }
     );
+}
+
+#[test]
+fn settings_accept_inclusive_bounds_and_reject_out_of_range_values() {
+    let dir = tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    let defaults = Settings::default();
+    let lower = Settings {
+        scan_threads: Some(1),
+        watch_quiet_secs: 1,
+        thumb_threads: Some(1),
+        thumb_size: 128,
+        thumb_quality: 1,
+        heart_ratings: [0; 3],
+    };
+    let upper = Settings {
+        scan_threads: Some(64),
+        watch_quiet_secs: 60,
+        thumb_threads: Some(64),
+        thumb_size: 1024,
+        thumb_quality: 100,
+        heart_ratings: [20; 3],
+    };
+    for settings in [defaults.clone(), lower, upper.clone()] {
+        settings::validate(&settings).unwrap();
+        let input = settings.clone();
+        db.write(move |tx| settings::set(tx, &input, 1)).unwrap();
+        assert_eq!(db.read(settings::get).unwrap(), settings);
+    }
+
+    macro_rules! check_invalid {
+        ($key:literal, $field:ident, $($value:expr),+ $(,)?) => {
+            $(
+                let invalid = Settings { $field: $value, ..upper.clone() };
+                assert_eq!(settings::validate(&invalid).unwrap_err().code(), ErrorCode::InvalidArgument, $key);
+                let raw = json!(invalid.$field).to_string();
+                db.write(move |tx| {
+                    tx.execute("UPDATE settings SET value=?1 WHERE key=?2", rusqlite::params![raw, $key])?;
+                    Ok(())
+                }).unwrap();
+                let expected = Settings { $field: defaults.$field, ..upper.clone() };
+                assert_eq!(db.read(settings::get).unwrap(), expected, $key);
+                let reset = upper.clone();
+                db.write(move |tx| settings::set(tx, &reset, 2)).unwrap();
+            )+
+        };
+    }
+    check_invalid!("scan.threads", scan_threads, Some(0), Some(65));
+    check_invalid!("scan.watch_quiet_secs", watch_quiet_secs, 0, 61);
+    check_invalid!("thumbs.threads", thumb_threads, Some(0), Some(65));
+    check_invalid!("thumbs.size", thumb_size, 127, 1025);
+    check_invalid!("thumbs.quality", thumb_quality, 0, 101);
+    check_invalid!("folders.heart_ratings", heart_ratings, [0, 21, 20]);
 }
 
 #[test]
@@ -638,6 +707,87 @@ fn job(key: Option<&str>, priority: u8, resource: JobResource) -> NewJob {
 }
 
 #[test]
+fn deleting_a_root_cancels_its_queued_jobs_without_reusing_its_id() {
+    let dir = tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    let (removed, queued, deferred, running, other_root, other_kind) = db
+        .write(|tx| {
+            let retained = root(tx, "retained-root")?;
+            let removed = root(tx, "synthetic-root")?;
+            let resource = JobResource::Cpu;
+            let scan = NewJob {
+                kind: JobKind::ScanFull,
+                target: Some(JobTarget::Root(removed)),
+                ..job(None, 3, resource)
+            };
+            let running = jobs::enqueue(tx, &scan, 1)?;
+            assert_eq!(jobs::take_next(tx, &[resource], 2)?.unwrap().id, running);
+            let queued = jobs::enqueue(tx, &scan, 3)?;
+            let deferred = jobs::enqueue(
+                tx,
+                &NewJob {
+                    not_before: Some(100),
+                    ..scan.clone()
+                },
+                3,
+            )?;
+            let other_root = jobs::enqueue(
+                tx,
+                &NewJob {
+                    target: Some(JobTarget::Root(retained)),
+                    ..scan
+                },
+                3,
+            )?;
+            let other_kind = jobs::enqueue(
+                tx,
+                &NewJob {
+                    target: Some(JobTarget::Edition(EditionId(removed.0))),
+                    ..job(None, 3, resource)
+                },
+                3,
+            )?;
+            Ok((removed, queued, deferred, running, other_root, other_kind))
+        })
+        .unwrap();
+
+    let result = db.write(move |tx| {
+        assert!(roots::delete(tx, removed)?);
+        Err::<(), _>(DbError::InvalidArgument("测试回滚"))
+    });
+    assert_eq!(result.unwrap_err().code(), ErrorCode::InvalidArgument);
+    db.read(|conn| {
+        assert!(roots::get(conn, removed)?.is_some());
+        assert_eq!(jobs::get(conn, queued)?.unwrap().state, JobState::Queued);
+        Ok(())
+    })
+    .unwrap();
+
+    let replacement = db
+        .write(move |tx| {
+            assert!(roots::delete(tx, removed)?);
+            root(tx, "synthetic-root")
+        })
+        .unwrap();
+    assert!(replacement.0 > removed.0);
+    db.read(|conn| {
+        assert!(roots::get(conn, removed)?.is_none());
+        for id in [queued, deferred] {
+            let cancelled = jobs::get(conn, id)?.unwrap();
+            assert_eq!(cancelled.state, JobState::Cancelled);
+            assert_eq!(cancelled.task.target, Some(JobTarget::Root(removed)));
+            assert_eq!(cancelled.finished_at, Some(cancelled.updated_at));
+        }
+        assert_eq!(jobs::get(conn, running)?.unwrap().state, JobState::Running);
+        for id in [other_root, other_kind] {
+            assert_eq!(jobs::get(conn, id)?.unwrap().state, JobState::Queued);
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
     const DAY_MS: i64 = 86_400_000;
     let dir = tempdir().unwrap();
@@ -645,7 +795,19 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
     let (candidate, deferred, io_job, failed_at) = db
         .write(|tx| {
             let cpu = JobResource::Cpu;
+            assert_eq!(
+                jobs::enqueue(tx, &job(None, 0, cpu), 10)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidArgument
+            );
             let candidate = jobs::enqueue(tx, &job(Some("cover:42"), 3, cpu), 10)?;
+            assert_eq!(
+                jobs::set_priority(tx, "cover:42", 0, 11)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidArgument
+            );
             let mut duplicate = job(Some("cover:42"), 1, JobResource::Db);
             duplicate.payload = None;
             assert_eq!(jobs::enqueue(tx, &duplicate, 11)?, candidate);
@@ -654,12 +816,12 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
                 tx,
                 &NewJob {
                     not_before: Some(100),
-                    ..job(None, 0, cpu)
+                    ..job(None, 1, cpu)
                 },
                 13,
             )?;
             let io = JobResource::Io(benzi_core::db::repo::VolumeId(9));
-            let io_job = jobs::enqueue(tx, &job(None, 0, io), 14)?;
+            let io_job = jobs::enqueue(tx, &job(None, 1, io), 14)?;
             assert_eq!(jobs::take_next(tx, &[], 20)?, None);
 
             let picked = jobs::take_next(tx, &[cpu], 20)?.unwrap();
@@ -670,7 +832,7 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
             assert_eq!(picked.task.resource, cpu);
             assert_eq!(picked.task.payload, Some(json!({"synthetic": true})));
             assert_eq!(
-                jobs::enqueue(tx, &job(Some("cover:42"), 0, cpu), 21)?,
+                jobs::enqueue(tx, &job(Some("cover:42"), 1, cpu), 21)?,
                 candidate
             );
             assert!(jobs::set_priority(tx, "cover:42", 2, 22)?);
@@ -734,7 +896,7 @@ fn jobs_dedupe_pick_backoff_offline_startup_and_retention() {
         })
         .unwrap();
     let summary = db.read(|c| jobs::summary(c, true)).unwrap();
-    assert_eq!(summary.queued, [1, 0, 0, 1]);
+    assert_eq!(summary.queued, [0, 1, 0, 1]);
     assert_eq!(
         (summary.running, summary.failed, summary.paused),
         (0, 1, true)

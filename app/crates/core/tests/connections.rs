@@ -108,6 +108,40 @@ fn readers_see_a_committed_snapshot_without_waiting_for_writer() {
 }
 
 #[test]
+fn failed_reader_releases_snapshot_before_pool_reuse() {
+    let dir = tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    let error = db
+        .read(|conn| {
+            conn.execute_batch("BEGIN; SELECT count(*) FROM meta;")?;
+            Err::<(), _>(DbError::NotFound)
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::NotFound);
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO meta(key,value) VALUES ('synthetic-new','1')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    for _ in 0..4 {
+        db.read(|conn| {
+            assert!(conn.is_autocommit());
+            let count: usize = conn.query_row(
+                "SELECT count(*) FROM meta WHERE key='synthetic-new'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn four_read_connections_can_be_used_simultaneously() {
     let dir = tempdir().unwrap();
     let db = Arc::new(LibraryDb::open(dir.path()).unwrap());
@@ -224,6 +258,86 @@ fn cover(id: i64, rev: &str, bytes: &[u8]) -> NewCover {
 
 const REV1: &str = "0123456789abcdef";
 const REV2: &str = "fedcba9876543210";
+
+#[test]
+fn library_rejects_directories_at_database_paths_before_opening() {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(format!("library.db{suffix}"));
+        fs::create_dir(&path).unwrap();
+        assert_eq!(
+            LibraryDb::open(dir.path()).err().unwrap().code(),
+            ErrorCode::InvalidArgument
+        );
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn thumbs_open_preserves_directories_at_database_paths() {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(format!("thumbs.db{suffix}"));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("marker"), b"synthetic").unwrap();
+        if !suffix.is_empty() {
+            fs::write(dir.path().join("thumbs.db"), b"synthetic garbage").unwrap();
+        }
+        assert!(ThumbsDb::open(dir.path()).is_err());
+        assert_eq!(fs::read(path.join("marker")).unwrap(), b"synthetic");
+    }
+}
+
+#[test]
+fn thumbs_with_missing_cache_table_are_rebuilt() {
+    let dir = tempdir().unwrap();
+    drop(ThumbsDb::open(dir.path()).unwrap());
+    let conn = Connection::open(dir.path().join("thumbs.db")).unwrap();
+    conn.execute("DROP TABLE cover_failures", []).unwrap();
+    drop(conn);
+    let db = ThumbsDb::open(dir.path()).unwrap();
+    db.write(|tx| thumbs::put(tx, &cover(1, REV1, &[1])))
+        .unwrap();
+    assert_eq!(
+        db.read(|conn| thumbs::get_rev(conn, EditionId(1)))
+            .unwrap()
+            .as_deref(),
+        Some(REV1)
+    );
+}
+
+#[test]
+fn busy_thumbs_keep_the_existing_cache() {
+    let dir = tempdir().unwrap();
+    let db = ThumbsDb::open(dir.path()).unwrap();
+    db.write(|tx| thumbs::put(tx, &cover(1, REV1, &[1])))
+        .unwrap();
+    drop(db);
+    let mut locker = Connection::open(dir.path().join("thumbs.db")).unwrap();
+    let lock = locker
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        ThumbsDb::open(dir.path()).err().unwrap().code(),
+        ErrorCode::Busy
+    );
+    drop(lock);
+    drop(locker);
+    let reopened = ThumbsDb::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened
+            .read(|conn| thumbs::get_rev(conn, EditionId(1)))
+            .unwrap()
+            .as_deref(),
+        Some(REV1)
+    );
+    assert!(!fs::read_dir(dir.path()).unwrap().any(|entry| entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("thumbs.db.broken-")));
+}
 
 #[test]
 fn garbage_thumbs_are_archived_and_cover_store_is_usable() {
