@@ -116,6 +116,12 @@ fn volume_path_preserves_trailing_dots_and_spaces() {
     for invalid in [".", "..", "a//b", "a\\", "/a", "a:b"] {
         assert!(volume_path(&tree.0, invalid).is_err());
     }
+    let segment = "深".repeat(150);
+    let deep = root.join(&segment).join(&segment);
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("marker"), b"long").unwrap();
+    let marker = volume_path(&tree.0, &format!("{segment}/{segment}/marker")).unwrap();
+    assert_eq!(fs::read(marker).unwrap(), b"long");
 }
 
 #[test]

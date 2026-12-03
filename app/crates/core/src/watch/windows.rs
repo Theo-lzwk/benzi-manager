@@ -153,6 +153,7 @@ impl Debouncer {
                     self.record(Path::new(&change.name.to_os_string()), change.kind);
                 }
             }
+            Notification::Desync { cause, .. } if cause.is_terminal() => return true,
             Notification::Desync { .. } | Notification::Suspended { .. } => self.schedule_rescan(),
             Notification::VolumeChanged { .. } | Notification::Completion { .. } => return true,
             _ => {}
@@ -296,9 +297,8 @@ mod tests {
     use super::*;
     use windows_file_watcher::{DesyncCause, WatchId};
 
-    #[test]
-    fn overflow_replaces_pending_directories_with_one_root_check() {
-        let mut watcher = Debouncer {
+    fn debouncer() -> Debouncer {
+        Debouncer {
             root_id: RootId(1),
             root: PathBuf::new(),
             db: None,
@@ -307,7 +307,12 @@ mod tests {
             pending: BTreeMap::new(),
             rescan: None,
             quiet: Duration::from_secs(3),
-        };
+        }
+    }
+
+    #[test]
+    fn overflow_replaces_pending_directories_with_one_root_check() {
+        let mut watcher = debouncer();
         watcher.merge("book".into());
         assert!(!watcher.handle(Notification::Desync {
             watch: WatchId::from_raw(1),
@@ -318,5 +323,15 @@ mod tests {
         watcher.rescan = Some(Instant::now() - watcher.quiet);
         assert_eq!(watcher.take_ready(), Some(WatchScope::Rescan));
         assert!(watcher.take_ready().is_none());
+    }
+
+    #[test]
+    fn stopped_subscription_is_terminal() {
+        let mut watcher = debouncer();
+        watcher.merge("book".into());
+        assert!(watcher.handle(Notification::Desync {
+            watch: WatchId::from_raw(1),
+            cause: DesyncCause::Stopped,
+        }));
     }
 }
