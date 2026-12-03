@@ -138,6 +138,7 @@ pub(super) fn verify(s: &mut Session<'_>, ignore: &BTreeSet<String>) -> Result<(
         });
         s.summary.stats.dirs_checked += chunk.len() as i64;
         let scan = s.summary.scan_id;
+        s.check_volume()?;
         let changed=s.db.write(move|tx|{
             let mut changes=0;
             let mut issues=Vec::new();
@@ -387,12 +388,13 @@ pub(super) fn apply(
     known: &BTreeMap<String, Dir>,
     ignore: &BTreeSet<String>,
 ) -> Result<(), ScanError> {
-    s.issues(std::mem::take(&mut changes.issues))?;
     if stop(s) {
         return Ok(());
     }
     root_available(s.req)?;
     if changes.removed.is_empty() && changes.listed.is_empty() {
+        s.check_volume()?;
+        s.issues(changes.issues)?;
         return Ok(());
     }
     let root = s.req.root_id;
@@ -444,10 +446,6 @@ pub(super) fn apply(
         })
         .cloned()
         .collect::<BTreeSet<_>>();
-    let ids = write_dirs(s, &changes, known, &ignored_dirs)?;
-    if stop(s) {
-        return Ok(());
-    }
     let mut observed = Vec::new();
     for l in changes.listed.values_mut() {
         observed.append(&mut l.editions);
@@ -478,6 +476,18 @@ pub(super) fn apply(
                 }
             })
         });
+    }
+    root_available(s.req)?;
+    s.check_volume()?;
+    if stop(s) {
+        return Ok(());
+    }
+    s.issues(std::mem::take(&mut changes.issues))?;
+    let ids = write_dirs(s, &changes, known, &ignored_dirs)?;
+    for chunk in observed.chunks(256) {
+        if stop(s) {
+            return Ok(());
+        }
         let mut issues = Vec::<ScanIssue>::new();
         for f in chunk {
             let prior = old.get(&f.path).cloned();

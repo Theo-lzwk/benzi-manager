@@ -9,3 +9,5 @@ pub mod fingerprint;
 pub mod jobs;
 pub mod pages;
 pub mod scan;
+pub mod volumes;
+pub mod watch;

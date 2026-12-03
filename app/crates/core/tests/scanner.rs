@@ -54,6 +54,7 @@ impl Fixture {
             mode,
             threads: n,
             subtree: subtree.map(str::to_owned),
+            expected_serial: None,
         }
     }
     fn scan(&self, mode: ScanMode, n: usize, sub: Option<&str>) -> ScanSummary {
@@ -292,6 +293,44 @@ fn offline_cancel_ignore_and_rediscover() {
     assert_eq!(
         f.num("SELECT count(*) FROM editions WHERE status='ok' AND rel_path='分类/新册'"),
         1
+    );
+}
+
+#[test]
+fn volume_swap_before_publication_leaves_library_rows_untouched() {
+    let f = Fixture::new();
+    f.write("old/01.jpg", b"old");
+    f.run(Full);
+    let snapshots = f.strings("SELECT rel_path || ':' || mtime_ns FROM dirs ORDER BY rel_path");
+    fs::remove_dir_all(f.root.join("old")).unwrap();
+    f.write("new/01.jpg", b"new");
+
+    let mut req = f.req(Incremental, 2, Some(""));
+    req.expected_serial = Some(1);
+    let probes = std::cell::Cell::new(0);
+    let error = benzi_core::scan::run_scan_with_volume_probe(
+        &f.db,
+        &req,
+        &AtomicBool::new(false),
+        &|_| {},
+        &|path| {
+            assert_eq!(path, f.root);
+            assert!(path.is_dir());
+            let count = probes.get();
+            probes.set(count + 1);
+            Ok(if count == 0 { 1 } else { 2 })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::LibraryOffline);
+    assert_eq!(probes.get(), 2);
+    assert_eq!(
+        f.strings("SELECT rel_path || ':' || status FROM editions"),
+        ["old:ok"]
+    );
+    assert_eq!(
+        f.strings("SELECT rel_path || ':' || mtime_ns FROM dirs ORDER BY rel_path"),
+        snapshots
     );
 }
 
