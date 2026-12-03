@@ -121,17 +121,28 @@ pub(super) fn list(root: &Path, rel: &str) -> Result<Listing, ScanError> {
     let (mut images, mut bytes, mut files, mut unsupported) = (0, 0i64, 0, 0);
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            issues.push(issue(rel, ErrorCode::PathNotUnicode));
-            continue;
+        let name = match entry.file_name().into_string() {
+            Ok(name) if skip(&name) => continue,
+            Ok(name) if valid(&name) => name,
+            invalid => {
+                let code = if invalid.is_err() {
+                    ErrorCode::PathNotUnicode
+                } else {
+                    ErrorCode::PathNotAllowed
+                };
+                let mut problem = issue(rel, code);
+                problem.detail = Some(
+                    if entry.file_type()?.is_dir() {
+                        "目录"
+                    } else {
+                        "文件"
+                    }
+                    .into(),
+                );
+                issues.push(problem);
+                continue;
+            }
         };
-        if skip(&name) {
-            continue;
-        }
-        if !valid(&name) {
-            issues.push(issue(rel, ErrorCode::PathNotAllowed));
-            continue;
-        }
         let ft = entry.file_type()?;
         if ft.is_dir() {
             if !linked(&entry.metadata()?) {
@@ -179,7 +190,9 @@ pub(super) fn list(root: &Path, rel: &str) -> Result<Listing, ScanError> {
             },
         );
         if let Some(code) = found.error {
-            issues.push(issue(&found.path, code));
+            let mut problem = issue(&found.path, code);
+            problem.detail = Some("文件".into());
+            issues.push(problem);
         }
         editions.push(found);
     }
