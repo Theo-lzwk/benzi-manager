@@ -152,6 +152,27 @@ fn classifications_archives_metadata_and_parallel_equivalence() {
         assert_eq!(unchanged.stats.dirs_changed, 0);
         assert_eq!(unchanged.stats.dirs_checked, a.stats.dirs_checked);
     }
+    f.scan(Verify, 1, None);
+    req.mode = Verify;
+    run_scan(&other.db, &req, &AtomicBool::new(false), &|_| {}).unwrap();
+    fs::rename(f.root.join("分类/书2"), f.root.join("书2")).unwrap();
+    f.write("分类/新册/01.png", b"new");
+    fs::remove_file(f.root.join("分类/附录.CBZ")).unwrap();
+    let single = f.scan(Incremental, 1, None);
+    req.mode = Incremental;
+    req.threads = 8;
+    let parallel = run_scan(&other.db, &req, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!(single.stats, parallel.stats);
+    assert_eq!(single.stats.editions_added, 1);
+    assert_eq!(single.stats.editions_relinked, 1);
+    assert_eq!(single.stats.editions_missing, 2);
+    for query in [
+        "SELECT id||':'||work_id||':'||coalesce(dir_id,0)||':'||rel_path||':'||status||':'||page_count||':'||size_bytes||':'||hex(fp) FROM editions ORDER BY id",
+        "SELECT id||':'||rel_path||':'||kind||':'||coalesce(parent_id,0) FROM dirs ORDER BY id",
+        "SELECT dedupe_key FROM jobs ORDER BY id",
+    ] {
+        assert_eq!(f.strings(query), other.strings(query));
+    }
 }
 
 #[test]
@@ -270,6 +291,61 @@ fn offline_cancel_ignore_and_rediscover() {
     f.run(Incremental);
     assert_eq!(
         f.num("SELECT count(*) FROM editions WHERE status='ok' AND rel_path='分类/新册'"),
+        1
+    );
+}
+
+#[test]
+fn root_removed_during_check_or_verify_is_reported_offline() {
+    for (mode, phase) in [(Incremental, "checking"), (Verify, "fingerprinting")] {
+        let f = Fixture::new();
+        f.write("分类/原册/1.jpg", b"safe");
+        f.run(Full);
+        let parked = f._tmp.path().join("离线");
+        let checked = AtomicBool::new(false);
+        let error = run_scan(
+            &f.db,
+            &f.req(mode, 8, None),
+            &AtomicBool::new(false),
+            &|progress| {
+                if progress.phase == phase && !checked.swap(true, Ordering::Relaxed) {
+                    fs::rename(&f.root, &parked).unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.code(),
+            ErrorCode::NotFound | ErrorCode::LibraryOffline
+        ));
+        assert_eq!(f.num("SELECT count(*) FROM editions WHERE status='ok'"), 1);
+        assert_eq!(
+            f.num("SELECT count(*) FROM scan_runs WHERE status='failed'"),
+            1
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn incremental_relinks_case_only_directory_rename() {
+    let f = Fixture::new();
+    f.write("Series/Book/01.jpg", b"same");
+    f.run(Full);
+    f.run(Verify);
+    fs::rename(f.root.join("Series"), f.root.join("temporary-name")).unwrap();
+    fs::rename(f.root.join("temporary-name"), f.root.join("series")).unwrap();
+    // 强制检查旧路径，复现 NTFS 仍能通过旧大小写列出目录的情况。
+    f.sql("UPDATE dirs SET mtime_ns=-1");
+    let summary = f.run(Incremental);
+    assert_eq!(summary.stats.editions_added, 0);
+    assert_eq!(summary.stats.editions_relinked, 1);
+    assert_eq!(
+        f.strings("SELECT id||':'||rel_path FROM editions WHERE status='ok'"),
+        ["1:series/Book"]
+    );
+    assert_eq!(
+        f.num("SELECT count(*) FROM dirs WHERE rel_path LIKE 'series/%'"),
         1
     );
 }

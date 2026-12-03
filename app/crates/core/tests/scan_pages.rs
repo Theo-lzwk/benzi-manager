@@ -4,7 +4,10 @@ use benzi_core::{
     fingerprint::{folder_fp, zip_fp},
     pages::{list_folder_pages, natural_cmp, zip_index},
 };
-use std::fs;
+use std::{
+    fs,
+    io::{Seek, SeekFrom, Write},
+};
 use tempfile::tempdir;
 
 #[test]
@@ -107,4 +110,35 @@ fn corrupt_bounds() {
         fs::write(&path, data).unwrap();
         assert_eq!(zip_index(&path).unwrap_err().code(), ErrorCode::CorruptFile);
     }
+}
+
+#[test]
+fn central_directory_size_cap_is_independent_of_file_bounds() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("oversized.zip");
+    let data = scan_support::archive(&[(b"p.jpg", b"A")], false);
+    fs::write(&path, &data).unwrap();
+    let index = zip_index(&path).unwrap();
+    let mut entry = index.central_bytes;
+    let comment = u16::MAX;
+    entry[32..34].copy_from_slice(&comment.to_le_bytes());
+    let count = 1024u16;
+    let size = u32::from(count) * (entry.len() as u32 + u32::from(comment));
+    assert!(size > 64 * 1024 * 1024);
+
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(index.central_range.start))
+        .unwrap();
+    for _ in 0..count {
+        file.write_all(&entry).unwrap();
+        file.seek(SeekFrom::Current(i64::from(comment))).unwrap();
+    }
+    let mut eocd = data[data.len() - 22..].to_vec();
+    eocd[8..10].copy_from_slice(&count.to_le_bytes());
+    eocd[10..12].copy_from_slice(&count.to_le_bytes());
+    eocd[12..16].copy_from_slice(&size.to_le_bytes());
+    file.write_all(&eocd).unwrap();
+    drop(file);
+
+    assert_eq!(zip_index(&path).unwrap_err().code(), ErrorCode::CorruptFile);
 }
