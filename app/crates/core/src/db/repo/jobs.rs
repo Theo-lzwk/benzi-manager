@@ -160,8 +160,8 @@ fn as_job(r: &Row<'_>) -> rusqlite::Result<Job> {
 }
 
 fn check_priority(priority: u8) -> Result<(), DbError> {
-    if priority > 3 {
-        return Err(DbError::InvalidArgument("任务优先级须为 0 至 3"));
+    if !(1..=3).contains(&priority) {
+        return Err(DbError::InvalidArgument("持久任务优先级须为 1 至 3"));
     }
     Ok(())
 }
