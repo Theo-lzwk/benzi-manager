@@ -279,15 +279,19 @@ fn write_dirs(
     let mut rows: Vec<_> = changes
         .listed
         .iter()
-        .map(|(p, l)| DirSnapshot {
-            root_id: root,
-            rel_path: p.clone(),
-            parent_id: None,
-            mtime_ns: i64::MIN,
-            kind: l.kind,
-            image_count: l.images,
-            subdir_count: l.children.len() as i64,
-            seen_scan_id: scan,
+        .map(|(p, l)| {
+            // 保留已发布的分类，重试时仍能识别多卷目录的分类变化。
+            let previous = known.get(p).map(|d| &d.snapshot);
+            DirSnapshot {
+                root_id: root,
+                rel_path: p.clone(),
+                parent_id: None,
+                mtime_ns: i64::MIN,
+                kind: previous.map_or(l.kind, |d| d.kind),
+                image_count: previous.map_or(l.images, |d| d.image_count),
+                subdir_count: previous.map_or(l.children.len() as i64, |d| d.subdir_count),
+                seen_scan_id: scan,
+            }
         })
         .collect();
     // 保留 ignore 边界，解除规则时扫描器会检查该目录；规则生效期间父目录仍走快路径。
@@ -600,13 +604,25 @@ pub(super) fn apply(
             times.insert(parent(p).to_owned(), i64::MIN);
         }
     }
-    let times = times
-        .into_iter()
-        .filter_map(|(p, t)| ids.get(&p).map(|id| (*id, t)));
-    s.db.write_batches(times, |tx, rows| {
-        let mut q = tx.prepare_cached("UPDATE dirs SET mtime_ns=?2 WHERE id=?1")?;
-        for (id, t) in rows {
-            q.execute((id, t))?;
+    let snapshots = times.into_iter().filter_map(|(p, t)| {
+        let id = *ids.get(&p)?;
+        let listing = changes.listed.get(&p);
+        Some((
+            id,
+            t,
+            listing.map(|l| l.kind),
+            listing.map(|l| l.images),
+            listing.map(|l| l.children.len() as i64),
+        ))
+    });
+    s.db.write_batches(snapshots, |tx, rows| {
+        let mut q = tx.prepare_cached(
+            "UPDATE dirs SET mtime_ns=?2,kind=coalesce(?3,kind),
+                image_count=coalesce(?4,image_count),subdir_count=coalesce(?5,subdir_count)
+             WHERE id=?1",
+        )?;
+        for (id, t, kind, images, children) in rows {
+            q.execute((id, t, kind, images, children))?;
         }
         Ok(())
     })?;

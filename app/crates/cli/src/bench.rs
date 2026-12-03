@@ -75,19 +75,16 @@ fn issue_counts(db: &rusqlite::Connection, id: ScanRunId) -> rusqlite::Result<Is
     Ok(counts)
 }
 
-fn require_baseline(status: &str, counts: &IssueCounts) -> Result<()> {
-    ensure!(
-        matches!(status, "ok" | "partial"),
-        "基线全量扫描状态为 {status}"
-    );
+fn require_complete_scan(label: &str, status: &str, counts: &IssueCounts) -> Result<()> {
+    ensure!(matches!(status, "ok" | "partial"), "{label}状态为 {status}");
     ensure!(
         counts.incomplete.is_empty(),
-        "基线含目录级或无法确认范围的问题：{:?}",
+        "{label}含目录级或无法确认范围的问题：{:?}",
         counts.incomplete
     );
     ensure!(
         status != "partial" || !counts.by_code.is_empty(),
-        "基线 partial 缺少问题明细"
+        "{label} partial 缺少问题明细"
     );
     Ok(())
 }
@@ -113,9 +110,15 @@ fn scan(
         &|_| {},
     )?;
     let ms = begin.elapsed().as_secs_f64() * 1000.;
-    let counts = db.read(|c| Ok(issue_counts(c, s.scan_id)?))?;
-    if mode == ScanMode::Full {
-        require_baseline(s.status.as_str(), &counts)?;
+    let mut counts = db.read(|c| Ok(issue_counts(c, s.scan_id)?))?;
+    match mode {
+        ScanMode::Full => require_complete_scan("基线全量扫描", s.status.as_str(), &counts)?,
+        ScanMode::Incremental => {
+            // 多个失效指纹候选仍按契约完成关联，不影响本轮的目录覆盖。
+            counts.incomplete.remove("conflict");
+            require_complete_scan("增量检查", s.status.as_str(), &counts)?;
+        }
+        ScanMode::Verify | ScanMode::Watch => {}
     }
     Ok((s, ms, counts))
 }
@@ -136,7 +139,7 @@ fn saved(base: &Path, key: &str) -> Result<Option<(PathBuf, Value)>> {
                     "SELECT id,status FROM scan_runs WHERE root_id=1 AND mode='full' ORDER BY id DESC LIMIT 1",
                     [], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 let counts = issue_counts(&reader, id)?;
-                require_baseline(&status, &counts)?;
+                require_complete_scan("基线全量扫描", &status, &counts)?;
                 let mut dataset: Value =
                     serde_json::from_reader(fs::File::open(db.with_file_name("dataset.json"))?)?;
                 dataset["baseline_issues_by_code"] = json!(counts.by_code);

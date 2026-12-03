@@ -224,6 +224,9 @@ pub(super) fn discover(
     changes.listed.retain(|p, _| !covered(&changes.removed, p));
     let mut proofs = BTreeMap::new();
     for path in missing {
+        if s.cancelled() {
+            return Ok(changes);
+        }
         if covered(&changes.removed, &path) {
             continue;
         }
