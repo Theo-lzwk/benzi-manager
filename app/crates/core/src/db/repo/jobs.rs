@@ -369,13 +369,8 @@ pub fn take_available(
     max_priority: u8,
     now: i64,
 ) -> Result<Vec<Job>, DbError> {
-    if let [(resource, 1)] = slots {
-        if max_priority == 3 {
-            return Ok(take_next(tx, &[*resource], now)?.into_iter().collect());
-        }
-    }
     let mut select = tx.prepare_cached(
-        "SELECT id FROM jobs WHERE state='queued' AND priority<=?1
+        "SELECT id FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
         AND resource=?2 AND (not_before IS NULL OR not_before<=?3) ORDER BY priority,id LIMIT ?4",
     )?;
     let mut ids = Vec::new();
@@ -411,7 +406,7 @@ pub fn next_due(
 ) -> Result<Option<i64>, DbError> {
     let keys: Vec<_> = resources.iter().map(|r| r.key()).collect();
     Ok(conn.query_row(
-        "SELECT min(not_before) FROM jobs WHERE state='queued' AND priority<=?1
+        "SELECT min(not_before) FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
         AND not_before>?2 AND resource IN (SELECT value FROM json_each(?3))",
         params![max_priority, now, serde_json::json!(keys).to_string()],
         |r| r.get(0),
@@ -439,13 +434,25 @@ pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, 
 }
 
 /// 在一个事务里把当前可见的封面提级，把已离开视口的优先级 1 封面降级。
-pub fn set_visible(tx: &Transaction<'_>, kind: &str, ids: &[i64], now: i64) -> Result<(), DbError> {
+pub fn set_visible(
+    tx: &Transaction<'_>,
+    kind: &str,
+    ids: &[i64],
+    leaving: &[i64],
+    now: i64,
+) -> Result<(), DbError> {
     tx.execute(
-        "WITH visible AS (SELECT value FROM json_each(?2))
-        UPDATE jobs SET priority=CASE WHEN target_id IN visible THEN 1 ELSE 3 END,updated_at=?3
-        WHERE state IN ('queued','running') AND kind=?1 AND
-        ((priority<>1 AND target_id IN visible) OR (priority=1 AND target_id NOT IN visible))",
-        params![kind, serde_json::json!(ids).to_string(), now],
+        "WITH visible AS (SELECT value FROM json_each(?2)),
+              leaving AS (SELECT value FROM json_each(?3))
+        UPDATE jobs SET priority=CASE WHEN target_id IN visible THEN 1 ELSE 3 END,updated_at=?4
+        WHERE state IN ('queued','running') AND kind=?1 AND priority>=1 AND
+        ((priority<>1 AND target_id IN visible) OR (priority=1 AND target_id IN leaving))",
+        params![
+            kind,
+            serde_json::json!(ids).to_string(),
+            serde_json::json!(leaving).to_string(),
+            now
+        ],
     )?;
     Ok(())
 }
