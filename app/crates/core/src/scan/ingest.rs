@@ -296,9 +296,17 @@ fn write_dirs(
         .collect();
     // 保留 ignore 边界，解除规则时扫描器会检查该目录；规则生效期间父目录仍走快路径。
     for p in ignored_dirs {
-        if !known.contains_key(p){
-            rows.push(DirSnapshot{root_id:root,rel_path:p.clone(),parent_id:None,mtime_ns:i64::MIN,
-                kind:DirKind::Other,image_count:0,subdir_count:0,seen_scan_id:scan});
+        if !known.contains_key(p) {
+            rows.push(DirSnapshot {
+                root_id: root,
+                rel_path: p.clone(),
+                parent_id: None,
+                mtime_ns: i64::MIN,
+                kind: DirKind::Other,
+                image_count: 0,
+                subdir_count: 0,
+                seen_scan_id: scan,
+            });
         }
     }
     // 实时监控可能直接上报多层新目录。补齐父键，父快照保留待检查时间，不扫描旁支。
@@ -428,11 +436,20 @@ pub(super) fn apply(
                 |r| r.get::<_, bool>(0),
             )?)
         })?;
-    let ignored_dirs=ignore.iter().filter(|p|{
-        if !within(p,scope) || (!p.is_empty() && covered(ignore,parent(p))) {return false;}
-        changes.listed.get(parent(p)).map_or_else(||known.contains_key(*p),|l|l.children.contains(leaf(p)))
-    }).cloned().collect::<BTreeSet<_>>();
-    let ids = write_dirs(s, &changes, known,&ignored_dirs)?;
+    let ignored_dirs = ignore
+        .iter()
+        .filter(|p| {
+            if !within(p, scope) || (!p.is_empty() && covered(ignore, parent(p))) {
+                return false;
+            }
+            changes
+                .listed
+                .get(parent(p))
+                .map_or_else(|| known.contains_key(*p), |l| l.children.contains(leaf(p)))
+        })
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let ids = write_dirs(s, &changes, known, &ignored_dirs)?;
     if stop(s) {
         return Ok(());
     }
@@ -577,7 +594,12 @@ pub(super) fn apply(
         .map(|(p, l)| (p.clone(), l.mtime))
         .collect();
     for p in ignored_dirs {
-        if known.get(&p).is_some_and(|d|d.snapshot.mtime_ns!=i64::MIN){times.insert(p,i64::MIN);}
+        if known
+            .get(&p)
+            .is_some_and(|d| d.snapshot.mtime_ns != i64::MIN)
+        {
+            times.insert(p, i64::MIN);
+        }
     }
     for p in &changes.protected {
         if !p.is_empty() && ids.contains_key(parent(p)) {
