@@ -539,6 +539,41 @@ fn failed_publication_recovers_on_incremental_retry() {
 }
 
 #[test]
+fn retry_removes_stale_series_for_unchanged_volume() {
+    let f = Fixture::new();
+    f.write("系列/1/01.jpg", b"one");
+    f.write("系列/2/01.jpg", b"two");
+    f.run(Full);
+    let membership = "SELECT count(*) FROM work_series s JOIN editions e ON e.work_id=s.work_id
+                      WHERE s.source='folder' AND e.rel_path='系列/1'";
+    assert_eq!(f.num(membership), 1);
+
+    fs::rename(f.root.join("系列/2"), f._tmp.path().join("移出")).unwrap();
+    f.write("系列/新册/01.jpg", b"new");
+    f.sql(
+        "UPDATE dirs SET mtime_ns=-1 WHERE rel_path='系列';
+        CREATE TRIGGER fail_missing BEFORE UPDATE OF status ON editions
+        WHEN NEW.rel_path='系列/2' AND NEW.status='missing'
+        BEGIN SELECT RAISE(ABORT,'injected'); END;",
+    );
+    assert!(run_scan(
+        &f.db,
+        &f.req(Incremental, 8, None),
+        &AtomicBool::new(false),
+        &|_| {}
+    )
+    .is_err());
+    f.sql("DROP TRIGGER fail_missing");
+
+    assert_eq!(f.run(Incremental).status, ScanOutcome::Ok);
+    assert_eq!(f.num(membership), 0);
+    assert_eq!(
+        f.strings("SELECT kind FROM dirs WHERE rel_path='系列'"),
+        ["category"]
+    );
+}
+
+#[test]
 fn two_handles_to_one_database_return_busy() {
     let f = Fixture::new();
     let second = LibraryDb::open(f._tmp.path().join("db/.")).unwrap();

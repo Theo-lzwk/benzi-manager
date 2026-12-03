@@ -26,10 +26,11 @@ fn protected_library_and_nested_output_refused() {
     let protected = tmp.path().join("只读");
     let data = tmp.path().join("data");
     let nested = protected.join("子库");
+    fs::create_dir(&data).unwrap();
     sample(&protected);
     sample(&nested);
     for path in [&protected, &nested] {
-        assert!(!cli(
+        let result = cli(
             &protected,
             &data,
             &[
@@ -37,11 +38,11 @@ fn protected_library_and_nested_output_refused() {
                 "--library",
                 path.to_str().unwrap(),
                 "--percent",
-                "100"
-            ]
-        )
-        .status
-        .success());
+                "100",
+            ],
+        );
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("禁止写入资料库"));
     }
     let out = protected.join("results.json");
     assert!(!cli(
@@ -88,7 +89,7 @@ fn mutation_reuses_baseline_and_cold_uses_one_round() {
             "--cache",
             cache,
             "--rounds",
-            "1",
+            if cache == "cold" { "3" } else { "1" },
             "--out",
             out.to_str().unwrap(),
         ];
@@ -129,6 +130,7 @@ fn mutation_reuses_baseline_and_cold_uses_one_round() {
     let inc = scan("incremental", "cold", &tmp.path().join("inc.json"), &[]);
     assert_eq!(inc["runs"].as_array().unwrap().len(), 1);
     assert_eq!(inc["runs"][0]["threads"], 8);
+    assert_eq!(inc["runs"][0]["runs"].as_array().unwrap().len(), 1);
     let r = &inc["runs"][0]["runs"][0];
     assert_eq!(r["added"], 2);
     assert_eq!(r["missing"], 6);
@@ -322,4 +324,58 @@ fn directory_issue_rejects_full_and_incremental_setup() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn directory_issue_rejects_measured_incremental_run() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let data = tmp.path().join("data");
+    sample(&root);
+    let bench = |mode| {
+        cli(
+            &root,
+            &data,
+            &[
+                "scan-bench",
+                "--library",
+                root.to_str().unwrap(),
+                "--mode",
+                mode,
+                "--cache",
+                "cold",
+                "--threads",
+                "1",
+            ],
+        )
+    };
+    let full = bench("full");
+    assert!(
+        full.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let base = fs::read_dir(data.join("bench/T-P1-002"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("baseline"))
+        .find(|path| path.is_dir())
+        .unwrap();
+    let db = benzi_core::db::LibraryDb::open(base).unwrap();
+    db.write(|tx| {
+        tx.execute("UPDATE dirs SET mtime_ns=-1 WHERE rel_path='分類－00'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x02000000)
+        .open(root.join("分類－00"))
+        .unwrap();
+    let inc = bench("incremental");
+    assert!(!inc.status.success());
+    assert!(String::from_utf8_lossy(&inc.stderr).contains("增量检查含目录级"));
 }
