@@ -281,9 +281,15 @@ impl Dispatcher {
 
     pub(super) fn set_visible(&mut self, kind: String, ids: Vec<i64>) -> Result<(), JobError> {
         let visible = ids.iter().copied().collect();
+        let leaving: Vec<_> = self
+            .visible
+            .get(&kind)
+            .into_iter()
+            .flat_map(|prior| prior.difference(&visible).copied())
+            .collect();
         let name = kind.clone();
         self.db
-            .write(move |tx| repo::set_visible(tx, &name, &ids, now_ms()))?;
+            .write(move |tx| repo::set_visible(tx, &name, &ids, &leaving, now_ms()))?;
         self.visible.insert(kind, visible);
         self.dirty = true;
         Ok(())

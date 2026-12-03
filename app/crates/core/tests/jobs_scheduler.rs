@@ -120,6 +120,7 @@ impl Gate {
 #[test]
 fn jobs_priority_at_next_slot() {
     let f = Fixture::new();
+    let reader_page = f.db.write(|tx| jobs::enqueue(tx, &cpu(101, 0), 0)).unwrap();
     let gate = Arc::new(Gate::default());
     let first = gate.clone();
     let (tx, rx) = mpsc::channel();
@@ -132,8 +133,10 @@ fn jobs_priority_at_next_slot() {
         .unwrap();
     assert_eq!(rx.recv_timeout(LIMIT).unwrap(), 3);
     s.enqueue(cpu(100, 1)).unwrap();
+    s.set_visible("cover", &[101]).unwrap();
     gate.open();
     assert_eq!(rx.recv_timeout(LIMIT).unwrap(), 1);
+    assert_eq!(f.job(reader_page).state, JobState::Queued);
     s.shutdown(LIMIT).unwrap();
 }
 
@@ -312,8 +315,11 @@ fn jobs_visible_set_changes() {
     s.set_paused(true);
     let a = s.enqueue(cpu(1, 3)).unwrap();
     let b = s.enqueue(cpu(2, 3)).unwrap();
+    // 协议请求可以提级一个从未出现在视口集合里的封面。
+    let requested = s.enqueue(cpu(4, 1)).unwrap();
     s.set_visible("cover", &[1]).unwrap();
     assert_eq!((f.job(a).task.priority, f.job(b).task.priority), (1, 3));
+    assert_eq!(f.job(requested).task.priority, 1);
     s.set_visible("cover", &[2, 3]).unwrap();
     let c = s.enqueue(cpu(3, 3)).unwrap();
     assert_eq!(
@@ -325,7 +331,7 @@ fn jobs_visible_set_changes() {
         (3, 1, 1)
     );
     s.set_visible("cover", &[]).unwrap();
-    assert_eq!(s.summary().unwrap().queued, [0, 0, 0, 3]);
+    assert_eq!(s.summary().unwrap().queued, [0, 1, 0, 3]);
     s.shutdown(LIMIT).unwrap();
 }
 
@@ -430,9 +436,11 @@ fn jobs_summary_throttles_and_only_reports_changes() {
     for i in 0..50 {
         s.enqueue(cpu(i, 2)).unwrap();
     }
+    let mut previous = first;
     let (last, summary) = loop {
         let (at, q) = reports.recv_timeout(LIMIT).unwrap();
-        assert!(at.duration_since(first) >= Duration::from_millis(990));
+        assert!(at.duration_since(previous) >= Duration::from_secs(1));
+        previous = at;
         if q.queued[2] == 50 {
             break (at, q);
         }

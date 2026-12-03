@@ -219,7 +219,7 @@ impl Scheduler {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 drop(waiter);
-                self.post(|a| a.prune_waiters())?;
+                let _ = self.post(|a| a.prune_waiters());
                 Ok(WaitResult::Timeout)
             }
             Err(_) => Err(JobError::Code(ErrorCode::Cancelled)),
