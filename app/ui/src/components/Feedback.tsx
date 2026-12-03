@@ -1,0 +1,139 @@
+import { useEffect, useRef, type ReactNode } from "react";
+import type { IpcError } from "../ipc";
+import { useFeedback } from "../state/feedback";
+import { Icon } from "./Icon";
+
+export function EmptyState({
+  title,
+  children,
+}: {
+  title: string;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="empty-state">
+      <Icon name="folder" />
+      <h2>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+export function errorMessage(error: IpcError) {
+  return error.code === "not_implemented" ? "此功能尚未实现" : error.message;
+}
+
+export interface Notice {
+  id: number;
+  message: string;
+  error?: IpcError;
+}
+
+export function Toasts({
+  notices,
+  dismiss,
+}: {
+  notices: Notice[];
+  dismiss: (id: number) => void;
+}) {
+  return (
+    <div className="toasts" aria-label="通知">
+      {notices.map(({ id, message, error }) => (
+        <article key={id} className="toast">
+          <div role={error ? "alert" : "status"}>
+            <span>{message}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="关闭通知"
+            onClick={() => dismiss(id)}
+          >
+            <Icon name="close" />
+          </button>
+          {error && (error.detail || error.message !== message) && (
+            <details>
+              <summary>详情</summary>
+              {error.message !== message && <div>{error.message}</div>}
+              {error.detail && <pre>{error.detail}</pre>}
+            </details>
+          )}
+        </article>
+      ))}
+    </div>
+  );
+}
+
+export function Modal({
+  title,
+  children,
+  onClose,
+  className,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const toastHost = useRef<HTMLDivElement>(null);
+  const { mountToasts } = useFeedback();
+  useEffect(() => {
+    const dialog = ref.current;
+    const previous = document.activeElement;
+    dialog?.showModal();
+    const unmountToasts = toastHost.current && mountToasts(toastHost.current);
+    return () => {
+      unmountToasts?.();
+      dialog?.close();
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true });
+    };
+  }, [mountToasts]);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      className={className}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="modal-content">{children}</div>
+      <div ref={toastHost} />
+    </dialog>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  message,
+  action,
+  onCancel,
+  onConfirm,
+}: {
+  title: string;
+  message: string;
+  action: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal title={title} onClose={onCancel} className="confirm-dialog">
+      <h2>{title}</h2>
+      <p>{message}</p>
+      <div className="dialog-actions">
+        <button type="button" autoFocus onClick={onCancel}>
+          取消
+        </button>
+        <button type="button" className="danger" onClick={onConfirm}>
+          {action}
+        </button>
+      </div>
+    </Modal>
+  );
+}
