@@ -163,14 +163,18 @@ fn directory(file: &mut File, eocd: &[u8], pos: u64) -> Result<(u64, u64, u64, u
 /// 从文件尾定位 EOCD（含 ZIP64），只解析中央目录，不解压页面。
 pub fn zip_index(path: &Path) -> Result<ZipIndex, ScanError> {
     let mut file = File::open(path)?;
+    index_file(&mut file)
+}
+
+pub(super) fn index_file(file: &mut File) -> Result<ZipIndex, ScanError> {
     let file_size = file.metadata()?.len();
     let end = file_size.checked_sub(22).ok_or(Corrupt)?;
     // 常见的无注释 ZIP 只需读取固定尾部；有注释时再检查最后 65,557 字节。
-    let mut tail = read_at(&mut file, end, 22)?;
+    let mut tail = read_at(file, end, 22)?;
     let mut pos = end;
     if u32le(&tail, 0)? != 0x06054b50 || u16le(&tail, 20)? != 0 {
         let len = file_size.min(65557) as usize;
-        tail = read_at(&mut file, file_size - len as u64, len)?;
+        tail = read_at(file, file_size - len as u64, len)?;
         let i = (0..=len - 22)
             .rev()
             .find(|&i| {
@@ -181,12 +185,12 @@ pub fn zip_index(path: &Path) -> Result<ZipIndex, ScanError> {
         pos = file_size - (len - i) as u64;
         tail.drain(..i);
     }
-    let (off, size, count, limit) = directory(&mut file, &tail, pos)?;
+    let (off, size, count, limit) = directory(file, &tail, pos)?;
     let stop = off.checked_add(size).ok_or(Corrupt)?;
     if stop > limit || size > 64 * 1024 * 1024 || count > size / 46 {
         return Err(Corrupt);
     }
-    let central_bytes = read_at(&mut file, off, size as usize)?;
+    let central_bytes = read_at(file, off, size as usize)?;
     let mut entries = Vec::new();
     let mut pages = Vec::new();
     let mut rest = central_bytes.as_slice();

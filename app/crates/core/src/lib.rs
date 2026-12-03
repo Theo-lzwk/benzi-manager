@@ -8,4 +8,6 @@ pub mod error;
 pub mod fingerprint;
 pub mod jobs;
 pub mod pages;
+pub mod protocol;
 pub mod scan;
+pub mod thumbs;

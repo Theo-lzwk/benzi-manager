@@ -21,7 +21,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-fn fresh(dir: &Path) -> Result<(LibraryDb, RootId)> {
+pub(super) fn fresh(dir: &Path) -> Result<(LibraryDb, RootId)> {
     fs::create_dir(dir)?;
     let db = LibraryDb::open(dir)?;
     let root = db.write(|tx| {
@@ -156,7 +156,7 @@ fn snapshot(db: &Path, dir: &Path) -> Result<PathBuf> {
     fs::copy(db, &copy)?;
     Ok(copy)
 }
-fn machine() -> Value {
+pub(super) fn machine() -> Value {
     #[cfg(windows)]
     {
         let result=std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
