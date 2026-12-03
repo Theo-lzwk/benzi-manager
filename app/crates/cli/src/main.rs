@@ -50,6 +50,15 @@ fn env_path(key: &str) -> Result<PathBuf> {
         .into())
 }
 
+fn read_database(path: &Path) -> Result<rusqlite::Connection> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    #[cfg(windows)]
+    let db = rusqlite::Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")?;
+    #[cfg(not(windows))]
+    let db = rusqlite::Connection::open_with_flags(path, flags)?;
+    Ok(db)
+}
+
 fn identity(path: &Path) -> Result<same_file::Handle> {
     #[cfg(windows)]
     {
@@ -68,6 +77,30 @@ fn identity(path: &Path) -> Result<same_file::Handle> {
     }
 }
 
+fn existing_ancestor(mut path: &Path) -> Result<&Path> {
+    loop {
+        match fs::symlink_metadata(path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                path = path.parent().context("无法定位路径的已有祖先")?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+// 两个参数均已规范化。目录身份还能识别同一目录在不同盘符下的路径。
+fn require_outside(path: &Path, protected: &Path) -> Result<()> {
+    let protected_id = identity(protected).context("无法确认只读资料库身份")?;
+    for p in path.ancestors() {
+        if p != protected && protected.starts_with(p) {
+            break;
+        }
+        ensure!(identity(p)? != protected_id, "禁止写入资料库");
+    }
+    Ok(())
+}
+
 // 分别核对已有祖先的文件身份和解析后的真实祖先，覆盖盘符别名与联接点。
 fn safe_output(path: &Path, protected: &[PathBuf]) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
@@ -82,35 +115,21 @@ fn safe_output(path: &Path, protected: &[PathBuf]) -> Result<PathBuf> {
             );
         }
     }
-    let mut ancestor = path.as_path();
-    let mut suffix = Vec::new();
-    loop {
-        match fs::symlink_metadata(ancestor) {
-            Ok(_) => break,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                suffix.push(ancestor.file_name().context("缺少输出文件名")?);
-                ancestor = ancestor.parent().context("输出卷不可用")?;
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let mut resolved = fs::canonicalize(ancestor)?;
+    let ancestor = existing_ancestor(&path)?;
+    let resolved = fs::canonicalize(ancestor)?;
     for library in protected {
-        let canonical_library = fs::canonicalize(library)?;
-        let absolute_library = std::path::absolute(library)?;
-        let library_id = identity(library).context("无法确认只读资料库身份")?;
-        ensure!(!path.starts_with(&absolute_library), "禁止写入资料库");
-        for p in resolved.ancestors() {
-            if p != canonical_library && canonical_library.starts_with(p) {
-                break;
-            }
-            ensure!(identity(p)? != library_id, "禁止写入资料库");
-        }
+        ensure!(
+            !path.starts_with(std::path::absolute(library)?),
+            "禁止写入资料库"
+        );
+        require_outside(&resolved, &fs::canonicalize(library)?)?;
     }
-    for s in suffix.into_iter().rev() {
-        resolved.push(s);
+    let suffix = path.strip_prefix(ancestor)?;
+    if suffix.as_os_str().is_empty() {
+        Ok(resolved)
+    } else {
+        Ok(resolved.join(suffix))
     }
-    Ok(resolved)
 }
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
