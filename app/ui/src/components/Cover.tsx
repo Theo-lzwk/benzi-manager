@@ -48,11 +48,11 @@ function CoverPicture({
   large?: boolean;
 }) {
   const id = card.primaryEditionId;
-  const [image, setImage] = useState({
-    rev: card.coverRev,
+  const [image, setImage] = useState(() => ({
+    rev: store.coverRevision(card),
     failed: false,
     attempt: 0,
-  });
+  }));
   const ready = useRef<{ rev: string; attempt: number } | null>(null);
 
   useEffect(
