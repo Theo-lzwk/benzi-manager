@@ -126,6 +126,7 @@ fn rejects_invalid_requests() {
         "/cover/9999999999999999999?v=a",
         "/cover/+1?v=a",
         "/cover/１?v=a",
+        "/cover/.?v=a",
         "/cover/..?v=a",
         "/cover/%2e%2e?v=a",
         "/cover/%2F?v=a",
@@ -214,14 +215,23 @@ fn canonical_path_checks_symlink_target() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     #[cfg(windows)]
-    if let Err(e) = std::os::windows::fs::symlink_dir(&outside, &link) {
-        if e.raw_os_error() == Some(1314) {
-            return;
-        }
-        panic!("{e}");
+    {
+        // Windows 的目录联接点不需要创建符号链接的权限。
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J", "library\\link", "outside"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
     }
+    assert_eq!(
+        fs::canonicalize(&link).unwrap(),
+        fs::canonicalize(&outside).unwrap()
+    );
     ctx.source.edition_rel_path = "link".into();
     assert_error(request("/page/1/0?v=a", &ctx), 404, ErrorCode::NotFound);
+    assert_error(request("/cover/1?v=a", &ctx), 404, ErrorCode::NotFound);
+    *ctx.cover.lock().unwrap() = Some(webp("a"));
     assert_error(request("/cover/1?v=a", &ctx), 404, ErrorCode::NotFound);
     assert!(ctx.page_calls.lock().unwrap().is_empty());
     assert!(ctx.queue.lock().unwrap().is_empty());

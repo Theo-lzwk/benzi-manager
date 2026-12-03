@@ -215,18 +215,20 @@ fn serve(
         return Err(ErrorCode::NotFound);
     }
     check_time(deadline)?;
+    let mount = ctx.volume_mount(source.volume_id, deadline)?;
+    check_time(deadline)?;
+    let location = mount
+        .as_deref()
+        .map(|mount| resolve(&source, mount, id))
+        .transpose()?;
+    check_time(deadline)?;
     if let Route::Cover { rev, .. } = &route {
         if let Some(cover) = ctx.cover(id, deadline)? {
             return Ok(cover_response(cover, rev));
         }
     }
     check_time(deadline)?;
-    let mount = ctx
-        .volume_mount(source.volume_id, deadline)?
-        .ok_or(ErrorCode::LibraryOffline)?;
-    check_time(deadline)?;
-    let location = resolve(&source, &mount, id)?;
-    check_time(deadline)?;
+    let location = location.ok_or(ErrorCode::LibraryOffline)?;
     match route {
         Route::Page { index, .. } => match ctx.page(&location, index, deadline) {
             Ok(page) => Ok(image_response(page.bytes, NO_STORE)),
