@@ -1,0 +1,329 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Cover, type PreviewCover } from "../../components/Cover";
+import {
+  displayDate,
+  formatLabels,
+  statusLabels,
+} from "../../components/displays";
+import { EmptyState, errorMessage } from "../../components/Feedback";
+import { Icon } from "../../components/Icon";
+import { useVirtualWindow } from "../../components/useVirtualWindow";
+import {
+  TILE_GAP,
+  TILE_HEIGHT,
+  TILE_WIDTH,
+  VirtualGrid,
+} from "../../components/VirtualGrid";
+import { LIST_ROW_HEIGHT, VirtualList } from "../../components/VirtualList";
+import {
+  commands,
+  type LibraryQuery,
+  type SortKey,
+  type WorkCard,
+  type WorkId,
+} from "../../ipc";
+import type { LibraryStore } from "../../state/libraryStore";
+import { useResource } from "../../state/useResource";
+import { LibraryToolbar, sortLabels, type LibraryView } from "./LibraryToolbar";
+
+const initialQuery: LibraryQuery = {
+  text: null,
+  rootId: null,
+  includeTags: [],
+  excludeTags: [],
+  ratingMin: null,
+  status: "all",
+  sort: "added",
+  descending: true,
+  randomSeed: null,
+};
+const emptyIds: WorkId[] = [];
+
+const Tile = memo(function Tile({
+  card,
+  store,
+  preview,
+}: {
+  card?: WorkCard | null;
+  store: LibraryStore;
+  preview?: PreviewCover;
+}) {
+  if (!card)
+    return (
+      <div
+        className="tile-skeleton"
+        aria-label={card === null ? "作品已移除" : "正在读取卡片"}
+      />
+    );
+  return (
+    <>
+      <Cover card={card} store={store} preview={preview} />
+      <div className="tile-label">
+        <span className="tile-title" title={card.title}>
+          {card.title}
+        </span>
+        <span className="tile-meta">
+          <span>
+            {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
+            {card.pageCount} 页
+          </span>
+          {card.rating !== null && (
+            <span className="rating-caption">♥ {card.rating}</span>
+          )}
+        </span>
+      </div>
+    </>
+  );
+});
+
+const listColumns: { label: string; sort?: SortKey }[] = [
+  { label: sortLabels.title, sort: "title" },
+  { label: sortLabels.rating, sort: "rating" },
+  { label: sortLabels.page_count, sort: "page_count" },
+  { label: "格式" },
+  { label: sortLabels.added, sort: "added" },
+  { label: sortLabels.last_read, sort: "last_read" },
+  { label: "状态" },
+];
+
+export function LibraryPage({
+  store,
+  refresh,
+  hasRoots,
+  goToRoots,
+  open,
+  preview,
+}: {
+  store: LibraryStore;
+  refresh: number;
+  hasRoots: boolean | undefined;
+  goToRoots: () => void;
+  open: (id: WorkId) => void;
+  preview?: PreviewCover;
+}) {
+  const [view, setView] = useState<LibraryView>("grid");
+  const [query, setQuery] = useState(initialQuery);
+  const [search, setSearch] = useState("");
+  const [active, setActive] = useState(0);
+  const queryLibrary = useCallback(
+    async () => ({ query, data: await commands.libraryQuery(query) }),
+    [query],
+  );
+  const result = useResource(queryLibrary, refresh);
+  const ids = result.value?.data.ids ?? emptyIds;
+  const grid = view === "grid";
+  const window = useVirtualWindow(
+    ids.length,
+    grid ? TILE_HEIGHT : LIST_ROW_HEIGHT,
+    grid ? TILE_WIDTH : undefined,
+    TILE_GAP,
+  );
+  const { start, end, visibleStart, visibleEnd, top, columns, setTop } = window;
+  const previous = useRef(result.value);
+  const rowHeight = grid ? TILE_HEIGHT : LIST_ROW_HEIGHT;
+
+  useLayoutEffect(() => {
+    const old = previous.current;
+    const current = result.value;
+    previous.current = current;
+    if (
+      !top ||
+      !old ||
+      !current ||
+      old === current ||
+      old.query !== current.query ||
+      current.query !== query
+    )
+      return;
+
+    // 同一查询更新时，以原视口首行的作品作为滚动锚点。
+    const first = old.data.ids[Math.floor(top / rowHeight) * columns];
+    const index = current.data.ids.indexOf(first);
+    if (index >= 0)
+      setTop(Math.floor(index / columns) * rowHeight + (top % rowHeight));
+  }, [columns, query, result.value, rowHeight, setTop, top]);
+  const cardVersion = useSyncExternalStore(store.subscribe, store.getVersion);
+
+  function update(fields: Partial<LibraryQuery>) {
+    window.reset();
+    setActive(0);
+    setQuery((current) => ({ ...current, ...fields }));
+  }
+
+  const applySearch = useEffectEvent((text: string) =>
+    update({ text: text || null }),
+  );
+  useEffect(() => {
+    const text = search.trim();
+    if ((query.text ?? "") === text) return;
+    const timer = setTimeout(() => applySearch(text), 200);
+    return () => clearTimeout(timer);
+  }, [search, query.text]);
+
+  useEffect(() => {
+    store.ensure(ids.slice(start, end));
+  }, [store, ids, start, end, cardVersion]);
+
+  const visibleEditions = grid
+    ? ids
+        .slice(visibleStart, visibleEnd)
+        .flatMap((id) => {
+          const card = store.getCard(id);
+          return card ? [card.primaryEditionId] : [];
+        })
+        .join(",")
+    : "";
+
+  useEffect(() => {
+    if (!grid) return;
+    const timer = setTimeout(() => {
+      store.setViewport(
+        visibleEditions ? visibleEditions.split(",").map(Number) : [],
+      );
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [grid, store, top, visibleEditions]);
+
+  useEffect(() => {
+    if (grid) return () => store.setViewport([]);
+  }, [grid, store]);
+
+  const header = listColumns.map(({ label, sort }) => (
+    <div
+      role="columnheader"
+      key={label}
+      aria-sort={
+        sort === query.sort
+          ? query.descending
+            ? "descending"
+            : "ascending"
+          : undefined
+      }
+    >
+      {sort ? (
+        <button
+          type="button"
+          onClick={() =>
+            update({
+              sort,
+              descending: query.sort === sort ? !query.descending : false,
+              randomSeed: null,
+            })
+          }
+        >
+          {label}
+          {query.sort === sort && (
+            <span aria-hidden="true"> {query.descending ? "↓" : "↑"}</span>
+          )}
+        </button>
+      ) : (
+        label
+      )}
+    </div>
+  ));
+
+  return (
+    <section className="library-page">
+      <div className="page-heading">
+        <h2>资料库</h2>
+        {result.value && (
+          <span className="collection-total">
+            {result.value.data.total.toLocaleString("zh-CN")} 部作品
+          </span>
+        )}
+      </div>
+      <LibraryToolbar
+        query={query}
+        search={search}
+        setSearch={setSearch}
+        update={update}
+        view={view}
+        setView={(nextView) => {
+          if (nextView !== view) {
+            window.reset();
+            setActive(0);
+            setView(nextView);
+          }
+        }}
+      />
+      {ids.length > 0 &&
+        (grid ? (
+          <VirtualGrid
+            window={window}
+            ids={ids}
+            active={Math.min(active, ids.length - 1)}
+            setActive={setActive}
+            open={open}
+            renderTile={(id) => (
+              <Tile card={store.getCard(id)} store={store} preview={preview} />
+            )}
+          />
+        ) : (
+          <VirtualList
+            window={window}
+            ids={ids}
+            header={header}
+            renderRow={(id) => {
+              const card = store.getCard(id);
+              return card ? (
+                <>
+                  <div role="cell">
+                    <button
+                      className="row-title"
+                      title={card.title}
+                      onClick={() => open(id)}
+                    >
+                      {card.title}
+                    </button>
+                  </div>
+                  <div role="cell">{card.rating ?? "—"}</div>
+                  <div role="cell">{card.pageCount}</div>
+                  <div role="cell">{formatLabels[card.format]}</div>
+                  <div role="cell">{displayDate(card.addedAt)}</div>
+                  <div role="cell">{displayDate(card.lastReadAt)}</div>
+                  <div role="cell" className={"status-" + card.status}>
+                    {statusLabels[card.status]}
+                  </div>
+                </>
+              ) : (
+                <div role="cell" className="muted">
+                  {card === null ? "作品已移除" : "正在读取…"}
+                </div>
+              );
+            }}
+          />
+        ))}
+      {ids.length === 0 &&
+        (hasRoots === false ? (
+          <EmptyState title="添加你的第一个资料库文件夹">
+            <button type="button" className="primary" onClick={goToRoots}>
+              <Icon name="plus" /> 添加根目录
+            </button>
+          </EmptyState>
+        ) : result.error ? (
+          <EmptyState title={errorMessage(result.error)}>
+            {result.error.retryable && (
+              <button type="button" onClick={result.reload}>
+                重试
+              </button>
+            )}
+          </EmptyState>
+        ) : result.value ? (
+          <EmptyState title="没有符合条件的作品" />
+        ) : (
+          <p className="loading" role="status">
+            正在读取资料库…
+          </p>
+        ))}
+    </section>
+  );
+}
