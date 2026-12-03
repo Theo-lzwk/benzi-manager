@@ -75,6 +75,8 @@ pub trait JobHandler: Send + Sync {
 pub trait VolumeState: Send + Sync {
     /// 当前是否可以访问卷。
     fn is_online(&self, volume_id: VolumeId) -> bool;
+    /// 卷每次切换在线状态时递增，用于识别两次观察之间的断线重连。
+    fn generation(&self, volume_id: VolumeId) -> u64;
     /// 返回此卷的读盘并发上限，零表示暂不领取。
     fn io_limit(&self, volume_id: VolumeId) -> usize;
 }

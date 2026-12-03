@@ -11,9 +11,9 @@ use benzi_core::{
     jobs::*,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicUsize, Ordering::SeqCst},
         mpsc, Arc, Condvar, Mutex,
     },
     thread,
@@ -33,10 +33,23 @@ impl JobHandler for Handler {
     }
 }
 
-struct Volumes(AtomicBool);
+#[derive(Default)]
+struct Volumes(Mutex<HashMap<VolumeId, u64>>);
+impl Volumes {
+    fn set_online(&self, id: VolumeId, online: bool) {
+        let mut volumes = self.0.lock().unwrap();
+        let generation = volumes.entry(id).or_default();
+        if generation.is_multiple_of(2) != online {
+            *generation += 1;
+        }
+    }
+}
 impl VolumeState for Volumes {
-    fn is_online(&self, _: VolumeId) -> bool {
-        self.0.load(SeqCst)
+    fn is_online(&self, id: VolumeId) -> bool {
+        self.generation(id).is_multiple_of(2)
+    }
+    fn generation(&self, id: VolumeId) -> u64 {
+        self.0.lock().unwrap().get(&id).copied().unwrap_or(0)
     }
     fn io_limit(&self, _: VolumeId) -> usize {
         2
@@ -53,7 +66,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         Self {
             db: Arc::new(LibraryDb::open(dir.path()).unwrap()),
-            volumes: Arc::new(Volumes(AtomicBool::new(true))),
+            volumes: Arc::new(Volumes::default()),
             _dir: dir,
         }
     }
@@ -120,7 +133,11 @@ impl Gate {
 #[test]
 fn jobs_priority_at_next_slot() {
     let f = Fixture::new();
-    let reader_page = f.db.write(|tx| jobs::enqueue(tx, &cpu(101, 0), 0)).unwrap();
+    let reader_page = f.db.write(|tx| Ok(tx.query_row(
+        "INSERT INTO jobs(kind,priority,state,resource,target_kind,target_id,dedupe_key,created_at,updated_at)
+         VALUES ('cover',0,'queued','cpu','edition',101,'cover:101',0,0) RETURNING id",
+        [], |r| r.get(0),
+    )?)).unwrap();
     let gate = Arc::new(Gate::default());
     let first = gate.clone();
     let (tx, rx) = mpsc::channel();
@@ -208,12 +225,12 @@ fn jobs_independent_pool_limits() {
 fn jobs_offline_wake_and_requeue_preserve_attempts() {
     let f = Fixture::new();
     let volumes = f.volumes.clone();
-    volumes.0.store(false, SeqCst);
+    volumes.set_online(VolumeId(1), false);
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let s = f.start(1, move |_, _| match seen.fetch_add(1, SeqCst) {
         0 => {
-            volumes.0.store(false, SeqCst);
+            volumes.set_online(VolumeId(1), false);
             Err(JobError::Code(ErrorCode::Io))
         }
         1 => Ok(JobOutcome::Requeue),
@@ -222,12 +239,12 @@ fn jobs_offline_wake_and_requeue_preserve_attempts() {
     let id = s.enqueue(spec(1, 2, JobResource::Io(VolumeId(1)))).unwrap();
     assert_eq!(s.summary().unwrap().queued, [0, 0, 1, 0]);
     assert_eq!(calls.load(SeqCst), 0);
-    f.volumes.0.store(true, SeqCst);
+    f.volumes.set_online(VolumeId(1), true);
     s.wake();
     until(|| f.job(id).last_error == Some(ErrorCode::LibraryOffline));
     let queued = f.job(id);
     assert_eq!((queued.state, queued.attempts), (JobState::Queued, 0));
-    f.volumes.0.store(true, SeqCst);
+    f.volumes.set_online(VolumeId(1), true);
     s.wake();
     assert_eq!(f.state(id, JobState::Done).attempts, 0);
     assert_eq!(calls.load(SeqCst), 3);
@@ -391,7 +408,7 @@ fn jobs_checkpoint_survives_shutdown_and_startup_prunes() {
     rx.recv_timeout(LIMIT).unwrap();
     s.shutdown(LIMIT).unwrap();
     assert_eq!(f.job(id).state, JobState::Running);
-    f.volumes.0.store(false, SeqCst);
+    f.volumes.set_online(VolumeId(1), false);
     f.db.write(|tx| {
         for (i, state) in [(2, "done"), (3, "cancelled"), (4, "failed")] {
             let id = jobs::enqueue(tx, &cpu(i, 2), 0)?;
@@ -413,7 +430,7 @@ fn jobs_checkpoint_survives_shutdown_and_startup_prunes() {
             .unwrap(),
         1
     );
-    f.volumes.0.store(true, SeqCst);
+    f.volumes.set_online(VolumeId(1), true);
     s.wake();
     f.state(id, JobState::Done);
     s.shutdown(LIMIT).unwrap();
@@ -493,12 +510,13 @@ fn jobs_stress_ten_thousand() {
 }
 
 #[test]
-fn jobs_completion_db_error_retries_without_rerunning_handler() {
+fn jobs_completion_write_failure_releases_slot_until_restart() {
     let f = Fixture::new();
     f.db.write(|tx| {
         tx.execute_batch(
             "CREATE TRIGGER test_fail BEFORE UPDATE OF state ON jobs
-        WHEN new.state='done' BEGIN SELECT RAISE(ABORT,'synthetic'); END",
+             WHEN new.state='done' AND new.dedupe_key='cover:1'
+             BEGIN SELECT RAISE(ABORT,'synthetic'); END",
         )?;
         Ok(())
     })
@@ -509,17 +527,124 @@ fn jobs_completion_db_error_retries_without_rerunning_handler() {
         seen.fetch_add(1, SeqCst);
         Ok(JobOutcome::Done)
     });
-    let id = s.enqueue(cpu(1, 2)).unwrap();
-    until(|| calls.load(SeqCst) == 1);
-    thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        s.enqueue_and_wait(cpu(1, 2), LIMIT).unwrap_err().code(),
+        ErrorCode::Database
+    );
+    assert_eq!(
+        s.enqueue_and_wait(cpu(2, 2), LIMIT).unwrap(),
+        WaitResult::Done
+    );
+    let id =
+        f.db.read(|c| jobs::active_id(c, "cover:1"))
+            .unwrap()
+            .unwrap();
     assert_eq!(f.job(id).state, JobState::Running);
+    assert_eq!(calls.load(SeqCst), 2);
+    s.shutdown(LIMIT).unwrap();
     f.db.write(|tx| {
         tx.execute_batch("DROP TRIGGER test_fail")?;
         Ok(())
     })
     .unwrap();
-    f.state(id, JobState::Done);
-    assert_eq!(calls.load(SeqCst), 1);
+    let s = f.start(1, |_, _| Ok(JobOutcome::Done));
+    assert_eq!(f.state(id, JobState::Done).attempts, 0);
+    s.shutdown(LIMIT).unwrap();
+}
+
+#[test]
+fn jobs_reconnected_volume_requeues_io_error() {
+    let f = Fixture::new();
+    let volumes = f.volumes.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let s = f.start(1, move |_, _| {
+        if seen.fetch_add(1, SeqCst) == 0 {
+            volumes.set_online(VolumeId(1), false);
+            volumes.set_online(VolumeId(1), true);
+            return Err(JobError::Code(ErrorCode::Io));
+        }
+        Ok(JobOutcome::Done)
+    });
+    let id = s.enqueue(spec(1, 2, JobResource::Io(VolumeId(1)))).unwrap();
+    assert_eq!(f.state(id, JobState::Done).attempts, 0);
+    assert_eq!(calls.load(SeqCst), 2);
+    s.shutdown(LIMIT).unwrap();
+}
+
+#[test]
+fn jobs_corrupt_rows_fail_individually_and_wake_waiters() {
+    let f = Fixture::new();
+    let s = f.start(1, |_, _| Ok(JobOutcome::Done));
+    s.set_paused(true);
+    let invalid = s.enqueue(cpu(1, 3)).unwrap();
+    let unknown = s.enqueue(cpu(2, 2)).unwrap();
+    let bad_pool = s.enqueue(cpu(4, 2)).unwrap();
+    let good = s.enqueue(cpu(3, 2)).unwrap();
+    f.db.write(move |tx| {
+        tx.execute("UPDATE jobs SET payload='{' WHERE id=?1", [invalid])?;
+        tx.execute("UPDATE jobs SET kind='unknown' WHERE id=?1", [unknown])?;
+        tx.execute("UPDATE jobs SET resource='invalid' WHERE id=?1", [bad_pool])?;
+        Ok(())
+    })
+    .unwrap();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| s.enqueue_and_wait(cpu(1, 1), LIMIT).unwrap());
+        until(|| s.summary().unwrap().queued[1] == 1);
+        s.wake();
+        s.set_paused(false);
+        assert_eq!(waiter.join().unwrap(), WaitResult::Failed);
+    });
+    f.state(good, JobState::Done);
+    assert_eq!(f.db.read(|c| Ok(c.query_row(
+        "SELECT count(*) FROM jobs WHERE id IN (?1,?2,?3) AND state='failed' AND last_error='internal'",
+        (invalid,unknown,bad_pool), |r| r.get::<_, usize>(0),
+    )?)).unwrap(), 3);
+    s.shutdown(LIMIT).unwrap();
+}
+
+#[test]
+fn jobs_restart_resets_only_active_priority_one_covers() {
+    let f = Fixture::new();
+    f.volumes.set_online(VolumeId(1), false);
+    let io = JobResource::Io(VolumeId(1));
+    let (queued, running, other, normal, done) =
+        f.db.write(move |tx| {
+            let queued = jobs::enqueue(tx, &spec(1, 1, io), 0)?;
+            let running = jobs::enqueue(tx, &spec(2, 1, io), 0)?;
+            tx.execute("UPDATE jobs SET state='running' WHERE id=?1", [running])?;
+            let other = jobs::enqueue(
+                tx,
+                &JobSpec {
+                    kind: JobKind::Verify,
+                    ..spec(3, 1, io)
+                },
+                0,
+            )?;
+            let normal = jobs::enqueue(tx, &spec(4, 2, io), 0)?;
+            let done = jobs::enqueue(tx, &spec(5, 1, io), 0)?;
+            tx.execute(
+                "UPDATE jobs SET state='done', finished_at=9223372036854775807 WHERE id=?1",
+                [done],
+            )?;
+            Ok((queued, running, other, normal, done))
+        })
+        .unwrap();
+    let s = f.start(1, |_, _| Ok(JobOutcome::Done));
+    for id in [queued, running] {
+        let job = f.job(id);
+        assert_eq!((job.state, job.task.priority), (JobState::Queued, 3));
+    }
+    assert_eq!(
+        (
+            f.job(other).task.priority,
+            f.job(normal).task.priority,
+            f.job(done).task.priority
+        ),
+        (1, 2, 1)
+    );
+    s.set_visible("cover", &[1]).unwrap();
+    assert_eq!(f.job(queued).task.priority, 1);
     s.shutdown(LIMIT).unwrap();
 }
 
