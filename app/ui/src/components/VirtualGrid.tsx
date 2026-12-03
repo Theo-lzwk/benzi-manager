@@ -22,13 +22,13 @@ export function VirtualGrid({
   renderTile: (id: WorkId) => ReactNode;
 }) {
   const { start, end, columns, reveal, attach, onScroll, height } = window;
+  const current =
+    active >= window.visibleStart && active < window.visibleEnd
+      ? active
+      : window.visibleStart;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (ids.length === 0) return;
-    const current =
-      active >= window.visibleStart && active < window.visibleEnd
-        ? active
-        : window.visibleStart;
     let next = current;
     switch (event.key) {
       case "ArrowLeft":
@@ -65,9 +65,7 @@ export function VirtualGrid({
       aria-label="封面墙"
       tabIndex={0}
       onKeyDown={onKeyDown}
-      aria-activedescendant={
-        active >= start && active < end ? "work-" + ids[active] : undefined
-      }
+      aria-activedescendant={"work-" + ids[current]}
     >
       <div className="virtual-space" style={{ height }}>
         {ids.slice(start, end).map((id, offset) => {
@@ -80,7 +78,7 @@ export function VirtualGrid({
               id={"work-" + id}
               key={id}
               role="option"
-              aria-selected={index === active}
+              aria-selected={index === current}
               aria-posinset={index + 1}
               aria-setsize={ids.length}
               style={{ transform: "translate(" + x + "px, " + y + "px)" }}

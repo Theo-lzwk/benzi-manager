@@ -8,7 +8,6 @@ export function useIpcEvent<K extends keyof EventPayloads>(
 ) {
   const { report } = useFeedback();
   const receive = useEffectEvent(handler);
-  const reportError = useEffectEvent(report);
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
@@ -16,16 +15,23 @@ export function useIpcEvent<K extends keyof EventPayloads>(
       if (active) receive(payload);
     }).then(
       (stop) => {
-        if (active) unsubscribe = stop;
-        else stop();
+        const release = async () => {
+          try {
+            await stop();
+          } catch (error) {
+            report(error);
+          }
+        };
+        if (active) unsubscribe = release;
+        else void release();
       },
       (error: unknown) => {
-        if (active) reportError(error);
+        if (active) report(error);
       },
     );
     return () => {
       active = false;
       unsubscribe?.();
     };
-  }, [name]);
+  }, [name, report]);
 }

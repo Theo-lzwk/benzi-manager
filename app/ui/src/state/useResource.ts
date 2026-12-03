@@ -20,7 +20,7 @@ export function useResource<T>(load: () => Promise<T>, refresh = 0) {
       },
       (error: unknown) => {
         if (!active) return;
-        setState((previous) => ({ ...previous, error: toIpcError(error) }));
+        setState({ error: toIpcError(error) });
         report(error);
       },
     );

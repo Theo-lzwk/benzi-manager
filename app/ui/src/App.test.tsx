@@ -1,4 +1,5 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { StrictMode } from "react";
 import {
   act,
   cleanup,
@@ -11,7 +12,10 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import {
+  commands,
   EVENTS,
+  onEvent,
+  type ScanSummary,
   type AppInfo,
   type AddRootArgs,
   type IpcError,
@@ -102,6 +106,39 @@ test("占位命令显示功能未实现，app_info 的数据库错误有顶部�
   expect(details?.textContent).toContain(database.detail);
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   expect(await screen.findByRole("heading", { name: "根目录" })).toBeTruthy();
+});
+
+test("注册晚于卸载完成时解除订阅，解除失败通过 Toast 报告", async () => {
+  const mock = createLibraryMock(0, lifetime.signal);
+  const registrations: ((id: number) => void)[] = [];
+  const releases: number[] = [];
+  mockIPC((name, payload) => {
+    if (name === "plugin:event|emit") return null;
+    if (name === "plugin:event|listen")
+      return new Promise<number>((resolve) => registrations.push(resolve));
+    if (name === "plugin:event|unlisten") {
+      releases.push((payload as { eventId: number }).eventId);
+      throw {
+        code: "io",
+        message: "解除示例订阅失败",
+        detail: null,
+        retryable: true,
+      } satisfies IpcError;
+    }
+    return mock(name, payload);
+  });
+  const app = render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+  const half = registrations.length / 2;
+  expect(half).toBeGreaterThan(0);
+  await act(async () => registrations.forEach((resolve, id) => resolve(id)));
+  expect(await screen.findByText("解除示例订阅失败")).toBeTruthy();
+  expect(releases).toEqual(Array.from({ length: half }, (_, id) => id));
+  app.unmount();
+  await waitFor(() => expect(releases).toHaveLength(registrations.length));
 });
 
 test("根目录浏览、添加失败与成功、删除确认和卷变更刷新离线标记", async () => {
@@ -209,6 +246,54 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
   await waitFor(() => expect(within(offline).getByText("在线")).toBeTruthy());
 });
 
+test("可提交扩展长度的 Unicode 路径，模拟根目录拒绝与数据目录重叠", async () => {
+  const mock = createLibraryMock(0, lifetime.signal);
+  const invoke = vi.fn(mock);
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
+  const input = screen.getByRole("textbox", { name: "添加资料库文件夹" });
+  const add = screen.getByRole("button", { name: "添加" });
+  const path = "\\\\?\\X:\\" + "样本あＡ\\".repeat(55) + "示例末段 ";
+  fireEvent.change(input, { target: { value: path } });
+  fireEvent.click(add);
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("roots_add", { args: { path } }),
+  );
+  await screen.findByRole("heading", { name: "示例末段" });
+
+  const dataDir = (await commands.appInfo()).dataDir;
+  fireEvent.change(input, { target: { value: dataDir + "/示例子目录" } });
+  fireEvent.click(add);
+  await screen.findByText("该路径与数据目录重叠");
+  expect(screen.queryByRole("heading", { name: "示例子目录" })).toBeNull();
+});
+
+test("模拟扫描中删除根目录会取消任务，定时器到期也不会再次报告成功", async () => {
+  mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
+  vi.useFakeTimers();
+  const finished: ScanSummary[] = [];
+  const stop = await onEvent(EVENTS.scanFinished, (event) =>
+    finished.push(event),
+  );
+  try {
+    const jobId = await commands.rootsRescan({ rootId: 1, mode: "verify" });
+    await commands.rootsRemove({ rootId: 1 });
+    expect((await commands.jobsSummary()).running).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({
+      jobId,
+      rootId: 1,
+      mode: "verify",
+      status: "cancelled",
+    });
+  } finally {
+    await stop();
+    vi.useRealTimers();
+  }
+});
+
 test("详情标签自动补全与回车添加，删除自动标签先确认，写入失败回滚", async () => {
   const mock = createLibraryMock(10, lifetime.signal);
   let rejectRemoval: (error: IpcError) => void = () => undefined;
@@ -288,6 +373,41 @@ test("打开离线详情时保留封面并禁用查看器，默认查看器回�
     true,
   );
   expect(within(drawer).getByRole("img")).toBeTruthy();
+});
+
+test("reset 后作品消失时移除旧详情和打开按钮", async () => {
+  const mock = createLibraryMock(3, lifetime.signal);
+  let removed = false;
+  mockIPC(
+    (name, payload) => {
+      if (removed && name === "work_get")
+        throw {
+          code: "not_found",
+          message: "示例作品已删除",
+          detail: null,
+          retryable: false,
+        } satisfies IpcError;
+      if (removed && name === "library_query") return { ids: [], total: 0 };
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(await screen.findByText("サンプル作品 00001"));
+  const drawer = screen.getByRole("dialog", { name: "作品详情" });
+  await within(drawer).findByRole("button", { name: "打开" });
+  removed = true;
+  await act(() =>
+    emitMockEvent(EVENTS.libraryChanged, {
+      added: [],
+      updated: [],
+      removed: [],
+      reset: true,
+    }),
+  );
+  await within(drawer).findByRole("alert");
+  expect(within(drawer).queryByRole("button", { name: "打开" })).toBeNull();
+  expect(within(drawer).queryByRole("group", { name: "评分" })).toBeNull();
 });
 
 test("评分写入失败时乐观值回滚，并恢复文件夹来源", async () => {

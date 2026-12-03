@@ -15,6 +15,7 @@ export class LibraryStore {
   private inflight = new Map<WorkId, symbol>();
   private listeners = new Set<() => void>();
   private coverListeners = new Map<EditionId, Set<(rev: string) => void>>();
+  private readyRevisions = new WeakMap<WorkCard, string>();
   private version = 0;
   private viewport: EditionId[] | undefined;
   private sendingViewport = false;
@@ -114,7 +115,24 @@ export class LibraryStore {
     };
   }
 
+  coverRevision(card: WorkCard) {
+    const cached = this.cards.get(card.id);
+    return cached?.primaryEditionId === card.primaryEditionId &&
+      cached.coverRev === card.coverRev
+      ? (this.readyRevisions.get(cached) ?? card.coverRev)
+      : card.coverRev;
+  }
+
   ready(event: ThumbReady) {
+    const revisions = new Map(
+      event.items.map(({ editionId, rev }) => [editionId, rev]),
+    );
+    // 格子可能已卸载。修订号与同一份缓存卡片一起失效。
+    for (const card of this.cards.values()) {
+      if (!card) continue;
+      const rev = revisions.get(card.primaryEditionId);
+      if (rev !== undefined) this.readyRevisions.set(card, rev);
+    }
     for (const item of event.items) {
       for (const listener of this.coverListeners.get(item.editionId) ?? []) {
         listener(item.rev);

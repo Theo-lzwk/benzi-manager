@@ -14,6 +14,7 @@ import { TILE_HEIGHT } from "../../components/VirtualGrid";
 import {
   EVENTS,
   type CardsArgs,
+  type IpcError,
   type LibraryQuery,
   type LibraryQueryResult,
   type ViewportArgs,
@@ -257,4 +258,67 @@ test("thumb:ready 只重试当前失败的封面并使用事件中的修订号",
   expect(first.querySelector("img")?.src).toMatch(/\/cover\/1\?v=2a$/u);
   expect(second.querySelector("img")).toBe(unaffected);
   expect(unaffected.src).toMatch(/\/cover\/2\?v=1$/u);
+
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  await act(() =>
+    emitMockEvent(EVENTS.thumbReady, { items: [{ editionId: 3, rev: "3c" }] }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "封面墙" }));
+  const remounted = screen.getByRole("listbox", { name: "封面墙" });
+  expect(remounted.querySelector("#work-1 img")).toHaveProperty(
+    "src",
+    expect.stringMatching(/\/cover\/1\?v=2a$/u),
+  );
+  expect(remounted.querySelector("#work-3 img")).toHaveProperty(
+    "src",
+    expect.stringMatching(/\/cover\/3\?v=3c$/u),
+  );
+});
+
+test("手动滚动后选中项、键盘焦点与回车打开的作品一致", async () => {
+  mockIPC(createLibraryMock(100, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00001");
+  scroll(grid, TILE_HEIGHT * 2, 400, TILE_HEIGHT * 2);
+  await waitFor(() =>
+    expect(grid.querySelectorAll(".cover-tile")).toHaveLength(12),
+  );
+  expect(grid.getAttribute("aria-activedescendant")).toBe("work-5");
+  expect(grid.querySelector('[aria-selected="true"]')?.id).toBe("work-5");
+  fireEvent.keyDown(grid, { key: "Enter" });
+  const drawer = screen.getByRole("dialog", { name: "作品详情" });
+  expect(
+    await within(drawer).findByRole("heading", { name: "サンプル作品 00005" }),
+  ).toBeTruthy();
+});
+
+test("筛选失败后收起旧结果，重试使用当前筛选", async () => {
+  const mock = createLibraryMock(20, lifetime.signal);
+  let failQuery = false;
+  mockIPC(
+    (name, payload) => {
+      if (name === "library_query" && failQuery)
+        throw {
+          code: "busy",
+          message: "示例查询繁忙",
+          detail: null,
+          retryable: true,
+        } satisfies IpcError;
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  await screen.findByText("サンプル作品 00001");
+  failQuery = true;
+  fireEvent.change(screen.getByLabelText("状态筛选"), {
+    target: { value: "missing" },
+  });
+  await screen.findByText("示例查询繁忙", { selector: ".toast span" });
+  expect(screen.queryByRole("listbox", { name: "封面墙" })).toBeNull();
+  failQuery = false;
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("サンプル作品 00019");
+  expect(screen.queryByText("サンプル作品 00001")).toBeNull();
 });

@@ -23,6 +23,7 @@ import {
   type RemoveTagArgs,
   type RescanArgs,
   type RootDto,
+  type ScanSummary,
   type Settings,
   type SetRatingArgs,
   type TagDto,
@@ -65,6 +66,27 @@ const tagCatalog: TagDto[] = [
   { id: 4, namespace: "personal", name: "读完", workCount: 0 },
 ];
 const mockFormats: EditionFormat[] = ["cbz", "zip", "folder"];
+const mockDataDir = "Z:/示例程序数据";
+
+function mockAbsolutePath(path: string): string {
+  const value = path
+    .replaceAll("\\", "/")
+    .replace(/^\/\/\?\/(?=[a-z]:\/)/iu, "");
+  const mount = value.match(/^(?:[a-z]:\/|\/(?!\/))/iu)?.[0];
+  if (!mount) return fail("invalid_argument", "请输入绝对路径");
+  const parts: string[] = [];
+  for (const part of value.slice(mount.length).split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return mount + parts.join("/");
+}
+
+function pathsOverlap(left: string, right: string) {
+  const a = left.toLowerCase().replace(/\/?$/u, "/");
+  const b = right.toLowerCase().replace(/\/?$/u, "/");
+  return a.startsWith(b) || b.startsWith(a);
+}
 
 export function installLibraryMock(count: number) {
   mockIPC(createLibraryMock(count), { shouldMockEvents: true });
@@ -82,17 +104,14 @@ export function createLibraryMock(
   const workTags = new Map<WorkId, WorkTagDto[]>();
   const sources = new Map<WorkId, RatingSource>();
   const vetoes = new Map<WorkId, Set<TagDto["id"]>>();
-  const scans = new Map<
-    number,
-    { rootId: RescanArgs["rootId"]; mode: RescanArgs["mode"] }
-  >();
+  const scans = new Map<RootDto["id"], () => void>();
   const folderRules = new Map<string, FolderNodeDto["rule"]>();
   const coverQueue = new Set<number>();
   let rootId = 0;
   let tagId = tagCatalog.length;
   let jobId = 0;
   let paused = false;
-  let nextCover: ReturnType<typeof setTimeout> | undefined;
+  let nextCover: (() => void) | undefined;
   let settings: Settings = {
     scanThreads: 4,
     watchQuietSecs: 3,
@@ -108,11 +127,12 @@ export function createLibraryMock(
       if (!signal?.aborted) task();
     }, delay);
     function cancel() {
+      signal?.removeEventListener("abort", cancel);
       clearTimeout(timer);
     }
     if (signal?.aborted) cancel();
     else signal?.addEventListener("abort", cancel, { once: true });
-    return timer;
+    return cancel;
   }
 
   function newRoot(path: string, online = true): RootDto {
@@ -207,7 +227,33 @@ export function createLibraryMock(
     const id = ++jobId;
     const directories = Math.max(1, Math.ceil(root.editionCount / 50));
     root.scanning = true;
-    scans.set(id, { rootId, mode });
+    const started = Date.now();
+    function finish(status: ScanSummary["status"]) {
+      scans.delete(rootId);
+      root.scanning = false;
+      if (status === "ok") {
+        if (mode === "full") root.lastFullScanAt = Date.now();
+        else root.lastCheckAt = Date.now();
+      }
+      void emitMockEvent(EVENTS.scanFinished, {
+        jobId: id,
+        rootId,
+        mode,
+        status,
+        durationMs: Date.now() - started,
+        added: 0,
+        updated: 0,
+        missing: 0,
+        relinked: 0,
+        issues: 0,
+      });
+      void emitMockEvent(EVENTS.jobsSummary, jobs());
+    }
+    const stopTimer = schedule(() => finish("ok"), 800);
+    scans.set(rootId, () => {
+      stopTimer();
+      finish("cancelled");
+    });
     void emitMockEvent(EVENTS.jobsSummary, jobs());
     void emitMockEvent(EVENTS.scanProgress, {
       jobId: id,
@@ -218,25 +264,6 @@ export function createLibraryMock(
       dirsTotal: directories,
       editionsFound: 0,
     });
-    schedule(() => {
-      scans.delete(id);
-      root.scanning = false;
-      if (mode === "full") root.lastFullScanAt = Date.now();
-      else root.lastCheckAt = Date.now();
-      void emitMockEvent(EVENTS.scanFinished, {
-        jobId: id,
-        rootId,
-        mode,
-        status: "ok",
-        durationMs: 800,
-        added: 0,
-        updated: 0,
-        missing: 0,
-        relinked: 0,
-        issues: 0,
-      });
-      void emitMockEvent(EVENTS.jobsSummary, jobs());
-    }, 800);
     return id;
   }
 
@@ -375,7 +402,7 @@ export function createLibraryMock(
       case "app_info":
         return {
           version: __APP_VERSION__,
-          dataDir: "模拟数据（内存）",
+          dataDir: mockDataDir,
           library: null,
           libraryReadable: false,
           schemaVersion: 1,
@@ -386,23 +413,18 @@ export function createLibraryMock(
         return [...roots.values()].map((root) => ({ ...root }));
       case "roots_add": {
         const { path } = args as AddRootArgs;
-        if (!/^(?:[a-z]:[\\/]|\/)/iu.test(path))
-          fail("invalid_argument", "请输入绝对路径");
-        const normalized = path
-          .replaceAll("\\", "/")
-          .replace(/\/+$/u, "")
-          .toLowerCase();
+        const normalized = mockAbsolutePath(path);
+        if (pathsOverlap(normalized, mockDataDir))
+          fail("path_not_allowed", "该路径与数据目录重叠");
         for (const root of roots.values()) {
-          const other = root.lastKnownPath.toLowerCase();
-          if (normalized === other) fail("already_exists", "该根目录已存在");
-          if (
-            normalized.startsWith(other + "/") ||
-            other.startsWith(normalized + "/")
-          ) {
+          const other = root.lastKnownPath;
+          if (normalized.toLowerCase() === other.toLowerCase())
+            fail("already_exists", "该根目录已存在");
+          if (pathsOverlap(normalized, other)) {
             fail("path_not_allowed", "该路径与现有根目录重叠");
           }
         }
-        const root = newRoot(path.replaceAll("\\", "/").replace(/\/+$/u, ""));
+        const root = newRoot(normalized);
         startScan({ rootId: root.id, mode: "full" });
         return { ...root };
       }
@@ -413,11 +435,13 @@ export function createLibraryMock(
         for (const [id, root] of rootOf) {
           if (root !== rootId) continue;
           cards.delete(id);
+          coverQueue.delete(id);
           rootOf.delete(id);
           workTags.delete(id);
           sources.delete(id);
           vetoes.delete(id);
         }
+        scans.get(rootId)?.();
         void emitMockEvent(EVENTS.libraryChanged, {
           added: [],
           updated: [],
@@ -433,7 +457,7 @@ export function createLibraryMock(
           id: root.volumeId,
           serialHex: root.volumeId.toString(16).padStart(8, "0"),
           label: root.displayName,
-          mountPath: root.path?.split("/")[0] ?? null,
+          mountPath: root.path?.match(/^(?:[a-z]:)?\//iu)?.[0] ?? null,
           online: root.online,
           busType: "virtual",
           seekPenalty: null,
