@@ -491,3 +491,90 @@ pub fn recover_cancellations(tx: &Transaction<'_>, now: i64) -> Result<(), DbErr
     )?;
     Ok(())
 }
+
+/// 重启后视口由界面重新上报。调用前先恢复 running 行。
+pub fn reset_cover_priorities(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE jobs SET priority=3,updated_at=?1 WHERE kind='cover' AND state='queued' AND priority=1",
+        [now],
+    )?;
+    Ok(())
+}
+
+fn fail_invalid(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE jobs SET state='failed',last_error='internal',finished_at=?2,updated_at=?2 WHERE id=?1",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+/// 发现资源池，将无法路由到任何池的排队行隔离并返回其 ID。
+pub fn discover_resources(
+    tx: &Transaction<'_>,
+    now: i64,
+) -> Result<(Vec<JobResource>, Vec<JobId>), DbError> {
+    let mut stmt = tx.prepare(
+        "SELECT resource,min(id) FROM jobs WHERE state='queued' AND priority>0 GROUP BY resource",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut resources = Vec::new();
+    let mut invalid = Vec::new();
+    while let Some(row) = rows.next()? {
+        let key = row.get_ref(0)?.as_str().ok();
+        match JobResource::from_row(row, 0) {
+            Ok(resource) if key == Some(resource.key().as_str()) => resources.push(resource),
+            _ => invalid.push(row.get::<_, JobId>(1)?),
+        }
+    }
+    let mut failed = Vec::new();
+    for example in invalid {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id FROM jobs WHERE state='queued' AND priority>0 AND resource=(SELECT resource FROM jobs WHERE id=?1)",
+        )?;
+        let ids = stmt
+            .query_map([example], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in ids {
+            fail_invalid(tx, id, now)?;
+            failed.push(id);
+        }
+    }
+    Ok((resources, failed))
+}
+
+/// 按各资源空位原子领取。逐行解码 RETURNING 的结果，使坏行单独进入失败终态。
+pub fn claim_available(
+    tx: &Transaction<'_>,
+    slots: &[(JobResource, usize)],
+    max_priority: u8,
+    now: i64,
+) -> Result<(Vec<Job>, Vec<JobId>), DbError> {
+    let mut claim = tx.prepare_cached(job_columns!(
+        "UPDATE jobs SET state='running',started_at=?3,updated_at=?3 WHERE id IN (
+            SELECT id FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
+            AND resource=?2 AND (not_before IS NULL OR not_before<=?3) ORDER BY priority,id LIMIT ?4)
+         RETURNING ", ""
+    ))?;
+    let mut jobs = Vec::new();
+    let mut failed = Vec::new();
+    for &(resource, limit) in slots {
+        let mut rows = claim.query(params![
+            max_priority,
+            resource.key(),
+            now,
+            i64::try_from(limit).unwrap_or(i64::MAX)
+        ])?;
+        while let Some(row) = rows.next()? {
+            match as_job(row) {
+                Ok(job) => jobs.push(job),
+                Err(_) => failed.push(row.get(0)?),
+            }
+        }
+    }
+    for &id in &failed {
+        fail_invalid(tx, id, now)?;
+    }
+    jobs.sort_unstable_by_key(|j| (j.task.priority, j.id));
+    Ok((jobs, failed))
+}
