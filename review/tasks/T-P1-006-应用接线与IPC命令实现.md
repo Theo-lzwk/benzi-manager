@@ -5,7 +5,7 @@
 型号: GPT-6.2 Sol · 推理档位 高（自审：GPT-6.2 Astra · 高）
 前置: T-P0-007、T-P1-002、T-P1-003、T-P1-004、T-P1-005 已合并；规格 S002
 可并行: 可以和 T-P1-007（界面，用模拟数据）同时进行
-文档版本: D1.0
+文档版本: D1.1
 ---
 
 # T-P1-006 · 应用接线与 IPC 命令实现
@@ -46,6 +46,9 @@
 - `edition_open`：卷离线 → `library_offline`；文件不存在 → `not_found`（同时把版本标为 missing 并发 `library:changed`）；成功后调用 `scheduler.set_reader_active(true)`，并在最后一次 `edition_open` / `progress_set` 之后 30 秒没有新调用时自动恢复（S002 §1.5 阅读让路）。
 - `covers_set_viewport` → `scheduler.set_visible("cover", ids)`。
 - `roots_add` 按 S002 §3.3；`roots_remove` 先停监控、取消该根目录的任务，再级联删除（并排队 `thumbs_gc`）。
+  - 运行中的任务：`roots_remove` 通过调度器取消该根目录 `running` 的任务（排队中的已由 `roots::delete` 在同一事务里取消）。
+  - **重启窗口**（T-P0-006 r2 自审问题 4）：删根事务已提交、运行中任务还没取消时程序退出，启动恢复会把它重新排队。处理函数开始前必须核对目标根目录 / 版本仍存在，不存在则把任务置为 `cancelled`（不算失败、不重试）。测试：伪造一条指向不存在根目录的 `running` 任务，启动恢复后它最终为 `cancelled`。
+- 数据目录校验（T-P0-006 r1 审查问题 2）：启动时 `BENZI_DATA_DIR` 与资料库任一根目录重叠（互相包含）时拒绝启动并给出明确错误，绝不在资料库里建库。
 - `settings_get` / `settings_set` 按 S002 §1.7，设置变化即时生效（线程数、静默时间、封面参数——封面参数变化导致 `rev` 全部变化，界面会自动重新请求）。
 - `folders_list`、`folder_rule_set`：本任务返回 `not_implemented`（T-P1-008 实现）。
 

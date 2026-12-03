@@ -27,7 +27,7 @@ CREATE TABLE volumes (
 ) STRICT;
 
 CREATE TABLE roots (
-  id                INTEGER PRIMARY KEY,
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,   -- D1.3：删除后 id 不复用，旧任务不会指向新根
   volume_id         INTEGER NOT NULL REFERENCES volumes(id),
   rel_path          TEXT    NOT NULL,         -- 相对卷根
   display_name      TEXT    NOT NULL,
