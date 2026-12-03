@@ -220,6 +220,8 @@ pub(super) fn discover(
             changes.removed.insert(p.clone());
         }
     }
+    // Windows 可能仍可用旧大小写列出同一目录。以父目录枚举出的原始名字为准。
+    changes.listed.retain(|p, _| !covered(&changes.removed, p));
     let mut proofs = BTreeMap::new();
     for path in missing {
         if covered(&changes.removed, &path) {
