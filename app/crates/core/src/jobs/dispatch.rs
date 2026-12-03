@@ -11,7 +11,11 @@ use std::{
 
 const SECOND: Duration = Duration::from_secs(1);
 type Waiter = Weak<Reply<WaitResult>>;
-type Outcome = Result<JobOutcome, ErrorCode>;
+
+pub(super) enum Outcome {
+    Returned(Result<JobOutcome, ErrorCode>),
+    Panicked,
+}
 
 pub(super) enum Event {
     Call(Box<dyn FnOnce(&mut Dispatcher) + Send>),
@@ -56,7 +60,7 @@ impl Worker {
                         let handler = work.handler.ok_or(ErrorCode::NotImplemented)?;
                         handler.run(&work.job, &work.context).map_err(|e| e.code())
                     }))
-                    .unwrap_or(Err(ErrorCode::Internal));
+                    .map_or(Outcome::Panicked, Outcome::Returned);
                     if events.send(Event::Finished(work.job.id, result)).is_err() {
                         break;
                     }
@@ -465,6 +469,9 @@ impl Dispatcher {
         if run.cancelled.load(Ordering::Acquire) {
             return Completion::Cancel;
         }
+        let Outcome::Returned(outcome) = outcome else {
+            return Completion::Fail(ErrorCode::Internal);
+        };
         let interrupted_io = match (run.resource, outcome) {
             (JobResource::Io(id), Err(ErrorCode::Io)) => {
                 !self.volumes.is_online(id) || run.generation != Some(self.volumes.generation(id))
@@ -620,7 +627,9 @@ impl Dispatcher {
                 },
                 &self.events,
             ) {
-                let _ = self.events.send(Event::Finished(id, Err(e.code())));
+                let _ = self
+                    .events
+                    .send(Event::Finished(id, Outcome::Returned(Err(e.code()))));
             }
             self.dirty = true;
         }

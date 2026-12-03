@@ -573,6 +573,36 @@ fn jobs_reconnected_volume_requeues_io_error() {
 }
 
 #[test]
+fn jobs_handler_panic_counts_as_failure_when_volume_goes_offline() {
+    let f = Fixture::new();
+    let volumes = f.volumes.clone();
+    let s = f.start(1, move |j, _| {
+        if let JobResource::Io(volume) = j.task.resource {
+            volumes.set_online(volume, false);
+            panic!("合成处理器故障");
+        }
+        Ok(JobOutcome::Done)
+    });
+    let mut job = spec(1, 2, JobResource::Io(VolumeId(1)));
+    job.max_attempts = 1;
+    let id = s.enqueue(job).unwrap();
+    until(|| {
+        let job = f.job(id);
+        job.state == JobState::Failed || job.last_error == Some(ErrorCode::LibraryOffline)
+    });
+    let failed = f.job(id);
+    assert_eq!(
+        (failed.state, failed.attempts, failed.last_error),
+        (JobState::Failed, 1, Some(ErrorCode::Internal))
+    );
+    assert_eq!(
+        s.enqueue_and_wait(cpu(2, 2), LIMIT).unwrap(),
+        WaitResult::Done
+    );
+    s.shutdown(LIMIT).unwrap();
+}
+
+#[test]
 fn jobs_corrupt_rows_fail_individually_and_wake_waiters() {
     let f = Fixture::new();
     let s = f.start(1, |_, _| Ok(JobOutcome::Done));
