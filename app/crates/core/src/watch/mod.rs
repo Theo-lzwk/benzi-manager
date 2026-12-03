@@ -1,4 +1,8 @@
 //! 递归接收只读目录通知，在候选子树停止变化后发出增量扫描范围。
+//!
+//! 回调只应做入队等短操作。停止或释放会丢弃待投递事件，已经开始的回调可以完成。
+
+pub(crate) mod callback;
 
 #[cfg(windows)]
 mod windows;
@@ -18,12 +22,15 @@ pub struct WatchBatch {
     pub scope: WatchScope,
 }
 
-/// 定向检查若干目录，或在事件丢失时检查整个根。
+/// 定向检查若干目录，或检查整个根。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WatchScope {
     /// 根相对路径，空字符串表示根目录本身收到定向通知。
     Directories(Vec<String>),
-    Rescan,
+    /// 通知丢失，需要全根增量检查，现有监控继续运行。
+    Overflow,
+    /// 监控已终止，需要全根增量检查，根目录重新在线时重新挂监控。
+    Terminated,
 }
 
 impl WatchBatch {
@@ -36,7 +43,7 @@ impl WatchBatch {
     ) -> Vec<ScanRequest> {
         let scopes = match self.scope {
             WatchScope::Directories(paths) => paths.into_iter().map(Some).collect(),
-            WatchScope::Rescan => vec![None],
+            WatchScope::Overflow | WatchScope::Terminated => vec![None],
         };
         scopes
             .into_iter()
@@ -57,6 +64,9 @@ impl WatchBatch {
 pub enum WatchError {
     #[error("无法监控资料根目录")]
     Io(#[from] io::Error),
+    #[cfg(windows)]
+    #[error("无法订阅资料根目录的变动通知")]
+    Notify(#[from] notify::Error),
     #[error(transparent)]
     Database(#[from] DbError),
     #[error("当前平台不支持根目录监控")]
