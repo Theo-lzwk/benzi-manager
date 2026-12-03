@@ -1,0 +1,281 @@
+import { useCallback, useState } from "react";
+import { Cover, type PreviewCover } from "../../components/Cover";
+import {
+  displayDate,
+  displaySize,
+  formatLabels,
+  statusLabels,
+} from "../../components/displays";
+import { ConfirmDialog, errorMessage, Modal } from "../../components/Feedback";
+import { Icon } from "../../components/Icon";
+import { Rating } from "../../components/Rating";
+import {
+  commands,
+  type EditionId,
+  type TagNamespace,
+  type WorkDetail,
+  type WorkId,
+  type WorkTagDto,
+} from "../../ipc";
+import { useFeedback } from "../../state/feedback";
+import type { LibraryStore } from "../../state/libraryStore";
+import { useResource } from "../../state/useResource";
+import { TagEditor } from "./TagEditor";
+import { namespaces, normalizeTag, tagNames } from "./tagNames";
+
+type Edit = (detail: WorkDetail) => WorkDetail;
+
+export function DetailDrawer({
+  workId,
+  close,
+  onChanged,
+  openViewer,
+  refresh,
+  store,
+  preview,
+}: {
+  workId: WorkId;
+  close: () => void;
+  onChanged: (id: WorkId) => void;
+  openViewer: (id: EditionId) => void;
+  refresh: number;
+  store: LibraryStore;
+  preview?: PreviewCover;
+}) {
+  const { report } = useFeedback();
+  const load = useCallback(() => commands.workGet({ workId }), [workId]);
+  const resource = useResource(load, refresh);
+  const [optimistic, setOptimistic] = useState<{ edit: Edit }>();
+  const [confirmTag, setConfirmTag] = useState<WorkTagDto>();
+  const detail =
+    resource.value && (optimistic?.edit(resource.value) ?? resource.value);
+  const card = detail?.card;
+  const primary = detail?.editions.find(
+    (edition) => edition.id === card?.primaryEditionId,
+  );
+
+  async function mutate(
+    edit: Edit,
+    save: () => Promise<Edit>,
+  ): Promise<boolean> {
+    if (optimistic) return false;
+    setOptimistic({ edit });
+    try {
+      resource.update(await save());
+      onChanged(workId);
+      resource.reload();
+      return true;
+    } catch (error) {
+      report(error);
+      return false;
+    } finally {
+      setOptimistic(undefined);
+    }
+  }
+
+  function rate(rating: number | null) {
+    const edit: Edit = (current) => ({
+      ...current,
+      card: { ...current.card, rating },
+      ratingSource: rating === null ? null : "manual",
+    });
+    void mutate(edit, async () => {
+      await commands.workSetRating({ workId, rating });
+      return edit;
+    });
+  }
+
+  function addTag(namespace: TagNamespace, name: string) {
+    const match = (entry: WorkTagDto) =>
+      entry.tag.namespace === namespace &&
+      normalizeTag(entry.tag.name) === normalizeTag(name);
+    const pending: WorkTagDto = {
+      tag: { id: -1, namespace, name, workCount: 1 },
+      source: "manual",
+      confirmed: true,
+      confidence: 1,
+    };
+    const withTag =
+      (tag: WorkTagDto): Edit =>
+      (current) => ({
+        ...current,
+        tags: [
+          ...current.tags.filter(
+            (entry) => !match(entry) && entry.tag.id !== tag.tag.id,
+          ),
+          tag,
+        ],
+      });
+    return mutate(withTag(pending), async () =>
+      withTag(await commands.workAddTag({ workId, namespace, name })),
+    );
+  }
+
+  function removeTag(entry: WorkTagDto) {
+    setConfirmTag(undefined);
+    const tagId = entry.tag.id;
+    const edit: Edit = (current) => ({
+      ...current,
+      tags: current.tags.filter((item) => item.tag.id !== tagId),
+    });
+    void mutate(edit, async () => {
+      await commands.workRemoveTag({ workId, tagId });
+      return edit;
+    });
+  }
+
+  return (
+    <Modal title="作品详情" onClose={close} className="detail-drawer">
+      <div className="drawer-bar">
+        <h2>作品详情</h2>
+        <button
+          type="button"
+          autoFocus
+          className="icon-button"
+          onClick={close}
+          aria-label="关闭详情"
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+      {detail && card ? (
+        <div className="drawer-body">
+          <div className="detail-overview">
+            <Cover card={card} store={store} preview={preview} large />
+            <div className="overview-copy">
+              <h3>{card.title}</h3>
+              <Rating
+                value={card.rating}
+                fromFolder={detail.ratingSource === "folder"}
+                disabled={!!optimistic}
+                onChange={rate}
+              />
+              <dl className="metadata">
+                <dt>页数</dt>
+                <dd>{card.pageCount}</dd>
+                <dt>格式</dt>
+                <dd>{formatLabels[card.format]}</dd>
+                <dt>大小</dt>
+                <dd>{primary ? displaySize(primary.sizeBytes) : "—"}</dd>
+                <dt>加入时间</dt>
+                <dd>{displayDate(card.addedAt)}</dd>
+                <dt>上次阅读</dt>
+                <dd>{displayDate(card.lastReadAt)}</dd>
+              </dl>
+              <button
+                type="button"
+                className="primary"
+                disabled={card.status !== "ok"}
+                onClick={() => openViewer(card.primaryEditionId)}
+              >
+                打开 <Icon name="arrow" />
+              </button>
+              {card.status === "offline" && <p className="muted">请接上硬盘</p>}
+              {card.status !== "offline" && card.status !== "ok" && (
+                <p className="muted">{statusLabels[card.status]}</p>
+              )}
+            </div>
+          </div>
+          <section className="detail-section">
+            <h3>文件夹</h3>
+            {detail.folderPath.length ? (
+              <ol className="breadcrumbs" aria-label="相对文件夹路径">
+                {detail.folderPath.map((segment, index) => (
+                  <li key={index}>{segment}</li>
+                ))}
+              </ol>
+            ) : (
+              <p className="muted">根目录</p>
+            )}
+          </section>
+          <section className="detail-section">
+            <h3>标签</h3>
+            {namespaces.map((namespace) => {
+              const tags = detail.tags.filter(
+                (entry) => entry.tag.namespace === namespace,
+              );
+              return (
+                tags.length > 0 && (
+                  <div key={namespace} className="tag-group">
+                    <h4>{tagNames[namespace]}</h4>
+                    <ul>
+                      {tags.map((entry) => (
+                        <li
+                          key={entry.tag.id}
+                          className={
+                            entry.source === "manual" ? "tag" : "tag automatic"
+                          }
+                        >
+                          {entry.tag.name}
+                          <button
+                            type="button"
+                            disabled={!!optimistic}
+                            aria-label={"删除标签 " + entry.tag.name}
+                            onClick={() =>
+                              entry.source === "manual"
+                                ? removeTag(entry)
+                                : setConfirmTag(entry)
+                            }
+                          >
+                            <Icon name="close" width="13" height="13" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )
+              );
+            })}
+            <TagEditor disabled={!!optimistic} add={addTag} />
+          </section>
+          <section className="detail-section">
+            <h3>
+              版本 <span className="muted">{detail.editions.length}</span>
+            </h3>
+            <ul className="detail-entries">
+              {detail.editions.map((edition) => (
+                <li key={edition.id}>
+                  <span>{edition.relPath}</span>
+                  <span className={"status-" + edition.status}>
+                    {statusLabels[edition.status]}
+                  </span>
+                  <code>{edition.fingerprint?.slice(0, 8) ?? "—"}</code>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section className="detail-section">
+            <h3>系列</h3>
+            {detail.series.length ? (
+              <ul className="detail-entries">
+                {detail.series.map((series) => (
+                  <li key={series.seriesId}>
+                    {series.name}
+                    {series.ordinal !== null && (
+                      <span className="muted"> #{series.ordinal}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">未归入系列</p>
+            )}
+          </section>
+        </div>
+      ) : (
+        <p className="loading" role="status">
+          {resource.error ? errorMessage(resource.error) : "正在读取作品详情…"}
+        </p>
+      )}
+      {confirmTag && (
+        <ConfirmDialog
+          title={"删除标签「" + confirmTag.tag.name + "」"}
+          message="删除后，以后不会再自动加回此标签。"
+          action="删除标签"
+          onCancel={() => setConfirmTag(undefined)}
+          onConfirm={() => removeTag(confirmTag)}
+        />
+      )}
+    </Modal>
+  );
+}

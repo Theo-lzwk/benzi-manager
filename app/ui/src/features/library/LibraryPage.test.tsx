@@ -1,0 +1,324 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { App } from "../../App";
+import { TILE_HEIGHT } from "../../components/VirtualGrid";
+import {
+  EVENTS,
+  type CardsArgs,
+  type IpcError,
+  type LibraryQuery,
+  type LibraryQueryResult,
+  type ViewportArgs,
+  type WorkCard,
+} from "../../ipc";
+import { emitMockEvent } from "../../ipc/mockEvents";
+import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
+
+let lifetime: AbortController;
+
+beforeEach(() => {
+  lifetime = new AbortController();
+});
+
+afterEach(() => {
+  lifetime.abort();
+  cleanup();
+  clearMocks();
+});
+
+function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
+  Object.defineProperties(element, {
+    clientWidth: { configurable: true, value: width },
+    clientHeight: { configurable: true, value: height },
+  });
+  element.scrollTop = top;
+  fireEvent.scroll(element);
+}
+
+test("2.5 万项宽屏滚动时封面节点少于 300，只取新窗口内未缓存的卡片", async () => {
+  const mock = createLibraryMock(25_000, lifetime.signal);
+  const cards: CardsArgs["ids"][] = [];
+  const viewports: ViewportArgs["editionIds"][] = [];
+  mockIPC(
+    (command, payload) => {
+      if (command === "library_cards")
+        cards.push((payload as { args: CardsArgs }).args.ids);
+      if (command === "covers_set_viewport")
+        viewports.push((payload as { args: ViewportArgs }).args.editionIds);
+      return mock(command, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App preview={previewCover} />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  expect(await within(grid).findByText("サンプル作品 00001")).toBeTruthy();
+  expect(grid.querySelectorAll(".cover-tile").length).toBeLessThan(300);
+  const initialIds = cards.flat();
+  cards.length = 0;
+
+  // 模拟 4K 客户区，滚动后的窗口需要取超过一批。
+  const firstVisible = 19 * 100 + 1;
+  scroll(grid, TILE_HEIGHT * 100, 3840, 2160);
+  await waitFor(() =>
+    expect(within(grid).queryByText("サンプル作品 01901")).toBeTruthy(),
+  );
+  expect(within(grid).queryByText("サンプル作品 00001")).toBeNull();
+  expect(grid.querySelectorAll(".cover-tile").length).toBeLessThan(300);
+  expect(grid.querySelectorAll("img").length).toBeLessThan(300);
+  expect(cards.map((batch) => batch.length)).toEqual([200, 85]);
+  const requested = cards.flat();
+  expect(new Set(requested).size).toBe(requested.length);
+  expect(requested.every((id) => !initialIds.includes(id))).toBe(true);
+  expect(requested).toEqual(
+    [...grid.querySelectorAll(".cover-tile")].map((node) =>
+      Number(node.id.slice(5)),
+    ),
+  );
+  await waitFor(() =>
+    expect(viewports.at(-1)).toEqual(
+      Array.from({ length: 19 * 7 }, (_, index) => index + firstVisible),
+    ),
+  );
+
+  // 回到顶部时不再次请求已缓存的首屏范围。
+  cards.length = 0;
+  scroll(grid, 0);
+  expect(await within(grid).findByText("サンプル作品 00001")).toBeTruthy();
+  expect(cards).toHaveLength(0);
+
+  // 超宽窗口内仍渲染完整可见行，封面节点数低于上限。
+  scroll(grid, TILE_HEIGHT * 200, 7680, 4320);
+  await within(grid).findByText("サンプル作品 03801");
+  expect(grid.querySelectorAll(".cover-tile")).toHaveLength(285);
+  expect(grid.querySelectorAll("img").length).toBeLessThan(300);
+});
+
+test("键盘移动至后续行并滚入视口，Enter 打开当前作品", async () => {
+  mockIPC(createLibraryMock(100, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00001");
+  scroll(grid, 0, 400, TILE_HEIGHT * 2);
+  await waitFor(() =>
+    expect(within(grid).getAllByRole("option")).toHaveLength(8),
+  );
+
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  expect(grid.scrollTop).toBe(TILE_HEIGHT);
+  expect(grid.getAttribute("aria-activedescendant")).toBe("work-5");
+  fireEvent.keyDown(grid, { key: "Enter" });
+  const dialog = screen.getByRole("dialog", { name: "作品详情" });
+  expect(
+    await within(dialog).findByRole("heading", { name: "サンプル作品 00005" }),
+  ).toBeTruthy();
+});
+
+test("文字列表虚拟化，列标题排序，搜索防抖后重置滚动", async () => {
+  const mock = createLibraryMock(500, lifetime.signal);
+  const queries: LibraryQuery[] = [];
+  mockIPC(
+    (name, payload) => {
+      if (name === "library_query")
+        queries.push((payload as { args: LibraryQuery }).args);
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  await screen.findByRole("listbox", { name: "封面墙" });
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  const table = screen.getByRole("table", { name: "作品列表" });
+  expect(within(table).getAllByRole("columnheader")).toHaveLength(7);
+  const scroller = within(table).getByRole("rowgroup");
+  scroll(scroller, 5000, 1024, 520);
+  await waitFor(() =>
+    expect(within(table).queryByText("サンプル作品 00001")).toBeNull(),
+  );
+  expect(within(table).getAllByRole("row").length).toBeLessThan(50);
+  expect(table.querySelector("img")).toBeNull();
+
+  fireEvent.click(within(table).getByRole("button", { name: "页数" }));
+  await waitFor(() =>
+    expect(queries.at(-1)).toMatchObject({
+      sort: "page_count",
+      descending: false,
+    }),
+  );
+  expect(scroller.scrollTop).toBe(0);
+  scroll(scroller, 2000, 1024, 520);
+  const search = screen.getByRole("searchbox", { name: "搜索作品" });
+  fireEvent.change(search, { target: { value: "00" } });
+  fireEvent.change(search, { target: { value: "00155" } });
+  expect(queries.at(-1)?.text).toBeNull();
+  await waitFor(() => expect(queries.at(-1)?.text).toBe("00155"));
+  expect(queries.some((query) => query.text === "00")).toBe(false);
+  expect(scroller.scrollTop).toBe(0);
+  expect(await within(table).findByText("サンプル作品 00155")).toBeTruthy();
+});
+
+test("普通变更只使对应卡片失效，reset 清空窗口缓存并保持滚动位置", async () => {
+  const mock = createLibraryMock(200, lifetime.signal);
+  let title = "";
+  let queries = 0;
+  let omitted = 0;
+  const batches: CardsArgs["ids"][] = [];
+  mockIPC(
+    (name, payload) => {
+      if (name === "library_query") {
+        queries += 1;
+        const result = mock(name, payload) as LibraryQueryResult;
+        return {
+          ids: result.ids.slice(omitted),
+          total: result.total - omitted,
+        };
+      }
+      if (name === "library_cards") {
+        batches.push((payload as { args: CardsArgs }).args.ids);
+        return (mock(name, payload) as WorkCard[]).map((card) =>
+          card.id === 1 && title ? { ...card, title } : card,
+        );
+      }
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00001");
+  title = "修改后的示例标题";
+  batches.length = 0;
+  await act(() =>
+    emitMockEvent(EVENTS.libraryChanged, {
+      added: [],
+      updated: [1],
+      removed: [],
+      reset: false,
+    }),
+  );
+  expect(await within(grid).findByText(title)).toBeTruthy();
+  expect(batches).toEqual([[1]]);
+
+  scroll(grid, TILE_HEIGHT * 10);
+  await within(grid).findByText("サンプル作品 00051");
+  batches.length = 0;
+  const previousQueries = queries;
+  omitted = 5;
+  await act(() =>
+    emitMockEvent(EVENTS.libraryChanged, {
+      added: [],
+      updated: [],
+      removed: [],
+      reset: true,
+    }),
+  );
+  await waitFor(() => expect(batches.flat()).toContain(51));
+  expect(queries).toBe(previousQueries + 1);
+  expect(grid.scrollTop).toBe(TILE_HEIGHT * 9);
+  expect(within(grid).queryByText(title)).toBeNull();
+});
+
+test("thumb:ready 只重试当前失败的封面并使用事件中的修订号", async () => {
+  mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  const first = (await within(grid).findByText("サンプル作品 00001")).closest(
+    ".cover-tile",
+  )!;
+  const second = within(grid)
+    .getByText("サンプル作品 00002")
+    .closest(".cover-tile")!;
+  const previous = first.querySelector("img")!;
+  const unaffected = second.querySelector("img")!;
+  expect(previous.getAttribute("loading")).toBe("lazy");
+  expect(previous.getAttribute("decoding")).toBe("async");
+
+  fireEvent.error(previous);
+  expect(
+    await within(first as HTMLElement).findByLabelText("封面暂不可用"),
+  ).toBeTruthy();
+  await act(() =>
+    emitMockEvent(EVENTS.thumbReady, {
+      items: [
+        { editionId: 1, rev: "2a" },
+        { editionId: 2, rev: "2b" },
+        { editionId: 10, rev: "aa" },
+      ],
+    }),
+  );
+  expect(first.querySelector("img")?.src).toMatch(/\/cover\/1\?v=2a$/u);
+  expect(second.querySelector("img")).toBe(unaffected);
+  expect(unaffected.src).toMatch(/\/cover\/2\?v=1$/u);
+
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  await act(() =>
+    emitMockEvent(EVENTS.thumbReady, { items: [{ editionId: 3, rev: "3c" }] }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "封面墙" }));
+  const remounted = screen.getByRole("listbox", { name: "封面墙" });
+  expect(remounted.querySelector("#work-1 img")).toHaveProperty(
+    "src",
+    expect.stringMatching(/\/cover\/1\?v=2a$/u),
+  );
+  expect(remounted.querySelector("#work-3 img")).toHaveProperty(
+    "src",
+    expect.stringMatching(/\/cover\/3\?v=3c$/u),
+  );
+});
+
+test("手动滚动后选中项、键盘焦点与回车打开的作品一致", async () => {
+  mockIPC(createLibraryMock(100, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00001");
+  scroll(grid, TILE_HEIGHT * 2, 400, TILE_HEIGHT * 2);
+  await waitFor(() =>
+    expect(grid.querySelectorAll(".cover-tile")).toHaveLength(12),
+  );
+  expect(grid.getAttribute("aria-activedescendant")).toBe("work-5");
+  expect(grid.querySelector('[aria-selected="true"]')?.id).toBe("work-5");
+  fireEvent.keyDown(grid, { key: "Enter" });
+  const drawer = screen.getByRole("dialog", { name: "作品详情" });
+  expect(
+    await within(drawer).findByRole("heading", { name: "サンプル作品 00005" }),
+  ).toBeTruthy();
+});
+
+test("筛选失败后收起旧结果，重试使用当前筛选", async () => {
+  const mock = createLibraryMock(20, lifetime.signal);
+  let failQuery = false;
+  mockIPC(
+    (name, payload) => {
+      if (name === "library_query" && failQuery)
+        throw {
+          code: "busy",
+          message: "示例查询繁忙",
+          detail: null,
+          retryable: true,
+        } satisfies IpcError;
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  await screen.findByText("サンプル作品 00001");
+  failQuery = true;
+  fireEvent.change(screen.getByLabelText("状态筛选"), {
+    target: { value: "missing" },
+  });
+  await screen.findByText("示例查询繁忙", { selector: ".toast span" });
+  expect(screen.queryByRole("listbox", { name: "封面墙" })).toBeNull();
+  failQuery = false;
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("サンプル作品 00019");
+  expect(screen.queryByText("サンプル作品 00001")).toBeNull();
+});
