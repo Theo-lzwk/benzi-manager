@@ -3,7 +3,7 @@ mod scan_support;
 use benzi_core::{
     db::repo::editions::{EditionFormat, Fingerprint},
     error::ErrorCode,
-    pages::{read_page, EditionLocation, ImageMime},
+    pages::{read_page, EditionLocation, EditionSource, ImageMime},
     thumbs::{cover_rev, render_cover},
 };
 use flate2::{write::DeflateEncoder, Compression};
@@ -159,6 +159,39 @@ fn reads_folder_in_natural_order_by_magic() {
         read_page(&edition, 1).unwrap_err().code(),
         ErrorCode::CorruptFile
     );
+}
+
+#[test]
+fn reads_folder_and_cbz_at_long_non_ascii_paths() {
+    let temp = tempdir().unwrap();
+    let part = "合成あＡ".repeat(12);
+    let root = [part.as_str(); 6].join("/");
+    let mut source = EditionSource {
+        volume_id: benzi_core::jobs::VolumeId(1),
+        root_rel_path: root,
+        edition_rel_path: "合成版あ".into(),
+        format: EditionFormat::Folder,
+    };
+    let mount = fs::canonicalize(temp.path()).unwrap();
+    let root = mount.join(
+        source
+            .root_rel_path
+            .replace('/', std::path::MAIN_SEPARATOR_STR),
+    );
+    let folder = root.join(&source.edition_rel_path);
+    assert!(folder.to_string_lossy().encode_utf16().count() > 260);
+    fs::create_dir_all(&folder).unwrap();
+    let jpeg = picture(ImageOutputFormat::Jpeg(90));
+    fs::write(folder.join("合成页１.jpg"), &jpeg).unwrap();
+    let edition = source.resolve(&mount).unwrap();
+    assert_eq!(read_page(&edition, 0).unwrap().bytes, jpeg);
+
+    source.edition_rel_path = "合成版あ.cbz".into();
+    source.format = EditionFormat::Cbz;
+    let archive = scan_support::archive(&[(b"1.jpg", &jpeg)], false);
+    fs::write(root.join(&source.edition_rel_path), archive).unwrap();
+    let edition = source.resolve(&mount).unwrap();
+    assert_eq!(read_page(&edition, 0).unwrap().bytes, jpeg);
 }
 
 fn central(bytes: &[u8]) -> usize {
