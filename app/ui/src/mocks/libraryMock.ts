@@ -1,0 +1,640 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
+import {
+  EVENTS,
+  type AddRootArgs,
+  type AddTagArgs,
+  type AppInfo,
+  type CardsArgs,
+  type EditionArgs,
+  type EditionDto,
+  type EditionFormat,
+  type FolderNodeDto,
+  type FolderRuleArgs,
+  type FoldersArgs,
+  type IpcError,
+  type JobsSummary,
+  type LibraryQuery,
+  type LibraryQueryResult,
+  type OpenEditionResult,
+  type PauseArgs,
+  type ProgressArgs,
+  type RatingSource,
+  type RemoveRootArgs,
+  type RemoveTagArgs,
+  type RescanArgs,
+  type RootDto,
+  type ScanSummary,
+  type Settings,
+  type SetRatingArgs,
+  type TagDto,
+  type TagsListArgs,
+  type ViewportArgs,
+  type VolumeDto,
+  type WorkArgs,
+  type WorkCard,
+  type WorkDetail,
+  type WorkId,
+  type WorkTagDto,
+} from "../ipc";
+import { emitMockEvent } from "../ipc/mockEvents";
+import { normalizeTag } from "../features/detail/tagNames";
+
+export { previewCover } from "./mockCover";
+
+function fail(code: IpcError["code"], message: string): never {
+  throw {
+    code,
+    message,
+    detail: null,
+    retryable: ["io", "busy", "timeout", "library_offline"].includes(code),
+  } satisfies IpcError;
+}
+
+function required<T>(value: T | undefined, message: string): T {
+  if (value === undefined) return fail("not_found", message);
+  return value;
+}
+
+function manualTag(tag: TagDto): WorkTagDto {
+  return { tag, source: "manual", confidence: 1, confirmed: true };
+}
+
+const tagCatalog: TagDto[] = [
+  { id: 1, namespace: "author", name: "示例作者", workCount: 0 },
+  { id: 2, namespace: "attribute", name: "示例属性", workCount: 0 },
+  { id: 3, namespace: "personal", name: "待读", workCount: 0 },
+  { id: 4, namespace: "personal", name: "读完", workCount: 0 },
+];
+const mockFormats: EditionFormat[] = ["cbz", "zip", "folder"];
+const mockDataDir = "Z:/示例程序数据";
+
+function mockAbsolutePath(path: string): string {
+  const value = path
+    .replaceAll("\\", "/")
+    .replace(/^\/\/\?\/(?=[a-z]:\/)/iu, "");
+  const mount = value.match(/^(?:[a-z]:\/|\/(?!\/))/iu)?.[0];
+  if (!mount) return fail("invalid_argument", "请输入绝对路径");
+  const parts: string[] = [];
+  for (const part of value.slice(mount.length).split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return mount + parts.join("/");
+}
+
+function pathsOverlap(left: string, right: string) {
+  const a = left.toLowerCase().replace(/\/?$/u, "/");
+  const b = right.toLowerCase().replace(/\/?$/u, "/");
+  return a.startsWith(b) || b.startsWith(a);
+}
+
+export function installLibraryMock(count: number) {
+  mockIPC(createLibraryMock(count), { shouldMockEvents: true });
+}
+
+export function createLibraryMock(
+  count: number,
+  signal?: AbortSignal,
+): Parameters<typeof mockIPC>[0] {
+  const now = Date.now();
+  const day = 86_400_000;
+  const roots = new Map<number, RootDto>();
+  const cards = new Map<WorkId, WorkCard>();
+  const tags = new Map(tagCatalog.map((tag) => [tag.id, { ...tag }]));
+  const workTags = new Map<WorkId, WorkTagDto[]>();
+  const sources = new Map<WorkId, RatingSource>();
+  const vetoes = new Map<WorkId, Set<TagDto["id"]>>();
+  const scans = new Map<RootDto["id"], () => void>();
+  const folderRules = new Map<string, FolderNodeDto["rule"]>();
+  const coverQueue = new Set<number>();
+  let rootId = 0;
+  let tagId = tagCatalog.length;
+  let jobId = 0;
+  let paused = false;
+  let nextCover: (() => void) | undefined;
+  let settings: Settings = {
+    scanThreads: 4,
+    watchQuietSecs: 3,
+    thumbThreads: 6,
+    thumbSize: 360,
+    thumbQuality: 80,
+    heartRatings: [4, 6, 8],
+  };
+
+  function schedule(task: () => void, delay: number) {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", cancel);
+      if (!signal?.aborted) task();
+    }, delay);
+    function cancel() {
+      signal?.removeEventListener("abort", cancel);
+      clearTimeout(timer);
+    }
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
+    return cancel;
+  }
+
+  function newRoot(path: string, online = true): RootDto {
+    rootId += 1;
+    const root: RootDto = {
+      id: rootId,
+      volumeId: rootId,
+      displayName: path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path,
+      path: online ? path : null,
+      lastKnownPath: path,
+      online,
+      enabled: true,
+      editionCount: 0,
+      missingCount: 0,
+      lastFullScanAt: null,
+      lastCheckAt: null,
+      scanning: false,
+    };
+    roots.set(root.id, root);
+    return root;
+  }
+
+  const rootOf = new Map<WorkId, RootDto["id"]>();
+  if (count > 0) {
+    const online = newRoot("X:/示例资料库");
+    const offline = newRoot("Y:/示例归档", false);
+    online.lastFullScanAt = now - day;
+    online.lastCheckAt = now - 3_600_000;
+    offline.lastFullScanAt = now - 7 * day;
+    for (let id = 1; id <= count; id += 1) {
+      const root = id % 13 === 0 ? offline : online;
+      const status = !root.online
+        ? "offline"
+        : id % 19 === 0
+          ? "missing"
+          : id % 29 === 0
+            ? "unreadable"
+            : "ok";
+      const rating = id % 3 === 0 ? null : 4 + (id % 13) / 2;
+      if (rating !== null) sources.set(id, "folder");
+      root.editionCount += 1;
+      if (status === "missing") root.missingCount += 1;
+      rootOf.set(id, root.id);
+      cards.set(id, {
+        id,
+        title: "サンプル作品 " + String(id).padStart(5, "0"),
+        rating,
+        primaryEditionId: id,
+        format: mockFormats[id % mockFormats.length],
+        pageCount: 16 + (id % 120),
+        status,
+        coverRev: "1",
+        tags: [],
+        addedAt: now - id * 3_600_000,
+        lastReadAt: id % 4 === 0 ? now - day - id * 60_000 : null,
+        progressPage: id % 4 === 0 ? id % 15 : null,
+      });
+    }
+  }
+
+  function jobs(): JobsSummary {
+    return {
+      queued: [0, coverQueue.size, 0, 0],
+      running: scans.size,
+      failed: 0,
+      paused,
+    };
+  }
+
+  function coverJobs() {
+    void emitMockEvent(EVENTS.jobsSummary, jobs());
+    if (nextCover !== undefined || paused || coverQueue.size === 0) return;
+    nextCover = schedule(() => {
+      nextCover = undefined;
+      if (paused) return;
+      const items = [...coverQueue].flatMap((id) => {
+        const card = cards.get(id);
+        if (!card || card.status === "offline") return [];
+        card.coverRev = "2";
+        return [{ editionId: id, rev: card.coverRev }];
+      });
+      coverQueue.clear();
+      void emitMockEvent(EVENTS.thumbReady, { items });
+      void emitMockEvent(EVENTS.jobsSummary, jobs());
+    }, 600);
+  }
+
+  function startScan({ rootId, mode }: RescanArgs) {
+    const root = required(roots.get(rootId), "找不到示例根目录");
+    if (!root.online) fail("library_offline", "请接上硬盘");
+    if (root.scanning) fail("busy", "此根目录正在扫描");
+    const id = ++jobId;
+    const directories = Math.max(1, Math.ceil(root.editionCount / 50));
+    root.scanning = true;
+    const started = Date.now();
+    function finish(status: ScanSummary["status"]) {
+      scans.delete(rootId);
+      root.scanning = false;
+      if (status === "ok") {
+        if (mode === "full") root.lastFullScanAt = Date.now();
+        else root.lastCheckAt = Date.now();
+      }
+      void emitMockEvent(EVENTS.scanFinished, {
+        jobId: id,
+        rootId,
+        mode,
+        status,
+        durationMs: Date.now() - started,
+        added: 0,
+        updated: 0,
+        missing: 0,
+        relinked: 0,
+        issues: 0,
+      });
+      void emitMockEvent(EVENTS.jobsSummary, jobs());
+    }
+    const stopTimer = schedule(() => finish("ok"), 800);
+    scans.set(rootId, () => {
+      stopTimer();
+      finish("cancelled");
+    });
+    void emitMockEvent(EVENTS.jobsSummary, jobs());
+    void emitMockEvent(EVENTS.scanProgress, {
+      jobId: id,
+      rootId,
+      mode,
+      phase: mode === "incremental" ? "checking" : "listing",
+      dirsDone: 0,
+      dirsTotal: directories,
+      editionsFound: 0,
+    });
+    return id;
+  }
+
+  function getWorkTags(id: WorkId): WorkTagDto[] {
+    const custom = workTags.get(id);
+    if (custom) return custom;
+    return [1, ...(id % 2 ? [2] : [])]
+      .filter((tagId) => !vetoes.get(id)?.has(tagId))
+      .map((tagId) => ({
+        tag: required(tags.get(tagId), "找不到示例标签"),
+        source: tagId === 1 ? "folder" : "rule",
+        confidence: 1,
+        confirmed: false,
+      }));
+  }
+
+  function query(args: LibraryQuery): LibraryQueryResult {
+    const text = normalizeTag(args.text ?? "");
+    const found = [...cards.values()].filter((card) => {
+      const matchesStatus =
+        args.status === "all" ||
+        (args.status === "ok"
+          ? card.status === "ok" || card.status === "offline"
+          : card.status === "missing");
+      if (
+        !matchesStatus ||
+        (args.rootId !== null && rootOf.get(card.id) !== args.rootId) ||
+        (args.ratingMin !== null &&
+          (card.rating === null || card.rating < args.ratingMin)) ||
+        (text && !normalizeTag(card.title).includes(text))
+      )
+        return false;
+      if (args.includeTags.length === 0 && args.excludeTags.length === 0)
+        return true;
+      const tagIds = new Set(getWorkTags(card.id).map((entry) => entry.tag.id));
+      return (
+        args.includeTags.every((id) => tagIds.has(id)) &&
+        args.excludeTags.every((id) => !tagIds.has(id))
+      );
+    });
+    const seed = args.randomSeed ?? 0;
+    const randomOrder = (id: WorkId) =>
+      Math.imul((id + seed) ^ ((id + seed) >>> 16), 0x45d9f3b) >>> 0;
+    function compare(a: WorkCard, b: WorkCard) {
+      switch (args.sort) {
+        case "added":
+          return a.addedAt - b.addedAt;
+        case "title":
+          return a.title.localeCompare(b.title);
+        case "rating":
+          return (a.rating ?? -1) - (b.rating ?? -1);
+        case "last_read":
+          return (a.lastReadAt ?? -1) - (b.lastReadAt ?? -1);
+        case "page_count":
+          return a.pageCount - b.pageCount;
+        case "random":
+          return randomOrder(a.id) - randomOrder(b.id);
+      }
+    }
+    found.sort(
+      (a, b) => compare(a, b) * (args.descending ? -1 : 1) || a.id - b.id,
+    );
+    return { ids: found.map((card) => card.id), total: found.length };
+  }
+
+  function update(id: WorkId) {
+    void emitMockEvent(EVENTS.libraryChanged, {
+      added: [],
+      updated: [id],
+      removed: [],
+      reset: false,
+    });
+  }
+
+  function cardFor(id: WorkId): WorkCard {
+    const card = required(cards.get(id), "找不到示例作品");
+    return {
+      ...card,
+      tags: getWorkTags(id)
+        .slice(0, 8)
+        .map(({ tag, source }) => ({
+          id: tag.id,
+          name: tag.name,
+          namespace: tag.namespace,
+          source,
+        })),
+    };
+  }
+
+  function detail(id: WorkId): WorkDetail {
+    const card = cardFor(id);
+    const folderPath = ["示例分类", "样本分组 " + ((id % 12) + 1)];
+    const edition: EditionDto = {
+      id,
+      rootId: required(rootOf.get(id), "找不到示例根目录"),
+      relPath: [
+        ...folderPath,
+        card.title + (card.format === "folder" ? "" : "." + card.format),
+      ].join("/"),
+      format: card.format,
+      sizeBytes: card.pageCount * 480_000,
+      pageCount: card.pageCount,
+      status: card.status,
+      fingerprint: (Math.imul(id, 362598489) >>> 0)
+        .toString(16)
+        .padStart(8, "0")
+        .repeat(4),
+      addedAt: card.addedAt,
+      missingSince: card.status === "missing" ? now : null,
+    };
+    return {
+      card,
+      editions: [edition],
+      tags: getWorkTags(id),
+      series:
+        id % 5 === 1
+          ? [
+              {
+                seriesId: 1,
+                name: "示例系列",
+                ordinal: (id % 9) + 1,
+                source: "folder",
+              },
+            ]
+          : [],
+      folderPath,
+      acquiredAt: null,
+      ratingSource: sources.get(id) ?? null,
+    };
+  }
+
+  return (name, payload) => {
+    const args: unknown =
+      payload && "args" in payload ? payload.args : undefined;
+    switch (name) {
+      case "app_info":
+        return {
+          version: __APP_VERSION__,
+          dataDir: mockDataDir,
+          library: null,
+          libraryReadable: false,
+          schemaVersion: 1,
+        } satisfies AppInfo;
+      case "plugin:dialog|open":
+        return "Z:/示例新增目录";
+      case "roots_list":
+        return [...roots.values()].map((root) => ({ ...root }));
+      case "roots_add": {
+        const { path } = args as AddRootArgs;
+        const normalized = mockAbsolutePath(path);
+        if (pathsOverlap(normalized, mockDataDir))
+          fail("path_not_allowed", "该路径与数据目录重叠");
+        for (const root of roots.values()) {
+          const other = root.lastKnownPath;
+          if (normalized.toLowerCase() === other.toLowerCase())
+            fail("already_exists", "该根目录已存在");
+          if (pathsOverlap(normalized, other)) {
+            fail("path_not_allowed", "该路径与现有根目录重叠");
+          }
+        }
+        const root = newRoot(normalized);
+        startScan({ rootId: root.id, mode: "full" });
+        return { ...root };
+      }
+      case "roots_remove": {
+        const { rootId } = args as RemoveRootArgs;
+        required(roots.get(rootId), "找不到示例根目录");
+        roots.delete(rootId);
+        for (const [id, root] of rootOf) {
+          if (root !== rootId) continue;
+          cards.delete(id);
+          coverQueue.delete(id);
+          rootOf.delete(id);
+          workTags.delete(id);
+          sources.delete(id);
+          vetoes.delete(id);
+        }
+        scans.get(rootId)?.();
+        void emitMockEvent(EVENTS.libraryChanged, {
+          added: [],
+          updated: [],
+          removed: [],
+          reset: true,
+        });
+        return null;
+      }
+      case "roots_rescan":
+        return startScan(args as RescanArgs);
+      case "volumes_list":
+        return [...roots.values()].map((root): VolumeDto => ({
+          id: root.volumeId,
+          serialHex: root.volumeId.toString(16).padStart(8, "0"),
+          label: root.displayName,
+          mountPath: root.path?.match(/^(?:[a-z]:)?\//iu)?.[0] ?? null,
+          online: root.online,
+          busType: "virtual",
+          seekPenalty: null,
+        }));
+      case "library_query":
+        return query(args as LibraryQuery);
+      case "library_cards": {
+        const { ids } = args as CardsArgs;
+        if (ids.length > 200)
+          fail("invalid_argument", "每批最多读取 200 张卡片");
+        return ids.filter((id) => cards.has(id)).map(cardFor);
+      }
+      case "work_get":
+        return detail((args as WorkArgs).workId);
+      case "work_set_rating": {
+        const { workId, rating } = args as SetRatingArgs;
+        const card = required(cards.get(workId), "找不到示例作品");
+        if (
+          rating !== null &&
+          (rating < 0 || rating > 10 || !Number.isInteger(rating * 2))
+        ) {
+          fail("invalid_argument", "评分应为 0 到 10 分，步长 0.5");
+        }
+        card.rating = rating;
+        if (rating === null) sources.delete(workId);
+        else sources.set(workId, "manual");
+        update(workId);
+        return null;
+      }
+      case "work_add_tag": {
+        const { workId, namespace, name } = args as AddTagArgs;
+        required(cards.get(workId), "找不到示例作品");
+        const normal = normalizeTag(name);
+        if (!normal) fail("invalid_argument", "标签名称不能为空");
+        let tag = [...tags.values()].find(
+          (tag) =>
+            tag.namespace === namespace && normalizeTag(tag.name) === normal,
+        );
+        if (!tag) {
+          tag = { id: ++tagId, namespace, name: name.trim(), workCount: 0 };
+          tags.set(tag.id, tag);
+        }
+        const entry = manualTag(tag);
+        vetoes.get(workId)?.delete(tag.id);
+        workTags.set(workId, [
+          ...getWorkTags(workId).filter((old) => old.tag.id !== entry.tag.id),
+          entry,
+        ]);
+        update(workId);
+        return entry;
+      }
+      case "work_remove_tag": {
+        const { workId, tagId } = args as RemoveTagArgs;
+        required(cards.get(workId), "找不到示例作品");
+        const entries = getWorkTags(workId);
+        const removed = entries.find((entry) => entry.tag.id === tagId);
+        if (removed && removed.source !== "manual") {
+          const veto = vetoes.get(workId) ?? new Set();
+          veto.add(tagId);
+          vetoes.set(workId, veto);
+        }
+        workTags.set(
+          workId,
+          entries.filter((entry) => entry.tag.id !== tagId),
+        );
+        update(workId);
+        return null;
+      }
+      case "tags_list": {
+        const { namespace, prefix, limit } = args as TagsListArgs;
+        const start = normalizeTag(prefix ?? "");
+        const matches = [...tags.values()]
+          .filter(
+            (tag) =>
+              (namespace === null || tag.namespace === namespace) &&
+              normalizeTag(tag.name).startsWith(start),
+          )
+          .slice(0, limit);
+        const counts = new Map(matches.map((tag) => [tag.id, 0]));
+        for (const [id] of cards) {
+          const entries = workTags.get(id);
+          const ids = entries
+            ? entries.map((entry) => entry.tag.id)
+            : id % 2
+              ? [1, 2]
+              : [1];
+          for (const tagId of ids) {
+            const count = counts.get(tagId);
+            if (count !== undefined) counts.set(tagId, count + 1);
+          }
+        }
+        return matches.map((tag) => ({
+          ...tag,
+          workCount: counts.get(tag.id) ?? 0,
+        }));
+      }
+      case "folders_list": {
+        const { rootId, parent } = args as FoldersArgs;
+        const root = required(roots.get(rootId), "找不到示例根目录");
+        if (parent !== null) return [];
+        const relPath = "示例分类";
+        return [
+          {
+            rootId,
+            relPath,
+            name: relPath,
+            kind: "category",
+            bookCount: root.editionCount,
+            hasChildren: false,
+            rule: folderRules.get(rootId + ":" + relPath) ?? null,
+            suggested: null,
+          },
+        ] satisfies FolderNodeDto[];
+      }
+      case "folder_rule_set": {
+        const { rootId, relPath, meaning, value } = args as FolderRuleArgs;
+        required(roots.get(rootId), "找不到示例根目录");
+        folderRules.set(rootId + ":" + relPath, {
+          meaning,
+          value,
+          source: "manual",
+        });
+        return ++jobId;
+      }
+      case "edition_open": {
+        const { editionId } = args as EditionArgs;
+        const card = required(cards.get(editionId), "找不到示例版本");
+        if (card.status === "offline") fail("library_offline", "请接上硬盘");
+        if (card.status === "missing") fail("not_found", "找不到示例版本");
+        if (card.status === "unreadable")
+          fail("corrupt_file", "无法读取示例版本");
+        return {
+          editionId,
+          pageCount: card.pageCount,
+          startPage: card.progressPage ?? 0,
+          rev: "1",
+        } satisfies OpenEditionResult;
+      }
+      case "progress_set": {
+        const { editionId, page } = args as ProgressArgs;
+        const card = required(cards.get(editionId), "找不到示例版本");
+        if (!Number.isInteger(page) || page < 0 || page >= card.pageCount)
+          fail("invalid_argument", "页码超出范围");
+        card.progressPage = page;
+        card.lastReadAt = Date.now();
+        update(editionId);
+        return null;
+      }
+      case "covers_set_viewport": {
+        const { editionIds } = args as ViewportArgs;
+        coverQueue.clear();
+        for (const id of editionIds) {
+          const card = cards.get(id);
+          if (
+            card &&
+            card.status !== "offline" &&
+            id % 23 === 0 &&
+            card.coverRev === "1"
+          )
+            coverQueue.add(id);
+        }
+        coverJobs();
+        return null;
+      }
+      case "jobs_summary":
+        return jobs();
+      case "jobs_set_paused":
+        paused = (args as PauseArgs).paused;
+        coverJobs();
+        return null;
+      case "settings_get":
+        return { ...settings };
+      case "settings_set":
+        settings = { ...(args as Settings) };
+        return { ...settings };
+      default:
+        return fail("not_implemented", "此功能尚未实现");
+    }
+  };
+}

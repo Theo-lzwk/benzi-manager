@@ -119,6 +119,13 @@ COMMON_ENV="$(cat <<EOF
 - cargo 的 crates.io 已替换为本机镜像（http://127.0.0.1:${MIRROR_PORT}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，
   **不要**修改 CARGO_HOME/config.toml，也不要自己写下载脚本绕过；Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。
 - 不要同时运行多个 cargo 命令（会互相等待包缓存锁），依次执行。
+
+**节省额度：限制命令输出（S001 D1.6，必须遵守）**。你每执行一步，之前的全部输出都会被重新发送，大段输出会迅速耗尽额度：
+- 测试用 \`cargo test -q\`（或加 \`2>&1 | Select-String -Pattern 'test result|FAILED|panicked|error' \`）；失败时只单独重跑失败的那几项看细节。
+- \`cargo clippy\` / \`cargo build\` / \`pnpm\` 只看最后几十行或错误行（\`| Select-Object -Last 40\`）。
+- 读文件先用 \`rg -n\` / \`Select-String\` 定位，再按行号范围读（\`Get-Content 文件 | Select-Object -Skip N -First M\`）；不要用 \`Get-Content -Raw\` 整文件读大文件，规格文档只读和任务相关的章节。
+- \`git diff\` 先看 \`--stat\`，再只看需要的文件。
+- 不要重复读同一段内容；已经读过的，记住要点即可。
 EOF
 )"
 
@@ -127,6 +134,7 @@ cat > "$LOG/prompt.md" <<EOF
 刚才的运行因为 Codex 额度用完被打断，现在额度已恢复。请从中断处继续完成同一个任务（${TASK} 第 ${ROUND} 轮，$( [[ "$KIND" == "review" ]] && echo "自审" || echo "实现" )），之前的全部指示不变。
 工作区保留了你中断前的改动，先用 git status / git diff 确认当前状态，再接着做；已经完成的部分不要重做。
 **注意：提交信息文件的位置变了**，请写入 ${WMSGFILE}（之前那个路径作废）。
+**节省额度**：命令输出尽量少——\`cargo test -q\`、只看失败项和最后几十行、按行号范围读文件、\`git diff\` 先看 \`--stat\`（S001 D1.6）。
 这是无人值守运行：不要等待任何确认。
 EOF
 elif [[ "$KIND" == "review" ]]; then
