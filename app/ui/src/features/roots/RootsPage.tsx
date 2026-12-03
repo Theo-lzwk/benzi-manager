@@ -54,11 +54,10 @@ export function RootsPage({
   }
 
   async function add() {
-    const value = path.trim();
-    if (!value || adding || browsing) return;
+    if (!path.trim() || adding || browsing) return;
     setAdding(true);
     try {
-      await commands.rootsAdd({ path: value });
+      await commands.rootsAdd({ path });
       setPath("");
       reload();
       notify("根目录已添加，等待全量扫描");
