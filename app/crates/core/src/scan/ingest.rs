@@ -564,6 +564,9 @@ pub(super) fn apply(
         write_batch(s, batch, false)?;
     }
     root_available(s.req)?;
+    if !missing.is_empty() {
+        s.check_volume()?;
+    }
     if stop(s) {
         return Ok(());
     }
