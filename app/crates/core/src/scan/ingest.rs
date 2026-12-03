@@ -159,7 +159,9 @@ pub(super) fn verify(s: &mut Session<'_>, ignore: &BTreeSet<String>) -> Result<(
         })?;
         s.summary.stats.editions_updated += changed;
     }
-    stop(s);
+    if !stop(s) {
+        root_available(s.req)?;
+    }
     Ok(())
 }
 
@@ -397,7 +399,11 @@ pub(super) fn apply(
     ignore: &BTreeSet<String>,
 ) -> Result<(), ScanError> {
     s.issues(std::mem::take(&mut changes.issues))?;
-    if stop(s) || (changes.removed.is_empty() && changes.listed.is_empty()) {
+    if stop(s) {
+        return Ok(());
+    }
+    root_available(s.req)?;
+    if changes.removed.is_empty() && changes.listed.is_empty() {
         return Ok(());
     }
     let root = s.req.root_id;
