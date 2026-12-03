@@ -1,10 +1,10 @@
 [workspace]
-members = ["crates/core", "crates/ipc", "src-tauri"]
+members = ["crates/core", "crates/ipc", "crates/platform", "src-tauri"]
 exclude = ["spikes/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.0.6"
+version = "0.1.1"
 edition = "2021"
 license = "UNLICENSED"
 

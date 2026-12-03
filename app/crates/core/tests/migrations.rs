@@ -218,6 +218,19 @@ fn current_schemas_match_tables_and_indexes() {
     let thumbs = ThumbsDb::open(dir.path()).unwrap();
     lib.read(|conn| {
         check_schema(conn, LIBRARY_TABLES, INDEXES);
+        // table_info 能核对主键列，AUTOINCREMENT 需从表定义核对。
+        let root_pk: i64 = conn.query_row(
+            "SELECT pk FROM pragma_table_info('roots') WHERE name='id'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(root_pk, 1);
+        let roots_ddl: String = conn.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='roots'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
         assert_eq!(integer_pragma(conn, "user_version"), 1);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
@@ -376,6 +389,41 @@ fn backup_failure_stops_upgrade() {
 }
 
 #[test]
+fn redirected_backup_directory_stops_upgrade() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let target = dir.path().join("target");
+    drop(LibraryDb::open(&data).unwrap());
+    fs::create_dir(&target).unwrap();
+    #[cfg(windows)]
+    {
+        // 目录联接可用普通用户权限创建，相对路径限定在本次临时目录内。
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j", "backups", r"..\target"])
+            .current_dir(&data)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, data.join("backups")).unwrap();
+    assert_eq!(
+        fs::canonicalize(data.join("backups")).unwrap(),
+        fs::canonicalize(&target).unwrap()
+    );
+    let mut conn = Connection::open(data.join("library.db")).unwrap();
+    let error = apply_library(
+        &mut conn,
+        &data,
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::MigrationFailed);
+    assert_eq!(integer_pragma(&conn, "user_version"), 1);
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+}
+
+#[test]
 fn altered_history_newer_version_and_invalid_identity_are_rejected() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("library.db");
@@ -442,6 +490,40 @@ fn backups_keep_the_five_latest_across_versions() {
     }
     assert!(unrelated.exists());
     assert_eq!(backup_files(dir.path()).len(), 6);
+}
+
+#[test]
+fn clock_rollback_preserves_the_current_pre_migration_backup() {
+    let dir = tempdir().unwrap();
+    drop(LibraryDb::open(dir.path()).unwrap());
+    let backups = dir.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    for day in 1..=5 {
+        fs::write(
+            backups.join(format!("library-v1-9999010{day}-000000.db")),
+            [],
+        )
+        .unwrap();
+    }
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(
+        &mut conn,
+        dir.path(),
+        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
+    )
+    .unwrap();
+    let files = backup_files(dir.path());
+    assert_eq!(files.len(), 5);
+    let fresh = files
+        .iter()
+        .find(|path| path.metadata().unwrap().len() > 0)
+        .unwrap();
+    let snapshot = Connection::open(fresh).unwrap();
+    assert_eq!(integer_pragma(&snapshot, "user_version"), 1);
+    assert_eq!(
+        settings::get_meta(&snapshot).unwrap(),
+        settings::get_meta(&conn).unwrap()
+    );
 }
 
 #[test]
