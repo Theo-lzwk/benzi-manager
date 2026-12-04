@@ -37,9 +37,11 @@ pub(super) fn run(library: PathBuf, mut opts: Args) -> Result<()> {
         .collect::<Result<Vec<usize>, _>>()?;
     let seed: u64 = opts.string("--seed", "42")?.parse()?;
     opts.finish()?;
+    ensure!(books > 0, "样本数须为正整数");
+    let max_threads = rayon::max_num_threads();
     ensure!(
-        books > 0 && threads.iter().all(|&n| n > 0),
-        "样本数和线程数须为正整数"
+        threads.iter().all(|n| (1..=max_threads).contains(n)),
+        "线程数须在 1 到 {max_threads} 之间"
     );
 
     let library = fs::canonicalize(library)?;
