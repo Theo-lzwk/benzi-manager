@@ -191,6 +191,18 @@ pub fn get(conn: &Connection, id: RootId) -> Result<Option<Root>, DbError> {
         .optional()?)
 }
 
+/// 列出与待删除根共享作品的其他根；在删除版本前调用。
+pub fn roots_sharing_works(conn: &Connection, root: RootId) -> Result<Vec<RootId>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT other.root_id
+         FROM (SELECT DISTINCT work_id FROM editions WHERE root_id=?1) affected
+         JOIN editions other ON other.work_id=affected.work_id AND other.root_id<>?1
+         ORDER BY other.root_id",
+    )?;
+    let rows = stmt.query_map([root], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// 在写事务中删除根及其版本和仅属于该根的作品，同时取消指向该根的排队任务。
 pub fn delete(tx: &Transaction<'_>, root: RootId) -> Result<bool, DbError> {
     tx.execute(
