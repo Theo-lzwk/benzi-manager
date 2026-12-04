@@ -7,6 +7,7 @@ import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { RootsPage } from "../features/roots/RootsPage";
+import { Viewer } from "../features/viewer/Viewer";
 import {
   commands,
   EVENTS,
@@ -16,6 +17,7 @@ import {
   type JobsSummary,
   type LibraryChanged,
   type ScanProgress,
+  type ServicesStatus,
   type WorkId,
 } from "../ipc";
 import { FeedbackContext, useFeedback } from "../state/feedback";
@@ -33,13 +35,7 @@ const resetLibrary: LibraryChanged = {
   reset: true,
 };
 
-export function AppFrame({
-  preview,
-  openViewer,
-}: {
-  preview?: PreviewCover;
-  openViewer?: (id: EditionId) => void;
-}) {
+export function AppFrame({ preview }: { preview?: PreviewCover }) {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [toastHosts, setToastHosts] = useState<HTMLElement[]>([]);
   const addNotice = useCallback((message: string, error?: Notice["error"]) => {
@@ -78,7 +74,7 @@ export function AppFrame({
 
   return (
     <FeedbackContext.Provider value={feedback}>
-      <Workspace preview={preview} openViewer={openViewer} />
+      <Workspace preview={preview} />
       {host ? createPortal(toasts, host) : toasts}
     </FeedbackContext.Provider>
   );
@@ -86,15 +82,10 @@ export function AppFrame({
 
 type Page = "library" | "roots" | "folders" | "settings";
 
-function Workspace({
-  preview,
-  openViewer,
-}: {
-  preview?: PreviewCover;
-  openViewer?: (id: EditionId) => void;
-}) {
-  const { report, notify } = useFeedback();
+function Workspace({ preview }: { preview?: PreviewCover }) {
+  const { report } = useFeedback();
   const info = useResource(commands.appInfo);
+  const [services, setServices] = useState<ServicesStatus>();
   const roots = useResource(commands.rootsList);
   const initialJobs = useResource(commands.jobsSummary);
   const [jobs, setJobs] = useState<JobsSummary>();
@@ -103,6 +94,8 @@ function Workspace({
   const [page, setPage] = useState<Page>("library");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [detail, setDetail] = useState<WorkId>();
+  const [reading, setReading] = useState<EditionId>();
+  const [lastSave, setLastSave] = useState<Promise<void>>();
   const [libraryRefresh, setLibraryRefresh] = useState(0);
   const [foldersRevision, setFoldersRevision] = useState(0);
   const [detailRefresh, setDetailRefresh] = useState(0);
@@ -122,6 +115,23 @@ function Workspace({
   }
 
   useIpcEvent(EVENTS.libraryChanged, changeLibrary);
+  useIpcEvent(
+    EVENTS.appServices,
+    setServices,
+    info.value !== undefined,
+    (active) => {
+      if (info.value?.services.state !== "starting") return;
+      // 启动可能在首次读取与订阅建立之间完成。
+      void commands.appInfo().then(
+        (latest) => {
+          if (active()) setServices((current) => current ?? latest.services);
+        },
+        (error: unknown) => {
+          if (active()) report(error);
+        },
+      );
+    },
+  );
   useIpcEvent(EVENTS.jobsSummary, setJobs);
   useIpcEvent(EVENTS.thumbReady, (payload) => store.ready(payload));
   useIpcEvent(EVENTS.scanProgress, (scan) => {
@@ -205,6 +215,7 @@ function Workspace({
               hasRoots={roots.value && roots.value.length > 0}
               goToRoots={() => setPage("roots")}
               open={setDetail}
+              openViewer={setReading}
               preview={preview}
             />
           )}
@@ -227,6 +238,7 @@ function Workspace({
         scans={[...scans.values()]}
         jobs={jobs ?? initialJobs.value}
         roots={roots.value}
+        services={services ?? info.value?.services}
       />
       {detail !== undefined && (
         <DetailDrawer
@@ -236,7 +248,7 @@ function Workspace({
           refresh={detailRefresh}
           close={() => setDetail(undefined)}
           preview={preview}
-          openViewer={openViewer ?? (() => notify("查看器尚未实现"))}
+          openViewer={setReading}
           onChanged={(id) => {
             store.invalidate({
               added: [],
@@ -245,6 +257,17 @@ function Workspace({
               reset: false,
             });
             setLibraryRefresh((revision) => revision + 1);
+          }}
+        />
+      )}
+      {reading !== undefined && (
+        <Viewer
+          key={`viewer-${reading}`}
+          editionId={reading}
+          previousSave={lastSave}
+          onClose={(save) => {
+            if (save) setLastSave(save);
+            setReading(undefined);
           }}
         />
       )}

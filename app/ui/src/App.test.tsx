@@ -142,6 +142,12 @@ test("注册晚于卸载完成时解除订阅，解除失败通过 Toast 报告"
   expect(await screen.findByText("解除示例订阅失败")).toBeTruthy();
   expect(releases).toEqual(Array.from({ length: half }, (_, id) => id));
   app.unmount();
+  await act(async () => {
+    // app_info 返回后才发起后台服务订阅，它仍可能在卸载时等待注册。
+    registrations.slice(2 * half).forEach((resolve, offset) => {
+      resolve(2 * half + offset);
+    });
+  });
   await waitFor(() => expect(releases).toHaveLength(registrations.length));
 });
 
@@ -361,23 +367,91 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   expect(detail.tags.some((tag) => tag.tag.name === "待读")).toBe(true);
 });
 
-test("打开离线详情时保留封面并禁用查看器，默认查看器回调提示占位", async () => {
+test("详情可打开查看器且 Esc 返回详情，离线详情保留封面并禁用打开", async () => {
   mockIPC(createLibraryMock(15, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
-  let drawer = screen.getByRole("dialog", { name: "作品详情" });
+  const drawer = await screen.findByRole("dialog", { name: "作品详情" });
   fireEvent.click(await within(drawer).findByRole("button", { name: "打开" }));
-  expect(within(drawer).getByText("查看器尚未实现")).toBeTruthy();
-  fireEvent.click(within(drawer).getByRole("button", { name: "关闭详情" }));
-  fireEvent.click(screen.getByText("サンプル作品 00013"));
-  drawer = screen.getByRole("dialog", { name: "作品详情" });
-  expect(await within(drawer).findByText("请接上硬盘")).toBeTruthy();
-  expect(within(drawer).getByRole("button", { name: "打开" })).toHaveProperty(
-    "disabled",
-    true,
+  const viewer = await screen.findByRole("dialog", { name: "查看器" });
+  const slider = await within(viewer).findByRole<HTMLInputElement>("slider");
+  expect(slider.value).toBe("1");
+  await act(async () =>
+    fireEvent.keyDown(within(viewer).getByRole("button", { name: "关闭" }), {
+      key: "Escape",
+    }),
   );
-  expect(within(drawer).getByRole("img")).toBeTruthy();
+  expect(Boolean(screen.queryByRole("dialog", { name: "查看器" }))).toBe(false);
+  fireEvent.click(within(drawer).getByRole("button", { name: "关闭详情" }));
+  const grid = within(screen.getByRole("listbox", { name: "封面墙" }));
+  await waitFor(() => fireEvent.click(grid.getByText("サンプル作品 00013")));
+  const offline = within(
+    await screen.findByRole("dialog", { name: "作品详情" }),
+  );
+  expect(await offline.findByText("请接上硬盘")).toBeTruthy();
+  expect(
+    offline.getByRole<HTMLButtonElement>("button", { name: "打开" }).disabled,
+  ).toBe(true);
+  expect(offline.getByRole("img")).toBeTruthy();
 });
+
+test.each(["starting", "failed", "ready"] as const)(
+  "先读取后台服务状态 %s，订阅事件后更新提示",
+  async (state) => {
+    const mock = createLibraryMock(0, lifetime.signal);
+    const error: IpcError = {
+      code: "io",
+      message: "示例服务无法启动",
+      detail: null,
+      retryable: true,
+    };
+    let respond: (info: AppInfo) => void = () => undefined;
+    const info = mock("app_info") as AppInfo;
+    const initial = new Promise<AppInfo>((resolve) => {
+      respond = resolve;
+    });
+    mockIPC(
+      (name, payload) => (name === "app_info" ? initial : mock(name, payload)),
+      {
+        shouldMockEvents: true,
+      },
+    );
+    render(<App />);
+    const footer = within(
+      screen.getByRole("contentinfo", { name: "后台状态" }),
+    );
+    await act(() =>
+      emitMockEvent(EVENTS.appServices, { state: "failed", error }),
+    );
+    expect(footer.queryByText(/后台服务启动失败/)).toBeNull();
+    await act(async () =>
+      respond({
+        ...info,
+        services: { state, error: state === "failed" ? error : null },
+      }),
+    );
+
+    expect(!!footer.queryByText("正在启动后台服务…")).toBe(
+      state === "starting",
+    );
+    expect(!!footer.queryByText("后台服务启动失败：" + error.message)).toBe(
+      state === "failed",
+    );
+    await act(() =>
+      emitMockEvent(EVENTS.appServices, { state: "failed", error }),
+    );
+    const summary = footer.getByText("后台服务启动失败：" + error.message);
+    const details = summary.closest("details");
+    expect(details?.open).toBe(false);
+    fireEvent.click(summary);
+    expect(details?.open).toBe(true);
+    expect(details?.querySelector("code")?.textContent).toBe("io");
+    await act(() =>
+      emitMockEvent(EVENTS.appServices, { state: "ready", error: null }),
+    );
+    expect(footer.queryByText(/后台服务启动失败|正在启动后台服务/)).toBeNull();
+  },
+);
 
 test("reset 后作品消失时移除旧详情和打开按钮", async () => {
   const mock = createLibraryMock(3, lifetime.signal);

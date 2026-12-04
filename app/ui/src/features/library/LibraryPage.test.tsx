@@ -8,7 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import { TILE_HEIGHT } from "../../components/VirtualGrid";
 import {
@@ -33,6 +33,7 @@ afterEach(() => {
   lifetime.abort();
   cleanup();
   clearMocks();
+  vi.useRealTimers();
 });
 
 function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
@@ -225,6 +226,121 @@ test("普通变更只使对应卡片失效，reset 清空窗口缓存并保持�
   expect(queries).toBe(previousQueries + 1);
   expect(grid.scrollTop).toBe(TILE_HEIGHT * 9);
   expect(within(grid).queryByText(title)).toBeNull();
+});
+
+test("十次变更合并为两次查询，补查使用最新筛选条件和结果", async () => {
+  vi.useFakeTimers();
+  const mock = createLibraryMock(20, lifetime.signal);
+  const queries: LibraryQuery[] = [];
+  let latest = 1;
+  let active = 0;
+  let maxActive = 0;
+  mockIPC(
+    (name, payload) => {
+      if (name !== "library_query") return mock(name, payload);
+      queries.push((payload as { args: LibraryQuery }).args);
+      maxActive = Math.max(maxActive, ++active);
+      const ids = [latest];
+      return new Promise<LibraryQueryResult>((resolve) =>
+        setTimeout(() => {
+          active -= 1;
+          resolve({ ids, total: ids.length });
+        }, 100),
+      );
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  expect(screen.getByText("サンプル作品 00001")).toBeTruthy();
+  queries.length = 0;
+  for (let change = 2; change <= 11; change += 1) {
+    latest = change;
+    await act(() =>
+      emitMockEvent(EVENTS.libraryChanged, {
+        added: [],
+        updated: [change],
+        removed: [],
+        reset: false,
+      }),
+    );
+    if (change === 5) {
+      fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+      fireEvent.click(screen.getByRole("button", { name: "标题" }));
+    }
+    await act(() => vi.advanceTimersByTimeAsync(10));
+  }
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  expect(queries).toHaveLength(2);
+  expect(queries.at(-1)?.sort).toBe("title");
+  expect(maxActive).toBe(1);
+  expect(screen.getByText("サンプル作品 00011")).toBeTruthy();
+});
+
+test("卡片批量请求尚未返回时双击仍可直接打开查看器", async () => {
+  const mock = createLibraryMock(3, lifetime.signal);
+  mockIPC(
+    (name, payload) =>
+      name === "library_cards" ? new Promise(() => {}) : mock(name, payload),
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
+  const [tile] = await grid.findAllByRole("option");
+  expect(within(tile).getByLabelText("正在读取卡片")).toBeTruthy();
+  fireEvent.click(tile, { detail: 1 });
+  fireEvent.click(tile, { detail: 2 });
+  fireEvent.doubleClick(tile);
+  const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  expect(await viewer.findByRole("slider")).toHaveProperty("value", "1");
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+});
+
+test("封面双击直接打开，原地重开时等待关闭进度写完", async () => {
+  const mock = createLibraryMock(100, lifetime.signal);
+  let opens = 0;
+  let finishSave: (() => void) | undefined;
+  mockIPC(
+    (name, payload) => {
+      if (name === "edition_open") opens += 1;
+      if (name === "progress_set") {
+        return new Promise((resolve) => {
+          finishSave = () => resolve(mock(name, payload));
+        });
+      }
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  scroll(grid, TILE_HEIGHT * 4);
+  async function doubleClick() {
+    const tile = (await within(grid).findByText("サンプル作品 00021")).closest(
+      '[role="option"]',
+    )!;
+    fireEvent.click(tile, { detail: 1 });
+    fireEvent.click(tile, { detail: 2 });
+    fireEvent.doubleClick(tile);
+  }
+  await doubleClick();
+  let viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  await viewer.findByRole("slider");
+  fireEvent.click(viewer.getByRole("button", { name: "下一页" }));
+  fireEvent.keyDown(viewer.getByRole("button", { name: "关闭" }), {
+    key: "Escape",
+  });
+  expect(grid.scrollTop).toBe(TILE_HEIGHT * 4);
+  expect(document.activeElement).toBe(grid);
+  await doubleClick();
+  viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  expect(opens).toBe(1);
+  expect(viewer.queryByRole("slider")).toBeNull();
+  expect(finishSave).toBeDefined();
+  await act(async () => finishSave?.());
+  expect(await viewer.findByRole("slider")).toHaveProperty("value", "2");
+  expect(opens).toBe(2);
 });
 
 test("thumb:ready 只重试当前失败的封面并使用事件中的修订号", async () => {

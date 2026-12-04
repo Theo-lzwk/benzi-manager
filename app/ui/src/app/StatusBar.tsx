@@ -1,13 +1,20 @@
-import type { JobsSummary, RootDto, ScanProgress } from "../ipc";
+import type {
+  JobsSummary,
+  RootDto,
+  ScanProgress,
+  ServicesStatus,
+} from "../ipc";
 
 export function StatusBar({
   scans,
   jobs,
   roots,
+  services,
 }: {
   scans: ScanProgress[];
   jobs?: JobsSummary;
   roots?: RootDto[];
+  services?: ServicesStatus;
 }) {
   const remaining = scans.reduce(
     (total, scan) => total + Math.max(0, (scan.dirsTotal ?? 0) - scan.dirsDone),
@@ -39,6 +46,17 @@ export function StatusBar({
         jobs.applyingFolderRules === true && (
           <span role="status">正在应用文件夹规则</span>
         )}
+      {services?.state === "starting" && (
+        <span role="status">正在启动后台服务…</span>
+      )}
+      {services?.state === "failed" && (
+        <details className="service-failure">
+          <summary>
+            后台服务启动失败：{services.error?.message ?? "未知错误"}
+          </summary>
+          {services.error && <code>{services.error.code}</code>}
+        </details>
+      )}
       {roots && (
         <span className="status-roots">
           在线根目录 {roots.filter((root) => root.online).length} /{" "}
