@@ -197,7 +197,11 @@ fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
         .pages
         .get(index as usize)
         .and_then(|&idx| catalog.entries.get(idx))
+        .cloned()
         .ok_or(PageError::NotFound)?;
+    let central_start = catalog.central_range.start;
+    // 只保留所选条目，解压时不再持有完整中央目录和索引。
+    drop(catalog);
     if entry.size > MAX_PAGE_BYTES {
         return Err(PageError::Corrupt);
     }
@@ -230,7 +234,7 @@ fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
         .ok_or(PageError::Corrupt)?;
     if offset
         .checked_add(entry.compressed_size)
-        .is_none_or(|end| end > catalog.central_range.start)
+        .is_none_or(|end| end > central_start)
     {
         return Err(PageError::Corrupt);
     }
@@ -243,7 +247,7 @@ fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
         }
         input.take(entry.size).read_to_end(&mut bytes)?;
     } else {
-        inflate(BufReader::new(input), entry, &mut bytes)?;
+        inflate(BufReader::new(input), &entry, &mut bytes)?;
     }
     if bytes.len() as u64 != entry.size || crc32fast::hash(&bytes) != entry.crc32 {
         return Err(PageError::Corrupt);
