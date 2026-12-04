@@ -1021,3 +1021,63 @@ button.danger {
     width: min(180px, 100%);
   }
 }
+
+.folder-root,
+.folder-actions,
+.folder-name,
+.folder-value-form,
+.folder-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.folder-actions {
+  margin-block: 1rem;
+}
+
+.folder-branch {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.folder-branch .folder-branch {
+  margin-inline-start: 1.15rem;
+  padding-inline-start: 0.65rem;
+  border-inline-start: 1px solid var(--border);
+}
+
+.folder-row {
+  display: grid;
+  grid-template-columns:
+    minmax(9rem, 1fr) minmax(7rem, auto) minmax(0, 1fr)
+    minmax(0, auto);
+  gap: 0.7rem;
+  align-items: center;
+  padding-block: 0.55rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.folder-name span {
+  overflow-wrap: anywhere;
+}
+
+.folder-name small {
+  white-space: nowrap;
+}
+
+.folder-value-form input {
+  min-width: 0;
+  width: 100%;
+}
+
+@media (max-width: 960px) {
+  .folder-row {
+    grid-template-columns: minmax(0, 1fr) minmax(7rem, auto);
+  }
+
+  .folder-value:empty {
+    display: none;
+  }
+}

@@ -201,6 +201,7 @@ impl Service {
             }
             self.write_root_change(&mut manifest, move |tx| {
                 let works = work_ids(tx, root)?;
+                let affected_roots = roots::roots_sharing_works(tx, root)?;
                 tx.execute(
                     "UPDATE jobs SET state='cancelled',updated_at=?2,finished_at=?2
                      WHERE state='queued' AND target_kind='edition'
@@ -209,6 +210,9 @@ impl Service {
                 )?;
                 if !roots::delete(tx, root)? {
                     return Err(DbError::NotFound);
+                }
+                for affected in affected_roots {
+                    repo_jobs::enqueue_folder_rules(tx, affected, now_ms())?;
                 }
                 repo_jobs::enqueue(tx, &jobs::gc_job(), now_ms())?;
                 let mut updated = Vec::new();

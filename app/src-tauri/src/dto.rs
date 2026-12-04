@@ -147,7 +147,7 @@ pub(crate) fn core_settings(s: Settings) -> settings::Settings {
     }
 }
 
-pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary) -> JobsSummary {
+pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary, applying_folder_rules: bool) -> JobsSummary {
     JobsSummary {
         queued: (
             s.queued[0] as u64,
@@ -158,6 +158,7 @@ pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary) -> JobsSummary {
         running: s.running as u64,
         failed: s.failed as u64,
         paused: s.paused,
+        applying_folder_rules,
     }
 }
 

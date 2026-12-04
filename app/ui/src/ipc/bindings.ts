@@ -43,7 +43,7 @@ export type IpcError = { code: ErrorCode, message: string, detail: string | null
 
 export type JobId = number;
 
-export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, };
+export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, applyingFolderRules: boolean, };
 
 export type LibraryChanged = { added: Array<WorkId>, updated: Array<WorkId>, removed: Array<WorkId>, reset: boolean, };
 

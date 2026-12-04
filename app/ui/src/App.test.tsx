@@ -18,6 +18,9 @@ import {
   type ScanSummary,
   type AppInfo,
   type AddRootArgs,
+  type FolderNodeDto,
+  type FolderRuleArgs,
+  type FoldersArgs,
   type IpcError,
   type RootDto,
   type WorkDetail,
@@ -540,6 +543,7 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
       running: 1,
       failed: 0,
       paused: false,
+      applyingFolderRules: false,
     });
   });
   expect(within(footer).getByText("扫描中 3 个目录")).toBeTruthy();
@@ -559,4 +563,165 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
     }),
   );
   expect(within(footer).getByText("扫描空闲")).toBeTruthy();
+});
+
+function folderPageMock(failure?: IpcError) {
+  const mock = createLibraryMock(1, lifetime.signal);
+  const setRule = vi.fn((payload: Parameters<typeof mock>[1]) => {
+    if (failure) throw failure;
+    return mock("folder_rule_set", payload);
+  });
+  mockIPC(
+    (command, payload) =>
+      command === "folder_rule_set" ? setRule(payload) : mock(command, payload),
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹含义" }));
+  return setRule;
+}
+
+test("显示文件夹建议，可采用或更改当前含义", async () => {
+  const write = folderPageMock();
+  expect(await screen.findByText("建议：展会")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "采用" }));
+  await waitFor(() => expect(screen.queryByText("建议：展会")).toBeNull());
+  expect(write).toHaveBeenLastCalledWith({
+    args: {
+      rootId: expect.any(Number),
+      relPath: "C199",
+      meaning: "event",
+      value: null,
+    },
+  });
+  fireEvent.change(screen.getByRole("combobox", { name: "C199的含义" }), {
+    target: { value: "rating" },
+  });
+  expect(write).toHaveBeenLastCalledWith({
+    args: {
+      rootId: expect.any(Number),
+      relPath: "C199",
+      meaning: "rating",
+      value: "12",
+    },
+  });
+  expect(await screen.findByRole("group", { name: "评分" })).toBeTruthy();
+});
+
+test("全部采用显示数量，取消时不保存，确认后只写入没有规则的目录", async () => {
+  const write = folderPageMock();
+  await screen.findByText("建议：展会");
+  const bulk = screen.getByRole("button", { name: "全部采用建议" });
+  fireEvent.click(bulk);
+  expect(
+    await screen.findByText("将为 1 个尚未设置规则的目录采用建议。"),
+  ).toBeTruthy();
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.click(bulk);
+  fireEvent.click(await screen.findByRole("button", { name: "确认采用" }));
+  await waitFor(() => expect(screen.queryByText("建议：展会")).toBeNull());
+  expect(write).toHaveBeenCalledTimes(1);
+  fireEvent.click(bulk);
+  expect(await screen.findByText("没有尚未设置规则的建议")).toBeTruthy();
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("文件夹规则保存失败后显示错误并保留建议", async () => {
+  folderPageMock({
+    code: "database",
+    message: "规则保存失败",
+    retryable: false,
+    detail: null,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "采用" }));
+  expect(await screen.findByText("规则保存失败")).toBeTruthy();
+  expect(screen.getByText("建议：展会")).toBeTruthy();
+});
+
+test("状态栏显示后台正在应用文件夹规则", async () => {
+  folderPageMock();
+  await screen.findByText("建议：展会");
+  const summary = {
+    queued: [0, 0, 1, 0] as [number, number, number, number],
+    running: 0,
+    failed: 0,
+    paused: false,
+    applyingFolderRules: false,
+  };
+  const applying = { ...summary, applyingFolderRules: true };
+  await act(() => emitMockEvent(EVENTS.jobsSummary, applying));
+  expect(screen.getByText("正在应用文件夹规则")).toBeTruthy();
+  await act(() => emitMockEvent(EVENTS.jobsSummary, summary));
+  expect(screen.queryByText("正在应用文件夹规则")).toBeNull();
+});
+
+test("展开时才读取子目录，全部采用会检查尚未展开的分支", async () => {
+  const mock = createLibraryMock(1, lifetime.signal);
+  const childPaths: (string | null)[] = [];
+  const written: FolderRuleArgs[] = [];
+  mockIPC(
+    (command, payload) => {
+      if (command === "folders_list") {
+        const { rootId, parent } = (payload as { args: FoldersArgs }).args;
+        childPaths.push(parent);
+        if (parent === null) {
+          return [
+            {
+              rootId,
+              relPath: "C199",
+              name: "C199",
+              kind: "category",
+              bookCount: 2,
+              hasChildren: true,
+              rule: { meaning: "none", value: null, source: "manual" },
+              suggested: { meaning: "event", value: null, source: "suggested" },
+            },
+          ] satisfies FolderNodeDto[];
+        }
+        return [
+          {
+            rootId,
+            relPath: "C199/♥♥",
+            name: "♥♥",
+            kind: "category",
+            bookCount: 2,
+            hasChildren: false,
+            rule: null,
+            suggested: { meaning: "rating", value: "16", source: "suggested" },
+          },
+        ] satisfies FolderNodeDto[];
+      }
+      if (command === "folder_rule_set") {
+        written.push((payload as { args: FolderRuleArgs }).args);
+        return 1;
+      }
+      return mock(command, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹含义" }));
+  const expand = await screen.findByRole("button", { name: "展开 C199" });
+  expect(childPaths).toEqual([null]);
+  fireEvent.click(expand);
+  expect(await screen.findByText("建议：评分 · 4 颗心")).toBeTruthy();
+  expect(childPaths).toEqual([null, "C199"]);
+  fireEvent.click(screen.getByRole("button", { name: "收起 C199" }));
+  fireEvent.click(screen.getByRole("button", { name: "全部采用建议" }));
+  expect(
+    await screen.findByText("将为 1 个尚未设置规则的目录采用建议。"),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "确认采用" }));
+  await waitFor(() =>
+    expect(written).toEqual([
+      {
+        rootId: expect.any(Number),
+        relPath: "C199/♥♥",
+        meaning: "rating",
+        value: "16",
+      },
+    ]),
+  );
 });
