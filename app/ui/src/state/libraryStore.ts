@@ -19,8 +19,28 @@ export class LibraryStore {
   private version = 0;
   private viewport: EditionId[] | undefined;
   private sendingViewport = false;
+  private pendingQuery?: () => Promise<void>;
+  private querying = false;
 
   constructor(private report: (error: unknown) => void) {}
+
+  scheduleQuery = (run: () => Promise<void>) => {
+    this.pendingQuery = run;
+    if (!this.querying) void this.flushQueries();
+  };
+
+  private async flushQueries() {
+    this.querying = true;
+    try {
+      while (this.pendingQuery) {
+        const run = this.pendingQuery;
+        this.pendingQuery = undefined;
+        await run();
+      }
+    } finally {
+      this.querying = false;
+    }
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
