@@ -1,8 +1,14 @@
 //! 递归接收只读目录通知，在候选子树停止变化后发出增量扫描范围。
 //!
-//! 回调只应做入队等短操作。停止或释放会丢弃待投递事件，已经开始的回调可以完成。
+//! Windows 上 `notify` 可能静默丢失溢出通知或停止订阅。定期重建订阅后，立即请求一次全根增量检查。
+//!
+//! 回调只应做入队等短操作。停止或释放会丢弃待投递事件。停止返回后，最多还有一个已经取得投递权的
+//! 回调可能进入用户函数。已开始的回调可以完成。
 
 pub(crate) mod callback;
+
+#[cfg(windows)]
+mod inbox;
 
 #[cfg(windows)]
 mod windows;
@@ -81,6 +87,24 @@ pub struct RootWatcher {
 
 type Ready = Box<dyn Fn(WatchBatch) + Send + Sync>;
 
+/// 根监控的静默与周期重订阅设置。
+#[derive(Clone, Copy, Debug)]
+pub struct WatchOptions {
+    /// 静默时间。为空时读取主库设置，未提供主库时用 3 秒。
+    pub quiet: Option<Duration>,
+    /// 重建订阅的间隔，必须大于零，默认为 10 分钟。
+    pub rearm_interval: Duration,
+}
+
+impl Default for WatchOptions {
+    fn default() -> Self {
+        Self {
+            quiet: None,
+            rearm_interval: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
 impl RootWatcher {
     /// 监控一个绝对目录。没有目录快照时，按新目录的规则合并候选。
     pub fn start(
@@ -89,7 +113,16 @@ impl RootWatcher {
         quiet: Duration,
         on_ready: Ready,
     ) -> Result<Self, WatchError> {
-        Self::start_inner(root_id, root_path, quiet, None, on_ready)
+        Self::start_with_options(
+            root_id,
+            root_path,
+            None,
+            WatchOptions {
+                quiet: Some(quiet),
+                ..WatchOptions::default()
+            },
+            on_ready,
+        )
     }
 
     /// 根据主库快照识别已知的书和多卷目录。静默时间为空时读取应用设置。
@@ -100,27 +133,46 @@ impl RootWatcher {
         quiet: Option<Duration>,
         on_ready: Ready,
     ) -> Result<Self, WatchError> {
-        let quiet = match quiet {
-            Some(quiet) => quiet,
-            None => Duration::from_secs(u64::from(
-                db.read(crate::db::repo::settings::get)?.watch_quiet_secs,
-            )),
-        };
-        Self::start_inner(root_id, root_path, quiet, Some(db), on_ready)
+        Self::start_with_options(
+            root_id,
+            root_path,
+            Some(db),
+            WatchOptions {
+                quiet,
+                ..WatchOptions::default()
+            },
+            on_ready,
+        )
     }
 
-    fn start_inner(
+    /// 按指定设置监控根目录，可提供主库以识别已知书和多卷目录。
+    pub fn start_with_options(
         root_id: RootId,
         root_path: PathBuf,
-        quiet: Duration,
         db: Option<Arc<LibraryDb>>,
+        options: WatchOptions,
         on_ready: Ready,
     ) -> Result<Self, WatchError> {
+        if options.rearm_interval.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "重订阅间隔必须大于零").into());
+        }
+        let quiet = match (options.quiet, &db) {
+            (Some(quiet), _) => quiet,
+            (None, Some(db)) => Duration::from_secs(u64::from(
+                db.read(crate::db::repo::settings::get)?.watch_quiet_secs,
+            )),
+            (None, None) => Duration::from_secs(3),
+        };
         #[cfg(windows)]
         {
             Ok(Self {
                 worker: Some(windows::Worker::start(
-                    root_id, root_path, quiet, db, on_ready,
+                    root_id,
+                    root_path,
+                    quiet,
+                    options.rearm_interval,
+                    db,
+                    on_ready,
                 )?),
             })
         }
@@ -131,7 +183,7 @@ impl RootWatcher {
         }
     }
 
-    /// 请求停止监控，最多等待 900 毫秒。已经开始的回调可以继续完成。
+    /// 请求停止监控，最多等待 900 毫秒。已经取得投递权的回调仍可以执行。
     pub fn stop(&mut self) {
         #[cfg(windows)]
         if let Some(worker) = self.worker.take() {
