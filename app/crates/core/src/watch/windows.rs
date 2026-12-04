@@ -242,6 +242,8 @@ impl Debouncer {
                 // 根仍可访问。剔除失效订阅，并按上次尝试时间保持重试间隔。
                 events = None;
                 rearm_delay = intervals.retry;
+                // 先补查报错前丢失的事件。重订阅成功后再补查失联期间的变化。
+                deliver(WatchScope::Overflow);
                 continue;
             }
             if let Some(scope) = self.take_ready() {
@@ -565,6 +567,39 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert!(requests[0].subtree.is_none());
         assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn backend_error_for_online_root_requests_a_check_before_rearm() {
+        let root = tempfile::tempdir().unwrap();
+        let (subscribed, subscriptions) = mpsc::channel();
+        let (ready, received) = mpsc::channel();
+        let worker = Worker::start_with_backend(
+            RootId(1),
+            root.path().to_owned(),
+            Duration::ZERO,
+            INTERVALS,
+            None,
+            Box::new(move |batch| ready.send(batch.scope).unwrap()),
+            move |_, sender| {
+                let sender = Arc::new(sender);
+                subscribed.send(Arc::downgrade(&sender)).unwrap();
+                Ok(sender)
+            },
+        )
+        .unwrap();
+        let original = subscriptions.recv_timeout(WAIT).unwrap();
+        original
+            .upgrade()
+            .unwrap()
+            .send(Err(notify::Error::generic("模拟通知后端报错")));
+        assert_eq!(received.recv_timeout(WAIT).unwrap(), WatchScope::Overflow);
+        assert!(subscriptions.try_recv().is_err());
+        worker.stop();
+        assert_eq!(
+            received.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]
