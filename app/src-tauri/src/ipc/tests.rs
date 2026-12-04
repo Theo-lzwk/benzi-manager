@@ -578,6 +578,82 @@ fn root_removal_cancels_a_job_claimed_after_the_running_list_and_clears_failed_m
 
 #[cfg(windows)]
 #[test]
+fn root_add_succeeds_after_manifest_failures_and_next_add_repairs_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let first = temp.path().join("synthetic-first");
+    let second = temp.path().join("synthetic-second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let state = AppState::open(app_config(&data), |_| {}).unwrap();
+    let service = state.service().unwrap();
+    let (_app, window) = mock_app(state);
+    let add = |path: &Path| call::<RootDto>(&window, "roots_add", json!({"args": {"path": path}}));
+    let manifest = data.join("roots.json");
+
+    assert!(manifest.is_file());
+    service.roots_gate.lock().unwrap().write_failures = 2;
+    let first_root = add(&first);
+    {
+        let manifest = service.roots_gate.lock().unwrap();
+        assert!(manifest.is_pending());
+        assert_eq!(manifest.write_failures, 0);
+    }
+    assert!(!manifest.exists());
+    let roots = call::<Vec<RootDto>>(&window, "roots_list", json!({}));
+    assert_eq!(
+        roots.iter().map(|root| root.id).collect::<Vec<_>>(),
+        [first_root.id]
+    );
+
+    service.roots_gate.lock().unwrap().write_failures = 1;
+    add(&second);
+    assert!(!service.roots_gate.lock().unwrap().is_pending());
+    let registered: Vec<crate::paths::RegisteredRoot> =
+        serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    let paths: Vec<_> = registered.into_iter().map(|root| root.path).collect();
+    assert_eq!(
+        paths,
+        [
+            first.canonicalize().unwrap(),
+            second.canonicalize().unwrap()
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_upgrades_legacy_roots_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let root = temp.path().join("synthetic-root");
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let manifest = data.join("roots.json");
+    {
+        let state = AppState::open(app_config(&data), |_| {}).unwrap();
+        state
+            .service()
+            .unwrap()
+            .roots_add(AddRootArgs {
+                path: path_string(&root).unwrap(),
+            })
+            .unwrap();
+    }
+    let (_, rel_path) = benzi_platform::split_volume_path(&root).unwrap();
+    let serial = benzi_platform::volume_of(&root).unwrap().serial;
+    fs::write(&manifest, serde_json::to_vec(&[&root]).unwrap()).unwrap();
+    let state = AppState::open(app_config(&data), |_| {}).unwrap();
+    assert!(state.service().is_ok());
+    let registered: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(
+        registered,
+        json!([{"path": root, "volumeSerial": serial, "relPath": rel_path}])
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn scans_and_uses_the_library_through_ipc_and_protocol() {
     use std::os::windows::ffi::OsStrExt;
 
@@ -612,9 +688,13 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     let root: RootDto = call(&window, "roots_add", add.clone());
     assert!(root.online);
     let manifest = service.data_dir.join("roots.json");
-    let registered =
-        || serde_json::from_slice::<Vec<PathBuf>>(&fs::read(&manifest).unwrap()).unwrap();
-    assert_eq!(registered(), [library.canonicalize().unwrap()]);
+    let registered = || {
+        serde_json::from_slice::<Vec<crate::paths::RegisteredRoot>>(&fs::read(&manifest).unwrap())
+            .unwrap()
+    };
+    let entries = registered();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, library.canonicalize().unwrap());
     assert_eq!(
         fail(&window, "roots_add", add),
         benzi_ipc::ErrorCode::AlreadyExists

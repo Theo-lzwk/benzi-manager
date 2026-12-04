@@ -1,11 +1,13 @@
 use crate::error::{database, error, io as io_error, platform, with_cause};
 use benzi_core::{
     db::repo::roots,
+    db::LibraryDb,
     error::{DbError, ErrorCode},
-    volumes::{PlatformVolumeProbe, VolumeProbe},
+    volumes::VolumeProbe,
 };
 use benzi_ipc::IpcError;
 use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -220,7 +222,7 @@ pub(crate) fn schema_version(conn: &Connection) -> Result<u32, DbError> {
 // 只读检查已有根目录的位置，之后才能准备 WebView、锁和可写数据库。
 #[derive(Debug)]
 pub(crate) enum DataPreflight {
-    Verified,
+    Verified(Vec<RegisteredRoot>),
     DatabaseFault {
         schema_version: u32,
         error: IpcError,
@@ -230,6 +232,7 @@ pub(crate) enum DataPreflight {
 pub(crate) fn check_data_dir(
     data: &Path,
     configured_library: Option<&Path>,
+    probe: &dyn VolumeProbe,
 ) -> Result<DataPreflight, IpcError> {
     if let Some(library) = configured_library {
         let library = match resolve(library) {
@@ -257,23 +260,36 @@ pub(crate) fn check_data_dir(
     check_file_destination(&manifest)?;
     match fs::read(&manifest) {
         Ok(bytes) => {
-            let paths: Vec<PathBuf> = match serde_json::from_slice(&bytes) {
-                Ok(paths) => paths,
+            let manifest = match serde_json::from_slice(&bytes) {
+                Ok(manifest) => manifest,
                 Err(e) => {
                     let error = error(ErrorCode::Database)
                         .with_detail(format!("无法解析根目录清单 roots.json：{e}"));
                     return Ok(database_fault(0, error));
                 }
             };
-            check_roots(data, paths)?;
-            return Ok(DataPreflight::Verified);
+            let registered = match manifest {
+                RootPaths::Registered(roots) => {
+                    check_registered_roots(data, &roots, probe)?;
+                    roots
+                }
+                RootPaths::Legacy(paths) => {
+                    for path in paths {
+                        check_root(data, &path)?;
+                    }
+                    Vec::new()
+                }
+            };
+            return Ok(DataPreflight::Verified(registered));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Ok(database_fault(0, io_error(e))),
     }
     let db = data.join("library.db");
     match fs::symlink_metadata(&db) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DataPreflight::Verified),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(DataPreflight::Verified(Vec::new()));
+        }
         Err(e) => return Ok(database_fault(0, io_error(e))),
         Ok(_) => {}
     }
@@ -288,12 +304,14 @@ pub(crate) fn check_data_dir(
         Ok(version) => version,
         Err(e) => return Ok(database_fault(0, database(e))),
     };
-    let paths = match registered_roots(&conn, &PlatformVolumeProbe) {
+    let paths = match registered_roots(&conn, probe, &[]) {
         Ok(paths) => paths,
         Err(e) => return Ok(database_fault(version, e)),
     };
-    check_roots(data, paths)?;
-    Ok(DataPreflight::Verified)
+    for root in &paths {
+        check_root(data, &root.path)?;
+    }
+    Ok(DataPreflight::Verified(paths))
 }
 
 fn database_fault(schema_version: u32, error: IpcError) -> DataPreflight {
@@ -303,39 +321,92 @@ fn database_fault(schema_version: u32, error: IpcError) -> DataPreflight {
     }
 }
 
-fn check_roots(data: &Path, paths: Vec<PathBuf>) -> Result<(), IpcError> {
-    for root in paths {
-        if !root.is_absolute() || overlaps(data, &root) {
-            return Err(error(ErrorCode::PathNotAllowed));
-        }
-        let resolved = match resolve(&root) {
-            Ok(path) => path,
-            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(21) => root,
-            Err(e) => return Err(io_error(e)),
-        };
-        if overlaps(data, &resolved) {
-            return Err(error(ErrorCode::PathNotAllowed));
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RegisteredRoot {
+    pub(crate) path: PathBuf,
+    pub(crate) volume_serial: u32,
+    pub(crate) rel_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RootPaths {
+    Registered(Vec<RegisteredRoot>),
+    Legacy(Vec<PathBuf>),
+}
+
+fn check_root(data: &Path, root: &Path) -> Result<(), IpcError> {
+    if !root.is_absolute() || overlaps(data, root) {
+        return Err(error(ErrorCode::PathNotAllowed));
+    }
+    match resolve(root) {
+        Ok(path) if overlaps(data, &path) => Err(error(ErrorCode::PathNotAllowed)),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(21) => Ok(()),
+        Err(e) => Err(io_error(e)),
+    }
+}
+
+fn check_registered_roots(
+    data: &Path,
+    roots: &[RegisteredRoot],
+    probe: &dyn VolumeProbe,
+) -> Result<(), IpcError> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let mounted = probe.mounted_volumes().map_err(platform)?;
+    for root in roots {
+        check_root(data, &root.path)?;
+        if let Some(volume) = mounted
+            .volumes
+            .iter()
+            .find(|v| v.serial == root.volume_serial)
+        {
+            let current =
+                benzi_platform::volume_path(&volume.mount, &root.rel_path).map_err(platform)?;
+            if current != root.path {
+                check_root(data, &current)?;
+            }
         }
     }
     Ok(())
 }
 
-pub(crate) fn registered_roots(
+fn registered_roots(
     conn: &Connection,
     probe: &dyn VolumeProbe,
-) -> Result<Vec<PathBuf>, IpcError> {
+    known: &[RegisteredRoot],
+) -> Result<Vec<RegisteredRoot>, IpcError> {
     let locations = roots::list_locations(conn).map_err(database)?;
     if locations.is_empty() {
         return Ok(vec![]);
     }
     let volumes = roots::list_volumes(conn).map_err(database)?;
-    let mounted = probe.mounted_volumes().map_err(platform)?;
+    let mut mounted = None;
     let mut paths = Vec::with_capacity(locations.len());
     for (_, volume, rel) in locations {
         let volume = volumes
             .iter()
             .find(|v| v.id == volume)
             .ok_or_else(|| error(ErrorCode::Database).with_detail("根目录缺少对应的卷"))?;
+        if let Some(root) = known
+            .iter()
+            .find(|root| root.volume_serial == volume.info.serial && root.rel_path == rel)
+        {
+            paths.push(RegisteredRoot {
+                path: root.path.clone(),
+                volume_serial: root.volume_serial,
+                rel_path: rel,
+            });
+            continue;
+        }
+        // 旧清单和缺失清单只能从数据库及当前挂载点恢复登记路径。
+        let mounted = match &mut mounted {
+            Some(mounted) => mounted,
+            slot @ None => slot.insert(probe.mounted_volumes().map_err(platform)?),
+        };
         let mount = mounted
             .volumes
             .iter()
@@ -349,13 +420,17 @@ pub(crate) fn registered_roots(
             })?;
             benzi_platform::volume_path(Path::new(last_mount), &rel).map_err(platform)?
         };
-        paths.push(path);
+        paths.push(RegisteredRoot {
+            path,
+            volume_serial: volume.info.serial,
+            rel_path: rel,
+        });
     }
     Ok(paths)
 }
 
 // 先使旧清单失效。若提交后未能替换清单，下次启动走只读预检。
-pub(crate) fn invalidate_roots_file(data: &Path) -> Result<(), IpcError> {
+fn invalidate_roots_file(data: &Path) -> Result<(), IpcError> {
     match fs::remove_file(data.join(ROOTS_FILE)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -363,7 +438,7 @@ pub(crate) fn invalidate_roots_file(data: &Path) -> Result<(), IpcError> {
     }
 }
 
-pub(crate) fn write_roots_file(data: &Path, paths: &[PathBuf]) -> Result<(), IpcError> {
+pub(crate) fn write_roots_file(data: &Path, paths: &[RegisteredRoot]) -> Result<(), IpcError> {
     let destination = data.join(ROOTS_FILE);
     check_file_destination(&destination)?;
     let mut json = serde_json::to_vec(paths).map_err(|e| with_cause(ErrorCode::Io, &e))?;
@@ -378,9 +453,76 @@ pub(crate) fn write_roots_file(data: &Path, paths: &[PathBuf]) -> Result<(), Ipc
     Ok(())
 }
 
+pub(crate) struct RootsManifest {
+    entries: Vec<RegisteredRoot>,
+    pending: bool,
+    #[cfg(test)]
+    pub(crate) write_failures: usize,
+}
+
+impl RootsManifest {
+    pub(crate) fn new(entries: Vec<RegisteredRoot>) -> Self {
+        Self {
+            entries,
+            pending: true,
+            #[cfg(test)]
+            write_failures: 0,
+        }
+    }
+
+    pub(crate) fn invalidate(&mut self, data: &Path) -> Result<(), IpcError> {
+        invalidate_roots_file(data)?;
+        self.pending = true;
+        Ok(())
+    }
+
+    pub(crate) fn remember(&mut self, root: RegisteredRoot) {
+        self.entries.retain(|entry| {
+            entry.volume_serial != root.volume_serial || entry.rel_path != root.rel_path
+        });
+        self.entries.push(root);
+    }
+
+    pub(crate) fn sync(&mut self, db: &LibraryDb, data: &Path, probe: &dyn VolumeProbe) {
+        if !self.pending {
+            return;
+        }
+        let result = db
+            .read(|conn| Ok(registered_roots(conn, probe, &self.entries)))
+            .map_err(database)
+            .and_then(|result| result)
+            .and_then(|entries| {
+                self.entries = entries;
+                self.write(data).or_else(|_| self.write(data))
+            });
+        match result {
+            Ok(()) => self.pending = false,
+            Err(e) => log::warn!(
+                "根目录清单待同步：{}",
+                e.detail.as_deref().unwrap_or(&e.message)
+            ),
+        }
+    }
+
+    fn write(&mut self, data: &Path) -> Result<(), IpcError> {
+        #[cfg(test)]
+        if self.write_failures > 0 {
+            self.write_failures -= 1;
+            return Err(error(ErrorCode::Io));
+        }
+        write_roots_file(data, &self.entries)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benzi_core::volumes::PlatformVolumeProbe;
 
     #[test]
     fn only_one_lock_for_a_data_directory() {
@@ -399,12 +541,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let data = resolve(&root.path().join("new-data")).unwrap();
         assert_eq!(
-            check_data_dir(&data, Some(root.path())).unwrap_err().code,
+            check_data_dir(&data, Some(root.path()), &PlatformVolumeProbe)
+                .unwrap_err()
+                .code,
             benzi_ipc::ErrorCode::PathNotAllowed
         );
         assert!(!data.exists());
         assert_eq!(
-            check_data_dir(root.path(), Some(&data)).unwrap_err().code,
+            check_data_dir(root.path(), Some(&data), &PlatformVolumeProbe)
+                .unwrap_err()
+                .code,
             benzi_ipc::ErrorCode::PathNotAllowed
         );
     }
@@ -417,7 +563,9 @@ mod tests {
             let destination = data.join(name);
             fs::create_dir(&destination).unwrap();
             assert_eq!(
-                check_data_dir(&data, None).unwrap_err().code,
+                check_data_dir(&data, None, &PlatformVolumeProbe)
+                    .unwrap_err()
+                    .code,
                 benzi_ipc::ErrorCode::PathNotAllowed
             );
             fs::remove_dir(destination).unwrap();
@@ -468,22 +616,81 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
         }
-        let err = check_data_dir(&resolve(&wrong_data).unwrap(), None).unwrap_err();
+        let err =
+            check_data_dir(&resolve(&wrong_data).unwrap(), None, &PlatformVolumeProbe).unwrap_err();
         assert_eq!(err.code, benzi_ipc::ErrorCode::PathNotAllowed);
         assert!(!wrong_data.join("benzi.lock").exists());
         assert!(!wrong_data.join("library.db-shm").exists());
     }
 
     #[test]
-    fn rejects_overlap_from_roots_manifest_before_opening_database() {
+    fn rejects_overlap_from_legacy_roots_manifest_before_opening_database() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
         fs::create_dir(&data).unwrap();
         let root = root.path().canonicalize().unwrap();
         let data = data.canonicalize().unwrap();
-        write_roots_file(&data, &[root]).unwrap();
+        fs::write(data.join(ROOTS_FILE), serde_json::to_vec(&[root]).unwrap()).unwrap();
         assert_eq!(
-            check_data_dir(&data, None).unwrap_err().code,
+            check_data_dir(&data, None, &PlatformVolumeProbe)
+                .unwrap_err()
+                .code,
+            benzi_ipc::ErrorCode::PathNotAllowed
+        );
+        assert!(!data.join("library.db").exists());
+        assert!(!data.join("benzi.lock").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_overlap_after_registered_volume_changes_drive_letter() {
+        use benzi_platform::{MountedVolume, MountedVolumes, PlatformError, VolumeInfo};
+
+        struct RemountedVolume(MountedVolume);
+        impl VolumeProbe for RemountedVolume {
+            fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+                Ok(MountedVolumes {
+                    volumes: vec![MountedVolume {
+                        mount: self.0.mount.clone(),
+                        serial: self.0.serial,
+                    }],
+                    skipped: vec![],
+                })
+            }
+
+            fn volume_of(&self, _: &Path) -> Result<VolumeInfo, PlatformError> {
+                panic!("预检只应按序列号查询挂载点");
+            }
+        }
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let (mount, rel_path) = benzi_platform::split_volume_path(&root).unwrap();
+        let old_mount = if mount == Path::new(r"X:\") {
+            Path::new(r"Y:\")
+        } else {
+            Path::new(r"X:\")
+        };
+        let old_path = benzi_platform::volume_path(old_mount, &rel_path).unwrap();
+        let data = root.join("synthetic-data");
+        fs::create_dir(&data).unwrap();
+        assert!(!overlaps(&data, &old_path));
+        write_roots_file(
+            &data,
+            &[RegisteredRoot {
+                path: old_path,
+                volume_serial: 12345,
+                rel_path,
+            }],
+        )
+        .unwrap();
+
+        let probe = RemountedVolume(MountedVolume {
+            mount,
+            serial: 12345,
+        });
+        assert_eq!(
+            check_data_dir(&data, None, &probe).unwrap_err().code,
             benzi_ipc::ErrorCode::PathNotAllowed
         );
         assert!(!data.join("library.db").exists());

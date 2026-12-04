@@ -83,7 +83,7 @@ impl Service {
             return Err(error(ErrorCode::PathNotAllowed));
         }
 
-        let _gate = self
+        let mut manifest = self
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
@@ -119,12 +119,13 @@ impl Service {
         let display_name = path_string(&name)?;
         let last_mount = path_string(&mount)?;
         let stored_mount = last_mount.clone();
-        let root = self.write_root_change(move |tx| {
+        let serial = info.serial;
+        let root = self.write_root_change(&mut manifest, move |tx| {
             let now = now_ms();
             let volume_id = roots::upsert_volume(
                 tx,
                 &roots::VolumeInfo {
-                    serial: info.serial,
+                    serial,
                     guid_path: info.guid_path,
                     label: info.label,
                     fs_name: info.fs_name,
@@ -151,11 +152,15 @@ impl Service {
             )?;
             roots::get(tx, id)?.ok_or(DbError::NotFound)
         })?;
-        let manifest = self.sync_root_paths();
+        manifest.remember(paths::RegisteredRoot {
+            path: path.clone(),
+            volume_serial: serial,
+            rel_path: root.rel_path.clone(),
+        });
+        manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
         self.watch_online(root.id, root.volume_id, path.clone());
         self.refresh_volume_status();
         self.wake();
-        manifest?;
         root_dto(root, Some(&last_mount), Some(&path), false)
     }
 
@@ -168,7 +173,7 @@ impl Service {
         root: RootId,
         after_running_query: impl FnOnce(),
     ) -> Result<(), wire::IpcError> {
-        let _gate = self
+        let mut manifest = self
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
@@ -194,7 +199,7 @@ impl Service {
                     self.wait_for_job(id)?;
                 }
             }
-            self.write_root_change(move |tx| {
+            self.write_root_change(&mut manifest, move |tx| {
                 let works = work_ids(tx, root)?;
                 tx.execute(
                     "UPDATE jobs SET state='cancelled',updated_at=?2,finished_at=?2
@@ -220,11 +225,11 @@ impl Service {
         drop(removal);
         match changes {
             Ok((updated, removed)) => {
-                let manifest = self.sync_root_paths();
+                manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
                 self.events.changes(vec![], updated, removed);
                 self.refresh_volume_status();
                 self.wake();
-                manifest
+                Ok(())
             }
             Err(e) => {
                 if let Some(path) = self.monitor().ok().and_then(|m| m.resolve_root_path(root)) {
@@ -260,24 +265,15 @@ impl Service {
 
     fn write_root_change<R: Send + 'static>(
         &self,
+        manifest: &mut paths::RootsManifest,
         change: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
     ) -> Result<R, wire::IpcError> {
-        paths::invalidate_roots_file(&self.data_dir)?;
+        manifest.invalidate(&self.data_dir)?;
         let result = self.db.write(change).map_err(database);
         if result.is_err() {
-            if let Err(e) = self.sync_root_paths() {
-                log::warn!("恢复根目录清单失败：{}", e.message);
-            }
+            manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
         }
         result
-    }
-
-    fn sync_root_paths(&self) -> Result<(), wire::IpcError> {
-        let paths = self
-            .db
-            .read(|conn| Ok(paths::registered_roots(conn, self.probe.as_ref())))
-            .map_err(database)??;
-        paths::write_roots_file(&self.data_dir, &paths)
     }
 
     pub(crate) fn roots_rescan(
