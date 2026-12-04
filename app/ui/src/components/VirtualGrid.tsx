@@ -1,4 +1,4 @@
-import type { KeyboardEvent, ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { useVirtualWindow } from "./useVirtualWindow";
 
@@ -12,6 +12,7 @@ export function VirtualGrid({
   active,
   setActive,
   open,
+  read,
   renderTile,
 }: {
   window: ReturnType<typeof useVirtualWindow>;
@@ -19,9 +20,12 @@ export function VirtualGrid({
   active: number;
   setActive: (index: number) => void;
   open: (id: WorkId) => void;
+  read: (id: WorkId) => void;
   renderTile: (id: WorkId) => ReactNode;
 }) {
   const { start, end, columns, reveal, attach, onScroll, height } = window;
+  const clickTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(clickTimer.current), []);
   const current =
     active >= window.visibleStart && active < window.visibleEnd
       ? active
@@ -44,6 +48,7 @@ export function VirtualGrid({
         next += columns;
         break;
       case "Enter":
+        clearTimeout(clickTimer.current);
         open(ids[current]);
         event.preventDefault();
         return;
@@ -82,10 +87,20 @@ export function VirtualGrid({
               aria-posinset={index + 1}
               aria-setsize={ids.length}
               style={{ transform: "translate(" + x + "px, " + y + "px)" }}
-              onClick={() => {
+              onClick={(event) => {
                 window.focus();
                 setActive(index);
-                open(id);
+                clearTimeout(clickTimer.current);
+                // 等待双击判定，避免详情弹窗拦截第二次点击。
+                if (event.detail === 1) {
+                  clickTimer.current = setTimeout(() => open(id), 500);
+                } else if (event.detail === 0) {
+                  open(id);
+                }
+              }}
+              onDoubleClick={() => {
+                clearTimeout(clickTimer.current);
+                read(id);
               }}
             >
               {renderTile(id)}
