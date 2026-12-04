@@ -22,6 +22,7 @@ struct Fake {
     queue: Arc<Mutex<Vec<JobSpec>>>,
     delay_lookup: Duration,
     delay_wait: Duration,
+    wait_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     page_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -46,6 +47,7 @@ impl Fake {
             queue: Default::default(),
             delay_lookup: Duration::ZERO,
             delay_wait: Duration::ZERO,
+            wait_hook: None,
             page_hook: None,
         };
         (dir, fake)
@@ -66,9 +68,15 @@ impl ProtocolContext for Fake {
     fn cover(&self, _: EditionId, _: Instant) -> Result<Option<Cover>, ErrorCode> {
         Ok(self.cover.lock().unwrap().clone())
     }
+    fn current_cover_failed(&self, _: EditionId, _: Instant) -> Result<bool, ErrorCode> {
+        Ok(false)
+    }
     fn enqueue_and_wait(&self, job: JobSpec, timeout: Duration) -> Result<WaitResult, ErrorCode> {
         assert!(timeout <= COVER_TIMEOUT);
         self.queue.lock().unwrap().push(job);
+        if let Some(hook) = &self.wait_hook {
+            hook();
+        }
         thread::sleep(self.delay_wait);
         if self.wait == WaitResult::Done {
             *self.cover.lock().unwrap() = self.generated.clone();
@@ -297,9 +305,15 @@ fn stale_cover_queues_at_visible_priority_and_serves_generated_bytes() {
 }
 
 #[test]
-fn stale_cover_falls_back_only_on_cover_wait_timeout() {
+fn stale_cover_falls_back_when_wait_times_out_or_finishes_without_a_new_rev() {
     let (_dir, mut ctx) = Fake::new();
     *ctx.cover.lock().unwrap() = Some(webp("a"));
+    ctx.generated = Some(webp("a"));
+    let response = request("/cover/1?v=b", &ctx);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, WEBP);
+    assert_eq!(header(&response, "Cache-Control"), Some(NO_STORE));
+
     ctx.wait = WaitResult::Failed;
     assert_error(request("/cover/1?v=b", &ctx), 404, ErrorCode::NotFound);
 
@@ -419,9 +433,48 @@ fn hundred_slow_reads_wait_for_configured_slots() {
 }
 
 #[test]
+fn page_reads_while_cover_waiters_fill_their_quota() {
+    let (_dir, mut ctx) = Fake::new();
+    let handler = ProtocolHandler::with_limits(4, 1).unwrap();
+    let (entered, waiting) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    ctx.wait_hook = Some(Arc::new(move || {
+        entered.send(()).unwrap();
+        let _ = blocked.lock().unwrap().recv_timeout(Duration::from_secs(3));
+    }));
+    ctx.generated = Some(webp("a"));
+
+    let cover = parse("GET", "benzi://localhost/cover/1?v=a").unwrap();
+    let page = parse("GET", "benzi://localhost/page/1/0?v=a").unwrap();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| handler.handle(cover.clone(), &ctx));
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let excess = handler.handle_until(
+            cover.clone(),
+            &ctx,
+            Instant::now() + Duration::from_millis(50),
+            COVER_TIMEOUT,
+        );
+        assert_error(excess, 503, ErrorCode::Timeout);
+        assert_eq!(ctx.queue.lock().unwrap().len(), 1);
+
+        let response = handler.handle(page, &ctx);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, PNG);
+        assert!(!waiter.is_finished());
+        release.send(()).unwrap();
+        assert_eq!(waiter.join().unwrap().status, 200);
+    });
+    assert_eq!(handler.handle(cover, &ctx).status, 200);
+}
+
+#[test]
 fn timed_out_read_retains_slot_and_expired_queued_request_never_reads() {
     let (_dir, mut ctx) = Fake::new();
-    let handler = ProtocolHandler::new(1).unwrap();
+    let handler = ProtocolHandler::new(2).unwrap();
+    let _reserve = handler.slots.take(Instant::now() + TOTAL_TIMEOUT).unwrap();
     let (entered, started) = mpsc::channel();
     let (release, wait) = mpsc::channel();
     let wait = Mutex::new(wait);

@@ -113,6 +113,8 @@ pub trait ProtocolContext: Send + Sync + 'static {
     fn volume_mount(&self, id: VolumeId, deadline: Instant) -> Result<Option<PathBuf>, ErrorCode>;
     /// 查缩略图库当前保存的封面。
     fn cover(&self, id: EditionId, deadline: Instant) -> Result<Option<Cover>, ErrorCode>;
+    /// 查询版本当前封面 rev 是否有生成失败记录，可使用 `thumbs::has_current_cover_failure`。
+    fn current_cover_failed(&self, id: EditionId, deadline: Instant) -> Result<bool, ErrorCode>;
     /// 按给定参数入队并等待终态。等待时间包含入队所用时间。
     fn enqueue_and_wait(&self, job: JobSpec, timeout: Duration) -> Result<WaitResult, ErrorCode>;
     /// 从已检查的绝对路径读取页面。
@@ -271,9 +273,14 @@ fn serve(
                 return Err(ErrorCode::NotFound);
             }
             check_time(deadline)?;
-            ctx.cover(id, deadline)?
-                .map(|cover| cover_response(cover, &rev))
-                .ok_or(ErrorCode::NotFound)
+            let cover = ctx.cover(id, deadline)?.ok_or(ErrorCode::NotFound)?;
+            if cover.rev != rev {
+                check_time(deadline)?;
+                if ctx.current_cover_failed(id, deadline)? {
+                    return Err(ErrorCode::NotFound);
+                }
+            }
+            Ok(cover_response(cover, &rev))
         }
     }
 }
@@ -294,6 +301,13 @@ struct ReadSlots {
 }
 
 impl ReadSlots {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            available: Mutex::new(limit),
+            released: Condvar::new(),
+        })
+    }
+
     fn take(self: &Arc<Self>, deadline: Instant) -> Result<ReadSlot, ErrorCode> {
         let available = self.available.lock().map_err(|_| ErrorCode::Internal)?;
         let (mut available, _) = self
@@ -332,12 +346,18 @@ impl Drop for ReadSlot {
 pub struct ProtocolHandler {
     workers: ThreadPool,
     slots: Arc<ReadSlots>,
+    cover_slots: Arc<ReadSlots>,
 }
 
 impl ProtocolHandler {
-    /// 创建读取线程池，并发上限须为正整数。
+    /// 创建至少两个槽位的读取线程池，封面最多占其中一半（向下取整）。
     pub fn new(max_reads: usize) -> Result<Self, ErrorCode> {
-        if max_reads == 0 {
+        Self::with_limits(max_reads, max_reads / 2)
+    }
+
+    /// 配置总并发和封面并发；封面额度至少为 1，且最多为总额度的一半。
+    pub fn with_limits(max_reads: usize, max_covers: usize) -> Result<Self, ErrorCode> {
+        if max_covers == 0 || max_covers > max_reads / 2 || max_reads > rayon::max_num_threads() {
             return Err(ErrorCode::InvalidArgument);
         }
         let workers = ThreadPoolBuilder::new()
@@ -349,11 +369,11 @@ impl ProtocolHandler {
                 log::error!("创建协议线程池失败：{error}");
                 ErrorCode::Internal
             })?;
-        let slots = Arc::new(ReadSlots {
-            available: Mutex::new(workers.current_num_threads()),
-            released: Condvar::new(),
-        });
-        Ok(Self { workers, slots })
+        Ok(Self {
+            workers,
+            slots: ReadSlots::new(max_reads),
+            cover_slots: ReadSlots::new(max_covers),
+        })
     }
 
     /// 处理合法路由；排队时间计入总时限。
@@ -368,6 +388,15 @@ impl ProtocolHandler {
         deadline: Instant,
         cover: Duration,
     ) -> Response {
+        // 封面在进入共享队列前先取得自己的额度，给读页保留槽位。
+        let cover_slot = if matches!(&route, Route::Cover { .. }) {
+            match self.cover_slots.take(deadline) {
+                Ok(slot) => Some(slot),
+                Err(error) => return failed(error),
+            }
+        } else {
+            None
+        };
         let slot = match self.slots.take(deadline) {
             Ok(slot) => slot,
             Err(error) => return failed(error),
@@ -376,7 +405,7 @@ impl ProtocolHandler {
         let (send, receive) = mpsc::channel();
         self.workers.spawn(move || {
             // 已开始的系统调用可能越过截止时间，完成前仍占用槽位。
-            let _slot = slot;
+            let _slots = (slot, cover_slot);
             let result = serve(route, &*ctx, deadline, cover, &send);
             let _ = send.send(Event::Complete(result));
         });
@@ -420,7 +449,7 @@ fn wait_timeout(deadline: Instant, stale: Option<Cover>) -> Response {
 static DEFAULT_HANDLER: LazyLock<Result<ProtocolHandler, ErrorCode>> =
     LazyLock::new(|| ProtocolHandler::new(DEFAULT_MAX_READS));
 
-/// 使用共享的默认线程池处理合法路由，并发上限为 32。
+/// 使用共享的默认线程池处理合法路由，总并发为 32，封面最多占 16。
 pub fn handle(route: Route, ctx: &dyn ProtocolContext) -> Response {
     let deadline = Instant::now() + TOTAL_TIMEOUT;
     match &*DEFAULT_HANDLER {

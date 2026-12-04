@@ -4,7 +4,7 @@ use benzi_core::{
             editions::{self, Fingerprint},
             jobs::{self, JobState},
             roots::{self, BusType, NewRoot, VolumeInfo},
-            thumbs::{self, CoverFailure},
+            thumbs::{self, Cover, CoverFailure},
             EditionId, RootId,
         },
         LibraryDb, ThumbsDb,
@@ -14,13 +14,18 @@ use benzi_core::{
         JobKind, JobResource, JobSpec, Scheduler, SchedulerConfig, VolumeId, VolumeState,
         WaitResult,
     },
-    pages::ImageMime,
+    pages::{read_page, EditionLocation, EditionSource, ImageMime, PageBytes},
+    protocol::{handle, parse, ProtocolContext},
     scan::{run_scan, ScanMode, ScanRequest},
-    thumbs::{cover_job, cover_rev, enqueue_covers, CoverJobHandler, ThumbsGcHandler},
+    thumbs::{
+        cover_job, cover_rev, enqueue_covers, has_current_cover_failure, CoverJobHandler,
+        ThumbsGcHandler,
+    },
 };
 use image::ImageEncoder;
 use std::{
     fs,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -75,6 +80,22 @@ fn insert_root(db: &LibraryDb) -> RootId {
     .unwrap()
 }
 
+fn scan_library(db: &LibraryDb, root_id: RootId, library: &Path) {
+    run_scan(
+        db,
+        &ScanRequest {
+            root_id,
+            root_path: library.to_owned(),
+            mode: ScanMode::Full,
+            threads: 1,
+            subtree: None,
+        },
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap();
+}
+
 #[test]
 fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
     let temp = tempfile::tempdir().unwrap();
@@ -93,19 +114,7 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
     let db = Arc::new(LibraryDb::open(temp.path().join("db")).unwrap());
     let cache = Arc::new(ThumbsDb::open(temp.path().join("db")).unwrap());
     let root_id = insert_root(&db);
-    run_scan(
-        &db,
-        &ScanRequest {
-            root_id,
-            root_path: library.clone(),
-            mode: ScanMode::Full,
-            threads: 1,
-            subtree: None,
-        },
-        &AtomicBool::new(false),
-        &|_| {},
-    )
-    .unwrap();
+    scan_library(&db, root_id, &library);
     let edition = |rel: &str| {
         let id = db
             .read(|c| {
@@ -255,4 +264,145 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
             .is_none());
     }
     scheduler.shutdown(LIMIT).unwrap();
+}
+
+#[derive(Clone)]
+struct CoverProtocol {
+    db: Arc<LibraryDb>,
+    cache: Arc<ThumbsDb>,
+    scheduler: Arc<Scheduler>,
+    mount: PathBuf,
+}
+
+impl ProtocolContext for CoverProtocol {
+    fn clone_for_request(&self) -> Box<dyn ProtocolContext> {
+        Box::new(self.clone())
+    }
+
+    fn edition(&self, id: EditionId, _: Instant) -> Result<Option<EditionSource>, ErrorCode> {
+        self.db
+            .read(|conn| {
+                let Some(edition) = editions::get(conn, id)? else {
+                    return Ok(None);
+                };
+                Ok(
+                    roots::get(conn, edition.location.root_id)?.map(|root| EditionSource {
+                        volume_id: root.volume_id,
+                        root_rel_path: root.rel_path,
+                        edition_rel_path: edition.location.rel_path,
+                        format: edition.format,
+                    }),
+                )
+            })
+            .map_err(|error| error.code())
+    }
+
+    fn volume_mount(&self, _: VolumeId, _: Instant) -> Result<Option<PathBuf>, ErrorCode> {
+        Ok(Some(self.mount.clone()))
+    }
+
+    fn cover(&self, id: EditionId, _: Instant) -> Result<Option<Cover>, ErrorCode> {
+        self.cache
+            .read(|conn| thumbs::get(conn, id))
+            .map_err(|error| error.code())
+    }
+
+    fn current_cover_failed(&self, id: EditionId, _: Instant) -> Result<bool, ErrorCode> {
+        has_current_cover_failure(&self.db, &self.cache, id).map_err(|error| error.code())
+    }
+
+    fn enqueue_and_wait(&self, job: JobSpec, timeout: Duration) -> Result<WaitResult, ErrorCode> {
+        let wait = self
+            .scheduler
+            .enqueue_and_wait(job, timeout)
+            .map_err(|error| error.code())?;
+        assert_eq!(wait, WaitResult::Done);
+        Ok(wait)
+    }
+
+    fn page(
+        &self,
+        location: &EditionLocation,
+        index: u32,
+        _: Instant,
+    ) -> Result<PageBytes, ErrorCode> {
+        read_page(location, index).map_err(|error| error.code())
+    }
+}
+
+#[test]
+fn protocol_rejects_stale_cover_after_real_generation_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    let page = library.join("book/1.png");
+    fs::create_dir_all(library.join("book")).unwrap();
+    image::RgbImage::from_pixel(1, 1, image::Rgb([194, 171, 32]))
+        .save(&page)
+        .unwrap();
+
+    let db = Arc::new(LibraryDb::open(temp.path().join("db")).unwrap());
+    let cache = Arc::new(ThumbsDb::open(temp.path().join("db")).unwrap());
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &library);
+    let id = db.read(editions::list_ids).unwrap()[0];
+    let current_rev = || {
+        let edition = db.read(|conn| editions::get(conn, id)).unwrap().unwrap();
+        cover_rev(
+            edition.fingerprint,
+            edition.file.size_bytes,
+            edition.file.mtime_ns,
+            400,
+            80,
+        )
+    };
+
+    let mount = library.clone();
+    let handler = Arc::new(CoverJobHandler::new(
+        Arc::clone(&db),
+        Arc::clone(&cache),
+        move |_| Some(mount.clone()),
+        |_, _| {},
+    ));
+    let scheduler = Scheduler::start(
+        Arc::clone(&db),
+        vec![handler],
+        Arc::new(Volumes(AtomicBool::new(true))),
+        SchedulerConfig { cpu_limit: 1 },
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    let ctx = CoverProtocol {
+        db: Arc::clone(&db),
+        cache: Arc::clone(&cache),
+        scheduler: Arc::new(scheduler),
+        mount: library.clone(),
+    };
+    let request = |rev| {
+        let uri = format!("benzi://localhost/cover/{}?v={rev}", id.0);
+        handle(parse("GET", &uri).unwrap(), &ctx)
+    };
+
+    let old_rev = current_rev();
+    let old = request(&old_rev);
+    assert_eq!(old.status, 200);
+    assert_eq!(ImageMime::detect(&old.body), Some(ImageMime::WebP));
+
+    fs::write(&page, b"\x89PNG\r\n\x1a\ntruncated").unwrap();
+    scan_library(&db, root_id, &library);
+    let new_rev = current_rev();
+    assert_ne!(new_rev, old_rev);
+
+    let response = request(&new_rev);
+    assert_eq!(response.status, 404);
+    assert!(response.body.is_empty());
+    assert!(response
+        .headers
+        .contains(&("X-Benzi-Error".into(), ErrorCode::NotFound.as_str().into())));
+    let cached = cache.read(|conn| thumbs::get(conn, id)).unwrap().unwrap();
+    assert_eq!(cached.rev, old_rev);
+    assert_eq!(cached.bytes, old.body);
+    assert!(cache
+        .read(|conn| thumbs::get_failure(conn, id, &new_rev))
+        .unwrap()
+        .is_some());
 }
