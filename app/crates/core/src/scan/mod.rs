@@ -23,7 +23,7 @@ use rayon::ThreadPool;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -38,6 +38,8 @@ pub struct ScanRequest {
     pub mode: ScanMode,
     pub threads: usize,
     pub subtree: Option<String>,
+    /// 已解析根目录所属的卷序列号，在扫描开始和发布前核对。
+    pub expected_serial: Option<u32>,
 }
 #[derive(Debug, Clone)]
 pub struct ScanProgress {
@@ -76,6 +78,8 @@ struct Session<'a> {
     req: &'a ScanRequest,
     cancel: &'a AtomicBool,
     progress: &'a dyn Fn(ScanProgress),
+    original_path: &'a Path,
+    serial_of: &'a dyn Fn(&Path) -> Result<u32, benzi_platform::PlatformError>,
     last: Option<Instant>,
     pool: ThreadPool,
     summary: ScanSummary,
@@ -83,6 +87,9 @@ struct Session<'a> {
     found: usize,
 }
 impl Session<'_> {
+    fn check_volume(&self) -> Result<(), ScanError> {
+        check_volume(self.req.expected_serial, self.original_path, self.serial_of)
+    }
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
@@ -152,6 +159,19 @@ pub fn run_scan(
     cancel: &AtomicBool,
     progress: &dyn Fn(ScanProgress),
 ) -> Result<ScanSummary, ScanError> {
+    run_scan_with_volume_probe(db, req, cancel, progress, &|path| {
+        benzi_platform::volume_of(path).map(|info| info.serial)
+    })
+}
+
+/// 运行扫描，使用调用方提供的卷序列号查询完成身份核验。
+pub fn run_scan_with_volume_probe(
+    db: &LibraryDb,
+    req: &ScanRequest,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(ScanProgress),
+    serial_of: &dyn Fn(&Path) -> Result<u32, benzi_platform::PlatformError>,
+) -> Result<ScanSummary, ScanError> {
     let scope = req.subtree.as_deref().unwrap_or("");
     if !listing::valid(scope)
         || scope.split('/').any(crate::pages::skip)
@@ -161,11 +181,19 @@ pub fn run_scan(
         return Err(ScanError::Invalid);
     }
     root_available(req)?;
+    let original_path = &req.root_path;
     let request = ScanRequest {
-        root_path: fs::canonicalize(&req.root_path)?,
+        root_path: fs::canonicalize(original_path).map_err(|error| {
+            if req.expected_serial.is_some() {
+                ScanError::Offline
+            } else {
+                error.into()
+            }
+        })?,
         ..req.clone()
     };
     let req = &request;
+    check_volume(req.expected_serial, original_path, serial_of)?;
     let key = db.path().to_owned();
     if !ACTIVE
         .lock()
@@ -195,6 +223,8 @@ pub fn run_scan(
         req,
         cancel,
         progress,
+        original_path,
+        serial_of,
         last: None,
         pool,
         volume,
@@ -253,10 +283,21 @@ fn root_available(req: &ScanRequest) -> Result<(), ScanError> {
     fs::read_dir(&req.root_path)
         .and_then(|mut iter| iter.next().transpose().map(drop))
         .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+            if req.expected_serial.is_none() && e.kind() == std::io::ErrorKind::NotFound {
                 e.into()
             } else {
                 ScanError::Offline
             }
         })
+}
+
+fn check_volume(
+    expected: Option<u32>,
+    path: &Path,
+    serial_of: &dyn Fn(&Path) -> Result<u32, benzi_platform::PlatformError>,
+) -> Result<(), ScanError> {
+    if expected.is_some_and(|serial| !matches!(serial_of(path), Ok(actual) if actual == serial)) {
+        return Err(ScanError::Offline);
+    }
+    Ok(())
 }

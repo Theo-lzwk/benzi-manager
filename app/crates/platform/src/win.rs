@@ -150,6 +150,19 @@ fn extended_path(path: &Path) -> Result<Vec<u16>, PlatformError> {
     }
 }
 
+pub(super) fn extended_mount(mount: &Path) -> Result<PathBuf, PlatformError> {
+    match mount.components().next() {
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::UNC(_, _)) => {
+            let mount: PathBuf = mount.components().collect();
+            let mut units = extended_path(&mount)?;
+            units.pop();
+            Ok(PathBuf::from(OsString::from_wide(&units)))
+        }
+        Some(Component::Prefix(p)) if p.kind().is_verbatim() => Ok(mount.to_owned()),
+        _ => Err(PlatformError::InvalidArgument("需要绝对挂载路径")),
+    }
+}
+
 fn drive_root(letter: u8) -> PathBuf {
     PathBuf::from(format!("{}:\\", char::from(letter)))
 }

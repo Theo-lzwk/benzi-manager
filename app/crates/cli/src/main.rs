@@ -2,6 +2,7 @@
 mod bench;
 mod mutate;
 mod thumbs_bench;
+mod watch_bench;
 
 use anyhow::{bail, ensure, Context, Result};
 use std::{
@@ -140,16 +141,22 @@ fn main() -> Result<()> {
         .and_then(|s| s.to_str())
         .is_none_or(|s| matches!(s, "--help" | "-h"))
     {
-        println!("benzi scan-bench --library <目录> [--threads 1,8,12] [--mode full|incremental|both] [--rounds 5] [--cache hot|cold] [--fresh-db] [--prepare-fingerprints] [--out <新 JSON>]\nbenzi synth-mutate --library <合成目录> [--percent 1] [--seed 42]");
+        println!("benzi scan-bench --library <目录> [--threads 1,8,12] [--mode full|incremental|both] [--rounds 5] [--cache hot|cold] [--fresh-db] [--prepare-fingerprints] [--out <新 JSON>]
+benzi synth-mutate --library <合成目录> [--percent 1] [--seed 42]
+benzi watch-bench --dir <合成库下的空目录> [--books 100] [--quiet-ms 3000]");
         println!("benzi thumbs-bench --library <目录> [--books 500] [--threads 1,10] [--seed 42]");
         return Ok(());
     }
     let mut opts = Args::parse(args)?;
-    let library = opts.path("--library").context("缺少 --library")?;
     match cmd.as_deref().and_then(|s| s.to_str()) {
-        Some("scan-bench") => bench::run(library, opts),
-        Some("thumbs-bench") => thumbs_bench::run(library, opts),
-        Some("synth-mutate") => mutate::run(library, opts),
+        Some("scan-bench") => bench::run(opts.path("--library").context("缺少 --library")?, opts),
+        Some("thumbs-bench") => {
+            thumbs_bench::run(opts.path("--library").context("缺少 --library")?, opts)
+        }
+        Some("synth-mutate") => {
+            mutate::run(opts.path("--library").context("缺少 --library")?, opts)
+        }
+        Some("watch-bench") => watch_bench::run(opts),
         _ => bail!("未知命令"),
     }
 }
