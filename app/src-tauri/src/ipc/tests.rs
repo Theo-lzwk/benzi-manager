@@ -233,8 +233,17 @@ fn query_body() -> Value {
 #[cfg(windows)]
 #[test]
 fn scans_and_uses_the_library_through_ipc_and_protocol() {
+    use std::os::windows::ffi::OsStrExt;
+
     let temp = tempfile::tempdir().unwrap();
-    let library = temp.path().join("library");
+    let component = "合成长目录テスト".repeat(12);
+    let library = temp
+        .path()
+        .join(&component)
+        .join(&component)
+        .join(&component)
+        .join("library");
+    assert!(library.as_os_str().encode_wide().count() > 260);
     let book = library.join("合成 Ｓａｍｐｌｅ");
     let page = book.join("page-01.bmp");
     fs::create_dir_all(&book).unwrap();
