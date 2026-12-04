@@ -305,6 +305,9 @@ pub fn apply_rules(
     now: i64,
     cancelled: impl Fn() -> bool,
 ) -> Result<bool, DbError> {
+    if cancelled() {
+        return Ok(false);
+    }
     let works = db.read(|conn| {
         let view = conn.unchecked_transaction()?;
         let mut stmt = view.prepare_cached(
@@ -325,6 +328,9 @@ pub fn apply_rules(
         let mut roots = HashMap::new();
         let mut works = BTreeMap::new();
         for row in rows {
+            if cancelled() {
+                return Ok(None);
+            }
             let (work, root, path, name) = row?;
             let result = works.entry(work).or_insert_with(Effects::default);
             if let Some(path) = path {
@@ -335,8 +341,11 @@ pub fn apply_rules(
                 project(result, rules, &path, &name);
             }
         }
-        Ok(works)
+        Ok(Some(works))
     })?;
+    let Some(works) = works else {
+        return Ok(false);
+    };
     let mut works = works.into_iter();
     loop {
         let batch: Vec<_> = works.by_ref().take(MAX_BATCH_SIZE).collect();
