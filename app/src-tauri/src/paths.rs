@@ -268,19 +268,18 @@ pub(crate) fn check_data_dir(
                     return Ok(database_fault(0, error));
                 }
             };
-            let registered = match manifest {
+            match manifest {
                 RootPaths::Registered(roots) => {
                     check_registered_roots(data, &roots, probe)?;
-                    roots
+                    return Ok(DataPreflight::Verified(roots));
                 }
                 RootPaths::Legacy(paths) => {
                     for path in paths {
                         check_root(data, &path)?;
                     }
-                    Vec::new()
+                    // 旧清单没有卷身份，仍需从只读主库检查当前挂载点。
                 }
-            };
-            return Ok(DataPreflight::Verified(registered));
+            }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Ok(database_fault(0, io_error(e))),
@@ -607,7 +606,7 @@ mod tests {
                 &tx,
                 &roots::NewRoot {
                     volume_id: id,
-                    rel_path: relative,
+                    rel_path: relative.clone(),
                     display_name: "合成根目录".into(),
                     enabled: true,
                     added_at: 1,
@@ -616,6 +615,23 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
         }
+        let err =
+            check_data_dir(&resolve(&wrong_data).unwrap(), None, &PlatformVolumeProbe).unwrap_err();
+        assert_eq!(err.code, benzi_ipc::ErrorCode::PathNotAllowed);
+        assert!(!wrong_data.join("benzi.lock").exists());
+        assert!(!wrong_data.join("library.db-shm").exists());
+
+        let old_mount = if mount == Path::new(r"X:\") {
+            Path::new(r"Y:\")
+        } else {
+            Path::new(r"X:\")
+        };
+        let old_path = benzi_platform::volume_path(old_mount, &relative).unwrap();
+        fs::write(
+            wrong_data.join(ROOTS_FILE),
+            serde_json::to_vec(&[old_path]).unwrap(),
+        )
+        .unwrap();
         let err =
             check_data_dir(&resolve(&wrong_data).unwrap(), None, &PlatformVolumeProbe).unwrap_err();
         assert_eq!(err.code, benzi_ipc::ErrorCode::PathNotAllowed);
