@@ -822,22 +822,12 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         benzi_ipc::ErrorCode::InvalidArgument
     );
 
-    assert_eq!(
-        fail(
-            &window,
-            "folders_list",
-            json!({"args": {"rootId": root.id, "parent": null}})
-        ),
-        benzi_ipc::ErrorCode::NotImplemented
-    );
-    assert_eq!(
-        fail(
-            &window,
-            "folder_rule_set",
-            json!({"args": {"rootId": root.id, "relPath": "", "meaning": "none", "value": null}})
-        ),
-        benzi_ipc::ErrorCode::NotImplemented
-    );
+    assert!(call::<Vec<FolderNodeDto>>(
+        &window,
+        "folders_list",
+        json!({"args": {"rootId": root.id, "parent": null}}),
+    )
+    .is_empty());
     call::<()>(
         &window,
         "jobs_set_paused",
@@ -890,4 +880,298 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         0
     );
     app.state::<AppState>().shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("合成資料".repeat(32))
+        .join("テスト分類".repeat(32));
+    let book = library
+        .join("C199")
+        .join("♥♥")
+        .join("３． 合成Ａ")
+        .join("合成册");
+    assert!(library.as_os_str().encode_wide().count() > 260);
+    fs::create_dir_all(&book).unwrap();
+    fs::write(book.join("synthetic.bmp"), synthetic_bmp()).unwrap();
+
+    let (app, window) = open_app(&temp.path().join("data"));
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let root: RootDto = call(&window, "roots_add", json!({"args": {"path": library}}));
+    wait_for(|| {
+        call::<Vec<RootDto>>(&window, "roots_list", json!({}))[0]
+            .last_full_scan_at
+            .is_some()
+    });
+
+    let folders = |parent| {
+        call::<Vec<FolderNodeDto>>(
+            &window,
+            "folders_list",
+            json!({"args": {"rootId": root.id, "parent": parent}}),
+        )
+    };
+    let categories = folders(None);
+    assert_eq!(categories.len(), 1);
+    let category = &categories[0];
+    assert_eq!(category.name, "C199");
+    assert_eq!(category.book_count, 1);
+    assert!(category.has_children && category.rule.is_none());
+    assert_eq!(
+        category.suggested.as_ref().unwrap().meaning,
+        FolderMeaning::Event
+    );
+    let children = folders(Some("C199"));
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].name, "♥♥");
+    assert_eq!(children[0].book_count, 1);
+    assert!(children[0].has_children);
+    assert_eq!(
+        children[0].suggested.as_ref().unwrap().value.as_deref(),
+        Some("16")
+    );
+    let publication = folders(Some("C199/♥♥"));
+    assert_eq!(publication.len(), 1);
+    assert_eq!(publication[0].name, "３． 合成Ａ");
+    assert_eq!(
+        publication[0].suggested.as_ref().unwrap().meaning,
+        FolderMeaning::Type
+    );
+
+    let query = call::<LibraryQueryResult>(&window, "library_query", query_body());
+    assert_eq!(query.total, 1);
+    let work = json!({"args": {"workId": query.ids[0]}});
+    let detail = || call::<WorkDetail>(&window, "work_get", work.clone());
+    assert!(detail().tags.is_empty() && detail().card.rating.is_none());
+
+    let event =
+        json!({"args": {"rootId": root.id, "relPath": "C199", "meaning": "event", "value": null}});
+    let rating = |value| json!({"args": {"rootId": root.id, "relPath": "C199/♥♥", "meaning": "rating", "value": value}});
+    assert_eq!(
+        fail(&window, "folder_rule_set", rating("21")),
+        benzi_ipc::ErrorCode::InvalidArgument
+    );
+    call::<JobId>(&window, "folder_rule_set", event);
+    call::<JobId>(&window, "folder_rule_set", rating("14"));
+    call::<JobId>(
+        &window,
+        "folder_rule_set",
+        json!({"args": {
+            "rootId": root.id, "relPath": publication[0].rel_path, "meaning": "type", "value": null
+        }}),
+    );
+    wait_for(|| {
+        let work = detail();
+        work.card.rating == Some(7.0)
+            && work.tags.iter().any(|tag| {
+                tag.tag.namespace == TagNamespace::Source
+                    && tag.tag.name == "C199"
+                    && tag.source == TagSource::Folder
+            })
+            && work.tags.iter().any(|tag| {
+                tag.tag.namespace == TagNamespace::Type
+                    && tag.tag.name == "合成Ａ"
+                    && tag.source == TagSource::Folder
+            })
+    });
+    assert_eq!(detail().rating_source, Some(RatingSource::Folder));
+
+    let after = folders(Some("C199"));
+    assert_eq!(
+        after[0].rule.as_ref().unwrap().source,
+        FolderRuleSource::Manual
+    );
+    assert_eq!(after[0].rule.as_ref().unwrap().value.as_deref(), Some("14"));
+    assert_eq!(
+        after[0].suggested.as_ref().unwrap().value.as_deref(),
+        Some("16")
+    );
+    call::<JobId>(
+        &window,
+        "folder_rule_set",
+        json!({"args": {
+            "rootId": root.id, "relPath": "C199/♥♥", "meaning": "none", "value": null
+        }}),
+    );
+    wait_for(|| detail().card.rating.is_none());
+    assert_eq!(
+        folders(Some("C199"))[0].rule.as_ref().unwrap().meaning,
+        FolderMeaning::None
+    );
+
+    let set_category = |meaning| {
+        call::<JobId>(
+            &window,
+            "folder_rule_set",
+            json!({"args": {
+                "rootId": root.id, "relPath": "C199", "meaning": meaning, "value": null
+            }}),
+        )
+    };
+    set_category("ignore");
+    wait_for(|| folders(None)[0].book_count == 0 && detail().tags.is_empty());
+    assert_eq!(
+        folders(None)[0].rule.as_ref().unwrap().meaning,
+        FolderMeaning::Ignore
+    );
+    set_category("event");
+    wait_for(|| {
+        folders(None)[0].book_count == 1 && detail().tags.iter().any(|tag| tag.tag.name == "C199")
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn removing_root_reprojects_shared_work_from_surviving_editions() {
+    for surviving_rules in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (app, window) = open_app(&temp.path().join("data"));
+        let state = app.state::<AppState>();
+        let service = state.service().unwrap();
+        wait_for(|| service.scheduler().is_ok());
+        let register = |name: &str, series: &str, date: &str, event: &str, fill: u8| {
+            let path = temp.path().join(name);
+            let book = path.join(format!("{series}/{date}/{event}/评分样本/合成册"));
+            fs::create_dir_all(&book).unwrap();
+            let mut page = synthetic_bmp();
+            page[54] = fill;
+            fs::write(book.join("synthetic.bmp"), page).unwrap();
+            let root: RootDto = call(&window, "roots_add", json!({"args": {"path": path}}));
+            wait_for(|| {
+                call::<Vec<RootDto>>(&window, "roots_list", json!({}))
+                    .iter()
+                    .any(|r| r.id == root.id && r.last_full_scan_at.is_some())
+            });
+            root.id
+        };
+        let a = register("synthetic-a", "合成系列甲", "202302xx", "C197", 0x11);
+        let b = register("synthetic-b", "合成系列乙", "202304xx", "C198", 0x22);
+
+        // 手工合并两个已扫描版本，构造跨根共享作品。
+        let work: i64 = service
+            .db
+            .write(move |tx| {
+                let work = tx.query_row(
+                    "SELECT work_id FROM editions WHERE root_id=?1",
+                    [a.0],
+                    |r| r.get::<_, i64>(0),
+                )?;
+                let alternate = tx.query_row(
+                    "SELECT work_id FROM editions WHERE root_id=?1",
+                    [b.0],
+                    |r| r.get::<_, i64>(0),
+                )?;
+                tx.execute(
+                    "UPDATE editions SET work_id=?1 WHERE root_id=?2",
+                    [work, b.0],
+                )?;
+                tx.execute("DELETE FROM works WHERE id=?1", [alternate])?;
+                Ok(work)
+            })
+            .unwrap();
+        let detail = || call::<WorkDetail>(&window, "work_get", json!({"args": {"workId": work}}));
+        assert_eq!(detail().editions.len(), 2);
+        call::<WorkTagDto>(
+            &window,
+            "work_add_tag",
+            json!({"args": {
+                "workId": work, "namespace": "personal", "name": "手动样本标签"
+            }}),
+        );
+
+        let pause = |paused| {
+            call::<()>(
+                &window,
+                "jobs_set_paused",
+                json!({"args": {"paused": paused}}),
+            )
+        };
+        let save = |root, series, date, event, rating| {
+            let period = format!("{series}/{date}");
+            let convention = format!("{period}/{event}");
+            let score = format!("{convention}/评分样本");
+            for (path, meaning, value) in [
+                (series, "series", None),
+                (period.as_str(), "acquired", None),
+                (convention.as_str(), "event", None),
+                (score.as_str(), "rating", Some(rating)),
+            ] {
+                call::<JobId>(
+                    &window,
+                    "folder_rule_set",
+                    json!({"args": {
+                        "rootId": root, "relPath": path, "meaning": meaning, "value": value
+                    }}),
+                );
+            }
+        };
+        let summary = || call::<JobsSummary>(&window, "jobs_summary", json!({}));
+        pause(true);
+        save(a, "合成系列甲", "202302xx", "C197", "12");
+        if surviving_rules {
+            save(b, "合成系列乙", "202304xx", "C198", "16");
+        }
+        pause(false);
+        wait_for(|| !summary().applying_folder_rules);
+        let before = detail();
+        assert_eq!(before.card.rating, Some(6.0));
+        assert_eq!(before.series[0].name, "合成系列甲");
+        assert!(before.acquired_at.is_some());
+        assert!(before.tags.iter().any(|tag| tag.tag.name == "C197"));
+
+        pause(true);
+        call::<()>(&window, "roots_remove", json!({"args": {"rootId": a}}));
+        assert!(summary().applying_folder_rules);
+        let queued = service
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT target_id,priority,dedupe_key FROM jobs
+                 WHERE kind='apply_folder_rules' AND state='queued'",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )?)
+            })
+            .unwrap();
+        assert_eq!(queued, (b.0, 2, format!("apply_folder_rules:{}", b.0)));
+        pause(false);
+        wait_for(|| !summary().applying_folder_rules);
+        let after = detail();
+        assert_eq!(after.editions.len(), 1);
+        assert_eq!(after.editions[0].root_id, b);
+        assert!(after.tags.iter().any(|tag| {
+            tag.tag.name == "手动样本标签" && tag.source == TagSource::Manual
+        }));
+        assert!(!after.tags.iter().any(|tag| tag.tag.name == "C197"));
+        if surviving_rules {
+            assert_eq!(after.card.rating, Some(8.0));
+            assert_eq!(after.rating_source, Some(RatingSource::Folder));
+            assert_eq!(after.series.len(), 1);
+            assert_eq!(after.series[0].name, "合成系列乙");
+            assert!(after.acquired_at.is_some() && after.acquired_at != before.acquired_at);
+            assert!(after.tags.iter().any(|tag| tag.tag.name == "C198"));
+        } else {
+            assert_eq!(after.card.rating, None);
+            assert_eq!(after.rating_source, None);
+            assert_eq!(after.acquired_at, None);
+            assert!(after.series.is_empty());
+            assert_eq!(after.tags.len(), 1);
+        }
+        state.shutdown();
+    }
 }

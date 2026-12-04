@@ -331,6 +331,7 @@ mod tests {
                 running,
                 failed: 0,
                 paused: false,
+                applying_folder_rules: false,
             })
         };
         assert!(pending.push(jobs(1), now).is_some());
@@ -346,5 +347,33 @@ mod tests {
         assert!(
             matches!(&pending.flush(now + Duration::from_secs(1))[..], [Event::Jobs(s)] if s.running == 3)
         );
+    }
+
+    #[test]
+    fn emits_one_job_summary_for_each_folder_activity_change_with_equal_counts() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        let jobs = |applying_folder_rules| {
+            Event::Jobs(JobsSummary {
+                queued: (0, 0, 1, 0),
+                running: 0,
+                failed: 0,
+                paused: true,
+                applying_folder_rules,
+            })
+        };
+        assert!(pending.push(jobs(false), now).is_some());
+        for (second, active) in [(1, true), (2, false)] {
+            let at = now + Duration::from_secs(second);
+            assert!(pending
+                .push(jobs(active), at - Duration::from_millis(1))
+                .is_none());
+            assert!(matches!(
+                &pending.flush(at)[..],
+                [Event::Jobs(summary)] if summary.applying_folder_rules == active
+            ));
+            assert!(pending.push(jobs(active), at).is_none());
+            assert!(pending.flush(at + Duration::from_secs(1)).is_empty());
+        }
     }
 }

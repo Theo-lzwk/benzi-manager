@@ -578,3 +578,40 @@ pub fn claim_available(
     jobs.sort_unstable_by_key(|j| (j.task.priority, j.id));
     Ok((jobs, failed))
 }
+
+/// 合并文件夹重算。如果前一轮已开始读取规则，则保留同一个任务 ID 再跑一轮。
+pub fn enqueue_folder_rules(
+    tx: &Transaction<'_>,
+    root: RootId,
+    now: i64,
+) -> Result<JobId, DbError> {
+    let id = enqueue(
+        tx,
+        &NewJob {
+            kind: JobKind::ApplyFolderRules,
+            priority: 2,
+            resource: JobResource::Db,
+            target: Some(JobTarget::Root(root)),
+            dedupe_key: Some(format!("apply_folder_rules:{}", root.0)),
+            payload: Some(serde_json::json!({ "rootId": root.0 })),
+            max_attempts: 3,
+            not_before: None,
+        },
+        now,
+    )?;
+    // db 资源只有一个执行槽；旧处理器退出后才能再次领取。
+    tx.execute(
+        "UPDATE jobs SET state='queued',not_before=NULL,started_at=NULL,attempts=0,
+                         last_error=NULL,updated_at=?2 WHERE id=?1",
+        params![id, now],
+    )?;
+    Ok(id)
+}
+
+/// 查询是否还有排队或执行中的文件夹重算。
+pub fn folder_rules_active(conn: &Connection) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='apply_folder_rules' AND state IN ('queued','running'))",
+        [], |r| r.get(0),
+    )?)
+}

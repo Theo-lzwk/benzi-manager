@@ -203,3 +203,78 @@ pub fn list_rules(conn: &Connection, root: RootId) -> Result<Vec<FolderRule>, Db
 pub fn delete_rule(tx: &Transaction<'_>, id: FolderRuleId) -> Result<bool, DbError> {
     Ok(tx.execute("DELETE FROM folder_rules WHERE id=?1", [id])? != 0)
 }
+
+/// 查询下一层分类目录、可展开状态、子树入库本数及扫描时间。
+pub fn list_children(
+    conn: &Connection,
+    root: RootId,
+    parent: &str,
+) -> Result<Vec<(Dir, bool, u64, i64)>, DbError> {
+    check_path(parent)?;
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE children AS (
+            SELECT d.* FROM dirs p JOIN dirs d ON d.parent_id=p.id
+            WHERE p.root_id=?1 AND p.rel_path=?2 AND d.kind IN ('category','multivolume')
+         ), subtree(child,id) AS (
+            SELECT id,id FROM children
+            UNION ALL
+            SELECT s.child,d.id FROM subtree s JOIN dirs d ON d.parent_id=s.id
+         ), counts AS (
+            SELECT s.child,count(e.id) AS books FROM subtree s
+            JOIN editions e ON e.dir_id=s.id AND e.status<>'missing' GROUP BY s.child
+         )
+         SELECT c.id,c.root_id,c.parent_id,c.rel_path,c.mtime_ns,c.kind,c.image_count,
+                c.subdir_count,c.seen_scan_id,
+                EXISTS(SELECT 1 FROM dirs d WHERE d.parent_id=c.id AND d.kind IN ('category','multivolume')),
+                coalesce(counts.books,0),coalesce(s.started_at,0)
+         FROM children c LEFT JOIN counts ON counts.child=c.id
+         LEFT JOIN scan_runs s ON s.id=c.seen_scan_id ORDER BY c.rel_path",
+    )?;
+    let rows = stmt.query_map(params![root, parent], |r| {
+        Ok((as_dir(r)?, r.get(9)?, r.get(10)?, r.get(11)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 查找指定根下的目录，并校验相对路径。
+pub fn dir_kind(conn: &Connection, root: RootId, path: &str) -> Result<Option<DirKind>, DbError> {
+    use rusqlite::OptionalExtension;
+    check_path(path)?;
+    Ok(conn
+        .query_row(
+            "SELECT kind FROM dirs WHERE root_id=?1 AND rel_path=?2",
+            params![root, path],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// 查询目录快照的扫描时间，供缺少年份的规则使用。
+pub fn scan_time(conn: &Connection, root: RootId, path: &str) -> Result<Option<i64>, DbError> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row(
+            "SELECT s.started_at FROM dirs d JOIN scan_runs s ON s.id=d.seen_scan_id
+         WHERE d.root_id=?1 AND d.rel_path=?2",
+            params![root, path],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// 查询同根同路径的规则。
+pub fn get_rule(
+    conn: &Connection,
+    root: RootId,
+    path: &str,
+) -> Result<Option<(FolderMeaning, Option<String>, RuleSource)>, DbError> {
+    use rusqlite::OptionalExtension;
+    check_path(path)?;
+    Ok(conn
+        .query_row(
+            "SELECT meaning,value,source FROM folder_rules WHERE root_id=?1 AND rel_path=?2",
+            params![root, path],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
