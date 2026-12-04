@@ -3,7 +3,6 @@ use std::{
     collections::VecDeque,
     mem,
     sync::{mpsc, Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 pub(super) const MAX_BACKLOG: usize = 100_000;
@@ -12,13 +11,13 @@ pub(super) const MAX_BACKLOG: usize = 100_000;
 struct Backlog {
     events: VecDeque<Event>,
     overflowed: bool,
-    terminated: bool,
+    subscription_lost: bool,
 }
 
 pub(super) enum Notification {
     Event(Event),
     Overflow,
-    Terminated,
+    SubscriptionLost,
 }
 
 pub(super) struct InboxSender {
@@ -29,12 +28,12 @@ pub(super) struct InboxSender {
 impl InboxSender {
     pub(super) fn send(&self, event: notify::Result<Event>) {
         let mut backlog = self.backlog.lock().unwrap_or_else(PoisonError::into_inner);
-        if backlog.terminated {
+        if backlog.subscription_lost {
             return;
         }
         let was_empty = backlog.events.is_empty();
         match event {
-            Err(_) => backlog.terminated = true,
+            Err(_) => backlog.subscription_lost = true,
             Ok(_) if backlog.overflowed => return,
             Ok(_) if backlog.events.len() == MAX_BACKLOG => backlog.overflowed = true,
             Ok(event) => backlog.events.push_back(event),
@@ -47,24 +46,29 @@ impl InboxSender {
     }
 }
 
+impl Drop for InboxSender {
+    fn drop(&mut self) {
+        self.backlog
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .subscription_lost = true;
+        let _ = self.wake.try_send(());
+    }
+}
+
 pub(super) struct Inbox {
     backlog: Arc<Mutex<Backlog>>,
-    wake: mpsc::Receiver<()>,
 }
 
 impl Inbox {
-    pub(super) fn channel() -> (InboxSender, Self) {
+    pub(super) fn channel(wake: &mpsc::SyncSender<()>) -> (InboxSender, Self) {
         let backlog = Arc::new(Mutex::new(Backlog::default()));
-        let (wake_tx, wake_rx) = mpsc::sync_channel(1);
         (
             InboxSender {
                 backlog: Arc::clone(&backlog),
-                wake: wake_tx,
+                wake: wake.clone(),
             },
-            Self {
-                backlog,
-                wake: wake_rx,
-            },
+            Self { backlog },
         )
     }
 
@@ -74,8 +78,8 @@ impl Inbox {
             // 摘下整段积压，在锁外释放，回调可继续接收新的通知。
             let discarded = mem::take(&mut *backlog);
             drop(backlog);
-            return Some(if discarded.terminated {
-                Notification::Terminated
+            return Some(if discarded.subscription_lost {
+                Notification::SubscriptionLost
             } else {
                 Notification::Overflow
             });
@@ -83,12 +87,8 @@ impl Inbox {
         match backlog.events.pop_front() {
             Some(event) if event.need_rescan() => Some(Notification::Overflow),
             Some(event) => Some(Notification::Event(event)),
-            None if backlog.terminated => Some(Notification::Terminated),
+            None if backlog.subscription_lost => Some(Notification::SubscriptionLost),
             None => None,
         }
-    }
-
-    pub(super) fn wait(&self, timeout: Duration) -> Result<(), mpsc::RecvTimeoutError> {
-        self.wake.recv_timeout(timeout)
     }
 }

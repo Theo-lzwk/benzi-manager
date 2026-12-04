@@ -67,6 +67,11 @@ fn write_page(root: &Path, name: &str, page: usize) {
     fs::write(dir.join(format!("{page:03}.jpg")), [page as u8]).unwrap();
 }
 
+fn settle_fixture_writes() {
+    // 预置文件关闭后，Windows 仍可能延迟发出目录写入通知。
+    thread::sleep(QUIET * 2);
+}
+
 #[test]
 fn fifty_pages_wait_for_quiet_after_the_final_write() {
     let root = tempdir().unwrap();
@@ -105,6 +110,7 @@ fn quiet_book_is_delivered_while_another_book_keeps_changing() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     fs::create_dir(root.join("busy")).unwrap();
+    settle_fixture_writes();
     let (_watcher, rx) = watch(root, None);
     let (started, first_write) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -165,6 +171,7 @@ fn removing_the_watched_directory_terminates_monitoring() {
     let tmp = tempdir().unwrap();
     let root = tmp.path().join("root");
     fs::create_dir(&root).unwrap();
+    settle_fixture_writes();
     let (_watcher, rx) = watch(&root, None);
     fs::remove_dir(&root).unwrap();
     let (_, batch) = rx.recv_timeout(WAIT).unwrap();
@@ -216,6 +223,7 @@ fn directory_delete_and_rename_check_the_parent() {
         &|_| {},
     )
     .unwrap();
+    settle_fixture_writes();
     let (_watcher, rx) = watch(&root, Some(db));
 
     write_page(&root, "group/other", 1);
@@ -248,6 +256,7 @@ fn deleting_a_file_in_an_unknown_directory_checks_the_known_multivolume() {
     )
     .unwrap();
     write_page(&root, "series/unknown", 0);
+    settle_fixture_writes();
     let (_watcher, rx) = watch(&root, Some(db));
 
     fs::remove_file(root.join("series/unknown/000.jpg")).unwrap();
@@ -263,6 +272,7 @@ fn copy_is_ingested_only_after_quiet_and_only_for_its_subtree() {
     let (tx, rx) = mpsc::channel();
     let (enqueue, queued) = mpsc::channel::<WatchBatch>();
     let serial = benzi_platform::volume_of(&root).unwrap().serial;
+    settle_fixture_writes();
     let scan_root = root.clone();
     let scan_db = db.clone();
     let scanner = thread::spawn(move || {
