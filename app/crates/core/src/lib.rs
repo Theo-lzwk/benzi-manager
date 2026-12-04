@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod fingerprint;
+pub mod folders;
 pub mod jobs;
 pub mod pages;
 pub mod protocol;

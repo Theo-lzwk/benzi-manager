@@ -5,6 +5,7 @@ mod bench;
 mod dto;
 mod error;
 mod events;
+mod folders;
 mod ipc;
 mod jobs;
 mod library;

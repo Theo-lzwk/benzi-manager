@@ -241,6 +241,7 @@ name = "benzi-core"
 version = "0.1.7"
 dependencies = [
  "benzi-platform",
+ "chrono",
  "crc32fast",
  "encoding_rs",
  "fast_image_resize",

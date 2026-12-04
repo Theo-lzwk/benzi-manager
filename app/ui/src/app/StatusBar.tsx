@@ -34,6 +34,11 @@ export function StatusBar({
           后台排队 {background} 项{jobs.paused ? " · 已暂停" : ""}
         </span>
       )}
+      {jobs &&
+        "applyingFolderRules" in jobs &&
+        jobs.applyingFolderRules === true && (
+          <span role="status">正在应用文件夹规则</span>
+        )}
       {roots && (
         <span className="status-roots">
           在线根目录 {roots.filter((root) => root.online).length} /{" "}

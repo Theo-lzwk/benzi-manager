@@ -7,6 +7,7 @@ use benzi_core::{
     },
     error::{DbError, ErrorCode},
     fingerprint::{folder_fp, FP_ALGO},
+    folders,
     jobs::{
         default_io_limit, Job, JobContext, JobError, JobHandler, JobKind, JobOutcome, JobResource,
         JobSpec, JobTarget,
@@ -177,13 +178,45 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
         ),
         wrap("cover", Box::new(cover)),
         wrap("thumbs_gc", Box::new(move |_, job, ctx| gc.run(job, ctx))),
-        // TODO(T-P1-008)：应用文件夹规则。
         wrap(
             "apply_folder_rules",
-            Box::new(|_, _, _| Ok(JobOutcome::Done)),
+            Box::new(move |service, job, ctx| {
+                let Ok(_scan) = scan_gate.try_lock() else {
+                    return Ok(JobOutcome::Requeue);
+                };
+                apply_folder_rules(service, job, ctx)
+            }),
         ),
     ]);
     handlers
+}
+
+fn apply_folder_rules(
+    service: &Service,
+    job: &Job,
+    ctx: &JobContext,
+) -> Result<JobOutcome, JobError> {
+    let Some(JobTarget::Root(root)) = job.task.target else {
+        return Err(JobError::Code(ErrorCode::InvalidArgument));
+    };
+    if job
+        .task
+        .payload
+        .as_ref()
+        .and_then(|p| p.get("rootId"))
+        .and_then(|id| id.as_i64())
+        != Some(root.0)
+    {
+        return Err(JobError::Code(ErrorCode::InvalidArgument));
+    }
+    let applied = folders::apply_rules(&service.db, root, now_ms(), || {
+        ctx.is_cancelled() || !root_is_active(&service.removing_roots, root)
+    })?;
+    if !applied {
+        return Err(JobError::Code(ErrorCode::Cancelled));
+    }
+    service.events.reset();
+    Ok(JobOutcome::Done)
 }
 
 fn cover(service: &Arc<Service>, job: &Job, ctx: &JobContext) -> Result<JobOutcome, JobError> {
@@ -461,6 +494,16 @@ fn scan_root(
     }));
     target?;
     publish_scan(service, root, volume, before)?;
+    if mode != ScanMode::Verify && matches!(status, ScanStatus::Ok | ScanStatus::Partial) {
+        let service_guard = service.removing_roots.clone();
+        service.db.write(move |tx| {
+            if active_root(tx, &service_guard, root)? {
+                repo::enqueue_folder_rules(tx, root, now_ms())?;
+            }
+            Ok(())
+        })?;
+        service.wake();
+    }
     if status == ScanStatus::Cancelled {
         return Err(JobError::Code(ErrorCode::Cancelled));
     }
