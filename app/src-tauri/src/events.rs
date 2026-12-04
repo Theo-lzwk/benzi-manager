@@ -13,6 +13,7 @@ pub(crate) enum Event {
     Thumbs(ThumbReady),
     Jobs(JobsSummary),
     Volume(VolumeDto),
+    Services(ServicesStatus),
 }
 
 #[derive(Clone)]
@@ -183,7 +184,7 @@ impl Pending {
                 self.last_jobs = Some((now, summary.clone()));
                 Some(Event::Jobs(summary))
             }
-            Event::Volume(_) => Some(event),
+            Event::Volume(_) | Event::Services(_) => Some(event),
         }
     }
 

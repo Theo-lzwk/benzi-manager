@@ -14,19 +14,20 @@ use crate::{
             scans::{self, ScanIssue},
             RootId, ScanRunId, VolumeId,
         },
-        LibraryDb,
+        LibraryDb, MAX_BATCH_SIZE,
     },
     error::{DbError, ErrorCode},
 };
 pub use error::ScanError;
 use rayon::ThreadPool;
+use rusqlite::Transaction;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -77,6 +78,7 @@ struct Session<'a> {
     db: &'a LibraryDb,
     req: &'a ScanRequest,
     cancel: &'a AtomicBool,
+    can_publish: Option<&'a PublishGuard>,
     progress: &'a dyn Fn(ScanProgress),
     original_path: &'a Path,
     serial_of: &'a dyn Fn(&Path) -> Result<u32, benzi_platform::PlatformError>,
@@ -112,9 +114,29 @@ impl Session<'_> {
     }
     fn issues(&self, issues: Vec<ScanIssue>) -> Result<(), ScanError> {
         let scan = self.summary.scan_id;
-        Ok(self
-            .db
-            .write_batches(issues, move |tx, rows| scans::append_issues(tx, scan, rows))?)
+        self.write_batches(issues, move |tx, rows| scans::append_issues(tx, scan, rows))
+    }
+    fn write_batches<T: Send + 'static>(
+        &self,
+        rows: impl IntoIterator<Item = T>,
+        write: impl Fn(&Transaction<'_>, &[T]) -> Result<(), DbError> + Send + Sync + 'static,
+    ) -> Result<(), ScanError> {
+        let write = Arc::new(write);
+        let mut rows = rows.into_iter();
+        loop {
+            let batch: Vec<_> = rows.by_ref().take(MAX_BATCH_SIZE).collect();
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let write = Arc::clone(&write);
+            self.write(move |tx| write(tx, &batch))?;
+        }
+    }
+    fn write<R: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
+    ) -> Result<R, ScanError> {
+        write_scan(self.db, self.req.root_id, self.can_publish, write)
     }
     fn execute(&mut self) -> Result<(), ScanError> {
         let root = self.req.root_id;
@@ -172,6 +194,61 @@ pub fn run_scan_with_volume_probe(
     progress: &dyn Fn(ScanProgress),
     serial_of: &dyn Fn(&Path) -> Result<u32, benzi_platform::PlatformError>,
 ) -> Result<ScanSummary, ScanError> {
+    run_scan_inner(db, req, cancel, progress, serial_of, None)
+}
+
+type PublishGuard = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// 为可并发删除根目录的调用方，在每个发布事务内再次核查根目录。
+pub fn run_scan_guarded(
+    db: &LibraryDb,
+    req: &ScanRequest,
+    cancel: &AtomicBool,
+    can_publish: PublishGuard,
+    progress: &dyn Fn(ScanProgress),
+) -> Result<ScanSummary, ScanError> {
+    run_scan_inner(
+        db,
+        req,
+        cancel,
+        progress,
+        &|path| benzi_platform::volume_of(path).map(|info| info.serial),
+        Some(&can_publish),
+    )
+}
+
+fn write_scan<R: Send + 'static>(
+    db: &LibraryDb,
+    root: RootId,
+    guard: Option<&PublishGuard>,
+    write: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
+) -> Result<R, ScanError> {
+    let guard = guard.cloned();
+    db.write(move |tx| {
+        if let Some(check) = guard {
+            if !check()
+                || !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM roots WHERE id=?1)",
+                    [root],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Ok(None);
+            }
+        }
+        write(tx).map(Some)
+    })?
+    .ok_or(ScanError::Cancelled)
+}
+
+fn run_scan_inner(
+    db: &LibraryDb,
+    req: &ScanRequest,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(ScanProgress),
+    serial_of: &dyn Fn(&Path) -> Result<u32, benzi_platform::PlatformError>,
+    can_publish: Option<&PublishGuard>,
+) -> Result<ScanSummary, ScanError> {
     let scope = req.subtree.as_deref().unwrap_or("");
     if !listing::valid(scope)
         || scope.split('/').any(crate::pages::skip)
@@ -217,11 +294,14 @@ pub fn run_scan_with_volume_probe(
         )
     })?;
     let start = Instant::now();
-    let id = db.write(move |tx| scans::start(tx, root, mode, threads, now()))?;
+    let id = write_scan(db, root, can_publish, move |tx| {
+        scans::start(tx, root, mode, threads, now())
+    })?;
     let mut s = Session {
         db,
         req,
         cancel,
+        can_publish,
         progress,
         original_path,
         serial_of,
@@ -262,7 +342,7 @@ pub fn run_scan_with_volume_probe(
     };
     s.summary.status = status;
     let whole = req.subtree.is_none();
-    db.write(move |tx| {
+    s.write(move |tx| {
         let time = now();
         scans::finish(tx, id, status, time, duration, stats)?;
         if whole && status == ScanOutcome::Ok && mode != ScanMode::Verify {
