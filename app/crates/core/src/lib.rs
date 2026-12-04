@@ -9,6 +9,7 @@ pub mod fingerprint;
 pub mod jobs;
 pub mod pages;
 pub mod protocol;
+pub mod query;
 pub mod scan;
 pub mod thumbs;
 pub mod volumes;
