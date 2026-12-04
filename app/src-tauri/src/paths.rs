@@ -91,18 +91,86 @@ pub(crate) fn lock(data: &Path) -> Result<File, IpcError> {
     Ok(lock)
 }
 
-pub(crate) fn read_existing_db(path: &Path) -> Result<Connection, DbError> {
+pub(crate) struct ReadOnlyDb {
+    connection: Connection,
+    #[cfg(windows)]
+    _shm: Option<File>,
+}
+
+impl std::ops::Deref for ReadOnlyDb {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(DbError::InvalidArgument("主库文件须为普通文件"));
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let path = path.canonicalize()?;
     #[cfg(windows)]
-    let connection = Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")?;
+    let shm = open_existing_shm(&path)?;
+    let path = path
+        .to_str()
+        .ok_or(DbError::InvalidArgument("主库路径须为有效的 Unicode"))?;
+    // URI 同时约束主库和 WAL 共享内存为只读。转义路径，保留原有的路径分隔符和 Windows 扩展前缀。
+    let mut uri = String::from("file:");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            uri.push('%');
+            uri.push(char::from(HEX[usize::from(byte >> 4)]));
+            uri.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    uri.push_str("?mode=ro&readonly_shm=1");
+    #[cfg(windows)]
+    if shm.is_none() {
+        uri.push_str("&immutable=1");
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    #[cfg(windows)]
+    let connection = Connection::open_with_flags_and_vfs(uri, flags, "win32-longpath")?;
     #[cfg(not(windows))]
-    let connection = Connection::open_with_flags(path, flags)?;
-    // 独占只读连接在内存中建立 WAL 索引，避免写入 -shm。
-    connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-    Ok(connection)
+    let connection = Connection::open_with_flags(uri, flags)?;
+    Ok(ReadOnlyDb {
+        connection,
+        #[cfg(windows)]
+        _shm: shm,
+    })
+}
+
+#[cfg(windows)]
+fn open_existing_shm(db: &Path) -> io::Result<Option<File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let sibling = |suffix: &str| {
+        let mut path = db.as_os_str().to_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
+    };
+    // SQLite 的 Windows VFS 可在以只读方式打开共享内存时创建文件。
+    // 持有现有文件的只读句柄并禁止删除，直到 SQLite 连接关闭。
+    match OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(sibling("-shm"))
+    {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match fs::metadata(sibling("-wal")) {
+            Ok(wal) if wal.len() != 0 => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "主库有未合并的 WAL，且缺少只读检查所需的共享内存文件",
+            )),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(None),
+        },
+        Err(e) => Err(e),
+    }
 }
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<u32, DbError> {
@@ -130,8 +198,12 @@ pub(crate) fn check_data_dir(
     if !within(&webview, data) || webview == data {
         return Err(error(ErrorCode::PathNotAllowed));
     }
-    let Ok(conn) = read_existing_db(&data.join("library.db")) else {
-        return Ok(());
+    let conn = match read_existing_db(&data.join("library.db")) {
+        Ok(conn) => conn,
+        Err(DbError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+            return Err(error(ErrorCode::Busy).with_detail(e.to_string()));
+        }
+        Err(_) => return Ok(()),
     };
     let locations = match roots::list_locations(&conn) {
         Ok(locations) => locations,
@@ -241,5 +313,21 @@ mod tests {
         assert_eq!(err.code, benzi_ipc::ErrorCode::PathNotAllowed);
         assert!(!wrong_data.join("benzi.lock").exists());
         assert!(!wrong_data.join("library.db-shm").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preflight_refuses_to_create_a_missing_wal_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        drop(db);
+        fs::write(dir.path().join("library.db-wal"), [0; 32]).unwrap();
+
+        let failure = check_data_dir(&resolve(dir.path()).unwrap(), None).unwrap_err();
+        assert_eq!(failure.code, benzi_ipc::ErrorCode::Busy);
+        assert!(!dir.path().join("library.db-shm").exists());
+        assert!(!dir.path().join("benzi.lock").exists());
     }
 }
