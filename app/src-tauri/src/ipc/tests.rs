@@ -822,22 +822,12 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         benzi_ipc::ErrorCode::InvalidArgument
     );
 
-    assert_eq!(
-        fail(
-            &window,
-            "folders_list",
-            json!({"args": {"rootId": root.id, "parent": null}})
-        ),
-        benzi_ipc::ErrorCode::NotImplemented
-    );
-    assert_eq!(
-        fail(
-            &window,
-            "folder_rule_set",
-            json!({"args": {"rootId": root.id, "relPath": "", "meaning": "none", "value": null}})
-        ),
-        benzi_ipc::ErrorCode::NotImplemented
-    );
+    assert!(call::<Vec<FolderNodeDto>>(
+        &window,
+        "folders_list",
+        json!({"args": {"rootId": root.id, "parent": null}}),
+    )
+    .is_empty());
     call::<()>(
         &window,
         "jobs_set_paused",
@@ -890,4 +880,98 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         0
     );
     app.state::<AppState>().shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic-library");
+    let book = library.join("C199/♥♥/合成册");
+    fs::create_dir_all(&book).unwrap();
+    fs::write(book.join("synthetic.bmp"), synthetic_bmp()).unwrap();
+
+    let (app, window) = open_app(&temp.path().join("data"));
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let root: RootDto = call(&window, "roots_add", json!({"args": {"path": library}}));
+    wait_for(|| {
+        call::<Vec<RootDto>>(&window, "roots_list", json!({}))[0]
+            .last_full_scan_at
+            .is_some()
+    });
+
+    let folders = |parent| {
+        call::<Vec<FolderNodeDto>>(
+            &window,
+            "folders_list",
+            json!({"args": {"rootId": root.id, "parent": parent}}),
+        )
+    };
+    let categories = folders(None);
+    assert_eq!(categories.len(), 1);
+    let category = &categories[0];
+    assert_eq!(category.name, "C199");
+    assert_eq!(category.book_count, 1);
+    assert!(category.has_children && category.rule.is_none());
+    assert_eq!(
+        category.suggested.as_ref().unwrap().meaning,
+        FolderMeaning::Event
+    );
+    let children = folders(Some("C199"));
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].name, "♥♥");
+    assert_eq!(children[0].book_count, 1);
+    assert!(!children[0].has_children);
+    assert_eq!(
+        children[0].suggested.as_ref().unwrap().value.as_deref(),
+        Some("16")
+    );
+
+    let query = call::<LibraryQueryResult>(&window, "library_query", query_body());
+    assert_eq!(query.total, 1);
+    let work = json!({"args": {"workId": query.ids[0]}});
+    let detail = || call::<WorkDetail>(&window, "work_get", work.clone());
+    assert!(detail().tags.is_empty() && detail().card.rating.is_none());
+
+    let event =
+        json!({"args": {"rootId": root.id, "relPath": "C199", "meaning": "event", "value": null}});
+    let rating = |value| json!({"args": {"rootId": root.id, "relPath": "C199/♥♥", "meaning": "rating", "value": value}});
+    assert_eq!(
+        fail(&window, "folder_rule_set", rating("21")),
+        benzi_ipc::ErrorCode::InvalidArgument
+    );
+    call::<JobId>(&window, "folder_rule_set", event);
+    call::<JobId>(&window, "folder_rule_set", rating("14"));
+    wait_for(|| {
+        let work = detail();
+        work.card.rating == Some(7.0) && work.tags.iter().any(|tag| tag.tag.name == "C199")
+    });
+    let work = detail();
+    assert_eq!(work.rating_source, Some(RatingSource::Folder));
+    assert_eq!(work.tags[0].tag.namespace, TagNamespace::Source);
+    assert_eq!(work.tags[0].source, TagSource::Folder);
+
+    let after = folders(Some("C199"));
+    assert_eq!(
+        after[0].rule.as_ref().unwrap().source,
+        FolderRuleSource::Manual
+    );
+    assert_eq!(after[0].rule.as_ref().unwrap().value.as_deref(), Some("14"));
+    assert_eq!(
+        after[0].suggested.as_ref().unwrap().value.as_deref(),
+        Some("16")
+    );
+    call::<JobId>(
+        &window,
+        "folder_rule_set",
+        json!({"args": {
+            "rootId": root.id, "relPath": "C199/♥♥", "meaning": "none", "value": null
+        }}),
+    );
+    wait_for(|| detail().card.rating.is_none());
+    assert_eq!(
+        folders(Some("C199"))[0].rule.as_ref().unwrap().meaning,
+        FolderMeaning::None
+    );
 }

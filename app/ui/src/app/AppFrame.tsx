@@ -4,6 +4,7 @@ import type { PreviewCover } from "../components/Cover";
 import { errorMessage, Toasts, type Notice } from "../components/Feedback";
 import { Icon } from "../components/Icon";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
+import { FoldersPage } from "../features/folders/FoldersPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { RootsPage } from "../features/roots/RootsPage";
 import {
@@ -83,7 +84,7 @@ export function AppFrame({
   );
 }
 
-type Page = "library" | "roots" | "settings";
+type Page = "library" | "roots" | "folders" | "settings";
 
 function Workspace({
   preview,
@@ -103,6 +104,7 @@ function Workspace({
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [detail, setDetail] = useState<WorkId>();
   const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const [foldersRevision, setFoldersRevision] = useState(0);
   const [detailRefresh, setDetailRefresh] = useState(0);
 
   useEffect(() => {
@@ -132,9 +134,11 @@ function Workspace({
       return next;
     });
     roots.reload();
+    setFoldersRevision((revision) => revision + 1);
   });
   useIpcEvent(EVENTS.volumeChanged, () => {
     roots.reload();
+    setFoldersRevision((revision) => revision + 1);
     changeLibrary(resetLibrary);
   });
 
@@ -144,6 +148,7 @@ function Workspace({
   const nav = [
     { id: "library", label: "资料库", icon: "library" },
     { id: "roots", label: "根目录", icon: "folder" },
+    { id: "folders", label: "文件夹含义", icon: "meaning" },
     { id: "settings", label: "设置", icon: "settings" },
   ] as const;
 
@@ -179,7 +184,7 @@ function Workspace({
       <div className="workspace">
         <aside className="sidebar">
           <nav aria-label="主导航">
-            {nav.slice(0, 2).map(({ id, label, icon }) => (
+            {nav.map(({ id, label, icon }) => (
               <button
                 key={id}
                 type="button"
@@ -190,18 +195,6 @@ function Workspace({
                 {label}
               </button>
             ))}
-            <button type="button" disabled title="文件夹含义尚未实现">
-              <Icon name="meaning" />
-              文件夹含义
-            </button>
-            <button
-              type="button"
-              aria-current={page === "settings" ? "page" : undefined}
-              onClick={() => setPage("settings")}
-            >
-              <Icon name="settings" />
-              设置
-            </button>
           </nav>
         </aside>
         <main className="main-area">
@@ -223,6 +216,9 @@ function Workspace({
               reload={roots.reload}
               removed={() => changeLibrary(resetLibrary)}
             />
+          )}
+          {page === "folders" && (
+            <FoldersPage roots={roots.value} revision={foldersRevision} />
           )}
           {page === "settings" && <SettingsPage info={info.value} />}
         </main>

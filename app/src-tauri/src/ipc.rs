@@ -1,15 +1,11 @@
 use crate::{
-    error::{error, path_string, with_cause},
+    error::{path_string, with_cause},
     state::{AppState, Service},
 };
 use benzi_core::error::ErrorCode;
 use benzi_ipc::*;
 use std::sync::Arc;
 use tauri::{Builder, Runtime, State};
-
-fn not_implemented<T>() -> Result<T, IpcError> {
-    Err(error(ErrorCode::NotImplemented))
-}
 
 macro_rules! tauri_command {
     (state $name:ident() -> $returns:ty) => {
@@ -24,26 +20,6 @@ macro_rules! tauri_command {
                 schema_version: state.schema_version,
                 services: state.services_status(),
             })
-        }
-    };
-    (async folders_list($args:ty) -> $returns:ty) => {
-        #[tauri::command]
-        async fn folders_list(
-            state: State<'_, AppState>,
-            args: $args,
-        ) -> Result<$returns, IpcError> {
-            let _ = (state.service()?, args);
-            not_implemented()
-        }
-    };
-    (async folder_rule_set($args:ty) -> $returns:ty) => {
-        #[tauri::command]
-        async fn folder_rule_set(
-            state: State<'_, AppState>,
-            args: $args,
-        ) -> Result<$returns, IpcError> {
-            let _ = (state.service()?, args);
-            not_implemented()
         }
     };
     ($kind:ident $name:ident() -> $returns:ty) => {

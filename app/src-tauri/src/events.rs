@@ -11,9 +11,17 @@ pub(crate) enum Event {
     Finished(ScanSummary),
     Library(LibraryChanged),
     Thumbs(ThumbReady),
-    Jobs(JobsSummary),
+    Jobs(JobUpdate),
     Volume(VolumeDto),
     Services(ServicesStatus),
+}
+
+#[derive(Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JobUpdate {
+    #[serde(flatten)]
+    pub summary: JobsSummary,
+    pub applying_folder_rules: bool,
 }
 
 #[derive(Clone)]
@@ -96,8 +104,8 @@ struct Pending {
     reset: bool,
     thumbs_at: Option<Instant>,
     thumbs: BTreeMap<i64, ThumbReadyItem>,
-    jobs: Option<JobsSummary>,
-    last_jobs: Option<(Instant, JobsSummary)>,
+    jobs: Option<JobUpdate>,
+    last_jobs: Option<(Instant, JobUpdate)>,
 }
 
 impl Pending {
@@ -326,11 +334,14 @@ mod tests {
             .push(progress(1), now + Duration::from_millis(250))
             .is_some());
         let jobs = |running| {
-            Event::Jobs(JobsSummary {
-                queued: (0, 0, 0, 0),
-                running,
-                failed: 0,
-                paused: false,
+            Event::Jobs(JobUpdate {
+                applying_folder_rules: false,
+                summary: JobsSummary {
+                    queued: (0, 0, 0, 0),
+                    running,
+                    failed: 0,
+                    paused: false,
+                },
             })
         };
         assert!(pending.push(jobs(1), now).is_some());
@@ -344,7 +355,7 @@ mod tests {
             .push(jobs(3), now + Duration::from_millis(30))
             .is_none());
         assert!(
-            matches!(&pending.flush(now + Duration::from_secs(1))[..], [Event::Jobs(s)] if s.running == 3)
+            matches!(&pending.flush(now + Duration::from_secs(1))[..], [Event::Jobs(s)] if s.summary.running == 3)
         );
     }
 }
