@@ -103,6 +103,11 @@ impl JobContext {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire) || self.stopping.load(Ordering::Acquire)
     }
+    /// 供接受原子取消标记的扫描器观察。停止调度时也会设置该标记。
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+
     /// 提交 JSON 检查点；停止后禁止旧处理器覆盖新一轮执行的断点。
     pub fn save_checkpoint(&self, checkpoint: Value) -> Result<(), JobError> {
         let id = self.id;
@@ -142,7 +147,7 @@ type Callback = Box<dyn Fn(JobsSummary) + Send + Sync>;
 pub struct Scheduler {
     events: mpsc::Sender<Event>,
     stopping: Arc<AtomicBool>,
-    exited: std::sync::Mutex<mpsc::Receiver<()>>,
+    exited: std::sync::Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl Scheduler {
@@ -175,7 +180,7 @@ impl Scheduler {
         Ok(Self {
             events,
             stopping,
-            exited: std::sync::Mutex::new(exited),
+            exited: std::sync::Mutex::new(Some(exited)),
         })
     }
 
@@ -241,6 +246,19 @@ impl Scheduler {
         self.call(move |a| a.cancel(key))
     }
 
+    /// 按任务 ID 请求取消，包括没有去重键的历史任务。
+    pub fn cancel_id(&self, id: JobId) -> Result<bool, JobError> {
+        self.call(move |a| a.cancel_id(id))
+    }
+
+    /// 调整 CPU 任务并发；已经运行的任务继续执行。
+    pub fn set_cpu_limit(&self, limit: usize) -> Result<(), JobError> {
+        self.call(move |a| {
+            a.set_cpu_limit(limit);
+            Ok(())
+        })
+    }
+
     /// 暂停或恢复领取；已经运行的任务继续执行。
     pub fn set_paused(&self, paused: bool) {
         let _ = self.call(move |a| {
@@ -272,18 +290,22 @@ impl Scheduler {
     }
 
     /// 发出协作式取消，最多等待 timeout。未完成任务保留到下次启动。
-    pub fn shutdown(self, timeout: Duration) -> Result<(), JobError> {
+    pub fn shutdown(&self, timeout: Duration) -> Result<(), JobError> {
         self.stop();
-        self.exited
+        let Some(exited) = self
+            .exited
             .lock()
             .map_err(|_| JobError::Code(ErrorCode::Internal))?
-            .recv_timeout(timeout)
-            .map_err(|e| {
-                JobError::Code(match e {
-                    mpsc::RecvTimeoutError::Timeout => ErrorCode::Timeout,
-                    mpsc::RecvTimeoutError::Disconnected => ErrorCode::Internal,
-                })
+            .take()
+        else {
+            return Ok(());
+        };
+        exited.recv_timeout(timeout).map_err(|e| {
+            JobError::Code(match e {
+                mpsc::RecvTimeoutError::Timeout => ErrorCode::Timeout,
+                mpsc::RecvTimeoutError::Disconnected => ErrorCode::Internal,
             })
+        })
     }
 
     fn stop(&self) {
