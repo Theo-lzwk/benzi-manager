@@ -424,8 +424,8 @@ fn scan_root(
             }));
         },
     );
-    check_target(service, Some(JobTarget::Root(root)))?;
-    let (status, stats) = match &result {
+    let target = check_target(service, Some(JobTarget::Root(root)));
+    let (mut status, stats) = match &result {
         Ok(summary) => (
             match summary.status {
                 ScanOutcome::Ok => ScanStatus::Ok,
@@ -435,9 +435,18 @@ fn scan_root(
             },
             summary.stats,
         ),
-        Err(_) if ctx.is_cancelled() => (ScanStatus::Cancelled, scan::ScanStats::default()),
+        Err(e) if ctx.is_cancelled() || e.code() == ErrorCode::Cancelled => {
+            (ScanStatus::Cancelled, scan::ScanStats::default())
+        }
         Err(_) => (ScanStatus::Failed, scan::ScanStats::default()),
     };
+    if let Err(e) = &target {
+        status = if e.code() == ErrorCode::Cancelled {
+            ScanStatus::Cancelled
+        } else {
+            ScanStatus::Failed
+        };
+    }
     service.events.send(Event::Finished(ScanSummary {
         job_id: JobId(job.id.0),
         root_id: benzi_ipc::RootId(root.0),
@@ -450,6 +459,7 @@ fn scan_root(
         relinked: stats.editions_relinked as u64,
         issues: stats.issues as u64,
     }));
+    target?;
     publish_scan(service, root, volume, before)?;
     if status == ScanStatus::Cancelled {
         return Err(JobError::Code(ErrorCode::Cancelled));
