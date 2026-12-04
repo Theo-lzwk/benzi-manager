@@ -75,6 +75,37 @@ test("从 startPage 打开并预加载后两页和前一页，命中时使用原
   ]);
 });
 
+test("跳页和关闭时清除不再需要的待解码图片地址", async () => {
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    requests.push(this);
+    return new Promise(() => {});
+  });
+  const { unmount } = await open();
+  const original = requests.slice();
+  await act(async () => press("End"));
+  expect(original).toHaveLength(4);
+  expect(original.every((image) => !image.hasAttribute("src"))).toBe(true);
+  const last = requests.slice(4);
+  expect(last).toHaveLength(2);
+  expect(last.every((image) => image.hasAttribute("src"))).toBe(true);
+  unmount();
+  expect(last.every((image) => !image.hasAttribute("src"))).toBe(true);
+});
+
+test("翻回失败页时重新解码，恢复后显示图片", async () => {
+  vi.mocked(HTMLImageElement.prototype.decode).mockRejectedValueOnce(
+    new Error(),
+  );
+  await open();
+  expect(screen.getByRole("alert")).toBeTruthy();
+  await act(async () => press("ArrowRight"));
+  await act(async () => press("ArrowLeft"));
+  expect(screen.getByRole("img", { name: "第 4 页" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("方向键、PageUp、PageDown、空格、点击和滚轮翻页，首尾限制在有效页内", async () => {
   await open();
   const stage = document.activeElement!;
