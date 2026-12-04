@@ -111,6 +111,18 @@ fn cover_source(library: &LibraryDb, id: EditionId) -> Result<Option<CoverSource
     })
 }
 
+/// 查询版本当前封面 rev 的失败记录，沿用生成任务的 rev 计算规则。
+pub fn has_current_cover_failure(
+    library: &LibraryDb,
+    thumbs: &ThumbsDb,
+    id: EditionId,
+) -> Result<bool, DbError> {
+    let Some(source) = cover_source(library, id)? else {
+        return Ok(false);
+    };
+    thumbs.read(|conn| Ok(thumbs::get_failure(conn, id, &source.rev)?.is_some()))
+}
+
 fn now_ms() -> i64 {
     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
