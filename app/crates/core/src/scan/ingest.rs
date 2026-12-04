@@ -139,7 +139,7 @@ pub(super) fn verify(s: &mut Session<'_>, ignore: &BTreeSet<String>) -> Result<(
         s.summary.stats.dirs_checked += chunk.len() as i64;
         let scan = s.summary.scan_id;
         s.check_volume()?;
-        let changed=s.db.write(move|tx|{
+        let changed=s.write(move|tx|{
             let mut changes=0;
             let mut issues=Vec::new();
             for (p,id,row) in rows{
@@ -343,7 +343,7 @@ fn write_dirs(
                 parents.insert(p.to_owned(), id);
             }
         }
-        let added = s.db.write(move |tx| {
+        let added = s.write(move |tx| {
             let mut result = Vec::new();
             for mut d in batch {
                 if !d.rel_path.is_empty() {
@@ -366,7 +366,7 @@ fn write_batch(s: &mut Session<'_>, items: &[Item], match_missing: bool) -> Resu
     let time = now();
     s.report("ingesting", None);
     let batch = items.to_vec();
-    let (added, updated, relinked) = s.db.write(move |tx| {
+    let (added, updated, relinked) = s.write(move |tx| {
         let mut total = (0, 0, 0);
         for row in batch {
             let (a, u, r) = persist(tx, &row, volume, time, match_missing)?;
@@ -588,7 +588,7 @@ pub(super) fn apply(
         })
         .map(|(_, d)| d.id)
         .collect();
-    s.db.write_batches(removed, |tx, rows| {
+    s.write_batches(removed, |tx, rows| {
         let mut q = tx.prepare_cached("DELETE FROM dirs WHERE id=?1")?;
         for id in rows {
             q.execute([id])?;
@@ -626,7 +626,7 @@ pub(super) fn apply(
             listing.map(|l| l.children.len() as i64),
         ))
     });
-    s.db.write_batches(snapshots, |tx, rows| {
+    s.write_batches(snapshots, |tx, rows| {
         let mut q = tx.prepare_cached(
             "UPDATE dirs SET mtime_ns=?2,kind=coalesce(?3,kind),
                 image_count=coalesce(?4,image_count),subdir_count=coalesce(?5,subdir_count)
@@ -674,7 +674,7 @@ fn update_series(
         .and_then(|n| n.to_str())
         .unwrap_or("资料根目录")
         .to_owned();
-    s.db.write_batches(members,move|tx,rows|{
+    s.write_batches(members,move|tx,rows|{
         use rusqlite::OptionalExtension;
         for (p,attach) in rows{
             let work:Option<WorkId>=tx.prepare_cached("SELECT work_id FROM editions WHERE root_id=?1 AND rel_path=?2 AND format='folder' AND status='ok'")?

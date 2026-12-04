@@ -9,8 +9,7 @@ use crate::{
     },
     error::{DbError, ErrorCode},
     jobs::{
-        Job, JobContext, JobError, JobHandler, JobKind, JobOutcome, JobResource, JobSpec,
-        JobTarget, Scheduler,
+        Job, JobContext, JobError, JobHandler, JobKind, JobOutcome, JobResource, JobSpec, JobTarget,
     },
     pages::{read_page, EditionSource},
 };
@@ -43,11 +42,11 @@ pub fn cover_rev(
 }
 
 /// 构造封面任务。协议层请求优先级 1，后台预生成使用优先级 3。
-pub fn cover_job(id: EditionId, priority: u8) -> JobSpec {
+pub fn cover_job(id: EditionId, volume: VolumeId, priority: u8) -> JobSpec {
     JobSpec {
         kind: JobKind::Cover,
         priority,
-        resource: JobResource::Cpu,
+        resource: JobResource::Io(volume),
         target: Some(JobTarget::Edition(id)),
         dedupe_key: Some(format!("cover:{}", id.0)),
         payload: None,
@@ -57,8 +56,15 @@ pub fn cover_job(id: EditionId, priority: u8) -> JobSpec {
 }
 
 /// 在一个事务内批量提交后台封面任务。
-pub fn enqueue_covers(scheduler: &Scheduler, ids: &[EditionId]) -> Result<(), JobError> {
-    scheduler.enqueue_many(ids.iter().map(|&id| cover_job(id, 3)).collect())
+pub fn enqueue_covers(
+    tx: &rusqlite::Transaction<'_>,
+    ids: &[EditionId],
+    volume: VolumeId,
+) -> Result<(), DbError> {
+    for &id in ids {
+        crate::db::repo::jobs::enqueue(tx, &cover_job(id, volume, 3), now_ms())?;
+    }
+    Ok(())
 }
 
 type VolumeMount = dyn Fn(VolumeId) -> Option<PathBuf> + Send + Sync;

@@ -1,0 +1,350 @@
+use benzi_ipc::*;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::mpsc::{self, RecvTimeoutError, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(crate) enum Event {
+    Progress(ScanProgress),
+    Finished(ScanSummary),
+    Library(LibraryChanged),
+    Thumbs(ThumbReady),
+    Jobs(JobsSummary),
+    Volume(VolumeDto),
+    Services(ServicesStatus),
+}
+
+#[derive(Clone)]
+pub(crate) struct Events(Sender<Option<Event>>);
+
+impl Events {
+    pub(crate) fn start(sink: impl Fn(Event) + Send + 'static) -> std::io::Result<Self> {
+        let (send, receive) = mpsc::channel();
+        thread::Builder::new()
+            .name("benzi-events".into())
+            .spawn(move || {
+                let mut pending = Pending::default();
+                loop {
+                    let now = Instant::now();
+                    for event in pending.flush(now) {
+                        sink(event);
+                    }
+                    let input = if let Some(deadline) = pending.deadline() {
+                        receive.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    } else {
+                        receive.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    };
+                    match input {
+                        Ok(Some(event)) => {
+                            if let Some(event) = pending.push(event, Instant::now()) {
+                                sink(event);
+                            }
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Ok(None) | Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })?;
+        Ok(Self(send))
+    }
+
+    pub(crate) fn send(&self, event: Event) {
+        let _ = self.0.send(Some(event));
+    }
+
+    pub(crate) fn stop(&self) {
+        let _ = self.0.send(None);
+    }
+
+    pub(crate) fn changes(&self, added: Vec<WorkId>, updated: Vec<WorkId>, removed: Vec<WorkId>) {
+        self.send(Event::Library(LibraryChanged {
+            added,
+            updated,
+            removed,
+            reset: false,
+        }));
+    }
+
+    pub(crate) fn updated(&self, id: WorkId) {
+        self.changes(vec![], vec![id], vec![]);
+    }
+
+    pub(crate) fn reset(&self) {
+        self.send(Event::Library(LibraryChanged {
+            added: vec![],
+            updated: vec![],
+            removed: vec![],
+            reset: true,
+        }));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Added,
+    Updated,
+    Removed,
+}
+
+#[derive(Default)]
+struct Pending {
+    progress: HashMap<JobId, Instant>,
+    library_at: Option<Instant>,
+    library: BTreeMap<i64, Change>,
+    reset: bool,
+    thumbs_at: Option<Instant>,
+    thumbs: BTreeMap<i64, ThumbReadyItem>,
+    jobs: Option<JobsSummary>,
+    last_jobs: Option<(Instant, JobsSummary)>,
+}
+
+impl Pending {
+    fn push(&mut self, event: Event, now: Instant) -> Option<Event> {
+        match event {
+            Event::Progress(progress) => {
+                if self
+                    .progress
+                    .get(&progress.job_id)
+                    .is_some_and(|&last| now.duration_since(last) < Duration::from_millis(250))
+                {
+                    return None;
+                }
+                self.progress.insert(progress.job_id, now);
+                Some(Event::Progress(progress))
+            }
+            Event::Finished(finished) => {
+                self.progress.remove(&finished.job_id);
+                Some(Event::Finished(finished))
+            }
+            Event::Library(changed) => {
+                self.library_at
+                    .get_or_insert(now + Duration::from_millis(250));
+                self.reset |= changed.reset;
+                for (ids, change) in [
+                    (changed.added, Change::Added),
+                    (changed.updated, Change::Updated),
+                    (changed.removed, Change::Removed),
+                ] {
+                    for id in ids {
+                        if self.reset {
+                            break;
+                        }
+                        use Change::*;
+                        match (self.library.get(&id.0), change) {
+                            (Some(Added), Removed) => {
+                                self.library.remove(&id.0);
+                            }
+                            (Some(Added | Removed), Updated) => {}
+                            (Some(Removed), Added) => {
+                                self.library.insert(id.0, Updated);
+                            }
+                            _ => {
+                                self.library.insert(id.0, change);
+                            }
+                        }
+                        self.reset = self.library.len() > 1_000;
+                    }
+                }
+                if self.reset {
+                    self.library.clear();
+                }
+                None
+            }
+            Event::Thumbs(ready) => {
+                self.thumbs_at
+                    .get_or_insert(now + Duration::from_millis(100));
+                self.thumbs.extend(
+                    ready
+                        .items
+                        .into_iter()
+                        .map(|item| (item.edition_id.0, item)),
+                );
+                None
+            }
+            Event::Jobs(summary) => {
+                if self
+                    .last_jobs
+                    .as_ref()
+                    .is_some_and(|(_, last)| *last == summary)
+                {
+                    self.jobs = None;
+                    return None;
+                }
+                if self
+                    .last_jobs
+                    .as_ref()
+                    .is_some_and(|(last, _)| now.duration_since(*last) < Duration::from_secs(1))
+                {
+                    self.jobs = Some(summary);
+                    return None;
+                }
+                self.jobs = None;
+                self.last_jobs = Some((now, summary.clone()));
+                Some(Event::Jobs(summary))
+            }
+            Event::Volume(_) | Event::Services(_) => Some(event),
+        }
+    }
+
+    fn jobs_deadline(&self) -> Option<Instant> {
+        self.jobs.as_ref()?;
+        self.last_jobs
+            .as_ref()
+            .map(|(last, _)| *last + Duration::from_secs(1))
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [self.library_at, self.thumbs_at, self.jobs_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn flush(&mut self, now: Instant) -> Vec<Event> {
+        let mut result = Vec::new();
+        if self.library_at.is_some_and(|at| at <= now) {
+            self.library_at = None;
+            let mut changed = LibraryChanged {
+                added: vec![],
+                updated: vec![],
+                removed: vec![],
+                reset: std::mem::take(&mut self.reset),
+            };
+            for (id, change) in std::mem::take(&mut self.library) {
+                match change {
+                    Change::Added => &mut changed.added,
+                    Change::Updated => &mut changed.updated,
+                    Change::Removed => &mut changed.removed,
+                }
+                .push(WorkId(id));
+            }
+            if changed.reset
+                || !changed.added.is_empty()
+                || !changed.updated.is_empty()
+                || !changed.removed.is_empty()
+            {
+                result.push(Event::Library(changed));
+            }
+        }
+        if self.thumbs_at.is_some_and(|at| at <= now) {
+            self.thumbs_at = None;
+            result.push(Event::Thumbs(ThumbReady {
+                items: std::mem::take(&mut self.thumbs).into_values().collect(),
+            }));
+        }
+        if self.jobs_deadline().is_some_and(|at| at <= now) {
+            if let Some(summary) = self.jobs.take() {
+                self.last_jobs = Some((now, summary.clone()));
+                result.push(Event::Jobs(summary));
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_library_and_covers_with_separate_deadlines() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        for n in [1, 2] {
+            pending.push(
+                Event::Library(LibraryChanged {
+                    added: vec![WorkId(n)],
+                    updated: vec![WorkId(n)],
+                    removed: vec![],
+                    reset: false,
+                }),
+                now,
+            );
+            pending.push(
+                Event::Thumbs(ThumbReady {
+                    items: vec![ThumbReadyItem {
+                        edition_id: EditionId(1),
+                        rev: n.to_string(),
+                    }],
+                }),
+                now,
+            );
+        }
+        assert!(pending.flush(now + Duration::from_millis(99)).is_empty());
+        assert!(
+            matches!(&pending.flush(now + Duration::from_millis(100))[..],
+            [Event::Thumbs(t)] if t.items.len() == 1 && t.items[0].rev == "2")
+        );
+        assert!(
+            matches!(&pending.flush(now + Duration::from_millis(250))[..],
+            [Event::Library(changed)] if changed.added == [WorkId(1), WorkId(2)] && changed.updated.is_empty())
+        );
+    }
+
+    #[test]
+    fn emits_reset_after_1000_unique_works() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        pending.push(
+            Event::Library(LibraryChanged {
+                added: (1..=1001).map(WorkId).collect(),
+                updated: vec![],
+                removed: vec![],
+                reset: false,
+            }),
+            now,
+        );
+        assert!(
+            matches!(&pending.flush(now + Duration::from_millis(250))[..],
+            [Event::Library(changed)] if changed.reset && changed.added.is_empty())
+        );
+    }
+
+    #[test]
+    fn throttles_each_scan_and_changed_job_summaries() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        let progress = |id| {
+            Event::Progress(ScanProgress {
+                job_id: JobId(id),
+                root_id: RootId(1),
+                mode: ScanMode::Full,
+                phase: ScanPhase::Checking,
+                dirs_done: 0,
+                dirs_total: None,
+                editions_found: 0,
+            })
+        };
+        assert!(pending.push(progress(1), now).is_some());
+        assert!(pending
+            .push(progress(1), now + Duration::from_millis(249))
+            .is_none());
+        assert!(pending.push(progress(2), now).is_some());
+        assert!(pending
+            .push(progress(1), now + Duration::from_millis(250))
+            .is_some());
+        let jobs = |running| {
+            Event::Jobs(JobsSummary {
+                queued: (0, 0, 0, 0),
+                running,
+                failed: 0,
+                paused: false,
+            })
+        };
+        assert!(pending.push(jobs(1), now).is_some());
+        assert!(pending
+            .push(jobs(1), now + Duration::from_millis(10))
+            .is_none());
+        assert!(pending
+            .push(jobs(2), now + Duration::from_millis(20))
+            .is_none());
+        assert!(pending
+            .push(jobs(3), now + Duration::from_millis(30))
+            .is_none());
+        assert!(
+            matches!(&pending.flush(now + Duration::from_secs(1))[..], [Event::Jobs(s)] if s.running == 3)
+        );
+    }
+}

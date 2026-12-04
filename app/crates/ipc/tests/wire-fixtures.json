@@ -4,8 +4,10 @@
     "dataDir": "测试/数据",
     "library": null,
     "libraryReadable": false,
-    "schemaVersion": 0
+    "schemaVersion": 0,
+    "services": { "state": "ready", "error": null }
   },
+  "ServicesStatus": { "state": "starting", "error": null },
   "VolumeDto": {
     "id": 1,
     "serialHex": "0123abcd",
