@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+crc32fast = "=1.5.6"
+fast_image_resize = "=5.4.0"
+flate2 = "=1.1.11"
+image = { version = "=0.24.9", default-features = false, features = ["jpeg", "png", "gif", "bmp"] }
+image-webp = "=0.2.4"
+kamadak-exif = "=0.6.1"
+webp = { version = "=0.3.1", default-features = false }
 encoding_rs = "=0.8.35"
 rayon = "=1.11.0"
 getrandom = "=0.4.3"
@@ -18,4 +25,5 @@ twox-hash = { version = "=2.1.2", default-features = false, features = ["xxhash3
 unicode-normalization = "=0.1.24"
 
 [dev-dependencies]
+image = { version = "=0.24.9", default-features = false, features = ["webp"] }
 tempfile = "=3.23.0"
