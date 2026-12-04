@@ -330,8 +330,6 @@ impl Service {
             }
             self.db.write(prepare_jobs).map_err(database)?;
             let opts = self.db.read(settings::get).map_err(database)?;
-            let events = self.events.clone();
-            let db = self.db.clone();
             Scheduler::start(
                 self.db.clone(),
                 jobs::handlers(&self),
@@ -339,18 +337,7 @@ impl Service {
                 SchedulerConfig {
                     cpu_limit: cpu_limit(&opts),
                 },
-                Box::new(move |summary| {
-                    let applying_folder_rules = db
-                        .read(benzi_core::db::repo::jobs::folder_rules_active)
-                        .unwrap_or_else(|err| {
-                            log::warn!("无法读取文件夹规则任务状态：{err}");
-                            false
-                        });
-                    events.send(Event::Jobs(crate::events::JobUpdate {
-                        summary: dto::jobs(summary),
-                        applying_folder_rules,
-                    }));
-                }),
+                Box::new(|_| {}),
             )
             .map(Arc::new)
             .map_err(job)
@@ -358,8 +345,18 @@ impl Service {
         let _ = self.scheduler.set(scheduler.clone());
         drop(gate);
         self.publish_services(scheduler.map(drop));
+        // 核心调度器按旧计数去重，不能用它的回调来检测只改变任务类型的变化。
+        let mut jobs_at = self.scheduler().ok().map(|_| Instant::now());
         while !self.stopping.load(Ordering::Acquire) {
-            let deadline = self.watchers.lock().ok().and_then(|w| w.deadline());
+            if jobs_at.is_some_and(|at| at <= Instant::now()) {
+                match self.jobs_summary() {
+                    Ok(summary) => self.events.send(Event::Jobs(summary)),
+                    Err(e) => log::warn!("无法读取任务摘要：{}", e.message),
+                }
+                jobs_at = Some(Instant::now() + Duration::from_secs(1));
+            }
+            let watch_at = self.watchers.lock().ok().and_then(|w| w.deadline());
+            let deadline = watch_at.into_iter().chain(jobs_at).min();
             let result = match deadline {
                 Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),

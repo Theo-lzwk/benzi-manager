@@ -212,6 +212,7 @@ wire_structs! {
         #[ts(type = "number")]
         failed: u64,
         paused: bool,
+        applying_folder_rules: bool,
     }
     Settings {
         #[serde(deserialize_with = "Deserialize::deserialize")]
