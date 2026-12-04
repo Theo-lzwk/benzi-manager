@@ -26,11 +26,13 @@ import {
 import { LIST_ROW_HEIGHT, VirtualList } from "../../components/VirtualList";
 import {
   commands,
+  type EditionId,
   type LibraryQuery,
   type SortKey,
   type WorkCard,
   type WorkId,
 } from "../../ipc";
+import { useFeedback } from "../../state/feedback";
 import type { LibraryStore } from "../../state/libraryStore";
 import { useResource } from "../../state/useResource";
 import { LibraryToolbar, sortLabels, type LibraryView } from "./LibraryToolbar";
@@ -101,6 +103,7 @@ export function LibraryPage({
   hasRoots,
   goToRoots,
   open,
+  openViewer,
   preview,
 }: {
   store: LibraryStore;
@@ -108,17 +111,54 @@ export function LibraryPage({
   hasRoots: boolean | undefined;
   goToRoots: () => void;
   open: (id: WorkId) => void;
+  openViewer: (id: EditionId) => void;
   preview?: PreviewCover;
 }) {
+  const { report } = useFeedback();
   const [view, setView] = useState<LibraryView>("grid");
   const [query, setQuery] = useState(initialQuery);
   const [search, setSearch] = useState("");
   const [active, setActive] = useState(0);
+  const pendingOpen = useRef<ReturnType<typeof commands.workGet>>(undefined);
+  useLayoutEffect(
+    () => () => {
+      pendingOpen.current = undefined;
+    },
+    [],
+  );
+
+  function openDetail(id: WorkId) {
+    pendingOpen.current = undefined;
+    open(id);
+  }
+
+  async function read(id: WorkId) {
+    pendingOpen.current = undefined;
+    const card = store.getCard(id);
+    if (card) {
+      openViewer(card.primaryEditionId);
+      return;
+    }
+
+    // 双击时卡片的批量请求可能尚未返回。
+    const request = commands.workGet({ workId: id });
+    pendingOpen.current = request;
+    try {
+      const work = await request;
+      if (pendingOpen.current === request)
+        openViewer(work.card.primaryEditionId);
+    } catch (error) {
+      if (pendingOpen.current === request) report(error);
+    } finally {
+      if (pendingOpen.current === request) pendingOpen.current = undefined;
+    }
+  }
+
   const queryLibrary = useCallback(
     async () => ({ query, data: await commands.libraryQuery(query) }),
     [query],
   );
-  const result = useResource(queryLibrary, refresh);
+  const result = useResource(queryLibrary, refresh, store.scheduleQuery);
   const ids = result.value?.data.ids ?? emptyIds;
   const grid = view === "grid";
   const window = useVirtualWindow(
@@ -154,6 +194,7 @@ export function LibraryPage({
   const cardVersion = useSyncExternalStore(store.subscribe, store.getVersion);
 
   function update(fields: Partial<LibraryQuery>) {
+    pendingOpen.current = undefined;
     window.reset();
     setActive(0);
     setQuery((current) => ({ ...current, ...fields }));
@@ -249,6 +290,7 @@ export function LibraryPage({
         view={view}
         setView={(nextView) => {
           if (nextView !== view) {
+            pendingOpen.current = undefined;
             window.reset();
             setActive(0);
             setView(nextView);
@@ -261,8 +303,12 @@ export function LibraryPage({
             window={window}
             ids={ids}
             active={Math.min(active, ids.length - 1)}
-            setActive={setActive}
-            open={open}
+            setActive={(index) => {
+              pendingOpen.current = undefined;
+              setActive(index);
+            }}
+            open={openDetail}
+            read={(id) => void read(id)}
             renderTile={(id) => (
               <Tile card={store.getCard(id)} store={store} preview={preview} />
             )}
@@ -280,7 +326,7 @@ export function LibraryPage({
                     <button
                       className="row-title"
                       title={card.title}
-                      onClick={() => open(id)}
+                      onClick={() => openDetail(id)}
                     >
                       {card.title}
                     </button>

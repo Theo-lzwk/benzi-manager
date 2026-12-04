@@ -260,6 +260,22 @@ button.icon-button {
 .status-roots {
   margin-inline-start: auto;
 }
+.service-failure {
+  order: -1;
+  color: #b42318;
+  white-space: normal;
+}
+[data-theme="dark"] .service-failure {
+  color: #ff8b8b;
+}
+.service-failure summary {
+  cursor: pointer;
+}
+.status-bar:has(.service-failure) {
+  flex-basis: auto;
+  min-height: 33px;
+  padding-block: 5px;
+}
 
 .library-page {
   height: 100%;
@@ -608,6 +624,91 @@ dialog {
 }
 dialog::backdrop {
   background: rgb(0 0 0 / 0.55);
+}
+.viewer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.viewer > .modal-content,
+.viewer-layout {
+  height: 100%;
+}
+.viewer-layout {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.viewer-toolbar,
+.viewer-progress {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px;
+  gap: 12px;
+}
+.viewer-close {
+  margin-inline-start: auto;
+}
+.viewer-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  outline: none;
+  overflow: hidden;
+}
+.viewer-stage > p {
+  margin: 0;
+  padding: 16px;
+}
+.viewer-picture {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.viewer-picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.viewer-picture:not(:empty) + p {
+  display: none;
+}
+.viewer .viewer-zone,
+.viewer .viewer-zone:hover:enabled {
+  position: absolute;
+  inset-block: 0;
+  width: 50%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.viewer-zone:focus-visible {
+  outline-offset: -3px;
+}
+.viewer-left {
+  left: 0;
+}
+.viewer-right {
+  right: 0;
+}
+.viewer-progress input[type="range"] {
+  min-width: 0;
+  flex: 1;
+  accent-color: var(--accent);
+}
+.viewer-progress input[type="number"] {
+  width: 6ch;
 }
 .detail-drawer {
   position: fixed;
