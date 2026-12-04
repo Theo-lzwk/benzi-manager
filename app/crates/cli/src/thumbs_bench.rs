@@ -64,6 +64,7 @@ pub(super) fn run(library: PathBuf, mut opts: Args) -> Result<()> {
             mode: ScanMode::Full,
             threads: 1,
             subtree: None,
+            expected_serial: None,
         },
         &AtomicBool::new(false),
         &|_| {},

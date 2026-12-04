@@ -105,6 +105,7 @@ fn scan(
             mode,
             threads,
             subtree: None,
+            expected_serial: None,
         },
         &AtomicBool::new(false),
         &|_| {},

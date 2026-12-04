@@ -89,6 +89,7 @@ fn scan_library(db: &LibraryDb, root_id: RootId, library: &Path) {
             mode: ScanMode::Full,
             threads: 1,
             subtree: None,
+            expected_serial: None,
         },
         &AtomicBool::new(false),
         &|_| {},
