@@ -2,7 +2,8 @@ use super::*;
 use crate::db::repo::editions::EditionFormat;
 use std::{
     fs,
-    sync::{Arc, Mutex},
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
 };
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nraw";
@@ -21,6 +22,7 @@ struct Fake {
     queue: Arc<Mutex<Vec<JobSpec>>>,
     delay_lookup: Duration,
     delay_wait: Duration,
+    page_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Fake {
@@ -44,6 +46,7 @@ impl Fake {
             queue: Default::default(),
             delay_lookup: Duration::ZERO,
             delay_wait: Duration::ZERO,
+            page_hook: None,
         };
         (dir, fake)
     }
@@ -67,7 +70,9 @@ impl ProtocolContext for Fake {
         assert!(timeout <= COVER_TIMEOUT);
         self.queue.lock().unwrap().push(job);
         thread::sleep(self.delay_wait);
-        *self.cover.lock().unwrap() = self.generated.clone();
+        if self.wait == WaitResult::Done {
+            *self.cover.lock().unwrap() = self.generated.clone();
+        }
         Ok(self.wait)
     }
     fn page(&self, path: &EditionLocation, index: u32, _: Instant) -> Result<PageBytes, ErrorCode> {
@@ -76,6 +81,9 @@ impl ProtocolContext for Fake {
             fs::canonicalize(self.mount.join("library/book")).unwrap()
         );
         self.page_calls.lock().unwrap().push(index);
+        if let Some(hook) = &self.page_hook {
+            hook();
+        }
         Ok(PageBytes {
             mime: ImageMime::Jpeg,
             bytes: self.page.clone()?.ok_or(ErrorCode::NotFound)?,
@@ -202,6 +210,10 @@ fn missing_outside_and_offline_do_not_read() {
     );
     *ctx.cover.lock().unwrap() = Some(webp("a"));
     assert_eq!(request("/cover/1?v=a", &ctx).status, 200);
+    let stale = request("/cover/1?v=b", &ctx);
+    assert_eq!(stale.status, 200);
+    assert_eq!(stale.body, WEBP);
+    assert_eq!(header(&stale, "Cache-Control"), Some(NO_STORE));
     assert!(ctx.page_calls.lock().unwrap().is_empty());
     assert!(ctx.queue.lock().unwrap().is_empty());
 }
@@ -254,9 +266,9 @@ fn cover_queue_and_cache_headers() {
         assert_eq!(queue[0].priority, 1);
         assert_eq!(queue[0].dedupe_key.as_deref(), Some("cover:1"));
     }
-    let response = request("/cover/1?v=b", &ctx);
+    let response = request("/cover/1?v=a", &ctx);
     assert_eq!(response.status, 200);
-    assert_eq!(header(&response, "Cache-Control"), Some(NO_STORE));
+    assert_eq!(header(&response, "Cache-Control"), Some(IMMUTABLE));
     assert_eq!(ctx.queue.lock().unwrap().len(), 1);
     *ctx.cover.lock().unwrap() = None;
     ctx.generated = None;
@@ -265,6 +277,52 @@ fn cover_queue_and_cache_headers() {
     assert_error(request("/cover/1?v=a", &ctx), 404, ErrorCode::NotFound);
     ctx.wait = WaitResult::Timeout;
     assert_error(request("/cover/1?v=a", &ctx), 503, ErrorCode::Timeout);
+}
+
+#[test]
+fn stale_cover_queues_at_visible_priority_and_serves_generated_bytes() {
+    let (_dir, mut ctx) = Fake::new();
+    *ctx.cover.lock().unwrap() = Some(webp("a"));
+    let mut generated = webp("b");
+    generated.bytes.extend_from_slice(b"new");
+    ctx.generated = Some(generated.clone());
+    let response = request("/cover/1?v=b", &ctx);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, generated.bytes);
+    assert_eq!(header(&response, "Cache-Control"), Some(IMMUTABLE));
+    let queue = ctx.queue.lock().unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].priority, 1);
+    assert_eq!(queue[0].dedupe_key.as_deref(), Some("cover:1"));
+}
+
+#[test]
+fn stale_cover_falls_back_only_on_cover_wait_timeout() {
+    let (_dir, mut ctx) = Fake::new();
+    *ctx.cover.lock().unwrap() = Some(webp("a"));
+    ctx.wait = WaitResult::Failed;
+    assert_error(request("/cover/1?v=b", &ctx), 404, ErrorCode::NotFound);
+
+    ctx.wait = WaitResult::Timeout;
+    let response = request("/cover/1?v=b", &ctx);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, WEBP);
+    assert_eq!(header(&response, "Cache-Control"), Some(NO_STORE));
+
+    let handler = ProtocolHandler::new(2).unwrap();
+    let route = parse("GET", "benzi://localhost/cover/1?v=b").unwrap();
+    let short = Duration::from_millis(150);
+    let long = Duration::from_secs(2);
+    ctx.delay_wait = long;
+    let begin = Instant::now();
+    let response = handler.handle_until(route.clone(), &ctx, begin + TOTAL_TIMEOUT, short);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, WEBP);
+    assert_eq!(header(&response, "Cache-Control"), Some(NO_STORE));
+    assert!(begin.elapsed() < long);
+
+    let response = handler.handle_until(route, &ctx, Instant::now() + short, long);
+    assert_error(response, 503, ErrorCode::Timeout);
 }
 
 #[test]
@@ -296,6 +354,7 @@ fn page_is_original_bytes_and_magic_determines_content_type() {
 #[test]
 fn both_deadlines_bound_blocking_callbacks() {
     let (_dir, mut ctx) = Fake::new();
+    let handler = ProtocolHandler::new(2).unwrap();
     assert_eq!(TOTAL_TIMEOUT, Duration::from_secs(10));
     assert_eq!(COVER_TIMEOUT, Duration::from_secs(5));
     let short = Duration::from_millis(35);
@@ -303,14 +362,101 @@ fn both_deadlines_bound_blocking_callbacks() {
     ctx.delay_wait = long;
     let begin = Instant::now();
     let route = parse("GET", "benzi://localhost/cover/1?v=a").unwrap();
-    let response = handle_with_timeouts(route, &ctx, long, short);
+    let response = handler.handle_until(route, &ctx, begin + long, short);
     assert_error(response, 503, ErrorCode::Timeout);
     assert!(begin.elapsed() < long / 2);
     ctx.delay_lookup = long;
     let begin = Instant::now();
     let route = parse("GET", "benzi://localhost/page/1/0?v=a").unwrap();
-    let response = handle_with_timeouts(route, &ctx, short, long);
+    let response = handler.handle_until(route, &ctx, begin + short, long);
     assert_error(response, 503, ErrorCode::Timeout);
     assert!(begin.elapsed() < long / 2);
     assert!(ctx.page_calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn hundred_slow_reads_wait_for_configured_slots() {
+    const LIMIT: usize = 4;
+    const REQUESTS: usize = 100;
+    let (_dir, mut ctx) = Fake::new();
+    let handler = ProtocolHandler::new(LIMIT).unwrap();
+    let peak = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (entered, reads) = mpsc::channel();
+    ctx.page_hook = Some({
+        let peak = Arc::clone(&peak);
+        let release = Arc::clone(&release);
+        let active = AtomicUsize::new(0);
+        Arc::new(move || {
+            let running = active.fetch_add(1, Ordering::Relaxed) + 1;
+            peak.fetch_max(running, Ordering::Relaxed);
+            entered.send(()).unwrap();
+            drop(
+                release
+                    .1
+                    .wait_while(release.0.lock().unwrap(), |released| !*released)
+                    .unwrap(),
+            );
+            thread::sleep(Duration::from_millis(10));
+            active.fetch_sub(1, Ordering::Relaxed);
+        })
+    });
+    let route = parse("GET", "benzi://localhost/page/1/0?v=a").unwrap();
+    thread::scope(|scope| {
+        let requests: Vec<_> = (0..REQUESTS)
+            .map(|_| scope.spawn(|| handler.handle(route.clone(), &ctx)))
+            .collect();
+        let filled = (0..LIMIT).all(|_| reads.recv_timeout(Duration::from_secs(3)).is_ok());
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        assert!(filled, "线程池未能填满配置的槽位");
+        for request in requests {
+            assert_eq!(request.join().unwrap().status, 200);
+        }
+    });
+    assert_eq!(ctx.page_calls.lock().unwrap().len(), REQUESTS);
+    assert_eq!(peak.load(Ordering::Relaxed), LIMIT);
+}
+
+#[test]
+fn timed_out_read_retains_slot_and_expired_queued_request_never_reads() {
+    let (_dir, mut ctx) = Fake::new();
+    let handler = ProtocolHandler::new(1).unwrap();
+    let (entered, started) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    ctx.page_hook = Some(Arc::new(move || {
+        if entered.send(()).is_ok() {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        }
+    }));
+    thread::scope(|scope| {
+        let first = parse("GET", "benzi://localhost/page/1/0?v=a").unwrap();
+        let first = scope.spawn(|| {
+            handler.handle_until(
+                first,
+                &ctx,
+                Instant::now() + Duration::from_millis(500),
+                COVER_TIMEOUT,
+            )
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_error(first.join().unwrap(), 503, ErrorCode::Timeout);
+
+        let queued = parse("GET", "benzi://localhost/page/1/1?v=a").unwrap();
+        let response = handler.handle_until(
+            queued,
+            &ctx,
+            Instant::now() + Duration::from_millis(50),
+            COVER_TIMEOUT,
+        );
+        assert_error(response, 503, ErrorCode::Timeout);
+        assert_eq!(*ctx.page_calls.lock().unwrap(), [0]);
+
+        drop(started);
+        release.send(()).unwrap();
+        let next = parse("GET", "benzi://localhost/page/1/2?v=a").unwrap();
+        assert_eq!(handler.handle(next, &ctx).status, 200);
+        assert_eq!(*ctx.page_calls.lock().unwrap(), [0, 2]);
+    });
 }
