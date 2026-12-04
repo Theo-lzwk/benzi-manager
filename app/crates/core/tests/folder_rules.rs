@@ -158,11 +158,11 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
             (3,1,2,'2024/02.28-29',0,'category',1),
             (4,1,3,'2024/02.28-29/C199',0,'category',1),
             (5,1,4,'2024/02.28-29/C199/模拟主题',0,'category',1),
-            (6,1,5,'2024/02.28-29/C199/模拟主题/小类',0,'category',1),
-            (7,1,6,'2024/02.28-29/C199/模拟主题/小类/近评分',0,'category',1),
-            (8,1,7,'2024/02.28-29/C199/模拟主题/小类/近评分/合成册',0,'multivolume',1),
-            (9,1,8,'2024/02.28-29/C199/模拟主题/小类/近评分/合成册/Vol.2',0,'book',1),
-            (10,1,8,'2024/02.28-29/C199/模拟主题/小类/近评分/合成册/第３巻',0,'book',1);
+            (6,1,5,'2024/02.28-29/C199/模拟主题/合成Ａ（画师Ｂ）',0,'category',1),
+            (7,1,6,'2024/02.28-29/C199/模拟主题/合成Ａ（画师Ｂ）/近评分',0,'category',1),
+            (8,1,7,'2024/02.28-29/C199/模拟主题/合成Ａ（画师Ｂ）/近评分/合成册',0,'multivolume',1),
+            (9,1,8,'2024/02.28-29/C199/模拟主题/合成Ａ（画师Ｂ）/近评分/合成册/Vol.2',0,'book',1),
+            (10,1,8,'2024/02.28-29/C199/模拟主题/合成Ａ（画师Ｂ）/近评分/合成册/第３巻',0,'book',1);
           INSERT INTO works(id,title,title_norm,rating,rating_source,created_at,updated_at) VALUES
             (1,'模拟一','模拟一',NULL,NULL,1,1),(2,'模拟二','模拟二',18,'manual',1,1);
           INSERT INTO editions(work_id,root_id,dir_id,rel_path,name,format,size_bytes,mtime_ns,page_count,added_at,updated_at,seen_scan_id)
@@ -179,6 +179,7 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
             (3, Meaning::Acquired, None),
             (4, Meaning::Event, None),
             (5, Meaning::TopicContainer, None),
+            (6, Meaning::Circle, None),
             (7, Meaning::Rating, Some("12")),
         ] {
             let path = tx.query_row("SELECT rel_path FROM dirs WHERE id=?1", [dir], |r| r.get(0))?;
@@ -227,9 +228,13 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
         first.1,
         [
             "1:保留标签:manual:1",
-            "1:小类:folder:1",
+            "1:合成Ａ:folder:1",
+            "1:合成Ａ（画师Ｂ）:folder:1",
+            "1:画师Ｂ:folder:1",
             "2:C199:folder:1",
-            "2:小类:folder:1"
+            "2:合成Ａ:folder:1",
+            "2:合成Ａ（画师Ｂ）:folder:1",
+            "2:画师Ｂ:folder:1"
         ]
     );
     assert_eq!(

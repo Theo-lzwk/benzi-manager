@@ -108,8 +108,7 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
 }
 
 fn attribution(meaning: FolderMeaning, name: &str) -> TagGroup {
-    let normalized: String = name.nfkc().collect();
-    if let Some((circle, author)) = author_pair(&normalized) {
+    if let Some((circle, author)) = author_pair(name) {
         return vec![
             (TagNamespace::Circle, circle.to_owned()),
             (TagNamespace::Author, author.to_owned()),
@@ -174,11 +173,10 @@ fn project(result: &mut Effects, rules: &RootRules, path: &str, work_name: &str)
                     }
                 }
                 Type => {
-                    let normalized: String = name.nfkc().collect();
                     offer(
                         &mut result.publication,
                         depth,
-                        tag(Tag::Type, type_name(&normalized).unwrap_or(name)),
+                        tag(Tag::Type, type_name(name).unwrap_or(name)),
                     );
                 }
                 PersonalTag => offer(&mut result.personal, depth, tag(Tag::Personal, chosen)),
