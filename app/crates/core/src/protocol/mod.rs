@@ -111,6 +111,14 @@ pub trait ProtocolContext: Send + Sync + 'static {
         -> Result<Option<EditionSource>, ErrorCode>;
     /// 获取当前挂载点，离线卷返回 None。
     fn volume_mount(&self, id: VolumeId, deadline: Instant) -> Result<Option<PathBuf>, ErrorCode>;
+    /// 获取根目录可访问时的挂载点。卷在线但目录不可列出时也可返回 None。
+    fn root_mount(
+        &self,
+        source: &EditionSource,
+        deadline: Instant,
+    ) -> Result<Option<PathBuf>, ErrorCode> {
+        self.volume_mount(source.volume_id, deadline)
+    }
     /// 查缩略图库当前保存的封面。
     fn cover(&self, id: EditionId, deadline: Instant) -> Result<Option<Cover>, ErrorCode>;
     /// 查询版本当前封面 rev 是否有生成失败记录，可使用 `thumbs::has_current_cover_failure`。
@@ -221,7 +229,7 @@ fn serve(
         return Err(ErrorCode::NotFound);
     }
     check_time(deadline)?;
-    let mount = ctx.volume_mount(source.volume_id, deadline)?;
+    let mount = ctx.root_mount(&source, deadline)?;
     check_time(deadline)?;
     let location = mount
         .as_deref()

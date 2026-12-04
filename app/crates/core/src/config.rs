@@ -76,7 +76,9 @@ fn resolve(
 }
 
 fn is_readable_directory(path: &Path) -> bool {
-    fs::read_dir(path).is_ok_and(|mut entries| entries.next().transpose().is_ok())
+    path.canonicalize()
+        .and_then(fs::read_dir)
+        .is_ok_and(|mut entries| entries.next().transpose().is_ok())
 }
 
 #[cfg(test)]

@@ -400,6 +400,10 @@ impl Dispatcher {
         let Some(id) = self.db.read(|c| repo::active_id(c, &key))? else {
             return Ok(false);
         };
+        self.cancel_id(id)
+    }
+
+    pub(super) fn cancel_id(&mut self, id: JobId) -> Result<bool, JobError> {
         if let Some(run) = self.running.get(&id) {
             self.db
                 .write(move |tx| repo::request_cancel(tx, id, now_ms()))?;
@@ -414,6 +418,10 @@ impl Dispatcher {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    pub(super) fn set_cpu_limit(&mut self, limit: usize) {
+        self.config.cpu_limit = limit.max(1);
     }
 
     pub(super) fn set_visible(&mut self, kind: String, ids: Vec<i64>) -> Result<(), JobError> {
@@ -472,6 +480,9 @@ impl Dispatcher {
         let Outcome::Returned(outcome) = outcome else {
             return Completion::Fail(ErrorCode::Internal);
         };
+        if matches!(outcome, Err(ErrorCode::Cancelled)) {
+            return Completion::Cancel;
+        }
         let interrupted_io = match (run.resource, outcome) {
             (JobResource::Io(id), Err(ErrorCode::Io)) => {
                 !self.volumes.is_online(id) || run.generation != Some(self.volumes.generation(id))
@@ -704,6 +715,9 @@ impl Dispatcher {
                 }
                 self.handle(event);
             }
+        }
+        for run in self.running.values() {
+            run.cancelled.store(true, Ordering::Release);
         }
         drop(inbox);
         for waiter in self

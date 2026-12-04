@@ -376,6 +376,7 @@ pub struct CardFields {
     pub title: String,
     pub rating: Option<i64>,
     pub edition_id: EditionId,
+    pub volume_id: super::VolumeId,
     pub format: EditionFormat,
     pub status: EditionStatus,
     pub file: EditionFile,
@@ -410,17 +411,22 @@ pub fn cards_by_edition_ids(
 fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>, DbError> {
     let mut stmt = conn.prepare_cached(
         "SELECT w.id,w.title,w.rating,e.id,e.format,e.status,e.size_bytes,e.mtime_ns,e.page_count,
-         e.seen_scan_id,e.fp,e.fp_algo,e.added_at,p.page,p.page_count,p.updated_at
+         e.seen_scan_id,e.fp,e.fp_algo,e.added_at,p.page,p.page_count,p.updated_at,roots.volume_id
          FROM json_each(?1) requested
          JOIN editions e ON e.id=CASE WHEN ?2
              THEN (SELECT id FROM editions WHERE work_id=requested.value ORDER BY id LIMIT 1)
              ELSE requested.value END
          JOIN works w ON w.id=e.work_id
+         JOIN roots ON roots.id=e.root_id
          LEFT JOIN progress p ON p.edition_id=e.id ORDER BY requested.key",
     )?;
     let mut tags = conn.prepare_cached(
         "SELECT t.id,t.namespace,t.name,wt.source FROM work_tags wt JOIN tags t ON t.id=wt.tag_id
-         WHERE wt.work_id=?1 ORDER BY t.id LIMIT 8",
+         WHERE wt.work_id=?1 ORDER BY (wt.source<>'manual'),
+           CASE t.namespace WHEN 'author' THEN 0 WHEN 'circle' THEN 1 WHEN 'ip' THEN 2
+             WHEN 'character' THEN 3 WHEN 'content' THEN 4 WHEN 'language' THEN 5
+             WHEN 'group' THEN 6 WHEN 'attribute' THEN 7 WHEN 'source' THEN 8
+             WHEN 'type' THEN 9 ELSE 10 END, t.id LIMIT 8",
     )?;
     let mut rows = stmt.query(params![ids, by_work])?;
     let mut result = Vec::new();
@@ -451,6 +457,7 @@ fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>,
             work_id,
             edition_id,
             progress,
+            volume_id: r.get(16)?,
             tags: chips,
             title: r.get(1)?,
             rating: r.get(2)?,
@@ -468,6 +475,23 @@ fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>,
     }
     Ok(result)
 }
+/// 按 ID 顺序查询作品的所有版本及它们所在的卷。
+pub fn list_for_work(
+    conn: &Connection,
+    id: WorkId,
+) -> Result<Vec<(Edition, super::VolumeId)>, DbError> {
+    let mut statement = conn.prepare_cached(select_editions!("WHERE work_id=?1 ORDER BY id"))?;
+    let mut volume = conn.prepare_cached("SELECT volume_id FROM roots WHERE id=?1")?;
+    let mut rows = statement.query([id])?;
+    let mut editions = Vec::new();
+    while let Some(row) = rows.next()? {
+        let edition = as_edition(row)?;
+        let volume_id = volume.query_row([edition.location.root_id], |r| r.get(0))?;
+        editions.push((edition, volume_id));
+    }
+    Ok(editions)
+}
+
 /// 列出主库中仍然存在的版本，包括标记为 missing 的版本。
 pub fn list_ids(conn: &Connection) -> Result<Vec<EditionId>, DbError> {
     let mut statement = conn.prepare("SELECT id FROM editions")?;

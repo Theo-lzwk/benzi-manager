@@ -1,56 +1,73 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod bench;
+mod dto;
+mod error;
+mod events;
 mod ipc;
+mod jobs;
+mod library;
+mod paths;
+mod protocol;
+mod roots;
+mod state;
+mod watch;
 
-use benzi_core::config::{self, AppInfo};
-use std::{io, path};
-use tauri::{Manager, WebviewWindowBuilder};
+use benzi_core::config;
+use events::Event;
+use state::AppState;
+use std::io;
+use tauri::{Emitter, Manager, RunEvent, WebviewWindowBuilder};
 
-fn webview_data_dir(info: &AppInfo) -> io::Result<path::PathBuf> {
-    let directory = path::absolute(info.data_dir.join("webview2"))?;
-
-    if let Some(library) = &info.library {
-        let library = path::absolute(library)?;
-        let overlaps = directory.starts_with(&library) || library.starts_with(&directory);
-        let resolved_overlap = library.canonicalize().is_ok_and(|library| {
-            if let Ok(directory) = directory.canonicalize() {
-                directory.starts_with(&library) || library.starts_with(&directory)
-            } else {
-                directory
-                    .ancestors()
-                    .skip(1)
-                    .find_map(|ancestor| ancestor.canonicalize().ok())
-                    .is_some_and(|ancestor| ancestor.starts_with(library))
-            }
-        });
-        if overlaps || resolved_overlap {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "WebView2 数据目录不能与只读资料库重叠",
-            ));
-        }
+fn main() -> anyhow::Result<()> {
+    if bench::run(std::env::args_os().skip(1))? {
+        return Ok(());
     }
-
-    Ok(directory)
-}
-
-fn main() -> tauri::Result<()> {
-    ipc::register(tauri::Builder::default())
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init());
+    let app = ipc::register(protocol::register(builder))
         .setup(|app| {
-            let info = config::app_info()?;
-            let data_directory = webview_data_dir(&info)?;
+            let handle = app.handle().clone();
+            let state = AppState::open(config::app_info()?, move |event| {
+                let result = match event {
+                    Event::Progress(event) => handle.emit("scan:progress", event),
+                    Event::Finished(event) => handle.emit("scan:finished", event),
+                    Event::Library(event) => handle.emit("library:changed", event),
+                    Event::Thumbs(event) => handle.emit("thumb:ready", event),
+                    Event::Jobs(event) => handle.emit("jobs:summary", event),
+                    Event::Volume(event) => handle.emit("volume:changed", event),
+                };
+                if let Err(e) = result {
+                    log::warn!("无法发出应用事件：{e}");
+                }
+            })?;
             let window = app
                 .config()
                 .app
                 .windows
                 .first()
                 .ok_or_else(|| io::Error::other("缺少主窗口配置"))?;
-            app.manage(info);
+            let directory = state.info.data_dir.join("webview2");
+            app.manage(state);
             WebviewWindowBuilder::from_config(app, window)?
-                .data_directory(data_directory)
+                .data_directory(directory)
                 .build()?;
+            app.state::<AppState>().start();
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?;
+    app.run(|app, event| {
+        if matches!(event, RunEvent::Exit) {
+            app.state::<AppState>().shutdown();
+        }
+    });
+    Ok(())
 }
