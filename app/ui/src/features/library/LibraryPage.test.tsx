@@ -277,8 +277,41 @@ test("十次变更合并为两次查询，补查使用最新筛选条件和结�
   expect(screen.getByText("サンプル作品 00011")).toBeTruthy();
 });
 
-test("封面双击直接打开，关闭后原地重开读取刚保存的进度", async () => {
-  mockIPC(createLibraryMock(100, lifetime.signal), { shouldMockEvents: true });
+test("卡片批量请求尚未返回时双击仍可直接打开查看器", async () => {
+  const mock = createLibraryMock(3, lifetime.signal);
+  mockIPC(
+    (name, payload) =>
+      name === "library_cards" ? new Promise(() => {}) : mock(name, payload),
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
+  const [tile] = await grid.findAllByRole("option");
+  expect(within(tile).getByLabelText("正在读取卡片")).toBeTruthy();
+  fireEvent.click(tile, { detail: 1 });
+  fireEvent.click(tile, { detail: 2 });
+  fireEvent.doubleClick(tile);
+  const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  expect(await viewer.findByRole("slider")).toHaveProperty("value", "1");
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+});
+
+test("封面双击直接打开，原地重开时等待关闭进度写完", async () => {
+  const mock = createLibraryMock(100, lifetime.signal);
+  let opens = 0;
+  let finishSave: (() => void) | undefined;
+  mockIPC(
+    (name, payload) => {
+      if (name === "edition_open") opens += 1;
+      if (name === "progress_set") {
+        return new Promise((resolve) => {
+          finishSave = () => resolve(mock(name, payload));
+        });
+      }
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
   render(<App />);
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   scroll(grid, TILE_HEIGHT * 4);
@@ -302,7 +335,12 @@ test("封面双击直接打开，关闭后原地重开读取刚保存的进度",
   expect(document.activeElement).toBe(grid);
   await doubleClick();
   viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  expect(opens).toBe(1);
+  expect(viewer.queryByRole("slider")).toBeNull();
+  expect(finishSave).toBeDefined();
+  await act(async () => finishSave?.());
   expect(await viewer.findByRole("slider")).toHaveProperty("value", "2");
+  expect(opens).toBe(2);
 });
 
 test("thumb:ready 只重试当前失败的封面并使用事件中的修订号", async () => {
