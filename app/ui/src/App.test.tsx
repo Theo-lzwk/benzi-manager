@@ -543,6 +543,7 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
       running: 1,
       failed: 0,
       paused: false,
+      applyingFolderRules: false,
     });
   });
   expect(within(footer).getByText("扫描中 3 个目录")).toBeTruthy();
@@ -647,6 +648,7 @@ test("状态栏显示后台正在应用文件夹规则", async () => {
     running: 0,
     failed: 0,
     paused: false,
+    applyingFolderRules: false,
   };
   const applying = { ...summary, applyingFolderRules: true };
   await act(() => emitMockEvent(EVENTS.jobsSummary, applying));

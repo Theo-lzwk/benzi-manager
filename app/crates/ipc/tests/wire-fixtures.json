@@ -112,7 +112,7 @@
     "suggested": { "meaning": "topic_container", "value": null, "source": "suggested" }
   },
   "OpenEditionResult": { "editionId": 4, "pageCount": 12, "startPage": 0, "rev": "1a" },
-  "JobsSummary": { "queued": [0, 1, 2, 3], "running": 1, "failed": 0, "paused": false },
+  "JobsSummary": { "queued": [0, 1, 2, 3], "running": 1, "failed": 0, "paused": false, "applyingFolderRules": true },
   "Settings": {
     "scanThreads": null,
     "watchQuietSecs": 3,

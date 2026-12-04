@@ -41,11 +41,9 @@ export function StatusBar({
           后台排队 {background} 项{jobs.paused ? " · 已暂停" : ""}
         </span>
       )}
-      {jobs &&
-        "applyingFolderRules" in jobs &&
-        jobs.applyingFolderRules === true && (
-          <span role="status">正在应用文件夹规则</span>
-        )}
+      {jobs?.applyingFolderRules && (
+        <span role="status">正在应用文件夹规则</span>
+      )}
       {services?.state === "starting" && (
         <span role="status">正在启动后台服务…</span>
       )}

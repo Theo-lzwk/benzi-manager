@@ -11,17 +11,9 @@ pub(crate) enum Event {
     Finished(ScanSummary),
     Library(LibraryChanged),
     Thumbs(ThumbReady),
-    Jobs(JobUpdate),
+    Jobs(JobsSummary),
     Volume(VolumeDto),
     Services(ServicesStatus),
-}
-
-#[derive(Clone, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct JobUpdate {
-    #[serde(flatten)]
-    pub summary: JobsSummary,
-    pub applying_folder_rules: bool,
 }
 
 #[derive(Clone)]
@@ -104,8 +96,8 @@ struct Pending {
     reset: bool,
     thumbs_at: Option<Instant>,
     thumbs: BTreeMap<i64, ThumbReadyItem>,
-    jobs: Option<JobUpdate>,
-    last_jobs: Option<(Instant, JobUpdate)>,
+    jobs: Option<JobsSummary>,
+    last_jobs: Option<(Instant, JobsSummary)>,
 }
 
 impl Pending {
@@ -334,14 +326,12 @@ mod tests {
             .push(progress(1), now + Duration::from_millis(250))
             .is_some());
         let jobs = |running| {
-            Event::Jobs(JobUpdate {
+            Event::Jobs(JobsSummary {
+                queued: (0, 0, 0, 0),
+                running,
+                failed: 0,
+                paused: false,
                 applying_folder_rules: false,
-                summary: JobsSummary {
-                    queued: (0, 0, 0, 0),
-                    running,
-                    failed: 0,
-                    paused: false,
-                },
             })
         };
         assert!(pending.push(jobs(1), now).is_some());
@@ -355,7 +345,35 @@ mod tests {
             .push(jobs(3), now + Duration::from_millis(30))
             .is_none());
         assert!(
-            matches!(&pending.flush(now + Duration::from_secs(1))[..], [Event::Jobs(s)] if s.summary.running == 3)
+            matches!(&pending.flush(now + Duration::from_secs(1))[..], [Event::Jobs(s)] if s.running == 3)
         );
+    }
+
+    #[test]
+    fn emits_one_job_summary_for_each_folder_activity_change_with_equal_counts() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        let jobs = |applying_folder_rules| {
+            Event::Jobs(JobsSummary {
+                queued: (0, 0, 1, 0),
+                running: 0,
+                failed: 0,
+                paused: true,
+                applying_folder_rules,
+            })
+        };
+        assert!(pending.push(jobs(false), now).is_some());
+        for (second, active) in [(1, true), (2, false)] {
+            let at = now + Duration::from_secs(second);
+            assert!(pending
+                .push(jobs(active), at - Duration::from_millis(1))
+                .is_none());
+            assert!(matches!(
+                &pending.flush(at)[..],
+                [Event::Jobs(summary)] if summary.applying_folder_rules == active
+            ));
+            assert!(pending.push(jobs(active), at).is_none());
+            assert!(pending.flush(at + Duration::from_secs(1)).is_empty());
+        }
     }
 }

@@ -199,6 +199,7 @@ export function createLibraryMock(
       running: scans.size,
       failed: 0,
       paused,
+      applyingFolderRules: false,
     };
   }
 
