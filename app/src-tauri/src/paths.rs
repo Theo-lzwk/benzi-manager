@@ -63,11 +63,30 @@ pub(crate) fn listable(path: &Path) -> io::Result<()> {
     fs::read_dir(path)?.next().transpose().map(drop)
 }
 
-pub(crate) fn lock(data: &Path) -> Result<File, IpcError> {
-    let path = data.join("benzi.lock");
-    if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+fn check_file_destination(path: &Path) -> Result<(), IpcError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_error(e)),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(error(ErrorCode::PathNotAllowed));
+        }
+    }
+    if !metadata.is_file() {
         return Err(error(ErrorCode::PathNotAllowed));
     }
+    Ok(())
+}
+
+pub(crate) fn lock(data: &Path) -> Result<File, IpcError> {
+    let path = data.join("benzi.lock");
+    check_file_destination(&path)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(windows)]
@@ -198,6 +217,12 @@ pub(crate) fn check_data_dir(
     if !within(&webview, data) || webview == data {
         return Err(error(ErrorCode::PathNotAllowed));
     }
+    // 即使主库文件不存在，SQLite 仍可能打开或修改这些文件。
+    for name in ["library.db", "thumbs.db"] {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            check_file_destination(&data.join(format!("{name}{suffix}")))?;
+        }
+    }
     let conn = match read_existing_db(&data.join("library.db")) {
         Ok(conn) => conn,
         Err(DbError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -264,6 +289,22 @@ mod tests {
             check_data_dir(root.path(), Some(&data)).unwrap_err().code,
             benzi_ipc::ErrorCode::PathNotAllowed
         );
+    }
+
+    #[test]
+    fn preflight_rejects_non_file_database_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = resolve(dir.path()).unwrap();
+        for name in ["library.db", "thumbs.db", "thumbs.db-wal", "library.db-shm"] {
+            let destination = data.join(name);
+            fs::create_dir(&destination).unwrap();
+            assert_eq!(
+                check_data_dir(&data, None).unwrap_err().code,
+                benzi_ipc::ErrorCode::PathNotAllowed
+            );
+            fs::remove_dir(destination).unwrap();
+        }
+        assert!(!data.join("benzi.lock").exists());
     }
 
     #[cfg(windows)]
