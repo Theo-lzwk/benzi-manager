@@ -216,6 +216,10 @@ impl Debouncer {
                         deliver(WatchScope::Overflow);
                         break;
                     }
+                    Some(Notification::Terminated) => {
+                        deliver(WatchScope::Terminated);
+                        return;
+                    }
                     None => {
                         idle = true;
                         break;
@@ -230,7 +234,9 @@ impl Debouncer {
                     .min(rearm_interval.saturating_sub(rearmed.elapsed()));
                 let timeout = self
                     .rescan
-                    .or_else(|| self.pending.values().copied().min())
+                    .into_iter()
+                    .chain(self.pending.values().copied())
+                    .min()
                     .map_or(max_wait, |at| {
                         self.quiet.saturating_sub(at.elapsed()).min(max_wait)
                     });
@@ -242,14 +248,7 @@ impl Debouncer {
         }
     }
 
-    fn handle(&mut self, event: notify::Result<Event>) -> bool {
-        let Ok(event) = event else {
-            return true;
-        };
-        if event.need_rescan() {
-            self.schedule_rescan();
-            return false;
-        }
+    fn handle(&mut self, event: Event) -> bool {
         if matches!(event.kind, EventKind::Access(_)) {
             return false;
         }
@@ -352,16 +351,11 @@ impl Debouncer {
     }
 
     fn schedule_rescan(&mut self) {
-        self.pending.clear();
-        self.rescan = Some(Instant::now());
+        self.rescan.get_or_insert_with(Instant::now);
     }
 
     fn merge(&mut self, path: String) {
         let now = Instant::now();
-        if let Some(at) = &mut self.rescan {
-            *at = now;
-            return;
-        }
         let parents = path.rmatch_indices('/').map(|(i, _)| &path[..i]);
         for parent in std::iter::once(path.as_str())
             .chain(parents)
@@ -439,22 +433,48 @@ mod tests {
     }
 
     #[test]
-    fn overflow_replaces_pending_directories_with_one_root_check() {
+    fn rescan_flag_requests_root_check_without_waiting_for_quiet() {
         let mut watcher = debouncer();
-        watcher.merge("book".into());
-        assert!(!watcher.handle(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan))));
-        watcher.merge("another".into());
-        assert!(watcher.take_ready().is_none());
-        watcher.rescan = Some(Instant::now() - watcher.quiet);
-        assert_eq!(watcher.take_ready(), Some(WatchScope::Overflow));
-        assert!(watcher.take_ready().is_none());
+        watcher.merge("discarded".into());
+        let (send, events) = Inbox::channel();
+        send.send(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
+        send.send(Ok(Event::new(EventKind::Remove(RemoveKind::File))
+            .add_path(PathBuf::from("fresh/001.jpg"))));
+        send.send(Err(notify::Error::generic("结束测试")));
 
-        watcher.merge("book".into());
-        watcher.quiet = Duration::ZERO;
+        let (ready, received) = mpsc::channel();
+        let callback: Ready = Box::new(move |batch| ready.send(batch.scope).unwrap());
+        watcher.run(
+            events,
+            REARM_INTERVAL,
+            &CallbackState::default(),
+            &callback,
+            |_| panic!("不应重订阅"),
+        );
+        assert_eq!(received.try_recv().unwrap(), WatchScope::Overflow);
+        assert_eq!(received.try_recv().unwrap(), WatchScope::Terminated);
+        assert!(received.try_recv().is_err());
+        assert!(!watcher.pending.contains_key("discarded"));
+        assert!(watcher.pending.contains_key("fresh"));
+    }
+
+    #[test]
+    fn fallback_root_check_preserves_independent_directory_deadlines() {
+        let mut watcher = debouncer();
+        watcher.schedule_rescan();
+        watcher
+            .pending
+            .insert("quiet".into(), Instant::now() - watcher.quiet);
         assert_eq!(
             watcher.take_ready(),
-            Some(WatchScope::Directories(vec!["book".into()]))
+            Some(WatchScope::Directories(vec!["quiet".into()]))
         );
+
+        watcher.rescan = Some(Instant::now() - watcher.quiet);
+        watcher.schedule_rescan();
+        watcher.merge("busy".into());
+        assert_eq!(watcher.take_ready(), Some(WatchScope::Overflow));
+        assert!(watcher.pending.contains_key("busy"));
     }
 
     #[test]
@@ -548,7 +568,8 @@ mod tests {
         watcher.quiet = Duration::ZERO;
         watcher.merge("discarded".into());
         let (send, events) = Inbox::channel();
-        send.send(Err(notify::Error::generic("丢弃积压")));
+        send.send(Ok(Event::new(EventKind::Remove(RemoveKind::File))
+            .add_path(PathBuf::from("queued/001.jpg"))));
         for _ in 0..MAX_BACKLOG {
             send.send(Ok(Event::new(EventKind::Access(AccessKind::Any))));
         }
@@ -572,6 +593,29 @@ mod tests {
             received.try_recv().unwrap(),
             WatchScope::Directories(vec!["fresh".into()])
         );
+        assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn terminal_error_survives_backlog_overflow() {
+        let mut watcher = debouncer();
+        let (send, events) = Inbox::channel();
+        for _ in 0..=MAX_BACKLOG {
+            send.send(Ok(Event::new(EventKind::Access(AccessKind::Any))));
+        }
+        send.send(Err(notify::Error::generic("终止通知")));
+
+        let (ready, received) = mpsc::channel();
+        let callbacks = Arc::new(CallbackState::default());
+        let stop = Arc::clone(&callbacks);
+        let callback: Ready = Box::new(move |batch| {
+            ready.send(batch.scope).unwrap();
+            stop.stop();
+        });
+        watcher.run(events, REARM_INTERVAL, &callbacks, &callback, |_| {
+            panic!("不应重订阅")
+        });
+        assert_eq!(received.try_recv().unwrap(), WatchScope::Terminated);
         assert!(received.try_recv().is_err());
     }
 
@@ -605,7 +649,7 @@ mod tests {
         let mut watcher = debouncer();
         watcher.root = PathBuf::from(r"C:\synthetic");
         let removed = Event::new(EventKind::Remove(RemoveKind::Folder));
-        assert!(!watcher.handle(Ok(removed.clone().add_path(watcher.root.join("book")))));
-        assert!(watcher.handle(Ok(removed.add_path(watcher.root.clone()))));
+        assert!(!watcher.handle(removed.clone().add_path(watcher.root.join("book"))));
+        assert!(watcher.handle(removed.add_path(watcher.root.clone())));
     }
 }

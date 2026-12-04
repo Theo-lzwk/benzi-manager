@@ -10,13 +10,15 @@ pub(super) const MAX_BACKLOG: usize = 100_000;
 
 #[derive(Default)]
 struct Backlog {
-    events: VecDeque<notify::Result<Event>>,
+    events: VecDeque<Event>,
     overflowed: bool,
+    terminated: bool,
 }
 
 pub(super) enum Notification {
-    Event(notify::Result<Event>),
+    Event(Event),
     Overflow,
+    Terminated,
 }
 
 pub(super) struct InboxSender {
@@ -27,14 +29,15 @@ pub(super) struct InboxSender {
 impl InboxSender {
     pub(super) fn send(&self, event: notify::Result<Event>) {
         let mut backlog = self.backlog.lock().unwrap_or_else(PoisonError::into_inner);
-        if backlog.overflowed {
+        if backlog.terminated {
             return;
         }
         let was_empty = backlog.events.is_empty();
-        if backlog.events.len() == MAX_BACKLOG {
-            backlog.overflowed = true;
-        } else {
-            backlog.events.push_back(event);
+        match event {
+            Err(_) => backlog.terminated = true,
+            Ok(_) if backlog.overflowed => return,
+            Ok(_) if backlog.events.len() == MAX_BACKLOG => backlog.overflowed = true,
+            Ok(event) => backlog.events.push_back(event),
         }
         drop(backlog);
         // 队列从空变为非空时唤醒工作线程，积压期间无需逐条发送唤醒信号。
@@ -71,10 +74,18 @@ impl Inbox {
             // 摘下整段积压，在锁外释放，回调可继续接收新的通知。
             let discarded = mem::take(&mut *backlog);
             drop(backlog);
-            drop(discarded);
-            return Some(Notification::Overflow);
+            return Some(if discarded.terminated {
+                Notification::Terminated
+            } else {
+                Notification::Overflow
+            });
         }
-        backlog.events.pop_front().map(Notification::Event)
+        match backlog.events.pop_front() {
+            Some(event) if event.need_rescan() => Some(Notification::Overflow),
+            Some(event) => Some(Notification::Event(event)),
+            None if backlog.terminated => Some(Notification::Terminated),
+            None => None,
+        }
     }
 
     pub(super) fn wait(&self, timeout: Duration) -> Result<(), mpsc::RecvTimeoutError> {
