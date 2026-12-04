@@ -5,7 +5,7 @@
 型号: GPT-6.2 Sol · 推理档位 超高（自审：GPT-6.2 Sol · 高）
 前置: T-P0-007、T-P1-002、T-P1-003、T-P1-004、T-P1-005 已合并；规格 S002
 可并行: 可以和 T-P1-007（界面，用模拟数据）同时进行
-文档版本: D1.3
+文档版本: D1.4
 ---
 
 # T-P1-006 · 应用接线与 IPC 命令实现
@@ -33,6 +33,10 @@
 - 注册调度器处理器：`scan_full` / `scan_incremental`（调用 T-P1-002 的 `run_scan`，资源 `io:<卷>`，扫描线程数按 S002 §1.5）、`verify`、`fingerprint`、`cover`、`thumbs_gc`。`apply_folder_rules` 由 T-P1-008 实现，本任务注册一个返回 `Done` 的空处理器并标 TODO（T-P1-008）。
 - 扫描结束后：为新增 / 指纹变化的版本排队封面任务（优先级 3）；发 `scan:finished` 和 `library:changed`。
 - 监控的 `WatchBatch` → 排队 `scan_incremental`（带 `subtree`，优先级 2）；卷上线 → 重挂监控 + 排队增量检查；卷离线 → 停监控、`scheduler.wake()`。
+  - （D1.4，T-P1-005 第 4 轮审查）`WatchBatch` 有三种：目录批次 → 按上面排队；`Overflow` → 排队整个根目录的增量检查（不带 `subtree`），监控继续；`Terminated` → 同样排队一次全根检查，监控已经退出，需要重挂。
+  - **重挂由本任务负责，不能只等卷上线事件**：根目录短暂不可访问又在两次卷轮询之间恢复时，卷监视器看不到变化，不会发上线事件。规定：收到 `Terminated` 后，立即检查根目录能否列出。能 → 马上重挂监控，并排队一次全根检查；不能 → 每 30 秒检查一次，直到能列出后重挂，或者卷离线事件到来时停止重试。卷上线事件到来时照常重挂；已经挂着的不要重复挂。
+  - 重试用调度器或一个轻量定时器都可以，但应用退出、删除根目录时要能立即取消。
+  - 测试：用可注入的监控工厂，模拟「`Terminated` 后根目录立即可用」和「前两次检查不可用、第三次可用」两种情况，断言最终只挂着一个监控，并各排了一次全根检查。
 - 退出时：`scheduler.shutdown(2 s)`、停止监控和卷监视器。
 - 选择文件夹对话框：注册 `tauri-plugin-dialog`（Rust 侧，确切版本，许可证 MIT / Apache-2.0），capability 只开 `dialog:allow-open`。界面通过 `src/ipc/dialog.ts` 调用（T-P1-007 编写，内部 `invoke("plugin:dialog|open", { options: { directory: true, multiple: false } })`），不新增 npm 依赖（沙箱里装不了 npm 包）。
 - 启动性能（审查人在沙箱外用 2.5 万本的库测）：从进程启动到 `app_info` 和首个 `library_query` 返回 < 1 秒（R002 第 5 节：冷启动到封面墙可操作 < 1.5 秒）。
