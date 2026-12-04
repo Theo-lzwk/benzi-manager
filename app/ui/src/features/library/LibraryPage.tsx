@@ -26,6 +26,7 @@ import {
 import { LIST_ROW_HEIGHT, VirtualList } from "../../components/VirtualList";
 import {
   commands,
+  type EditionId,
   type LibraryQuery,
   type SortKey,
   type WorkCard,
@@ -101,6 +102,7 @@ export function LibraryPage({
   hasRoots,
   goToRoots,
   open,
+  openViewer,
   preview,
 }: {
   store: LibraryStore;
@@ -108,6 +110,7 @@ export function LibraryPage({
   hasRoots: boolean | undefined;
   goToRoots: () => void;
   open: (id: WorkId) => void;
+  openViewer: (id: EditionId) => void;
   preview?: PreviewCover;
 }) {
   const [view, setView] = useState<LibraryView>("grid");
@@ -118,7 +121,7 @@ export function LibraryPage({
     async () => ({ query, data: await commands.libraryQuery(query) }),
     [query],
   );
-  const result = useResource(queryLibrary, refresh);
+  const result = useResource(queryLibrary, refresh, store.scheduleQuery);
   const ids = result.value?.data.ids ?? emptyIds;
   const grid = view === "grid";
   const window = useVirtualWindow(
@@ -263,6 +266,10 @@ export function LibraryPage({
             active={Math.min(active, ids.length - 1)}
             setActive={setActive}
             open={open}
+            read={(id) => {
+              const card = store.getCard(id);
+              if (card) openViewer(card.primaryEditionId);
+            }}
             renderTile={(id) => (
               <Tile card={store.getCard(id)} store={store} preview={preview} />
             )}
