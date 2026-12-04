@@ -559,7 +559,7 @@ export function createLibraryMock(
         const { rootId, parent } = args as FoldersArgs;
         const root = required(roots.get(rootId), "找不到示例根目录");
         if (parent !== null) return [];
-        const relPath = "示例分类";
+        const relPath = "C199";
         return [
           {
             rootId,
@@ -569,7 +569,7 @@ export function createLibraryMock(
             bookCount: root.editionCount,
             hasChildren: false,
             rule: folderRules.get(rootId + ":" + relPath) ?? null,
-            suggested: null,
+            suggested: { meaning: "event", value: null, source: "suggested" },
           },
         ] satisfies FolderNodeDto[];
       }

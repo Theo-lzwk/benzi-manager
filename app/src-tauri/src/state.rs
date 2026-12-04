@@ -331,6 +331,7 @@ impl Service {
             self.db.write(prepare_jobs).map_err(database)?;
             let opts = self.db.read(settings::get).map_err(database)?;
             let events = self.events.clone();
+            let db = self.db.clone();
             Scheduler::start(
                 self.db.clone(),
                 jobs::handlers(&self),
@@ -338,7 +339,18 @@ impl Service {
                 SchedulerConfig {
                     cpu_limit: cpu_limit(&opts),
                 },
-                Box::new(move |summary| events.send(Event::Jobs(dto::jobs(summary)))),
+                Box::new(move |summary| {
+                    let applying_folder_rules = db
+                        .read(benzi_core::db::repo::jobs::folder_rules_active)
+                        .unwrap_or_else(|err| {
+                            log::warn!("无法读取文件夹规则任务状态：{err}");
+                            false
+                        });
+                    events.send(Event::Jobs(crate::events::JobUpdate {
+                        summary: dto::jobs(summary),
+                        applying_folder_rules,
+                    }));
+                }),
             )
             .map(Arc::new)
             .map_err(job)
