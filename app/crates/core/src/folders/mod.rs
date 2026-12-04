@@ -49,14 +49,16 @@ fn heart_count(name: &str) -> Option<usize> {
 }
 
 fn type_name(name: &str) -> Option<&str> {
-    let (prefix, value) = name.split_once('.')?;
-    digits(prefix)
+    let (prefix, value) = name.split_once(['.', '．', '﹒', '․'])?;
+    (!prefix.is_empty() && prefix.nfkc().all(|ch| ch.is_ascii_digit()))
         .then(|| value.trim())
         .filter(|value| !value.is_empty())
 }
 
 fn author_pair(name: &str) -> Option<(&str, &str)> {
-    let (circle, author) = name.strip_suffix(')')?.rsplit_once('(')?;
+    let (circle, author) = name
+        .strip_suffix([')', '）', '﹚', '⁾', '₎'])?
+        .rsplit_once(['(', '（', '﹙', '⁽', '₍'])?;
     let pair = (circle.trim(), author.trim());
     (!pair.0.is_empty() && !pair.1.is_empty()).then_some(pair)
 }
@@ -82,7 +84,8 @@ pub fn suggest(
     if !matches!(kind, DirKind::Category | DirKind::Multivolume) {
         return None;
     }
-    let name: String = leaf(path).nfkc().collect();
+    let original_name = leaf(path);
+    let name: String = original_name.nfkc().collect();
     let parent_name = if parent(path).is_empty() {
         root_name
     } else {
@@ -98,7 +101,7 @@ pub fn suggest(
         "主题" => Meaning::TopicContainer,
         "散本" => Meaning::Single,
         _ if in_author_container => {
-            if author_pair(&name).is_some() {
+            if author_pair(original_name).is_some() {
                 Meaning::Circle
             } else {
                 Meaning::Author
@@ -112,7 +115,7 @@ pub fn suggest(
                 Meaning::Acquired
             } else if event(&name) {
                 Meaning::Event
-            } else if !dates::looks_like_date(&name) && type_name(&name).is_some() {
+            } else if !dates::looks_like_date(&name) && type_name(original_name).is_some() {
                 Meaning::Type
             } else {
                 return None;

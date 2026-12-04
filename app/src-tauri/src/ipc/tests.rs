@@ -885,9 +885,21 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
 #[cfg(windows)]
 #[test]
 fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
+    use std::os::windows::ffi::OsStrExt;
+
     let temp = tempfile::tempdir().unwrap();
-    let library = temp.path().join("synthetic-library");
-    let book = library.join("C199/♥♥/合成册");
+    let library = temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("合成資料".repeat(32))
+        .join("テスト分類".repeat(32));
+    let book = library
+        .join("C199")
+        .join("♥♥")
+        .join("３． 合成Ａ")
+        .join("合成册");
+    assert!(library.as_os_str().encode_wide().count() > 260);
     fs::create_dir_all(&book).unwrap();
     fs::write(book.join("synthetic.bmp"), synthetic_bmp()).unwrap();
 
@@ -922,10 +934,17 @@ fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].name, "♥♥");
     assert_eq!(children[0].book_count, 1);
-    assert!(!children[0].has_children);
+    assert!(children[0].has_children);
     assert_eq!(
         children[0].suggested.as_ref().unwrap().value.as_deref(),
         Some("16")
+    );
+    let publication = folders(Some("C199/♥♥"));
+    assert_eq!(publication.len(), 1);
+    assert_eq!(publication[0].name, "３． 合成Ａ");
+    assert_eq!(
+        publication[0].suggested.as_ref().unwrap().meaning,
+        FolderMeaning::Type
     );
 
     let query = call::<LibraryQueryResult>(&window, "library_query", query_body());
@@ -943,14 +962,28 @@ fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
     );
     call::<JobId>(&window, "folder_rule_set", event);
     call::<JobId>(&window, "folder_rule_set", rating("14"));
+    call::<JobId>(
+        &window,
+        "folder_rule_set",
+        json!({"args": {
+            "rootId": root.id, "relPath": publication[0].rel_path, "meaning": "type", "value": null
+        }}),
+    );
     wait_for(|| {
         let work = detail();
-        work.card.rating == Some(7.0) && work.tags.iter().any(|tag| tag.tag.name == "C199")
+        work.card.rating == Some(7.0)
+            && work.tags.iter().any(|tag| {
+                tag.tag.namespace == TagNamespace::Source
+                    && tag.tag.name == "C199"
+                    && tag.source == TagSource::Folder
+            })
+            && work.tags.iter().any(|tag| {
+                tag.tag.namespace == TagNamespace::Type
+                    && tag.tag.name == "合成Ａ"
+                    && tag.source == TagSource::Folder
+            })
     });
-    let work = detail();
-    assert_eq!(work.rating_source, Some(RatingSource::Folder));
-    assert_eq!(work.tags[0].tag.namespace, TagNamespace::Source);
-    assert_eq!(work.tags[0].source, TagSource::Folder);
+    assert_eq!(detail().rating_source, Some(RatingSource::Folder));
 
     let after = folders(Some("C199"));
     assert_eq!(
@@ -974,6 +1007,26 @@ fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
         folders(Some("C199"))[0].rule.as_ref().unwrap().meaning,
         FolderMeaning::None
     );
+
+    let set_category = |meaning| {
+        call::<JobId>(
+            &window,
+            "folder_rule_set",
+            json!({"args": {
+                "rootId": root.id, "relPath": "C199", "meaning": meaning, "value": null
+            }}),
+        )
+    };
+    set_category("ignore");
+    wait_for(|| folders(None)[0].book_count == 0 && detail().tags.is_empty());
+    assert_eq!(
+        folders(None)[0].rule.as_ref().unwrap().meaning,
+        FolderMeaning::Ignore
+    );
+    set_category("event");
+    wait_for(|| {
+        folders(None)[0].book_count == 1 && detail().tags.iter().any(|tag| tag.tag.name == "C199")
+    });
 }
 
 #[cfg(windows)]
