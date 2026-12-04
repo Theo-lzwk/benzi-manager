@@ -223,6 +223,22 @@ fn uncheckpointed_database_without_roots_manifest_shows_fault_without_writes() {
 }
 
 #[test]
+fn corrupt_roots_manifest_shows_fault_without_writes() {
+    let (_temp, data) = uncheckpointed_db();
+    fs::write(data.join("roots.json"), b"[").unwrap();
+    let before = file_metadata(&data);
+    let (app, window) = open_app(&data);
+    let info: AppInfo = call(&window, "app_info", json!({}));
+    assert_eq!(info.services.state, ServicesState::Failed);
+    let failure = info.services.error.unwrap();
+    assert_eq!(failure.code, benzi_ipc::ErrorCode::Database);
+    assert!(failure.detail.unwrap().contains("roots.json"));
+    assert_eq!(fail(&window, "settings_get", json!({})), failure.code);
+    assert!(app.state::<AppState>().webview_data_dir().is_none());
+    assert_eq!(file_metadata(&data), before);
+}
+
+#[test]
 fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (_temp, data) = uncheckpointed_db();
     crate::paths::write_roots_file(&data, &[]).unwrap();

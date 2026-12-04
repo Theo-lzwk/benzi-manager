@@ -257,13 +257,19 @@ pub(crate) fn check_data_dir(
     check_file_destination(&manifest)?;
     match fs::read(&manifest) {
         Ok(bytes) => {
-            let paths: Vec<PathBuf> =
-                serde_json::from_slice(&bytes).map_err(|e| with_cause(ErrorCode::Database, &e))?;
+            let paths: Vec<PathBuf> = match serde_json::from_slice(&bytes) {
+                Ok(paths) => paths,
+                Err(e) => {
+                    let error = error(ErrorCode::Database)
+                        .with_detail(format!("无法解析根目录清单 roots.json：{e}"));
+                    return Ok(database_fault(0, error));
+                }
+            };
             check_roots(data, paths)?;
             return Ok(DataPreflight::Verified);
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_error(e)),
+        Err(e) => return Ok(database_fault(0, io_error(e))),
     }
     let db = data.join("library.db");
     match fs::symlink_metadata(&db) {
