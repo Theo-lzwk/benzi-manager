@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use benzi_platform::{
-    find_mount_by_serial, mounted_volumes, split_volume_path, volume_of, BusType,
+    find_mount_by_serial, mounted_volumes, split_volume_path, volume_of, volume_path, BusType,
 };
 use windows::Win32::Storage::FileSystem::GetLogicalDrives;
 
@@ -97,6 +97,31 @@ impl Drop for TempTree {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn volume_path_preserves_trailing_dots_and_spaces() {
+    let tree = TempTree::new();
+    let root = fs::canonicalize(&tree.0).unwrap();
+    for (name, data) in [("sample", b'a'), ("sample.", b'b'), ("sample ", b'c')] {
+        let directory = root.join("示例").join(name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("marker"), [data]).unwrap();
+        assert_eq!(
+            fs::read(volume_path(&tree.0, &format!(r"示例\{name}/marker")).unwrap()).unwrap(),
+            [data],
+        );
+    }
+    assert_eq!(volume_path(&tree.0, "").unwrap(), root);
+    for invalid in [".", "..", "a//b", "a\\", "/a", "a:b"] {
+        assert!(volume_path(&tree.0, invalid).is_err());
+    }
+    let segment = "深".repeat(150);
+    let deep = root.join(&segment).join(&segment);
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("marker"), b"long").unwrap();
+    let marker = volume_path(&tree.0, &format!("{segment}/{segment}/marker")).unwrap();
+    assert_eq!(fs::read(marker).unwrap(), b"long");
 }
 
 #[test]

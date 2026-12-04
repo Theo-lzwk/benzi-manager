@@ -11,3 +11,5 @@ pub mod pages;
 pub mod protocol;
 pub mod scan;
 pub mod thumbs;
+pub mod volumes;
+pub mod watch;
