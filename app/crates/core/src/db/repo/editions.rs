@@ -468,3 +468,9 @@ fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>,
     }
     Ok(result)
 }
+/// 列出主库中仍然存在的版本，包括标记为 missing 的版本。
+pub fn list_ids(conn: &Connection) -> Result<Vec<EditionId>, DbError> {
+    let mut statement = conn.prepare("SELECT id FROM editions")?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
