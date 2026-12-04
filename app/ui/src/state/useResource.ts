@@ -7,27 +7,34 @@ interface Resource<T> {
   error?: IpcError;
 }
 
-export function useResource<T>(load: () => Promise<T>, refresh = 0) {
+export function useResource<T>(
+  load: () => Promise<T>,
+  refresh = 0,
+  schedule?: (run: () => Promise<void>) => void,
+) {
   const [state, setState] = useState<Resource<T>>({});
   const [attempt, setAttempt] = useState(0);
   const { report } = useFeedback();
 
   useEffect(() => {
     let active = true;
-    void load().then(
-      (value) => {
+    async function run() {
+      if (!active) return;
+      try {
+        const value = await load();
         if (active) setState({ value });
-      },
-      (error: unknown) => {
+      } catch (error) {
         if (!active) return;
         setState({ error: toIpcError(error) });
         report(error);
-      },
-    );
+      }
+    }
+    if (schedule) schedule(run);
+    else void run();
     return () => {
       active = false;
     };
-  }, [load, refresh, attempt, report]);
+  }, [load, refresh, attempt, report, schedule]);
 
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
   const update = useCallback((edit: (value: T) => T) => {

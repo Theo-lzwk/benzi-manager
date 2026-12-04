@@ -5,10 +5,16 @@ import { useFeedback } from "./feedback";
 export function useIpcEvent<K extends keyof EventPayloads>(
   name: K,
   handler: (payload: EventPayloads[K]) => void,
+  enabled = true,
+  onSubscribed?: (isActive: () => boolean) => void,
 ) {
   const { report } = useFeedback();
   const receive = useEffectEvent(handler);
+  const subscribed = useEffectEvent((isActive: () => boolean) =>
+    onSubscribed?.(isActive),
+  );
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     let unsubscribe: (() => void) | undefined;
     void onEvent(name, (payload) => {
@@ -22,8 +28,10 @@ export function useIpcEvent<K extends keyof EventPayloads>(
             report(error);
           }
         };
-        if (active) unsubscribe = release;
-        else void release();
+        if (active) {
+          unsubscribe = release;
+          subscribed(() => active);
+        } else void release();
       },
       (error: unknown) => {
         if (active) report(error);
@@ -33,5 +41,5 @@ export function useIpcEvent<K extends keyof EventPayloads>(
       active = false;
       unsubscribe?.();
     };
-  }, [name, report]);
+  }, [name, report, enabled]);
 }
