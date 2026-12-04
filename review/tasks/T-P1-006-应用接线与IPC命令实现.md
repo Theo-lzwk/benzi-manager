@@ -5,7 +5,7 @@
 型号: GPT-6.2 Sol · 推理档位 超高（自审：GPT-6.2 Sol · 高）
 前置: T-P0-007、T-P1-002、T-P1-003、T-P1-004、T-P1-005 已合并；规格 S002
 可并行: 可以和 T-P1-007（界面，用模拟数据）同时进行
-文档版本: D1.4
+文档版本: D1.5
 ---
 
 # T-P1-006 · 应用接线与 IPC 命令实现
@@ -20,6 +20,7 @@
 - `app/crates/core/**`：只允许为查询（`library_query` / 卡片 / 详情 / 标签列表）**新增** repo 函数和查询模块 `app/crates/core/src/query/**`，以及修正接线中发现的明显缺陷（交付说明逐条列出）
 - `app/crates/ipc/**`：只允许修正与 S002 不一致的地方（交付说明列出），不得改类型形状
 - `app/ui/src/ipc/**`（只有在重新生成 `bindings.ts` 时）、`app/Cargo.lock`
+- （D1.5，第 1 轮审查）`app/crates/ipc/**`：允许按 S002 D1.5 增加 `ServicesStatus`、`AppInfo.services` 和事件 `app:services`。`app/crates/core/src/thumbs/jobs.rs`：只允许把封面任务的资源改为 `io:<卷>` 并调整入队参数。
 - `review/reviews/T-P1-006-*`
 
 不改界面页面（T-P1-007）。
