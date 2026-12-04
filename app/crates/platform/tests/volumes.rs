@@ -112,7 +112,8 @@ fn volume_path_preserves_trailing_dots_and_spaces() {
             [data],
         );
     }
-    assert_eq!(volume_path(&tree.0, "").unwrap(), root);
+    // volume_path 不访问文件系统、不解析短名；CI 的临时目录含 8.3 短名，所以用规范化后的路径比较。
+    assert_eq!(volume_path(&root, "").unwrap(), root);
     for invalid in [".", "..", "a//b", "a\\", "/a", "a:b"] {
         assert!(volume_path(&tree.0, invalid).is_err());
     }
