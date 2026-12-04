@@ -111,7 +111,7 @@ enum Delivery {
 /// 定期刷新卷和根目录状态。释放时通知轮询线程退出。
 pub struct VolumeMonitor {
     monitor: Arc<Monitor>,
-    stop: Option<mpsc::Sender<()>>,
+    stop: Mutex<Option<mpsc::Sender<()>>>,
     callbacks: Arc<CallbackState>,
 }
 
@@ -163,7 +163,7 @@ impl VolumeMonitor {
             })?;
         Ok(Self {
             monitor,
-            stop: Some(stop),
+            stop: Mutex::new(Some(stop)),
             callbacks,
         })
     }
@@ -180,6 +180,18 @@ impl VolumeMonitor {
             .clone()
     }
 
+    /// 返回最近一次轮询确认在线的卷挂载点。
+    pub fn mount(&self, id: VolumeId) -> Option<PathBuf> {
+        self.monitor
+            .snapshot
+            .read()
+            .ok()?
+            .volumes
+            .get(&id)?
+            .mount
+            .clone()
+    }
+
     /// 立即刷新卷和根目录状态，成功后可读取更新后的路径。
     pub fn check_now(&self) -> Result<(), VolumeMonitorError> {
         self.monitor.check_now()
@@ -187,7 +199,13 @@ impl VolumeMonitor {
 
     /// 停止后台轮询和新回调。仍可用 `check_now` 手动刷新快照。
     pub fn stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
+        self.stop_shared();
+    }
+
+    /// 通过共享句柄停止轮询和回调。
+    pub fn stop_shared(&self) {
+        let stop = self.stop.lock().ok().and_then(|mut stop| stop.take());
+        if let Some(stop) = stop {
             self.callbacks.stop();
             let _ = stop.send(());
             let _ = self.monitor.changes.send(Delivery::Stop);

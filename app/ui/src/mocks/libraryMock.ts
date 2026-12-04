@@ -406,6 +406,7 @@ export function createLibraryMock(
           library: null,
           libraryReadable: false,
           schemaVersion: 1,
+          services: { state: "ready", error: null },
         } satisfies AppInfo;
       case "plugin:dialog|open":
         return "Z:/示例新增目录";

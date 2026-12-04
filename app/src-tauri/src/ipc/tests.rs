@@ -1,0 +1,893 @@
+use super::*;
+use benzi_core::{config, db::LibraryDb, volumes::VolumeProbe};
+#[cfg(windows)]
+use benzi_core::{
+    db::repo::{jobs, JobId as DbJobId},
+    protocol,
+};
+use benzi_platform::{MountedVolumes, PlatformError, VolumeInfo};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc},
+    time::{Duration, SystemTime},
+};
+#[cfg(windows)]
+use std::{thread, time::Instant};
+use tauri::{
+    ipc::CallbackFn,
+    test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY},
+    webview::InvokeRequest,
+    App, Manager, WebviewWindow, WebviewWindowBuilder,
+};
+
+fn request(command: &str, body: Value) -> InvokeRequest {
+    let origin = if cfg!(any(windows, target_os = "android")) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    InvokeRequest {
+        cmd: command.into(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: origin.parse().unwrap(),
+        body: body.into(),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.into(),
+    }
+}
+
+fn app_config(data_dir: &Path) -> config::AppInfo {
+    config::AppInfo {
+        version: "0.1.6-test",
+        data_dir: data_dir.to_owned(),
+        library: None,
+        library_readable: false,
+    }
+}
+
+fn open_app(data_dir: &Path) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let state = AppState::open(app_config(data_dir), |_| {}).unwrap();
+    let (app, window) = mock_app(state);
+    app.state::<AppState>().start();
+    (app, window)
+}
+
+fn mock_app(state: AppState) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let app = register(mock_builder())
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    (app, window)
+}
+
+fn call<T: DeserializeOwned>(window: &WebviewWindow<MockRuntime>, name: &str, body: Value) -> T {
+    let response =
+        get_ipc_response(window, request(name, body)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    response
+        .deserialize()
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn fail(window: &WebviewWindow<MockRuntime>, name: &str, body: Value) -> benzi_ipc::ErrorCode {
+    let response = get_ipc_response(window, request(name, body)).unwrap_err();
+    serde_json::from_value::<IpcError>(response).unwrap().code
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_paths_preserve_long_unicode_names_and_reject_unpaired_surrogates() {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+
+    let path = format!(r"\\?\C:\{}全角", r"テスト\数据\".repeat(50));
+    assert_eq!(path_string(Path::new(&path)).unwrap(), path);
+    let invalid = PathBuf::from(OsString::from_wide(&[0xd800]));
+    assert_eq!(
+        path_string(&invalid).unwrap_err().code,
+        benzi_ipc::ErrorCode::PathNotUnicode
+    );
+}
+
+#[test]
+fn main_window_can_listen_and_unlisten_with_app_permissions() {
+    let app = mock_builder()
+        .plugin(tauri_plugin_dialog::init())
+        .build(tauri::generate_context!(test = true))
+        .unwrap();
+    let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .data_directory(std::env::temp_dir())
+        .build()
+        .unwrap();
+    let event = "app:services";
+    let id: u32 = call(
+        &webview,
+        "plugin:event|listen",
+        json!({"event": event, "target": { "kind": "Any" }, "handler": 1}),
+    );
+    call::<()>(
+        &webview,
+        "plugin:event|unlisten",
+        json!({"event": event, "eventId": id}),
+    );
+}
+
+#[test]
+fn invokes_every_command_through_the_registered_handler() {
+    let data = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(data.path()).unwrap();
+    db.write(|tx| {
+        tx.pragma_update(None, "user_version", 99)?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let fixtures: Value =
+        serde_json::from_str(include_str!("../../../crates/ipc/tests/wire-fixtures.json")).unwrap();
+    let (app, window) = open_app(data.path());
+    for command in COMMANDS {
+        let body = match command.args_type() {
+            Some(args) => {
+                json!({ "args": fixtures.get(&args).unwrap_or_else(|| panic!("缺少 {args} 的测试数据")) })
+            }
+            None => json!({}),
+        };
+        if command.name == "app_info" {
+            let info = call::<AppInfo>(&window, command.name, body);
+            assert_eq!(info.schema_version, 99);
+            assert_eq!(info.version, "0.1.6-test");
+        } else {
+            assert_eq!(
+                fail(&window, command.name, body),
+                benzi_ipc::ErrorCode::DbTooNew,
+                "{}",
+                command.name
+            );
+        }
+    }
+    app.state::<AppState>().shutdown();
+}
+
+#[test]
+fn allows_app_info_when_migration_history_is_invalid() {
+    let data = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(data.path()).unwrap();
+    db.write(|tx| {
+        tx.execute("UPDATE schema_migrations SET checksum='invalid'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let (_app, window) = open_app(data.path());
+    assert_eq!(
+        call::<AppInfo>(&window, "app_info", json!({})).schema_version,
+        1
+    );
+    assert_eq!(
+        fail(&window, "settings_get", json!({})),
+        benzi_ipc::ErrorCode::MigrationFailed
+    );
+}
+
+fn uncheckpointed_db() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let original = temp.path().join("original");
+    drop(LibraryDb::open(&original).unwrap());
+    let writer = rusqlite::Connection::open(original.join("library.db")).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+         CREATE TABLE synthetic_wal_marker (id INTEGER);
+         INSERT INTO synthetic_wal_marker VALUES (42);",
+        )
+        .unwrap();
+    let data = temp.path().join("data");
+    fs::create_dir(&data).unwrap();
+    for name in ["library.db", "library.db-wal"] {
+        fs::copy(original.join(name), data.join(name)).unwrap();
+    }
+    assert!(fs::metadata(data.join("library.db-wal")).unwrap().len() > 32);
+    (temp, data)
+}
+
+fn file_metadata(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let file = entry.unwrap();
+            let meta = file.metadata().unwrap();
+            (file.path(), (meta.len(), meta.modified().unwrap()))
+        })
+        .collect()
+}
+
+#[test]
+fn uncheckpointed_database_without_roots_manifest_shows_fault_without_writes() {
+    let (_temp, data) = uncheckpointed_db();
+    let before = file_metadata(&data);
+    let (app, window) = open_app(&data);
+    let info: AppInfo = call(&window, "app_info", json!({}));
+    assert_eq!(info.services.state, ServicesState::Failed);
+    let failure = info.services.error.unwrap();
+    assert_eq!(failure.code, benzi_ipc::ErrorCode::Busy);
+    assert!(failure.detail.unwrap().contains("WAL"));
+    assert_eq!(fail(&window, "settings_get", json!({})), failure.code);
+    assert!(app.state::<AppState>().webview_data_dir().is_none());
+    assert_eq!(file_metadata(&data), before);
+}
+
+#[test]
+fn corrupt_roots_manifest_shows_fault_without_writes() {
+    let (_temp, data) = uncheckpointed_db();
+    fs::write(data.join("roots.json"), b"[").unwrap();
+    let before = file_metadata(&data);
+    let (app, window) = open_app(&data);
+    let info: AppInfo = call(&window, "app_info", json!({}));
+    assert_eq!(info.services.state, ServicesState::Failed);
+    let failure = info.services.error.unwrap();
+    assert_eq!(failure.code, benzi_ipc::ErrorCode::Database);
+    assert!(failure.detail.unwrap().contains("roots.json"));
+    assert_eq!(fail(&window, "settings_get", json!({})), failure.code);
+    assert!(app.state::<AppState>().webview_data_dir().is_none());
+    assert_eq!(file_metadata(&data), before);
+}
+
+#[test]
+fn uncheckpointed_database_with_roots_manifest_is_recovered() {
+    let (_temp, data) = uncheckpointed_db();
+    crate::paths::write_roots_file(&data, &[]).unwrap();
+    let (app, window) = open_app(&data);
+    assert_eq!(
+        call::<AppInfo>(&window, "app_info", json!({})).schema_version,
+        1
+    );
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    assert_eq!(
+        service
+            .db
+            .read(|conn| {
+                Ok(
+                    conn.query_row("SELECT id FROM synthetic_wal_marker", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap(),
+        42
+    );
+    state.shutdown();
+}
+
+#[test]
+fn volume_monitor_startup_failure_is_visible_in_app_info_and_event() {
+    struct FailingProbe;
+    impl VolumeProbe for FailingProbe {
+        fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+            Err(PlatformError::PermissionDenied)
+        }
+        fn volume_of(&self, _: &Path) -> Result<VolumeInfo, PlatformError> {
+            Err(PlatformError::PermissionDenied)
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let state = AppState::open_with_probe(
+        app_config(data.path()),
+        move |event| {
+            if let crate::events::Event::Services(status) = event {
+                tx.send(status).unwrap();
+            }
+        },
+        Arc::new(FailingProbe),
+    )
+    .unwrap();
+    let (app, window) = mock_app(state);
+    let starting = call::<AppInfo>(&window, "app_info", json!({})).services;
+    assert_eq!(starting.state, ServicesState::Starting);
+    assert!(starting.error.is_none());
+    let state = app.state::<AppState>();
+    state.start();
+    let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let failed = call::<AppInfo>(&window, "app_info", json!({})).services;
+    assert_eq!(event, failed);
+    assert_eq!(failed.state, ServicesState::Failed);
+    assert_eq!(
+        failed.error.unwrap().code,
+        benzi_ipc::ErrorCode::PermissionDenied
+    );
+    let _: JobsSummary = call(&window, "jobs_summary", json!({}));
+    state.shutdown();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[cfg(windows)]
+fn wait_for(mut condition: impl FnMut() -> bool) {
+    let timeout = Instant::now() + Duration::from_secs(8);
+    while !condition() {
+        assert!(Instant::now() < timeout, "后台任务未在测试时限内完成");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn deleted_running_target_is_cancelled_on_startup() {
+    let data = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(data.path()).unwrap();
+    let id: DbJobId = db
+        .write(|tx| {
+            let spec = crate::jobs::scan_job(
+                benzi_core::db::repo::RootId(123),
+                benzi_core::db::repo::VolumeId(456),
+                ScanMode::Full,
+                None,
+            );
+            let id = jobs::enqueue(tx, &spec, crate::state::now_ms())?;
+            tx.execute("UPDATE jobs SET state='running' WHERE id=?1", [id])?;
+            Ok(id)
+        })
+        .unwrap();
+    drop(db);
+
+    let (app, _window) = open_app(data.path());
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let recovered = service
+        .db
+        .read(|conn| jobs::get(conn, id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.state, jobs::JobState::Cancelled);
+    assert_eq!(recovered.attempts, 0);
+    app.state::<AppState>().shutdown();
+}
+
+#[cfg(windows)]
+fn synthetic_bmp() -> Vec<u8> {
+    // 一像素、24 位的 BMP，两字节签名后是文件头和 BITMAPINFOHEADER。
+    let mut bytes = vec![0; 58];
+    bytes[0..2].copy_from_slice(b"BM");
+    bytes[2..6].copy_from_slice(&58u32.to_le_bytes());
+    bytes[10..14].copy_from_slice(&54u32.to_le_bytes());
+    bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+    bytes[18..22].copy_from_slice(&1i32.to_le_bytes());
+    bytes[22..26].copy_from_slice(&1i32.to_le_bytes());
+    bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
+    bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
+    bytes[34..38].copy_from_slice(&4u32.to_le_bytes());
+    bytes[54..57].copy_from_slice(&[0x15, 0x6f, 0xab]);
+    bytes
+}
+
+#[cfg(windows)]
+fn query_body() -> Value {
+    json!({ "args": {
+        "text": null, "rootId": null, "includeTags": [], "excludeTags": [], "ratingMin": null,
+        "status": "ok", "sort": "added", "descending": true, "randomSeed": null
+    }})
+}
+
+#[cfg(windows)]
+#[test]
+fn queries_multiple_works_and_keeps_card_status_when_only_root_is_unavailable() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    let data = temp.path().join("data");
+    for i in 0..6 {
+        let book = library.join(format!("合成作品 {i}"));
+        fs::create_dir_all(&book).unwrap();
+        fs::write(book.join("page.bmp"), synthetic_bmp()).unwrap();
+    }
+
+    let (app, window) = open_app(&data);
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let root: RootDto = call(&window, "roots_add", json!({"args": {"path": library}}));
+    wait_for(|| {
+        let roots: Vec<RootDto> = call(&window, "roots_list", json!({}));
+        roots[0].last_full_scan_at.is_some()
+    });
+    let mut query = query_body();
+    query["args"]["sort"] = json!("title");
+    query["args"]["descending"] = json!(false);
+    let query_ids = |body| call::<LibraryQueryResult>(&window, "library_query", body).ids;
+    let ids = query_ids(query.clone());
+    let [first, second, third, fourth, fifth, alternate] = ids.try_into().unwrap();
+    service
+        .db
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE editions SET work_id=?1 WHERE work_id=?2",
+                [first.0, alternate.0],
+            )?;
+            tx.execute("DELETE FROM works WHERE id=?1", [alternate.0])?;
+            Ok(())
+        })
+        .unwrap();
+    let live = [first, second, third, fourth, fifth];
+    let cards_body = json!({"args": {"ids": live}});
+    let cards: Vec<WorkCard> = call(&window, "library_cards", cards_body.clone());
+    assert_eq!(cards.len(), 5);
+    let detail: WorkDetail = call(&window, "work_get", json!({"args": {"workId": first}}));
+    assert_eq!(detail.editions.len(), 2);
+
+    query["args"]["sort"] = json!("random");
+    query["args"]["randomSeed"] = json!(713);
+    let random = query_ids(query.clone());
+    assert_eq!(random, query_ids(query.clone()));
+    assert!(live.iter().all(|id| random.contains(id)));
+    query["args"]["randomSeed"] = json!(2741);
+    assert_ne!(random, query_ids(query.clone()));
+
+    for (id, rating) in [(fourth, 2.5), (second, 8.5)] {
+        call::<()>(
+            &window,
+            "work_set_rating",
+            json!({"args": {"workId": id, "rating": rating}}),
+        );
+    }
+    for (card, time) in [(&cards[0], 20), (&cards[2], 10)] {
+        let id = card.primary_edition_id;
+        call::<()>(
+            &window,
+            "progress_set",
+            json!({"args": {"editionId": id, "page": 0}}),
+        );
+        service
+            .db
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE progress SET updated_at=?1 WHERE edition_id=?2",
+                    (time, id.0),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+    for (sort, low, high) in [("rating", fourth, second), ("last_read", third, first)] {
+        query["args"]["sort"] = json!(sort);
+        query["args"]["descending"] = json!(false);
+        assert_eq!(query_ids(query.clone())[..2], [low, high]);
+        query["args"]["descending"] = json!(true);
+        assert_eq!(query_ids(query.clone())[..2], [high, low]);
+    }
+
+    let add_tag = |work, name| {
+        call::<WorkTagDto>(
+            &window,
+            "work_add_tag",
+            json!({"args": {"workId": work, "namespace": "personal", "name": name}}),
+        )
+        .tag
+        .id
+    };
+    let tag_a = add_tag(first, "合成甲");
+    let tag_b = add_tag(first, "合成乙");
+    assert_eq!(add_tag(second, "合成甲"), tag_a);
+    assert_eq!(add_tag(third, "合成乙"), tag_b);
+    query["args"]["includeTags"] = json!([tag_a, tag_b]);
+    assert_eq!(query_ids(query), [first]);
+
+    service
+        .stop_watching(benzi_core::db::repo::RootId(root.id.0))
+        .unwrap();
+    fs::rename(&library, temp.path().join("unavailable")).unwrap();
+    service.monitor().unwrap().check_now().unwrap();
+    let roots: Vec<RootDto> = call(&window, "roots_list", json!({}));
+    assert!(!roots[0].online);
+    let volumes: Vec<VolumeDto> = call(&window, "volumes_list", json!({}));
+    assert!(volumes.iter().any(|v| v.id == root.volume_id && v.online));
+    let cards: Vec<WorkCard> = call(&window, "library_cards", cards_body);
+    assert_eq!(cards.len(), 5);
+    assert!(cards.iter().all(|card| card.status == EditionStatus::Ok));
+    state.shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn root_removal_cancels_a_job_claimed_after_the_running_list_and_clears_failed_marks() {
+    use benzi_core::db::repo::RootId as DbRootId;
+
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir(&library).unwrap();
+    let (app, window) = open_app(&temp.path().join("data"));
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let scheduler = service.scheduler().unwrap();
+    scheduler.set_paused(true);
+    let root: RootDto = call(&window, "roots_add", json!({"args": {"path": library}}));
+    let root = DbRootId(root.id.0);
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER synthetic_delete_failure BEFORE DELETE ON roots
+                          BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(service.remove_root(root, || {}).is_err());
+    assert!(!service.removing_roots.lock().unwrap().contains(&root));
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch("DROP TRIGGER synthetic_delete_failure;")?;
+            Ok(())
+        })
+        .unwrap();
+
+    let job: DbJobId = service
+        .db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT id FROM jobs WHERE kind='scan_full' AND target_id=?1",
+                [root],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    let load_job = || {
+        service
+            .db
+            .read(|conn| jobs::get(conn, job))
+            .unwrap()
+            .unwrap()
+    };
+    service
+        .remove_root(root, || {
+            assert!(service.removing_roots.lock().unwrap().contains(&root));
+            assert_eq!(load_job().state, jobs::JobState::Queued);
+            scheduler.set_paused(false);
+            wait_for(|| load_job().state == jobs::JobState::Cancelled);
+            let cancelled = load_job();
+            assert!(cancelled.started_at.is_some());
+            assert_eq!(cancelled.attempts, 0);
+            let written = service
+                .db
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT (SELECT count(*) FROM scan_runs) + (SELECT count(*) FROM dirs)
+                    + (SELECT count(*) FROM editions) + (SELECT count(*) FROM works)",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?)
+                })
+                .unwrap();
+            assert_eq!(written, 0);
+        })
+        .unwrap();
+    assert!(!service.removing_roots.lock().unwrap().contains(&root));
+    assert_eq!(load_job().state, jobs::JobState::Cancelled);
+    state.shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn root_add_succeeds_after_manifest_failures_and_next_add_repairs_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let first = temp.path().join("synthetic-first");
+    let second = temp.path().join("synthetic-second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let state = AppState::open(app_config(&data), |_| {}).unwrap();
+    let service = state.service().unwrap();
+    let (_app, window) = mock_app(state);
+    let add = |path: &Path| call::<RootDto>(&window, "roots_add", json!({"args": {"path": path}}));
+    let manifest = data.join("roots.json");
+
+    assert!(manifest.is_file());
+    service.roots_gate.lock().unwrap().write_failures = 2;
+    let first_root = add(&first);
+    {
+        let manifest = service.roots_gate.lock().unwrap();
+        assert!(manifest.is_pending());
+        assert_eq!(manifest.write_failures, 0);
+    }
+    assert!(!manifest.exists());
+    let roots = call::<Vec<RootDto>>(&window, "roots_list", json!({}));
+    assert_eq!(
+        roots.iter().map(|root| root.id).collect::<Vec<_>>(),
+        [first_root.id]
+    );
+
+    service.roots_gate.lock().unwrap().write_failures = 1;
+    add(&second);
+    assert!(!service.roots_gate.lock().unwrap().is_pending());
+    let registered: Vec<crate::paths::RegisteredRoot> =
+        serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    let paths: Vec<_> = registered.into_iter().map(|root| root.path).collect();
+    assert_eq!(
+        paths,
+        [
+            first.canonicalize().unwrap(),
+            second.canonicalize().unwrap()
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_upgrades_legacy_roots_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let root = temp.path().join("synthetic-root");
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let manifest = data.join("roots.json");
+    {
+        let state = AppState::open(app_config(&data), |_| {}).unwrap();
+        state
+            .service()
+            .unwrap()
+            .roots_add(AddRootArgs {
+                path: path_string(&root).unwrap(),
+            })
+            .unwrap();
+    }
+    let (_, rel_path) = benzi_platform::split_volume_path(&root).unwrap();
+    let serial = benzi_platform::volume_of(&root).unwrap().serial;
+    fs::write(&manifest, serde_json::to_vec(&[&root]).unwrap()).unwrap();
+    let state = AppState::open(app_config(&data), |_| {}).unwrap();
+    assert!(state.service().is_ok());
+    let registered: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(
+        registered,
+        json!([{"path": root, "volumeSerial": serial, "relPath": rel_path}])
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn scans_and_uses_the_library_through_ipc_and_protocol() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let component = "合成长目录テスト".repeat(12);
+    let library = temp
+        .path()
+        .join(&component)
+        .join(&component)
+        .join(&component)
+        .join("library");
+    assert!(library.as_os_str().encode_wide().count() > 260);
+    let book = library.join("合成 Ｓａｍｐｌｅ");
+    let page = book.join("page-01.bmp");
+    fs::create_dir_all(&book).unwrap();
+    let bmp = synthetic_bmp();
+    fs::write(&page, &bmp).unwrap();
+
+    let (app, window) = open_app(&temp.path().join("data"));
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    assert_eq!(
+        call::<AppInfo>(&window, "app_info", json!({})).schema_version,
+        1
+    );
+    assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
+    assert_eq!(
+        fail(&window, "roots_add", json!({"args": {"path": temp.path()}})),
+        benzi_ipc::ErrorCode::PathNotAllowed
+    );
+    let add = json!({"args": {"path": library}});
+    let root: RootDto = call(&window, "roots_add", add.clone());
+    assert!(root.online);
+    let manifest = service.data_dir.join("roots.json");
+    let registered = || {
+        serde_json::from_slice::<Vec<crate::paths::RegisteredRoot>>(&fs::read(&manifest).unwrap())
+            .unwrap()
+    };
+    let entries = registered();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, library.canonicalize().unwrap());
+    assert_eq!(
+        fail(&window, "roots_add", add),
+        benzi_ipc::ErrorCode::AlreadyExists
+    );
+    let volumes = call::<Vec<VolumeDto>>(&window, "volumes_list", json!({}));
+    assert!(volumes.iter().any(|v| v.online && v.id == root.volume_id));
+    wait_for(|| {
+        let roots: Vec<RootDto> = call(&window, "roots_list", json!({}));
+        roots[0].last_full_scan_at.is_some()
+    });
+
+    let mut query = query_body();
+    query["args"]["text"] = json!("sample");
+    let result = call::<LibraryQueryResult>(&window, "library_query", query.clone());
+    assert_eq!(result.total, 1);
+    let work = result.ids[0];
+    let cards_body = json!({"args": {"ids": [192837, work, work]}});
+    let cards = call::<Vec<WorkCard>>(&window, "library_cards", cards_body.clone());
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].id, work);
+    assert_eq!(cards[0].status, EditionStatus::Ok);
+    let edition = cards[0].primary_edition_id;
+    assert_eq!(
+        fail(
+            &window,
+            "library_cards",
+            json!({"args": {"ids": vec![work; 201]}})
+        ),
+        benzi_ipc::ErrorCode::InvalidArgument
+    );
+
+    let rating = |value| json!({"args": {"workId": work, "rating": value}});
+    assert_eq!(
+        fail(&window, "work_set_rating", rating(8.25)),
+        benzi_ipc::ErrorCode::InvalidArgument
+    );
+    call::<()>(&window, "work_set_rating", rating(8.5));
+    let tag: WorkTagDto = call(
+        &window,
+        "work_add_tag",
+        json!({"args": {"workId": work, "namespace": "personal", "name": "合成标签"}}),
+    );
+    assert_eq!(tag.source, TagSource::Manual);
+    assert_eq!(tag.tag.work_count, 1);
+    let listed = call::<Vec<TagDto>>(
+        &window,
+        "tags_list",
+        json!({"args": {"namespace": "personal", "prefix": "合成", "limit": 10}}),
+    );
+    assert_eq!(listed, std::slice::from_ref(&tag.tag));
+
+    query["args"]["includeTags"] = json!([tag.tag.id, tag.tag.id]);
+    query["args"]["ratingMin"] = json!(8.5);
+    query["args"]["sort"] = json!("random");
+    query["args"]["randomSeed"] = json!(123456);
+    assert_eq!(
+        call::<LibraryQueryResult>(&window, "library_query", query.clone()).ids,
+        [work]
+    );
+    query["args"]["excludeTags"] = json!([tag.tag.id]);
+    assert_eq!(
+        call::<LibraryQueryResult>(&window, "library_query", query).total,
+        0
+    );
+
+    let detail_body = json!({"args": {"workId": work}});
+    let detail: WorkDetail = call(&window, "work_get", detail_body.clone());
+    assert_eq!(detail.card.rating, Some(8.5));
+    assert_eq!(detail.rating_source, Some(RatingSource::Manual));
+    assert_eq!(detail.tags, std::slice::from_ref(&tag));
+    call::<()>(
+        &window,
+        "work_remove_tag",
+        json!({"args": {"workId": work, "tagId": tag.tag.id}}),
+    );
+    assert!(call::<WorkDetail>(&window, "work_get", detail_body)
+        .tags
+        .is_empty());
+
+    let open_body = json!({"args": {"editionId": edition}});
+    let reading: OpenEditionResult = call(&window, "edition_open", open_body.clone());
+    assert_eq!((reading.page_count, reading.start_page), (1, 0));
+    call::<()>(
+        &window,
+        "progress_set",
+        json!({"args": {"editionId": edition, "page": 0}}),
+    );
+    let ready = call::<Vec<WorkCard>>(&window, "library_cards", cards_body.clone());
+    assert_eq!(ready[0].progress_page, Some(0));
+
+    let context = crate::protocol::Context(service.clone());
+    let page_url = format!(
+        "http://benzi.localhost/page/{}/0?v={}",
+        edition.0, reading.rev
+    );
+    let response = protocol::handle(protocol::parse("GET", &page_url).unwrap(), &context);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, bmp);
+    let cover_url = format!(
+        "http://benzi.localhost/cover/{}?v={}",
+        edition.0, ready[0].cover_rev
+    );
+    let response = protocol::handle(protocol::parse("GET", &cover_url).unwrap(), &context);
+    assert_eq!(response.status, 200);
+    assert_eq!(&response.body[8..12], b"WEBP");
+    call::<()>(
+        &window,
+        "covers_set_viewport",
+        json!({"args": {"editionIds": [edition]}}),
+    );
+
+    let mut settings: Settings = call(&window, "settings_get", json!({}));
+    settings.thumb_size = 256;
+    settings.thumb_threads = Some(2);
+    settings.watch_quiet_secs = 1;
+    assert_eq!(
+        call::<Settings>(&window, "settings_set", json!({"args": settings})),
+        settings
+    );
+    let after_settings = call::<Vec<WorkCard>>(&window, "library_cards", cards_body);
+    assert_ne!(after_settings[0].cover_rev, ready[0].cover_rev);
+    settings.thumb_size = 1025;
+    assert_eq!(
+        fail(&window, "settings_set", json!({"args": settings})),
+        benzi_ipc::ErrorCode::InvalidArgument
+    );
+
+    assert_eq!(
+        fail(
+            &window,
+            "folders_list",
+            json!({"args": {"rootId": root.id, "parent": null}})
+        ),
+        benzi_ipc::ErrorCode::NotImplemented
+    );
+    assert_eq!(
+        fail(
+            &window,
+            "folder_rule_set",
+            json!({"args": {"rootId": root.id, "relPath": "", "meaning": "none", "value": null}})
+        ),
+        benzi_ipc::ErrorCode::NotImplemented
+    );
+    call::<()>(
+        &window,
+        "jobs_set_paused",
+        json!({"args": {"paused": true}}),
+    );
+    let summary: JobsSummary = call(&window, "jobs_summary", json!({}));
+    assert!(summary.paused);
+    let _: JobId = call(
+        &window,
+        "roots_rescan",
+        json!({"args": {"rootId": root.id, "mode": "verify"}}),
+    );
+    fs::remove_file(&page).unwrap();
+    fs::remove_dir(&book).unwrap();
+    assert_eq!(
+        fail(&window, "edition_open", open_body.clone()),
+        benzi_ipc::ErrorCode::NotFound
+    );
+    let mut missing = query_body();
+    missing["args"]["status"] = json!("missing");
+    assert_eq!(
+        call::<LibraryQueryResult>(&window, "library_query", missing.clone()).ids,
+        [work]
+    );
+
+    service
+        .stop_watching(benzi_core::db::repo::RootId(root.id.0))
+        .unwrap();
+    fs::remove_dir(&library).unwrap();
+    assert_eq!(
+        fail(&window, "edition_open", open_body),
+        benzi_ipc::ErrorCode::LibraryOffline
+    );
+    let cached = protocol::handle(protocol::parse("GET", &cover_url).unwrap(), &context);
+    assert_eq!(cached.status, 200);
+    assert_eq!(
+        call::<LibraryQueryResult>(&window, "library_query", missing).ids,
+        [work]
+    );
+
+    call::<()>(
+        &window,
+        "roots_remove",
+        json!({"args": {"rootId": root.id}}),
+    );
+    assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
+    assert!(registered().is_empty());
+    assert_eq!(
+        call::<LibraryQueryResult>(&window, "library_query", query_body()).total,
+        0
+    );
+    app.state::<AppState>().shutdown();
+}

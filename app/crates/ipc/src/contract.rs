@@ -111,4 +111,5 @@ event_table! {
     "thumb:ready" => ThumbReady,
     "jobs:summary" => JobsSummary,
     "volume:changed" => VolumeDto,
+    "app:services" => ServicesStatus,
 }

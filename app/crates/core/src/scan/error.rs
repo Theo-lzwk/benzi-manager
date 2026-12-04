@@ -15,6 +15,8 @@ pub enum ScanError {
     Corrupt,
     #[error("根目录不可用")]
     Offline,
+    #[error("扫描发布已取消")]
+    Cancelled,
     #[error("文件系统操作失败")]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -32,6 +34,7 @@ impl ScanError {
             Self::Unicode => ErrorCode::PathNotUnicode,
             Self::Corrupt => ErrorCode::CorruptFile,
             Self::Offline => ErrorCode::LibraryOffline,
+            Self::Cancelled => ErrorCode::Cancelled,
             Self::Database(err) => err.code(),
             Self::Pool(_) => ErrorCode::Internal,
             Self::Io(err) => match err.kind() {

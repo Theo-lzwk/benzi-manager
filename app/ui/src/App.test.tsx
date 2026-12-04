@@ -45,6 +45,7 @@ test("显示版本和只读设置，深浅主题可切换", async () => {
     library: null,
     libraryReadable: false,
     schemaVersion: 1,
+    services: { state: "ready", error: null },
   };
   mockIPC(
     (command, payload) =>
