@@ -1,0 +1,120 @@
+use crate::{
+    error::core_code,
+    state::{AppState, Service},
+};
+use benzi_core::{
+    db::repo::{thumbs, EditionId, VolumeId},
+    error::ErrorCode,
+    jobs::{JobSpec, WaitResult},
+    pages::{self, EditionLocation, EditionSource, PageBytes},
+    protocol::{self, ProtocolContext, Response},
+    query,
+};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tauri::{http, Builder, Manager, Runtime};
+
+#[derive(Clone)]
+pub(crate) struct Context(pub(crate) Arc<Service>);
+
+impl ProtocolContext for Context {
+    fn clone_for_request(&self) -> Box<dyn ProtocolContext> {
+        Box::new(self.clone())
+    }
+
+    fn edition(&self, id: EditionId, _: Instant) -> Result<Option<EditionSource>, ErrorCode> {
+        self.0
+            .db
+            .read(|conn| query::edition_source(conn, id))
+            .map_err(|e| e.code())
+    }
+
+    fn volume_mount(&self, id: VolumeId, _: Instant) -> Result<Option<PathBuf>, ErrorCode> {
+        self.0.fresh_mount(id)
+    }
+
+    fn root_mount(&self, source: &EditionSource, _: Instant) -> Result<Option<PathBuf>, ErrorCode> {
+        self.0.root_mount(source).map_err(|code| {
+            if code == ErrorCode::PathNotAllowed {
+                ErrorCode::NotFound
+            } else {
+                code
+            }
+        })
+    }
+
+    fn cover(&self, id: EditionId, _: Instant) -> Result<Option<thumbs::Cover>, ErrorCode> {
+        self.0
+            .thumbs
+            .read(|conn| thumbs::get(conn, id))
+            .map_err(|e| e.code())
+    }
+
+    fn current_cover_failed(&self, id: EditionId, _: Instant) -> Result<bool, ErrorCode> {
+        benzi_core::thumbs::has_current_cover_failure(&self.0.db, &self.0.thumbs, id)
+            .map_err(|e| e.code())
+    }
+
+    fn enqueue_and_wait(&self, job: JobSpec, timeout: Duration) -> Result<WaitResult, ErrorCode> {
+        self.0
+            .scheduler()
+            .map_err(|e| core_code(e.code))?
+            .enqueue_and_wait(job, timeout)
+            .map_err(|e| e.code())
+    }
+
+    fn page(
+        &self,
+        location: &EditionLocation,
+        index: u32,
+        _: Instant,
+    ) -> Result<PageBytes, ErrorCode> {
+        pages::read_page(location, index).map_err(|e| e.code())
+    }
+}
+
+pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    builder.register_asynchronous_uri_scheme_protocol("benzi", |ctx, request, responder| {
+        let service = ctx
+            .app_handle()
+            .try_state::<AppState>()
+            .map(|state| state.service());
+        tauri::async_runtime::spawn_blocking(move || {
+            let response =
+                match protocol::parse(request.method().as_str(), &request.uri().to_string()) {
+                    Ok(route) => match service {
+                        Some(Ok(service)) => protocol::handle(route, &Context(service)),
+                        Some(Err(error)) => unavailable(core_code(error.code)),
+                        None => unavailable(ErrorCode::Busy),
+                    },
+                    Err(reject) => reject.response(),
+                };
+            responder.respond(http_response(response));
+        });
+    })
+}
+
+fn unavailable(code: ErrorCode) -> Response {
+    Response {
+        status: 503,
+        headers: vec![
+            ("Retry-After".into(), "2".into()),
+            ("X-Content-Type-Options".into(), "nosniff".into()),
+            ("X-Benzi-Error".into(), code.as_str().into()),
+        ],
+        body: Vec::new(),
+    }
+}
+
+fn http_response(response: Response) -> http::Response<Vec<u8>> {
+    let mut builder = http::Response::builder().status(response.status);
+    for (name, value) in response.headers {
+        builder = builder.header(name, value);
+    }
+    builder
+        .body(response.body)
+        .unwrap_or_else(|_| http::Response::new(Vec::new()))
+}
