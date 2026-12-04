@@ -24,12 +24,20 @@ use std::{
 };
 
 const ROOT_CHECK_INTERVAL: Duration = Duration::from_secs(3);
+const REARM_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_EVENTS_PER_SLICE: usize = 1_000;
 const MAX_SLICE_TIME: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy)]
+struct RearmIntervals {
+    periodic: Duration,
+    retry: Duration,
+}
 
 pub(super) struct Worker<S = RecommendedWatcher> {
     watch: Arc<Mutex<Option<S>>>,
     callbacks: Arc<CallbackState>,
+    wake: mpsc::SyncSender<()>,
     done: mpsc::Receiver<()>,
 }
 
@@ -46,7 +54,10 @@ impl Worker<RecommendedWatcher> {
             root_id,
             root,
             quiet,
-            rearm_interval,
+            RearmIntervals {
+                periodic: rearm_interval,
+                retry: REARM_RETRY_INTERVAL,
+            },
             db,
             on_ready,
             |root, notifications| {
@@ -64,14 +75,16 @@ impl<S: Send + 'static> Worker<S> {
         root_id: RootId,
         root: PathBuf,
         quiet: Duration,
-        rearm_interval: Duration,
+        intervals: RearmIntervals,
         db: Option<Arc<LibraryDb>>,
         on_ready: Ready,
-        subscribe: impl Fn(&Path, InboxSender) -> Result<S, WatchError> + Send + 'static,
+        mut subscribe: impl FnMut(&Path, InboxSender) -> Result<S, WatchError> + Send + 'static,
     ) -> Result<Self, WatchError> {
         let root = fs::canonicalize(root)?;
-        fs::read_dir(&root)?.next().transpose()?;
-        let (notifications, events) = Inbox::channel();
+        check_root(&root)?;
+        let (wake, wakes) = mpsc::sync_channel(1);
+        let worker_wake = wake.clone();
+        let (notifications, events) = Inbox::channel(&wake);
         let watch = subscribe(&root, notifications)?;
         let watch = Arc::new(Mutex::new(Some(watch)));
         let worker_watch = Arc::clone(&watch);
@@ -96,11 +109,12 @@ impl<S: Send + 'static> Worker<S> {
                 }
                 .run(
                     events,
-                    rearm_interval,
+                    intervals,
                     &worker_callbacks,
                     &on_ready,
+                    &wakes,
                     |root| {
-                        let (notifications, events) = Inbox::channel();
+                        let (notifications, events) = Inbox::channel(&worker_wake);
                         let replacement = subscribe(root, notifications)?;
                         // 停止可能发生在订阅期间。已关闭时直接释放新订阅。
                         if let Ok(mut watch) = cleanup.0.lock() {
@@ -117,12 +131,14 @@ impl<S: Send + 'static> Worker<S> {
         Ok(Self {
             watch,
             callbacks,
+            wake,
             done,
         })
     }
 
     pub(super) fn stop(self) {
         self.callbacks.stop();
+        let _ = self.wake.try_send(());
         close_watch(&self.watch);
         let _ = self.done.recv_timeout(Duration::from_millis(900));
     }
@@ -141,6 +157,17 @@ fn close_watch<S>(watch: &Mutex<Option<S>>) {
     drop(watch);
 }
 
+fn check_root(root: &Path) -> std::io::Result<()> {
+    fs::read_dir(root)?.next().transpose()?;
+    Ok(())
+}
+
+enum SliceState {
+    Busy,
+    Idle,
+    SubscriptionLost,
+}
+
 struct Debouncer {
     root_id: RootId,
     root: PathBuf,
@@ -155,10 +182,11 @@ struct Debouncer {
 impl Debouncer {
     fn run(
         &mut self,
-        mut events: Inbox,
-        rearm_interval: Duration,
+        events: Inbox,
+        intervals: RearmIntervals,
         callbacks: &CallbackState,
         on_ready: &Ready,
+        wakes: &mpsc::Receiver<()>,
         mut rearm: impl FnMut(&Path) -> Result<Inbox, WatchError>,
     ) {
         let root_id = self.root_id;
@@ -168,70 +196,61 @@ impl Debouncer {
             });
         };
         let mut checked_root = Instant::now();
-        let mut rearmed = checked_root;
+        let mut last_attempt = checked_root;
+        let mut rearm_delay = intervals.periodic;
+        let mut events = Some(events);
         while !callbacks.is_stopped() {
             // notify 8 的 Windows 后端可能在根目录消失时静默取消订阅。
             if checked_root.elapsed() >= ROOT_CHECK_INTERVAL {
                 checked_root = Instant::now();
-                if fs::read_dir(&self.root)
-                    .and_then(|mut entries| entries.next().transpose())
-                    .is_err()
-                {
+                if check_root(&self.root).is_err() {
                     deliver(WatchScope::Terminated);
                     return;
                 }
             }
-            if rearmed.elapsed() >= rearm_interval {
-                // 全根检查覆盖旧订阅里未处理的通知，已合并的静默候选仍可按期投递。
-                match rearm(&self.root) {
-                    Ok(replacement) => events = replacement,
-                    Err(error) => {
-                        log::warn!("无法重建根目录监控订阅：{error}");
-                        deliver(WatchScope::Terminated);
-                        return;
-                    }
-                }
-                rearmed = Instant::now();
-                deliver(WatchScope::Overflow);
-            }
-            let mut idle = false;
-            let slice = Instant::now();
-            for _ in 0..MAX_EVENTS_PER_SLICE {
+            if last_attempt.elapsed() >= rearm_delay {
                 if callbacks.is_stopped() {
                     return;
                 }
-                if slice.elapsed() >= MAX_SLICE_TIME {
-                    break;
-                }
-                match events.pop() {
-                    Some(Notification::Event(event)) => {
-                        if self.handle(event) {
+                // 全根检查覆盖旧订阅里未处理的通知，已合并的静默候选仍可按期投递。
+                let result = rearm(&self.root);
+                last_attempt = Instant::now();
+                match result {
+                    Ok(replacement) => {
+                        events = Some(replacement);
+                        rearm_delay = intervals.periodic;
+                        deliver(WatchScope::Overflow);
+                    }
+                    Err(error) => {
+                        log::warn!("无法重建根目录监控订阅：{error}");
+                        if check_root(&self.root).is_err() {
                             deliver(WatchScope::Terminated);
                             return;
                         }
-                    }
-                    Some(Notification::Overflow) => {
-                        self.pending.clear();
-                        self.rescan = None;
-                        deliver(WatchScope::Overflow);
-                        break;
-                    }
-                    Some(Notification::Terminated) => {
-                        deliver(WatchScope::Terminated);
-                        return;
-                    }
-                    None => {
-                        idle = true;
-                        break;
+                        rearm_delay = intervals.retry;
                     }
                 }
+            }
+            let state = events.as_ref().map_or(SliceState::Idle, |events| {
+                self.process_slice(events, callbacks, &deliver)
+            });
+            if matches!(state, SliceState::SubscriptionLost) {
+                if check_root(&self.root).is_err() {
+                    deliver(WatchScope::Terminated);
+                    return;
+                }
+                // 根仍可访问。剔除失效订阅，并按上次尝试时间保持重试间隔。
+                events = None;
+                rearm_delay = intervals.retry;
+                continue;
             }
             if let Some(scope) = self.take_ready() {
                 deliver(scope);
             }
-            if idle && !callbacks.is_stopped() {
-                let max_wait = Duration::from_millis(100)
-                    .min(rearm_interval.saturating_sub(rearmed.elapsed()));
+            if matches!(state, SliceState::Idle) && !callbacks.is_stopped() {
+                let max_wait = ROOT_CHECK_INTERVAL
+                    .saturating_sub(checked_root.elapsed())
+                    .min(rearm_delay.saturating_sub(last_attempt.elapsed()));
                 let timeout = self
                     .rescan
                     .into_iter()
@@ -240,12 +259,39 @@ impl Debouncer {
                     .map_or(max_wait, |at| {
                         self.quiet.saturating_sub(at.elapsed()).min(max_wait)
                     });
-                if events.wait(timeout) == Err(mpsc::RecvTimeoutError::Disconnected) {
-                    deliver(WatchScope::Terminated);
-                    return;
-                }
+                let _ = wakes.recv_timeout(timeout);
             }
         }
+    }
+
+    fn process_slice(
+        &mut self,
+        events: &Inbox,
+        callbacks: &CallbackState,
+        deliver: &impl Fn(WatchScope),
+    ) -> SliceState {
+        let slice = Instant::now();
+        for _ in 0..MAX_EVENTS_PER_SLICE {
+            if callbacks.is_stopped() || slice.elapsed() >= MAX_SLICE_TIME {
+                break;
+            }
+            match events.pop() {
+                Some(Notification::Event(event)) => {
+                    if self.handle(event) {
+                        return SliceState::SubscriptionLost;
+                    }
+                }
+                Some(Notification::Overflow) => {
+                    self.pending.clear();
+                    self.rescan = None;
+                    deliver(WatchScope::Overflow);
+                    break;
+                }
+                Some(Notification::SubscriptionLost) => return SliceState::SubscriptionLost,
+                None => return SliceState::Idle,
+            }
+        }
+        SliceState::Busy
     }
 
     fn handle(&mut self, event: Event) -> bool {
@@ -326,8 +372,16 @@ impl Debouncer {
                 _ => self.candidate(parent),
             }
         } else {
-            let is_dir = fs::symlink_metadata(self.root.join(path))
-                .is_ok_and(|meta| meta.is_dir() && !crate::scan::linked(&meta));
+            let metadata = fs::symlink_metadata(self.root.join(path)).ok();
+            // Windows 可能在子路径通知投递后，再报告目录自身的修改。
+            if matches!(
+                kind,
+                EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(_))
+            ) && metadata.as_ref().is_some_and(fs::Metadata::is_dir)
+            {
+                return;
+            }
+            let is_dir = metadata.is_some_and(|meta| meta.is_dir() && !crate::scan::linked(&meta));
             if is_dir && matches!(kind, EventKind::Modify(ModifyKind::Name(RenameMode::To))) {
                 parent
             } else {
@@ -414,10 +468,20 @@ fn checks_parent(kind: EventKind) -> bool {
 mod tests {
     use super::*;
     use crate::watch::inbox::MAX_BACKLOG;
-    use notify::event::{AccessKind, Flag, RemoveKind};
+    use notify::event::{AccessKind, CreateKind, Flag, MetadataKind, RemoveKind};
 
     const REARM_INTERVAL: Duration = Duration::from_secs(600);
+    const INTERVALS: RearmIntervals = RearmIntervals {
+        periodic: REARM_INTERVAL,
+        retry: REARM_RETRY_INTERVAL,
+    };
     const WAIT: Duration = Duration::from_secs(5);
+
+    fn test_inbox() -> (InboxSender, Inbox, mpsc::Receiver<()>) {
+        let (wake, wakes) = mpsc::sync_channel(1);
+        let (send, events) = Inbox::channel(&wake);
+        (send, events, wakes)
+    }
 
     fn debouncer() -> Debouncer {
         Debouncer {
@@ -436,7 +500,7 @@ mod tests {
     fn rescan_flag_requests_root_check_without_waiting_for_quiet() {
         let mut watcher = debouncer();
         watcher.merge("discarded".into());
-        let (send, events) = Inbox::channel();
+        let (send, events, wakes) = test_inbox();
         send.send(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
         send.send(Ok(Event::new(EventKind::Remove(RemoveKind::File))
             .add_path(PathBuf::from("fresh/001.jpg"))));
@@ -446,9 +510,10 @@ mod tests {
         let callback: Ready = Box::new(move |batch| ready.send(batch.scope).unwrap());
         watcher.run(
             events,
-            REARM_INTERVAL,
+            INTERVALS,
             &CallbackState::default(),
             &callback,
+            &wakes,
             |_| panic!("不应重订阅"),
         );
         assert_eq!(received.try_recv().unwrap(), WatchScope::Overflow);
@@ -478,19 +543,20 @@ mod tests {
     }
 
     #[test]
-    fn terminal_error_emits_one_root_check_and_discards_queued_events() {
+    fn backend_error_for_unlistable_root_emits_one_terminal_check() {
         let mut watcher = debouncer();
         watcher.merge("book".into());
-        let (send, events) = Inbox::channel();
+        let (send, events, wakes) = test_inbox();
         send.send(Err(notify::Error::generic("终止通知")));
         send.send(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
         let (ready, received) = mpsc::channel();
         let callback: Ready = Box::new(move |batch| ready.send(batch).unwrap());
         watcher.run(
             events,
-            REARM_INTERVAL,
+            INTERVALS,
             &CallbackState::default(),
             &callback,
+            &wakes,
             |_| panic!("不应重订阅"),
         );
         let batch = received.try_recv().unwrap();
@@ -510,7 +576,10 @@ mod tests {
             RootId(1),
             root.path().to_owned(),
             Duration::from_millis(20),
-            Duration::from_millis(500),
+            RearmIntervals {
+                periodic: Duration::from_millis(500),
+                ..INTERVALS
+            },
             None,
             Box::new(move |batch| ready.send(batch.scope).unwrap()),
             move |root, sender| {
@@ -537,11 +606,140 @@ mod tests {
     }
 
     #[test]
+    fn online_root_retries_a_failed_rearm_and_requests_one_root_check() {
+        let root = tempfile::tempdir().unwrap();
+        let intervals = RearmIntervals {
+            periodic: Duration::from_millis(600),
+            retry: Duration::from_millis(200),
+        };
+        let (subscribed, subscriptions) = mpsc::channel();
+        let (ready, received) = mpsc::channel();
+        let mut attempt = 0;
+        let worker = Worker::start_with_backend(
+            RootId(1),
+            root.path().to_owned(),
+            Duration::ZERO,
+            intervals,
+            None,
+            Box::new(move |batch| ready.send((Instant::now(), batch.scope)).unwrap()),
+            move |root, sender| {
+                attempt += 1;
+                let sender = Arc::new(sender);
+                subscribed
+                    .send((Instant::now(), root.to_owned(), Arc::downgrade(&sender)))
+                    .unwrap();
+                if attempt == 2 {
+                    return Err(notify::Error::generic("模拟重订阅暂时失败").into());
+                }
+                Ok(sender)
+            },
+        )
+        .unwrap();
+
+        let (_, _, original) = subscriptions.recv_timeout(WAIT).unwrap();
+        let (failed_at, _, _) = subscriptions.recv_timeout(WAIT).unwrap();
+        let (retried_at, path, replacement) = subscriptions.recv_timeout(WAIT).unwrap();
+        assert!(retried_at.duration_since(failed_at) >= intervals.retry);
+        let (root_check_at, scope) = received.recv_timeout(WAIT).unwrap();
+        assert!(root_check_at >= retried_at);
+        assert_eq!(scope, WatchScope::Overflow);
+        assert!(original.upgrade().is_none());
+        replacement.upgrade().unwrap().send(Ok(
+            Event::new(EventKind::Remove(RemoveKind::File)).add_path(path.join("new/001.jpg"))
+        ));
+        assert_eq!(
+            received.recv_timeout(WAIT).unwrap().1,
+            WatchScope::Directories(vec!["new".into()])
+        );
+
+        worker.stop();
+        assert_eq!(
+            received.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert!(matches!(
+            subscriptions.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn stop_wakes_worker_waiting_for_the_next_rearm_attempt() {
+        let root = tempfile::tempdir().unwrap();
+        let (subscribed, subscriptions) = mpsc::channel();
+        let (failed, failures) = mpsc::channel();
+        let (ready, received) = mpsc::channel();
+        let mut initial = true;
+        let worker = Worker::start_with_backend(
+            RootId(1),
+            root.path().to_owned(),
+            Duration::ZERO,
+            RearmIntervals {
+                periodic: Duration::from_millis(20),
+                ..INTERVALS
+            },
+            None,
+            Box::new(move |batch| ready.send(batch.scope).unwrap()),
+            move |_, sender| {
+                if std::mem::take(&mut initial) {
+                    let sender = Arc::new(sender);
+                    subscribed.send(Arc::clone(&sender)).unwrap();
+                    return Ok(sender);
+                }
+                failed.send(()).unwrap();
+                Err(notify::Error::generic("模拟重订阅持续失败").into())
+            },
+        )
+        .unwrap();
+        // 保持通知发送端存活，确保停止不依赖订阅释放时的唤醒。
+        let _sender = subscriptions.recv_timeout(WAIT).unwrap();
+        failures.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            received.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        let stopped_at = Instant::now();
+        worker.stop();
+        assert!(stopped_at.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            received.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_eq!(
+            failures.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn late_directory_modifications_do_not_repeat_a_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let mut watcher = debouncer();
+        watcher.root = root.path().to_owned();
+        watcher.quiet = Duration::ZERO;
+        let book = watcher.root.join("book");
+        let page = book.join("001.jpg");
+        fs::create_dir(&book).unwrap();
+        fs::write(&page, b"page").unwrap();
+        let expected = Some(WatchScope::Directories(vec!["book".into()]));
+
+        watcher.handle(Event::new(EventKind::Create(CreateKind::Folder)).add_path(book.clone()));
+        assert_eq!(watcher.take_ready(), expected);
+        for kind in [ModifyKind::Any, ModifyKind::Metadata(MetadataKind::Any)] {
+            let event = Event::new(EventKind::Modify(kind));
+            watcher.handle(event.clone().add_path(book.clone()));
+            assert_eq!(watcher.take_ready(), None);
+            watcher.handle(event.add_path(page.clone()));
+            assert_eq!(watcher.take_ready(), expected);
+        }
+    }
+
+    #[test]
     fn delivers_ready_paths_before_draining_a_full_slice() {
         let mut watcher = debouncer();
         watcher.quiet = Duration::ZERO;
         watcher.merge("quiet-book".into());
-        let (send, events) = Inbox::channel();
+        let (send, events, wakes) = test_inbox();
         for _ in 0..MAX_EVENTS_PER_SLICE {
             send.send(Ok(Event::new(EventKind::Access(AccessKind::Any))));
         }
@@ -550,9 +748,10 @@ mod tests {
         let callback: Ready = Box::new(move |batch| ready.send(batch.scope).unwrap());
         watcher.run(
             events,
-            REARM_INTERVAL,
+            INTERVALS,
             &CallbackState::default(),
             &callback,
+            &wakes,
             |_| panic!("不应重订阅"),
         );
         assert_eq!(
@@ -567,7 +766,7 @@ mod tests {
         let mut watcher = debouncer();
         watcher.quiet = Duration::ZERO;
         watcher.merge("discarded".into());
-        let (send, events) = Inbox::channel();
+        let (send, events, wakes) = test_inbox();
         send.send(Ok(Event::new(EventKind::Remove(RemoveKind::File))
             .add_path(PathBuf::from("queued/001.jpg"))));
         for _ in 0..MAX_BACKLOG {
@@ -585,7 +784,7 @@ mod tests {
             }
             ready.send(batch.scope).unwrap();
         });
-        watcher.run(events, REARM_INTERVAL, &callbacks, &callback, |_| {
+        watcher.run(events, INTERVALS, &callbacks, &callback, &wakes, |_| {
             panic!("不应重订阅")
         });
         assert_eq!(received.try_recv().unwrap(), WatchScope::Overflow);
@@ -599,7 +798,7 @@ mod tests {
     #[test]
     fn terminal_error_survives_backlog_overflow() {
         let mut watcher = debouncer();
-        let (send, events) = Inbox::channel();
+        let (send, events, wakes) = test_inbox();
         for _ in 0..=MAX_BACKLOG {
             send.send(Ok(Event::new(EventKind::Access(AccessKind::Any))));
         }
@@ -612,7 +811,7 @@ mod tests {
             ready.send(batch.scope).unwrap();
             stop.stop();
         });
-        watcher.run(events, REARM_INTERVAL, &callbacks, &callback, |_| {
+        watcher.run(events, INTERVALS, &callbacks, &callback, &wakes, |_| {
             panic!("不应重订阅")
         });
         assert_eq!(received.try_recv().unwrap(), WatchScope::Terminated);
