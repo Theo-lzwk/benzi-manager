@@ -366,6 +366,30 @@ fn volume_swap_after_staging_does_not_mark_missing() {
 }
 
 #[test]
+fn volume_swap_after_staging_does_not_publish_additions_without_missing() {
+    let f = Fixture::new();
+    f.write("new/01.jpg", b"new");
+    let mut req = f.req(Incremental, 2, Some("new"));
+    req.expected_serial = Some(1);
+    let probes = std::cell::Cell::new(0);
+    let error = benzi_core::scan::run_scan_with_volume_probe(
+        &f.db,
+        &req,
+        &AtomicBool::new(false),
+        &|_| {},
+        &|_| {
+            let count = probes.get() + 1;
+            probes.set(count);
+            Ok(if count < 3 { 1 } else { 2 })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::LibraryOffline);
+    assert_eq!(probes.get(), 3);
+    assert!(f.strings("SELECT rel_path FROM editions").is_empty());
+}
+
+#[test]
 fn root_removed_during_check_or_verify_is_reported_offline() {
     for (mode, phase) in [(Incremental, "checking"), (Verify, "fingerprinting")] {
         let f = Fixture::new();
