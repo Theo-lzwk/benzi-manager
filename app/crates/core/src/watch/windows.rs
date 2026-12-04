@@ -36,7 +36,7 @@ impl Worker {
         on_ready: Ready,
     ) -> Result<Self, WatchError> {
         let root = fs::canonicalize(root)?;
-        fs::read_dir(&root)?;
+        fs::read_dir(&root)?.next().transpose()?;
         let (notifications, events) = mpsc::channel();
         let mut watch = notify::recommended_watcher(move |event| {
             let _ = notifications.send(event);
@@ -51,6 +51,8 @@ impl Worker {
         thread::Builder::new()
             .name("benzi-watch".into())
             .spawn(move || {
+                let _done = done_tx;
+                let _cleanup = CloseWatchOnExit(worker_watch);
                 Debouncer {
                     root_id,
                     root,
@@ -62,8 +64,6 @@ impl Worker {
                     quiet,
                 }
                 .run(&events, &worker_callbacks, &on_ready);
-                close_watch(&worker_watch);
-                drop(done_tx);
             })?;
         Ok(Self {
             watch,
@@ -76,6 +76,14 @@ impl Worker {
         self.callbacks.stop();
         close_watch(&self.watch);
         let _ = self.done.recv_timeout(Duration::from_millis(900));
+    }
+}
+
+struct CloseWatchOnExit(Arc<Mutex<Option<RecommendedWatcher>>>);
+
+impl Drop for CloseWatchOnExit {
+    fn drop(&mut self) {
+        close_watch(&self.0);
     }
 }
 
@@ -113,7 +121,10 @@ impl Debouncer {
             // notify 8 的 Windows 后端可能在根目录消失时静默取消订阅。
             if checked_root.elapsed() >= ROOT_CHECK_INTERVAL {
                 checked_root = Instant::now();
-                if fs::read_dir(&self.root).is_err() {
+                if fs::read_dir(&self.root)
+                    .and_then(|mut entries| entries.next().transpose())
+                    .is_err()
+                {
                     deliver(WatchScope::Terminated);
                     return;
                 }
@@ -365,6 +376,30 @@ mod tests {
         assert!(requests[0].subtree.is_none());
         assert!(received.try_recv().is_err());
         assert!(events.try_recv().is_ok());
+    }
+
+    #[test]
+    fn callback_panic_releases_the_subscription() {
+        let root = tempfile::tempdir().unwrap();
+        let (called, received) = mpsc::channel();
+        let worker = Worker::start(
+            RootId(1),
+            root.path().to_owned(),
+            Duration::ZERO,
+            None,
+            Box::new(move |_| {
+                called.send(()).unwrap();
+                panic!("测试回调提前退出");
+            }),
+        )
+        .unwrap();
+        fs::write(root.path().join("synthetic.jpg"), b"page").unwrap();
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            worker.done.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert!(worker.watch.lock().unwrap().is_none());
     }
 
     #[test]
