@@ -52,6 +52,7 @@ pub(super) fn run(mut args: Args) -> Result<()> {
                 if let Some(latency) = written
                     .remove(&path)
                     .and_then(|at| received.checked_duration_since(at))
+                    .filter(|latency| *latency >= quiet)
                 {
                     latencies.push(latency);
                 }
