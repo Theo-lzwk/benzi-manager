@@ -22,7 +22,7 @@ fn suggestion_table() {
         ("20240229", None, Meaning::Acquired, None),
         ("2025.01", None, Meaning::Acquired, None),
         ("2024/02.28-29", None, Meaning::Acquired, None),
-        ("11.16-11.30", None, Meaning::Acquired, None),
+        ("11.18-11.27", None, Meaning::Acquired, None),
         ("Ｃ１９９", None, Meaning::Event, None),
         ("C99", None, Meaning::Event, None),
         ("COMIC1☆42", None, Meaning::Event, None),
@@ -67,7 +67,7 @@ fn suggestion_table() {
         "202513",
         "2025.00",
         "10.15-14",
-        "11.16-11.31",
+        "11.18-11.31",
         "2025/02.28-29",
         "未知分类",
     ] {
@@ -261,6 +261,47 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
     let (_, tags, series) = snapshot();
     assert_eq!(tags, ["1:保留标签:manual:1"]);
     assert_eq!(series, ["1:人工系列:9.0:manual"]);
+}
+
+#[test]
+fn cancellation_during_projection_leaves_works_unchanged() {
+    let (_temp, db) = setup();
+    db.write(|tx| {
+        tx.execute_batch("
+            INSERT INTO works(id,title,title_norm,created_at,updated_at)
+            VALUES (1,'synthetic','synthetic',1,1);
+            INSERT INTO editions(work_id,root_id,dir_id,rel_path,name,format,size_bytes,mtime_ns,page_count,added_at,updated_at,seen_scan_id)
+            VALUES (1,1,1,'synthetic','synthetic','folder',1,0,1,1,1,1);
+        ")?;
+        folders::upsert_rule(
+            tx,
+            &FolderRuleInput {
+                root_id: RootId(1),
+                rel_path: String::new(),
+                meaning: Meaning::Rating,
+                value: Some("16".into()),
+                source: RuleSource::Manual,
+                updated_at: NOW,
+            },
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let checks = std::cell::Cell::new(0);
+    assert!(!apply_rules(&db, RootId(1), NOW, || {
+        checks.set(checks.get() + 1);
+        checks.get() == 2
+    })
+    .unwrap());
+    db.read(|conn| {
+        let rating = conn.query_row("SELECT rating FROM works WHERE id=1", [], |row| {
+            row.get::<_, Option<i64>>(0)
+        })?;
+        assert_eq!(rating, None);
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
