@@ -10,7 +10,7 @@ use std::{
     fs,
     path::Path,
     sync::{
-        atomic::AtomicBool,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
         Arc,
     },
@@ -101,6 +101,47 @@ fn three_interleaved_books_each_emit_one_candidate() {
 }
 
 #[test]
+fn quiet_book_is_delivered_while_another_book_keeps_changing() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("busy")).unwrap();
+    let (_watcher, rx) = watch(root, None);
+    let (started, first_write) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_stop = stop.clone();
+    let busy = root.join("busy/001.jpg");
+    let writer = thread::spawn(move || {
+        fs::write(&busy, b"first").unwrap();
+        started.send(()).unwrap();
+        let mut writes = 1;
+        while !writer_stop.load(Ordering::Relaxed) {
+            fs::write(&busy, [writes as u8]).unwrap();
+            writes += 1;
+            thread::sleep(Duration::from_millis(5));
+        }
+        writes
+    });
+    let observed = (|| {
+        first_write.recv_timeout(WAIT).ok()?;
+        write_page(root, "quiet", 0);
+        let finished = Instant::now();
+        let limit = QUIET + Duration::from_millis(500);
+        while let Ok((at, batch)) = rx.recv_timeout(limit.saturating_sub(finished.elapsed())) {
+            let WatchScope::Directories(paths) = batch.scope else {
+                return None;
+            };
+            if paths.iter().any(|path| path == "quiet") {
+                return Some(at.saturating_duration_since(finished));
+            }
+        }
+        None
+    })();
+    stop.store(true, Ordering::Relaxed);
+    assert!(writer.join().unwrap() > 1);
+    assert!(observed.is_some_and(|delay| delay <= QUIET + Duration::from_millis(500)));
+}
+
+#[test]
 fn stop_and_drop_discard_pending_and_later_filesystem_events() {
     for explicit_stop in [true, false] {
         let root = tempdir().unwrap();
@@ -183,6 +224,34 @@ fn directory_delete_and_rename_check_the_parent() {
     expect_paths(&rx, &["group"]);
     fs::rename(root.join("group/other"), root.join("group/new")).unwrap();
     expect_paths(&rx, &["group"]);
+}
+
+#[test]
+fn deleting_a_file_in_an_unknown_directory_checks_the_known_multivolume() {
+    let tmp = tempdir().unwrap();
+    let db = database(&tmp.path().join("db"));
+    let root = tmp.path().join("root");
+    write_page(&root, "series", 0);
+    write_page(&root, "series/volume", 0);
+    run_scan(
+        &db,
+        &ScanRequest {
+            root_id: ROOT,
+            root_path: root.clone(),
+            mode: ScanMode::Full,
+            threads: 1,
+            subtree: None,
+            expected_serial: None,
+        },
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap();
+    write_page(&root, "series/unknown", 0);
+    let (_watcher, rx) = watch(&root, Some(db));
+
+    fs::remove_file(root.join("series/unknown/000.jpg")).unwrap();
+    expect_paths(&rx, &["series"]);
 }
 
 #[test]
