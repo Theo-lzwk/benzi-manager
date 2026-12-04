@@ -9,19 +9,20 @@ use crate::{
     pages::{EditionLocation, EditionSource, ImageMime, PageBytes},
     thumbs::cover_job,
 };
+use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Sender},
+        Arc, Condvar, LazyLock, Mutex,
     },
-    thread,
     time::{Duration, Instant},
 };
 use thiserror::Error;
 
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
 const COVER_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_MAX_READS: usize = 32;
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const NO_STORE: &str = "no-store";
 
@@ -173,9 +174,12 @@ fn cover_response(cover: Cover, rev: &str) -> Response {
 }
 
 enum Event {
-    Waiting(Instant),
+    Waiting {
+        until: Instant,
+        stale: Option<Cover>,
+    },
     WaitFinished,
-    Complete(Response),
+    Complete(Result<Response, ErrorCode>),
 }
 
 fn check_time(deadline: Instant) -> Result<(), ErrorCode> {
@@ -222,44 +226,54 @@ fn serve(
         .map(|mount| resolve(&source, mount, id))
         .transpose()?;
     check_time(deadline)?;
-    if let Route::Cover { rev, .. } = &route {
-        if let Some(cover) = ctx.cover(id, deadline)? {
-            return Ok(cover_response(cover, rev));
-        }
-    }
-    check_time(deadline)?;
-    let location = location.ok_or(ErrorCode::LibraryOffline)?;
     match route {
-        Route::Page { index, .. } => match ctx.page(&location, index, deadline) {
-            Ok(page) => Ok(image_response(page.bytes, NO_STORE)),
-            Err(ErrorCode::UnsupportedFormat) => {
-                Ok(error_response(415, ErrorCode::UnsupportedFormat))
+        Route::Page { index, .. } => {
+            let location = location.ok_or(ErrorCode::LibraryOffline)?;
+            match ctx.page(&location, index, deadline) {
+                Ok(page) => Ok(image_response(page.bytes, NO_STORE)),
+                Err(ErrorCode::UnsupportedFormat) => {
+                    Ok(error_response(415, ErrorCode::UnsupportedFormat))
+                }
+                Err(error) => Err(error),
             }
-            Err(error) => Err(error),
-        },
+        }
         Route::Cover { rev, .. } => {
+            let cached = match ctx.cover(id, deadline)? {
+                Some(cover) if cover.rev == rev || location.is_none() => {
+                    return Ok(cover_response(cover, &rev));
+                }
+                cached => cached,
+            };
+            if location.is_none() {
+                return Err(ErrorCode::LibraryOffline);
+            }
+            check_time(deadline)?;
             let wait_until = deadline.min(Instant::now() + cover_timeout);
             events
-                .send(Event::Waiting(wait_until))
+                .send(Event::Waiting {
+                    until: wait_until,
+                    stale: cached,
+                })
                 .map_err(|_| ErrorCode::Timeout)?;
+            check_time(wait_until)?;
             let wait = ctx.enqueue_and_wait(
                 cover_job(id, 1),
                 wait_until.saturating_duration_since(Instant::now()),
-            );
+            )?;
             check_time(wait_until)?;
+            if wait == WaitResult::Timeout {
+                return Err(ErrorCode::Timeout);
+            }
             events
                 .send(Event::WaitFinished)
                 .map_err(|_| ErrorCode::Timeout)?;
-            match wait? {
-                WaitResult::Done => {
-                    check_time(deadline)?;
-                    ctx.cover(id, deadline)?
-                        .map(|cover| cover_response(cover, &rev))
-                        .ok_or(ErrorCode::NotFound)
-                }
-                WaitResult::Timeout => Err(ErrorCode::Timeout),
-                WaitResult::Failed | WaitResult::Cancelled => Err(ErrorCode::NotFound),
+            if wait != WaitResult::Done {
+                return Err(ErrorCode::NotFound);
             }
+            check_time(deadline)?;
+            ctx.cover(id, deadline)?
+                .map(|cover| cover_response(cover, &rev))
+                .ok_or(ErrorCode::NotFound)
         }
     }
 }
@@ -273,69 +287,144 @@ fn failed(code: ErrorCode) -> Response {
     error_response(status, code)
 }
 
-// 超时无法取消已开始的系统调用，限制仍在后台占用资源的请求数。
-static WORKERS: AtomicUsize = AtomicUsize::new(0);
-const MAX_WORKERS: usize = 512;
-struct WorkerSlot;
-
-impl WorkerSlot {
-    fn take() -> Option<Self> {
-        WORKERS
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
-                (active < MAX_WORKERS).then_some(active + 1)
-            })
-            .ok()
-            .map(|_| Self)
-    }
+// 等到有槽位才提交给线程池，排队超时的请求无需留在后台队列。
+struct ReadSlots {
+    available: Mutex<usize>,
+    released: Condvar,
 }
 
-impl Drop for WorkerSlot {
-    fn drop(&mut self) {
-        WORKERS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// 处理合法路由并执行总请求与封面等待的两个截止时间。
-pub fn handle(route: Route, ctx: &dyn ProtocolContext) -> Response {
-    handle_with_timeouts(route, ctx, TOTAL_TIMEOUT, COVER_TIMEOUT)
-}
-
-fn handle_with_timeouts(
-    route: Route,
-    ctx: &dyn ProtocolContext,
-    total: Duration,
-    cover: Duration,
-) -> Response {
-    let deadline = Instant::now() + total;
-    let Some(slot) = WorkerSlot::take() else {
-        return failed(ErrorCode::Busy);
-    };
-    let ctx = ctx.clone_for_request();
-    let (send, receive) = mpsc::channel();
-    if thread::Builder::new()
-        .name("benzi-protocol".into())
-        .spawn(move || {
-            let _slot = slot;
-            let result = serve(route, &*ctx, deadline, cover, &send).unwrap_or_else(failed);
-            let _ = send.send(Event::Complete(result));
-        })
-        .is_err()
-    {
-        return failed(ErrorCode::Internal);
-    }
-    let mut next = deadline;
-    loop {
-        if check_time(next).is_err() {
-            return failed(ErrorCode::Timeout);
+impl ReadSlots {
+    fn take(self: &Arc<Self>, deadline: Instant) -> Result<ReadSlot, ErrorCode> {
+        let available = self.available.lock().map_err(|_| ErrorCode::Internal)?;
+        let (mut available, _) = self
+            .released
+            .wait_timeout_while(
+                available,
+                deadline.saturating_duration_since(Instant::now()),
+                |available| *available == 0,
+            )
+            .map_err(|_| ErrorCode::Internal)?;
+        if *available == 0 {
+            return Err(ErrorCode::Timeout);
         }
-        match receive.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            Ok(Event::Waiting(until)) => next = until,
-            Ok(Event::WaitFinished) => next = deadline,
-            Ok(Event::Complete(response)) if check_time(next).is_ok() => return response,
-            Ok(Event::Complete(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {
+        if let Err(error) = check_time(deadline) {
+            // 已超时的等待者把这个槽位让给下一个等待者。
+            self.released.notify_one();
+            return Err(error);
+        }
+        *available -= 1;
+        Ok(ReadSlot(Arc::clone(self)))
+    }
+}
+
+struct ReadSlot(Arc<ReadSlots>);
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        if let Ok(mut available) = self.0.available.lock() {
+            *available += 1;
+            self.0.released.notify_one();
+        }
+    }
+}
+
+/// 共享的协议读取线程池。适配层可复用一个实例来配置并发上限。
+pub struct ProtocolHandler {
+    workers: ThreadPool,
+    slots: Arc<ReadSlots>,
+}
+
+impl ProtocolHandler {
+    /// 创建读取线程池，并发上限须为正整数。
+    pub fn new(max_reads: usize) -> Result<Self, ErrorCode> {
+        if max_reads == 0 {
+            return Err(ErrorCode::InvalidArgument);
+        }
+        let workers = ThreadPoolBuilder::new()
+            .num_threads(max_reads)
+            .thread_name(|index| format!("benzi-protocol-{index}"))
+            .panic_handler(|_| log::error!("协议后台请求异常退出"))
+            .build()
+            .map_err(|error| {
+                log::error!("创建协议线程池失败：{error}");
+                ErrorCode::Internal
+            })?;
+        let slots = Arc::new(ReadSlots {
+            available: Mutex::new(workers.current_num_threads()),
+            released: Condvar::new(),
+        });
+        Ok(Self { workers, slots })
+    }
+
+    /// 处理合法路由；排队时间计入总时限。
+    pub fn handle(&self, route: Route, ctx: &dyn ProtocolContext) -> Response {
+        self.handle_until(route, ctx, Instant::now() + TOTAL_TIMEOUT, COVER_TIMEOUT)
+    }
+
+    fn handle_until(
+        &self,
+        route: Route,
+        ctx: &dyn ProtocolContext,
+        deadline: Instant,
+        cover: Duration,
+    ) -> Response {
+        let slot = match self.slots.take(deadline) {
+            Ok(slot) => slot,
+            Err(error) => return failed(error),
+        };
+        let ctx = ctx.clone_for_request();
+        let (send, receive) = mpsc::channel();
+        self.workers.spawn(move || {
+            // 已开始的系统调用可能越过截止时间，完成前仍占用槽位。
+            let _slot = slot;
+            let result = serve(route, &*ctx, deadline, cover, &send);
+            let _ = send.send(Event::Complete(result));
+        });
+        let mut next = deadline;
+        let mut fallback = None;
+        loop {
+            if check_time(deadline).is_err() {
                 return failed(ErrorCode::Timeout);
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return failed(ErrorCode::Internal),
+            match receive.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(Event::Waiting { until, stale }) => {
+                    next = until;
+                    fallback = stale;
+                }
+                Ok(Event::WaitFinished) => {
+                    next = deadline;
+                    fallback = None;
+                }
+                Ok(Event::Complete(result)) => {
+                    if check_time(next).is_err() || matches!(result, Err(ErrorCode::Timeout)) {
+                        return wait_timeout(deadline, fallback);
+                    }
+                    return result.unwrap_or_else(failed);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return wait_timeout(deadline, fallback),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return failed(ErrorCode::Internal),
+            }
         }
+    }
+}
+
+fn wait_timeout(deadline: Instant, stale: Option<Cover>) -> Response {
+    if check_time(deadline).is_ok() {
+        if let Some(cover) = stale {
+            return image_response(cover.bytes, NO_STORE);
+        }
+    }
+    failed(ErrorCode::Timeout)
+}
+
+static DEFAULT_HANDLER: LazyLock<Result<ProtocolHandler, ErrorCode>> =
+    LazyLock::new(|| ProtocolHandler::new(DEFAULT_MAX_READS));
+
+/// 使用共享的默认线程池处理合法路由，并发上限为 32。
+pub fn handle(route: Route, ctx: &dyn ProtocolContext) -> Response {
+    let deadline = Instant::now() + TOTAL_TIMEOUT;
+    match &*DEFAULT_HANDLER {
+        Ok(handler) => handler.handle_until(route, ctx, deadline, COVER_TIMEOUT),
+        Err(error) => failed(*error),
     }
 }
