@@ -1,15 +1,18 @@
-use crate::error::{database, error, io as io_error, platform};
+use crate::error::{database, error, io as io_error, platform, with_cause};
 use benzi_core::{
     db::repo::roots,
     error::{DbError, ErrorCode},
+    volumes::{PlatformVolumeProbe, VolumeProbe},
 };
 use benzi_ipc::IpcError;
 use rusqlite::{Connection, OpenFlags};
 use std::{
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
+
+const ROOTS_FILE: &str = "roots.json";
 
 // 规范化已有前缀，保留尚待创建的每段目录。
 pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
@@ -129,8 +132,21 @@ pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
         return Err(DbError::InvalidArgument("主库文件须为普通文件"));
     }
     let path = path.canonicalize()?;
+    if nonempty_sibling(&path, "-journal")? {
+        return Err(recovery_needed("主库有未清理的回滚日志"));
+    }
+    let has_wal = nonempty_sibling(&path, "-wal")?;
     #[cfg(windows)]
     let shm = open_existing_shm(&path)?;
+    #[cfg(windows)]
+    let has_shm = shm.is_some();
+    #[cfg(not(windows))]
+    let has_shm = nonempty_sibling(&path, "-shm")?;
+    if has_wal && !has_shm {
+        return Err(recovery_needed(
+            "主库有未合并的 WAL，且缺少只读检查所需的共享内存文件",
+        ));
+    }
     let path = path
         .to_str()
         .ok_or(DbError::InvalidArgument("主库路径须为有效的 Unicode"))?;
@@ -147,8 +163,7 @@ pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
         }
     }
     uri.push_str("?mode=ro&readonly_shm=1");
-    #[cfg(windows)]
-    if shm.is_none() {
+    if !has_shm {
         uri.push_str("&immutable=1");
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
@@ -163,31 +178,37 @@ pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
     })
 }
 
+fn sibling(db: &Path, suffix: &str) -> PathBuf {
+    let mut path = db.as_os_str().to_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
+fn nonempty_sibling(db: &Path, suffix: &str) -> io::Result<bool> {
+    match fs::metadata(sibling(db, suffix)) {
+        Ok(file) => Ok(file.len() > 0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn recovery_needed(reason: &'static str) -> DbError {
+    io::Error::new(io::ErrorKind::WouldBlock, reason).into()
+}
+
 #[cfg(windows)]
 fn open_existing_shm(db: &Path) -> io::Result<Option<File>> {
     use std::os::windows::fs::OpenOptionsExt;
 
-    let sibling = |suffix: &str| {
-        let mut path = db.as_os_str().to_os_string();
-        path.push(suffix);
-        PathBuf::from(path)
-    };
     // SQLite 的 Windows VFS 可在以只读方式打开共享内存时创建文件。
     // 持有现有文件的只读句柄并禁止删除，直到 SQLite 连接关闭。
     match OpenOptions::new()
         .read(true)
         .share_mode(3)
-        .open(sibling("-shm"))
+        .open(sibling(db, "-shm"))
     {
         Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match fs::metadata(sibling("-wal")) {
-            Ok(wal) if wal.len() != 0 => Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "主库有未合并的 WAL，且缺少只读检查所需的共享内存文件",
-            )),
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(None),
-        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -197,10 +218,19 @@ pub(crate) fn schema_version(conn: &Connection) -> Result<u32, DbError> {
 }
 
 // 只读检查已有根目录的位置，之后才能准备 WebView、锁和可写数据库。
+#[derive(Debug)]
+pub(crate) enum DataPreflight {
+    Verified,
+    DatabaseFault {
+        schema_version: u32,
+        error: IpcError,
+    },
+}
+
 pub(crate) fn check_data_dir(
     data: &Path,
     configured_library: Option<&Path>,
-) -> Result<(), IpcError> {
+) -> Result<DataPreflight, IpcError> {
     if let Some(library) = configured_library {
         let library = match resolve(library) {
             Ok(path) => path,
@@ -223,40 +253,122 @@ pub(crate) fn check_data_dir(
             check_file_destination(&data.join(format!("{name}{suffix}")))?;
         }
     }
-    let conn = match read_existing_db(&data.join("library.db")) {
+    let manifest = data.join(ROOTS_FILE);
+    check_file_destination(&manifest)?;
+    match fs::read(&manifest) {
+        Ok(bytes) => {
+            let paths: Vec<PathBuf> =
+                serde_json::from_slice(&bytes).map_err(|e| with_cause(ErrorCode::Database, &e))?;
+            check_roots(data, paths)?;
+            return Ok(DataPreflight::Verified);
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(e)),
+    }
+    let db = data.join("library.db");
+    match fs::symlink_metadata(&db) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DataPreflight::Verified),
+        Err(e) => return Ok(database_fault(0, io_error(e))),
+        Ok(_) => {}
+    }
+    let conn = match read_existing_db(&db) {
         Ok(conn) => conn,
         Err(DbError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-            return Err(error(ErrorCode::Busy).with_detail(e.to_string()));
+            return Ok(database_fault(0, with_cause(ErrorCode::Busy, &e)));
         }
-        Err(_) => return Ok(()),
+        Err(e) => return Ok(database_fault(0, database(e))),
     };
-    let locations = match roots::list_locations(&conn) {
-        Ok(locations) => locations,
-        Err(e) if e.code() == ErrorCode::Busy => return Err(database(e)),
-        // 新建、损坏或不能迁移的库由主库打开流程报告。
-        Err(_) => return Ok(()),
+    let version = match schema_version(&conn) {
+        Ok(version) => version,
+        Err(e) => return Ok(database_fault(0, database(e))),
     };
-    if locations.is_empty() {
-        return Ok(());
+    let paths = match registered_roots(&conn, &PlatformVolumeProbe) {
+        Ok(paths) => paths,
+        Err(e) => return Ok(database_fault(version, e)),
+    };
+    check_roots(data, paths)?;
+    Ok(DataPreflight::Verified)
+}
+
+fn database_fault(schema_version: u32, error: IpcError) -> DataPreflight {
+    DataPreflight::DatabaseFault {
+        schema_version,
+        error,
     }
-    let volumes = roots::list_volumes(&conn).map_err(database)?;
-    let mounted = benzi_platform::mounted_volumes().map_err(platform)?;
-    for (_, volume, rel) in locations {
-        let Some(volume) = volumes.iter().find(|v| v.id == volume) else {
-            continue;
+}
+
+fn check_roots(data: &Path, paths: Vec<PathBuf>) -> Result<(), IpcError> {
+    for root in paths {
+        if !root.is_absolute() || overlaps(data, &root) {
+            return Err(error(ErrorCode::PathNotAllowed));
+        }
+        let resolved = match resolve(&root) {
+            Ok(path) => path,
+            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(21) => root,
+            Err(e) => return Err(io_error(e)),
         };
-        let Some(mount) = mounted
-            .volumes
-            .iter()
-            .find(|v| v.serial == volume.info.serial)
-        else {
-            continue;
-        };
-        let root = benzi_platform::volume_path(&mount.mount, &rel).map_err(platform)?;
-        if overlaps(data, &resolve(&root).map_err(io_error)?) {
+        if overlaps(data, &resolved) {
             return Err(error(ErrorCode::PathNotAllowed));
         }
     }
+    Ok(())
+}
+
+pub(crate) fn registered_roots(
+    conn: &Connection,
+    probe: &dyn VolumeProbe,
+) -> Result<Vec<PathBuf>, IpcError> {
+    let locations = roots::list_locations(conn).map_err(database)?;
+    if locations.is_empty() {
+        return Ok(vec![]);
+    }
+    let volumes = roots::list_volumes(conn).map_err(database)?;
+    let mounted = probe.mounted_volumes().map_err(platform)?;
+    let mut paths = Vec::with_capacity(locations.len());
+    for (_, volume, rel) in locations {
+        let volume = volumes
+            .iter()
+            .find(|v| v.id == volume)
+            .ok_or_else(|| error(ErrorCode::Database).with_detail("根目录缺少对应的卷"))?;
+        let mount = mounted
+            .volumes
+            .iter()
+            .find(|v| v.serial == volume.info.serial);
+        let path = if let Some(mount) = mount {
+            let root = benzi_platform::volume_path(&mount.mount, &rel).map_err(platform)?;
+            resolve(&root).map_err(io_error)?
+        } else {
+            let last_mount = volume.info.last_mount.as_deref().ok_or_else(|| {
+                error(ErrorCode::LibraryOffline).with_detail("无法确定离线根目录上次的路径")
+            })?;
+            benzi_platform::volume_path(Path::new(last_mount), &rel).map_err(platform)?
+        };
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+// 先使旧清单失效。若提交后未能替换清单，下次启动走只读预检。
+pub(crate) fn invalidate_roots_file(data: &Path) -> Result<(), IpcError> {
+    match fs::remove_file(data.join(ROOTS_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_error(e)),
+    }
+}
+
+pub(crate) fn write_roots_file(data: &Path, paths: &[PathBuf]) -> Result<(), IpcError> {
+    let destination = data.join(ROOTS_FILE);
+    check_file_destination(&destination)?;
+    let mut json = serde_json::to_vec(paths).map_err(|e| with_cause(ErrorCode::Io, &e))?;
+    json.push(b'\n');
+    if fs::read(&destination).is_ok_and(|current| current == json) {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(data).map_err(io_error)?;
+    file.write_all(&json).map_err(io_error)?;
+    file.as_file().sync_all().map_err(io_error)?;
+    file.persist(destination).map_err(|e| io_error(e.error))?;
     Ok(())
 }
 
@@ -356,19 +468,19 @@ mod tests {
         assert!(!wrong_data.join("library.db-shm").exists());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn preflight_refuses_to_create_a_missing_wal_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("library.db");
-        let db = Connection::open(&path).unwrap();
-        db.pragma_update(None, "user_version", 1).unwrap();
-        drop(db);
-        fs::write(dir.path().join("library.db-wal"), [0; 32]).unwrap();
-
-        let failure = check_data_dir(&resolve(dir.path()).unwrap(), None).unwrap_err();
-        assert_eq!(failure.code, benzi_ipc::ErrorCode::Busy);
-        assert!(!dir.path().join("library.db-shm").exists());
-        assert!(!dir.path().join("benzi.lock").exists());
+    fn rejects_overlap_from_roots_manifest_before_opening_database() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let data = data.canonicalize().unwrap();
+        write_roots_file(&data, &[root]).unwrap();
+        assert_eq!(
+            check_data_dir(&data, None).unwrap_err().code,
+            benzi_ipc::ErrorCode::PathNotAllowed
+        );
+        assert!(!data.join("library.db").exists());
+        assert!(!data.join("benzi.lock").exists());
     }
 }

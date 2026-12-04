@@ -14,12 +14,16 @@ use benzi_core::{
     error::{DbError, ErrorCode},
     jobs::{Scheduler, SchedulerConfig},
     pages::EditionSource,
-    volumes::{PlatformVolumeProbe, VolumeEvent, VolumeMonitor, VolumeProbe, DEFAULT_INTERVAL},
+    volumes::{
+        PlatformVolumeProbe, VolumeEvent, VolumeMonitor, VolumeMonitorError, VolumeProbe,
+        DEFAULT_INTERVAL,
+    },
     watch::{RootWatcher, WatchBatch},
 };
-use benzi_ipc::IpcError;
+use benzi_ipc::{IpcError, ServicesState, ServicesStatus};
 use rusqlite::{params, OptionalExtension};
 use std::{
+    collections::HashSet,
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{
@@ -41,16 +45,36 @@ pub(crate) struct AppState {
     pub(crate) info: AppInfo,
     pub(crate) schema_version: u32,
     service: Result<Arc<Service>, IpcError>,
-    _lock: File,
+    lock: Option<File>,
 }
 
 impl AppState {
     pub(crate) fn open(
-        mut info: AppInfo,
+        info: AppInfo,
         sink: impl Fn(Event) + Send + 'static,
     ) -> Result<Self, IpcError> {
+        Self::open_with_probe(info, sink, Arc::new(PlatformVolumeProbe))
+    }
+
+    pub(crate) fn open_with_probe(
+        mut info: AppInfo,
+        sink: impl Fn(Event) + Send + 'static,
+        probe: Arc<dyn VolumeProbe>,
+    ) -> Result<Self, IpcError> {
         info.data_dir = paths::resolve(&info.data_dir).map_err(io_error)?;
-        paths::check_data_dir(&info.data_dir, info.library.as_deref())?;
+        if let paths::DataPreflight::DatabaseFault {
+            schema_version,
+            error,
+        } = paths::check_data_dir(&info.data_dir, info.library.as_deref())?
+        {
+            log::warn!("主库只读预检失败：{}", error.message);
+            return Ok(Self {
+                info,
+                schema_version,
+                service: Err(error),
+                lock: None,
+            });
+        }
         fs::create_dir_all(&info.data_dir).map_err(io_error)?;
         let lock = paths::lock(&info.data_dir)?;
         let library = LibraryDb::open(&info.data_dir)
@@ -67,11 +91,21 @@ impl AppState {
             })
             .unwrap_or_default();
         let service = library.and_then(|library| {
+            let registered = library
+                .read(|conn| Ok(paths::registered_roots(conn, probe.as_ref())))
+                .map_err(database)??;
+            paths::write_roots_file(&info.data_dir, &registered)?;
             let thumbs = ThumbsDb::open(&info.data_dir)
                 .map(Arc::new)
                 .map_err(database)?;
             let events = Events::start(sink).map_err(io_error)?;
-            Ok(Service::new(library, thumbs, info.data_dir.clone(), events))
+            Ok(Service::new(
+                library,
+                thumbs,
+                info.data_dir.clone(),
+                events,
+                probe,
+            ))
         });
         if let Err(error) = &service {
             eprintln!("应用数据库不可用：{}", error.message);
@@ -80,8 +114,24 @@ impl AppState {
             info,
             schema_version,
             service,
-            _lock: lock,
+            lock: Some(lock),
         })
+    }
+
+    pub(crate) fn webview_data_dir(&self) -> Option<PathBuf> {
+        self.lock
+            .as_ref()
+            .map(|_| self.info.data_dir.join("webview2"))
+    }
+
+    pub(crate) fn services_status(&self) -> ServicesStatus {
+        match &self.service {
+            Ok(service) => service.services.get().cloned().unwrap_or(ServicesStatus {
+                state: ServicesState::Starting,
+                error: None,
+            }),
+            Err(error) => failed_services(error.clone()),
+        }
     }
 
     pub(crate) fn service(&self) -> Result<Arc<Service>, IpcError> {
@@ -101,6 +151,13 @@ impl AppState {
     }
 }
 
+fn failed_services(error: IpcError) -> ServicesStatus {
+    ServicesStatus {
+        state: ServicesState::Failed,
+        error: Some(error),
+    }
+}
+
 pub(crate) struct Service {
     pub(crate) db: Arc<LibraryDb>,
     pub(crate) thumbs: Arc<ThumbsDb>,
@@ -108,12 +165,38 @@ pub(crate) struct Service {
     pub(crate) events: Events,
     pub(crate) probe: Arc<dyn VolumeProbe>,
     pub(crate) roots_gate: Mutex<()>,
+    pub(crate) removing_roots: Arc<Mutex<HashSet<RootId>>>,
+    services: OnceLock<ServicesStatus>,
     monitor: OnceLock<Result<Arc<VolumeMonitor>, IpcError>>,
     scheduler: OnceLock<Result<Arc<Scheduler>, IpcError>>,
     notes: Sender<Note>,
     receiver: Mutex<Option<Receiver<Note>>>,
     watchers: Mutex<Watchers<RealWatchFactory>>,
     stopping: AtomicBool,
+}
+
+pub(crate) struct RootRemoval<'a> {
+    service: &'a Service,
+    root: RootId,
+}
+
+impl<'a> RootRemoval<'a> {
+    pub(crate) fn mark(service: &'a Service, root: RootId) -> Result<Self, IpcError> {
+        service
+            .removing_roots
+            .lock()
+            .map_err(|_| error(ErrorCode::Internal))?
+            .insert(root);
+        Ok(Self { service, root })
+    }
+}
+
+impl Drop for RootRemoval<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut roots) = self.service.removing_roots.lock() {
+            roots.remove(&self.root);
+        }
+    }
 }
 
 enum Note {
@@ -161,6 +244,7 @@ impl Service {
         thumbs: Arc<ThumbsDb>,
         data_dir: PathBuf,
         events: Events,
+        probe: Arc<dyn VolumeProbe>,
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
@@ -172,8 +256,10 @@ impl Service {
             thumbs,
             data_dir,
             events,
-            probe: Arc::new(PlatformVolumeProbe),
+            probe,
             roots_gate: Mutex::new(()),
+            removing_roots: Arc::new(Mutex::new(HashSet::new())),
+            services: OnceLock::new(),
             monitor: OnceLock::new(),
             scheduler: OnceLock::new(),
             notes,
@@ -193,8 +279,24 @@ impl Service {
         {
             let error = with_cause(ErrorCode::Internal, &e);
             let _ = self.monitor.set(Err(error.clone()));
-            let _ = self.scheduler.set(Err(error));
-            eprintln!("后台服务线程无法启动");
+            let _ = self.scheduler.set(Err(error.clone()));
+            self.publish_services(Err(error));
+        }
+    }
+
+    fn publish_services(&self, result: Result<(), IpcError>) {
+        let status = match result {
+            Ok(()) => ServicesStatus {
+                state: ServicesState::Ready,
+                error: None,
+            },
+            Err(e) => {
+                log::warn!("后台服务不可用：{}", e.message);
+                failed_services(e)
+            }
+        };
+        if self.services.set(status.clone()).is_ok() {
+            self.events.send(Event::Services(status));
         }
     }
 
@@ -209,7 +311,11 @@ impl Service {
             }),
         )
         .map(Arc::new)
-        .map_err(|e| with_cause(ErrorCode::Io, &e));
+        .map_err(|e| match e {
+            VolumeMonitorError::Database(e) => database(e),
+            VolumeMonitorError::Platform(e) => crate::error::platform(e),
+            e => with_cause(ErrorCode::Internal, &e),
+        });
         let _ = self.monitor.set(monitor.clone());
         let gate = self.roots_gate.lock();
         let scheduler = monitor.and_then(|monitor| {
@@ -219,7 +325,7 @@ impl Service {
             if gate.is_err() {
                 return Err(error(ErrorCode::Internal));
             }
-            self.db.write(cancel_deleted_jobs).map_err(database)?;
+            self.db.write(prepare_jobs).map_err(database)?;
             let opts = self.db.read(settings::get).map_err(database)?;
             let events = self.events.clone();
             Scheduler::start(
@@ -236,9 +342,7 @@ impl Service {
         });
         let _ = self.scheduler.set(scheduler.clone());
         drop(gate);
-        if let Err(e) = scheduler {
-            eprintln!("后台服务不可用：{}", e.message);
-        }
+        self.publish_services(scheduler.map(drop));
         while !self.stopping.load(Ordering::Acquire) {
             let deadline = self.watchers.lock().ok().and_then(|w| w.deadline());
             let result = match deadline {
@@ -552,7 +656,7 @@ pub(crate) fn cpu_limit(settings: &settings::Settings) -> usize {
     )
 }
 
-fn cancel_deleted_jobs(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
+fn prepare_jobs(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
     tx.execute(
         "UPDATE jobs SET state='cancelled',updated_at=?1,finished_at=?1
          WHERE state IN ('queued','running') AND (
@@ -560,6 +664,14 @@ fn cancel_deleted_jobs(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
              (target_kind='edition' AND NOT EXISTS (SELECT 1 FROM editions WHERE id=jobs.target_id)) OR
              (target_kind='work' AND NOT EXISTS (SELECT 1 FROM works WHERE id=jobs.target_id)))",
         params![now_ms()],
+    )?;
+    tx.execute(
+        "UPDATE jobs SET resource = (
+            SELECT 'io:' || r.volume_id FROM editions e JOIN roots r ON r.id=e.root_id
+            WHERE e.id=jobs.target_id
+         )
+         WHERE kind='cover' AND target_kind='edition' AND state IN ('queued','running')",
+        [],
     )?;
     Ok(())
 }

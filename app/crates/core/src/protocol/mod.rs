@@ -267,7 +267,7 @@ fn serve(
                 .map_err(|_| ErrorCode::Timeout)?;
             check_time(wait_until)?;
             let wait = ctx.enqueue_and_wait(
-                cover_job(id, 1),
+                cover_job(id, source.volume_id, 1),
                 wait_until.saturating_duration_since(Instant::now()),
             )?;
             check_time(wait_until)?;

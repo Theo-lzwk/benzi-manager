@@ -20,9 +20,9 @@ log = "=0.4.35"
 rusqlite = { version = "=0.37.0", features = ["bundled"] }
 serde = "=1.0.228"
 serde_json = "=1.0.154"
+tempfile = "=3.23.0"
 
 [dev-dependencies]
-tempfile = "=3.23.0"
 tauri = { version = "=2.13.0", features = ["test"] }
 
 [features]

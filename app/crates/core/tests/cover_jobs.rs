@@ -30,7 +30,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -115,6 +114,9 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
     let db = Arc::new(LibraryDb::open(temp.path().join("db")).unwrap());
     let cache = Arc::new(ThumbsDb::open(temp.path().join("db")).unwrap());
     let root_id = insert_root(&db);
+    let volume = db
+        .read(|conn| Ok(roots::get(conn, root_id)?.unwrap().volume_id))
+        .unwrap();
     scan_library(&db, root_id, &library);
     let edition = |rel: &str| {
         let id = db
@@ -162,38 +164,43 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
     )
     .unwrap();
 
-    enqueue_covers(&scheduler, &[good.id]).unwrap();
-    assert!(!mount_checks.recv_timeout(LIMIT).unwrap());
-    let began = Instant::now();
-    loop {
-        let job = db
-            .read(|conn| {
-                let id = jobs::active_id(conn, &format!("cover:{}", good.id.0))?.unwrap();
-                jobs::get(conn, id)
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(job.task.priority, 3);
-        assert_eq!(job.task.resource, JobResource::Cpu);
-        assert_eq!(job.attempts, 0);
-        if job.state == JobState::Queued && job.task.not_before.is_some() {
-            break;
-        }
-        assert!(began.elapsed() < LIMIT);
-        thread::sleep(Duration::from_millis(5));
-    }
+    db.write(move |tx| enqueue_covers(tx, &[good.id], volume))
+        .unwrap();
+    scheduler.wake();
+    assert_eq!(
+        mount_checks.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    let job = db
+        .read(|conn| {
+            let id = jobs::active_id(conn, &format!("cover:{}", good.id.0))?.unwrap();
+            jobs::get(conn, id)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.task.priority, 3);
+    assert_eq!(job.task.resource, JobResource::Io(volume));
+    assert_eq!(job.attempts, 0);
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.started_at, None);
+    assert_eq!(job.task.not_before, None);
     assert!(notifications.try_recv().is_err());
     assert!(cache.read(|c| thumbs::get(c, good.id)).unwrap().is_none());
 
     volumes.0.store(true, Ordering::Release);
     scheduler.wake();
+    assert!(mount_checks.recv_timeout(LIMIT).unwrap());
     let (id, rev) = notifications.recv_timeout(LIMIT).unwrap();
     assert_eq!(id, good.id);
     let cover = cache.read(|c| thumbs::get(c, good.id)).unwrap().unwrap();
     assert_eq!(cover.rev, rev);
     assert_eq!(ImageMime::detect(&cover.bytes), Some(ImageMime::WebP));
 
-    let run = |id| scheduler.enqueue_and_wait(cover_job(id, 1), LIMIT).unwrap();
+    let run = |id| {
+        scheduler
+            .enqueue_and_wait(cover_job(id, volume, 1), LIMIT)
+            .unwrap()
+    };
     assert_eq!(run(broken.id), WaitResult::Done);
     let failure = cache
         .read(|c| thumbs::get_failure(c, broken.id, &old_rev))

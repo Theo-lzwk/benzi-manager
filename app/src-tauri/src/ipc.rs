@@ -22,6 +22,7 @@ macro_rules! tauri_command {
                 library: info.library.as_deref().map(path_string).transpose()?,
                 library_readable: info.library_readable,
                 schema_version: state.schema_version,
+                services: state.services_status(),
             })
         }
     };

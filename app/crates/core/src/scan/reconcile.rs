@@ -6,7 +6,7 @@ pub(super) fn mark_missing(s: &mut Session<'_>, missing: &[EditionId]) -> Result
     let time = now();
     for group in missing.chunks(MAX_BATCH_SIZE) {
         let ids = group.to_vec();
-        let changed = s.db.write(move |tx| {
+        let changed = s.write(move |tx| {
             let mut update = tx.prepare_cached(
                 "UPDATE editions SET status='missing',missing_since=?2,updated_at=?2,error_code=NULL
                  WHERE id=?1 AND status<>'missing'",
