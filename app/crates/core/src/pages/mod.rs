@@ -1,5 +1,7 @@
 //! 页面识别、自然排序和压缩包索引。
+mod read;
 mod zip;
+pub use read::{read_page, EditionLocation, EditionSource, ImageMime, PageBytes, PageError};
 pub use zip::{zip_index, ZipEntry, ZipIndex};
 
 use crate::scan::ScanError;
