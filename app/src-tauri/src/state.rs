@@ -62,19 +62,22 @@ impl AppState {
         probe: Arc<dyn VolumeProbe>,
     ) -> Result<Self, IpcError> {
         info.data_dir = paths::resolve(&info.data_dir).map_err(io_error)?;
-        if let paths::DataPreflight::DatabaseFault {
-            schema_version,
-            error,
-        } = paths::check_data_dir(&info.data_dir, info.library.as_deref())?
-        {
-            log::warn!("主库只读预检失败：{}", error.message);
-            return Ok(Self {
-                info,
-                schema_version,
-                service: Err(error),
-                lock: None,
-            });
-        }
+        let entries =
+            match paths::check_data_dir(&info.data_dir, info.library.as_deref(), probe.as_ref())? {
+                paths::DataPreflight::Verified(entries) => entries,
+                paths::DataPreflight::DatabaseFault {
+                    schema_version,
+                    error,
+                } => {
+                    log::warn!("主库只读预检失败：{}", error.message);
+                    return Ok(Self {
+                        info,
+                        schema_version,
+                        service: Err(error),
+                        lock: None,
+                    });
+                }
+            };
         fs::create_dir_all(&info.data_dir).map_err(io_error)?;
         let lock = paths::lock(&info.data_dir)?;
         let library = LibraryDb::open(&info.data_dir)
@@ -91,10 +94,8 @@ impl AppState {
             })
             .unwrap_or_default();
         let service = library.and_then(|library| {
-            let registered = library
-                .read(|conn| Ok(paths::registered_roots(conn, probe.as_ref())))
-                .map_err(database)??;
-            paths::write_roots_file(&info.data_dir, &registered)?;
+            let mut manifest = paths::RootsManifest::new(entries);
+            manifest.sync(&library, &info.data_dir, probe.as_ref());
             let thumbs = ThumbsDb::open(&info.data_dir)
                 .map(Arc::new)
                 .map_err(database)?;
@@ -105,6 +106,7 @@ impl AppState {
                 info.data_dir.clone(),
                 events,
                 probe,
+                manifest,
             ))
         });
         if let Err(error) = &service {
@@ -164,7 +166,7 @@ pub(crate) struct Service {
     pub(crate) data_dir: PathBuf,
     pub(crate) events: Events,
     pub(crate) probe: Arc<dyn VolumeProbe>,
-    pub(crate) roots_gate: Mutex<()>,
+    pub(crate) roots_gate: Mutex<paths::RootsManifest>,
     pub(crate) removing_roots: Arc<Mutex<HashSet<RootId>>>,
     services: OnceLock<ServicesStatus>,
     monitor: OnceLock<Result<Arc<VolumeMonitor>, IpcError>>,
@@ -245,6 +247,7 @@ impl Service {
         data_dir: PathBuf,
         events: Events,
         probe: Arc<dyn VolumeProbe>,
+        manifest: paths::RootsManifest,
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
@@ -257,7 +260,7 @@ impl Service {
             data_dir,
             events,
             probe,
-            roots_gate: Mutex::new(()),
+            roots_gate: Mutex::new(manifest),
             removing_roots: Arc::new(Mutex::new(HashSet::new())),
             services: OnceLock::new(),
             monitor: OnceLock::new(),
