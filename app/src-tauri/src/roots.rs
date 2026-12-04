@@ -2,17 +2,19 @@ use crate::{
     dto,
     error::{database, error, io as io_error, job, path_string, platform},
     jobs, paths,
-    state::{now_ms, work_ids, Service},
+    state::{now_ms, work_ids, RootRemoval, Service},
 };
 use benzi_core::{
     db::repo::{jobs as repo_jobs, roots, JobId, RootId, VolumeId},
     error::{DbError, ErrorCode},
 };
 use benzi_ipc as wire;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 impl Service {
@@ -117,53 +119,60 @@ impl Service {
         let display_name = path_string(&name)?;
         let last_mount = path_string(&mount)?;
         let stored_mount = last_mount.clone();
-        let root = self
-            .db
-            .write(move |tx| {
-                let now = now_ms();
-                let volume_id = roots::upsert_volume(
-                    tx,
-                    &roots::VolumeInfo {
-                        serial: info.serial,
-                        guid_path: info.guid_path,
-                        label: info.label,
-                        fs_name: info.fs_name,
-                        bus_type: bus_type(info.bus_type),
-                        seek_penalty: info.seek_penalty,
-                        last_mount: Some(stored_mount),
-                        last_seen_at: now,
-                    },
-                )?;
-                let id = roots::insert(
-                    tx,
-                    &roots::NewRoot {
-                        volume_id,
-                        rel_path: rel,
-                        display_name,
-                        enabled: true,
-                        added_at: now,
-                    },
-                )?;
-                repo_jobs::enqueue(
-                    tx,
-                    &jobs::scan_job(id, volume_id, wire::ScanMode::Full, None),
-                    now,
-                )?;
-                roots::get(tx, id)?.ok_or(DbError::NotFound)
-            })
-            .map_err(database)?;
+        let root = self.write_root_change(move |tx| {
+            let now = now_ms();
+            let volume_id = roots::upsert_volume(
+                tx,
+                &roots::VolumeInfo {
+                    serial: info.serial,
+                    guid_path: info.guid_path,
+                    label: info.label,
+                    fs_name: info.fs_name,
+                    bus_type: bus_type(info.bus_type),
+                    seek_penalty: info.seek_penalty,
+                    last_mount: Some(stored_mount),
+                    last_seen_at: now,
+                },
+            )?;
+            let id = roots::insert(
+                tx,
+                &roots::NewRoot {
+                    volume_id,
+                    rel_path: rel,
+                    display_name,
+                    enabled: true,
+                    added_at: now,
+                },
+            )?;
+            repo_jobs::enqueue(
+                tx,
+                &jobs::scan_job(id, volume_id, wire::ScanMode::Full, None),
+                now,
+            )?;
+            roots::get(tx, id)?.ok_or(DbError::NotFound)
+        })?;
+        let manifest = self.sync_root_paths();
         self.watch_online(root.id, root.volume_id, path.clone());
         self.refresh_volume_status();
         self.wake();
+        manifest?;
         root_dto(root, Some(&last_mount), Some(&path), false)
     }
 
     pub(crate) fn roots_remove(&self, args: wire::RemoveRootArgs) -> Result<(), wire::IpcError> {
-        let root = RootId(args.root_id.0);
+        self.remove_root(RootId(args.root_id.0), || {})
+    }
+
+    pub(crate) fn remove_root(
+        &self,
+        root: RootId,
+        after_running_query: impl FnOnce(),
+    ) -> Result<(), wire::IpcError> {
         let _gate = self
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
+        let removal = RootRemoval::mark(self, root)?;
         let (volume, running) = self.db.read(|conn| {
             let volume = conn.query_row("SELECT volume_id FROM roots WHERE id=?1", [root], |r| r.get::<_, VolumeId>(0))
                 .optional()?.ok_or(DbError::NotFound)?;
@@ -174,49 +183,101 @@ impl Service {
             let running = stmt.query_map([root], |r| r.get::<_, JobId>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((volume, running))
         }).map_err(database)?;
+        after_running_query();
         self.stop_watching(root)?;
-        let result = (|| {
+        let changes = (|| {
             if let Ok(scheduler) = self.scheduler() {
-                for id in running {
+                for &id in &running {
                     scheduler.cancel_id(id).map_err(job)?;
                 }
+                for id in running {
+                    self.wait_for_job(id)?;
+                }
             }
-            let changes = self
-                .db
-                .write(move |tx| {
-                    let works = work_ids(tx, root)?;
-                    tx.execute(
-                        "UPDATE jobs SET state='cancelled',updated_at=?2,finished_at=?2
+            self.write_root_change(move |tx| {
+                let works = work_ids(tx, root)?;
+                tx.execute(
+                    "UPDATE jobs SET state='cancelled',updated_at=?2,finished_at=?2
                      WHERE state='queued' AND target_kind='edition'
                      AND target_id IN (SELECT id FROM editions WHERE root_id=?1)",
-                        params![root, now_ms()],
-                    )?;
-                    if !roots::delete(tx, root)? {
-                        return Err(DbError::NotFound);
-                    }
-                    repo_jobs::enqueue(tx, &jobs::gc_job(), now_ms())?;
-                    let mut updated = Vec::new();
-                    let mut removed = Vec::new();
-                    let mut exists =
-                        tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)")?;
-                    for work in works {
-                        let kept = exists.query_row([work], |r| r.get::<_, bool>(0))?;
-                        if kept { &mut updated } else { &mut removed }.push(wire::WorkId(work.0));
-                    }
-                    Ok((updated, removed))
-                })
-                .map_err(database)?;
-            self.events.changes(vec![], changes.0, changes.1);
-            self.refresh_volume_status();
-            self.wake();
-            Ok(())
+                    params![root, now_ms()],
+                )?;
+                if !roots::delete(tx, root)? {
+                    return Err(DbError::NotFound);
+                }
+                repo_jobs::enqueue(tx, &jobs::gc_job(), now_ms())?;
+                let mut updated = Vec::new();
+                let mut removed = Vec::new();
+                let mut exists =
+                    tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)")?;
+                for work in works {
+                    let kept = exists.query_row([work], |r| r.get::<_, bool>(0))?;
+                    if kept { &mut updated } else { &mut removed }.push(wire::WorkId(work.0));
+                }
+                Ok((updated, removed))
+            })
         })();
+        drop(removal);
+        match changes {
+            Ok((updated, removed)) => {
+                let manifest = self.sync_root_paths();
+                self.events.changes(vec![], updated, removed);
+                self.refresh_volume_status();
+                self.wake();
+                manifest
+            }
+            Err(e) => {
+                if let Some(path) = self.monitor().ok().and_then(|m| m.resolve_root_path(root)) {
+                    self.watch_online(root, volume, path);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn wait_for_job(&self, id: JobId) -> Result<(), wire::IpcError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?1 AND state='running')",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .map_err(database)?
+        {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                log::warn!("取消根目录任务 {} 超时，继续删除", id.0);
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+        Ok(())
+    }
+
+    fn write_root_change<R: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
+    ) -> Result<R, wire::IpcError> {
+        paths::invalidate_roots_file(&self.data_dir)?;
+        let result = self.db.write(change).map_err(database);
         if result.is_err() {
-            if let Some(path) = self.monitor().ok().and_then(|m| m.resolve_root_path(root)) {
-                self.watch_online(root, volume, path);
+            if let Err(e) = self.sync_root_paths() {
+                log::warn!("恢复根目录清单失败：{}", e.message);
             }
         }
         result
+    }
+
+    fn sync_root_paths(&self) -> Result<(), wire::IpcError> {
+        let paths = self
+            .db
+            .read(|conn| Ok(paths::registered_roots(conn, self.probe.as_ref())))
+            .map_err(database)??;
+        paths::write_roots_file(&self.data_dir, &paths)
     }
 
     pub(crate) fn roots_rescan(

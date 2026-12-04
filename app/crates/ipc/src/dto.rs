@@ -1,3 +1,4 @@
+use crate::IpcError;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -40,6 +41,7 @@ wire_enums! {
     FolderRuleSource { Manual, Suggested }
     ScanPhase { Listing, Checking, Ingesting, Fingerprinting }
     ScanStatus { Ok, Partial, Failed, Cancelled }
+    ServicesState { Starting, Ready, Failed }
 }
 
 macro_rules! wire_structs {
@@ -59,6 +61,11 @@ wire_structs! {
         library: Option<String>,
         library_readable: bool,
         schema_version: u32,
+        services: ServicesStatus,
+    }
+    ServicesStatus {
+        state: ServicesState,
+        error: Option<IpcError>,
     }
     VolumeDto {
         id: VolumeId,

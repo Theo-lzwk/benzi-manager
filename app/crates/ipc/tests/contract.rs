@@ -35,6 +35,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
     }
     check!(
         AppInfo,
+        ServicesStatus,
         VolumeDto,
         RootDto,
         LibraryQuery,
@@ -129,7 +130,7 @@ fn error_shape_and_retryability_match_the_contract() {
 #[test]
 fn command_and_event_names_are_unique() {
     assert_eq!(COMMANDS.len(), 22);
-    assert_eq!(EVENTS.len(), 6);
+    assert_eq!(EVENTS.len(), 7);
     let mut names = HashSet::new();
     for command in COMMANDS {
         assert!(names.insert(command.name), "命令重名：{}", command.name);

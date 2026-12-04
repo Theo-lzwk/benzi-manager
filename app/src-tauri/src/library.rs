@@ -355,11 +355,10 @@ impl Service {
     pub(crate) fn jobs_summary(&self) -> Result<wire::JobsSummary, IpcError> {
         let summary = match self.scheduler() {
             Ok(scheduler) => scheduler.summary().map_err(job)?,
-            Err(e) if e.code == wire::ErrorCode::Busy => self
+            Err(_) => self
                 .db
                 .read(|conn| benzi_core::db::repo::jobs::summary(conn, false))
                 .map_err(database)?,
-            Err(e) => return Err(e),
         };
         Ok(dto::jobs(summary))
     }

@@ -44,6 +44,7 @@ fn main() -> anyhow::Result<()> {
                     Event::Thumbs(event) => handle.emit("thumb:ready", event),
                     Event::Jobs(event) => handle.emit("jobs:summary", event),
                     Event::Volume(event) => handle.emit("volume:changed", event),
+                    Event::Services(event) => handle.emit("app:services", event),
                 };
                 if let Err(e) = result {
                     log::warn!("无法发出应用事件：{e}");
@@ -55,11 +56,15 @@ fn main() -> anyhow::Result<()> {
                 .windows
                 .first()
                 .ok_or_else(|| io::Error::other("缺少主窗口配置"))?;
-            let directory = state.info.data_dir.join("webview2");
+            let directory = state.webview_data_dir();
             app.manage(state);
-            WebviewWindowBuilder::from_config(app, window)?
-                .data_directory(directory)
-                .build()?;
+            let builder = WebviewWindowBuilder::from_config(app, window)?;
+            match directory {
+                Some(directory) => builder.data_directory(directory),
+                // 预检故障时，WebView 使用系统配置位置，不触碰尚未确认安全的数据目录。
+                None => builder.incognito(true),
+            }
+            .build()?;
             app.state::<AppState>().start();
             Ok(())
         })

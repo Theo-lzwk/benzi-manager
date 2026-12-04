@@ -7,7 +7,7 @@ export type AddRootArgs = { path: string, };
 
 export type AddTagArgs = { workId: WorkId, namespace: TagNamespace, name: string, };
 
-export type AppInfo = { version: string, dataDir: string, library: string | null, libraryReadable: boolean, schemaVersion: number, };
+export type AppInfo = { version: string, dataDir: string, library: string | null, libraryReadable: boolean, schemaVersion: number, services: ServicesStatus, };
 
 export type BusType = "usb" | "sata" | "nvme" | "sas" | "scsi" | "virtual" | "unknown";
 
@@ -80,6 +80,10 @@ export type ScanStatus = "ok" | "partial" | "failed" | "cancelled";
 export type ScanSummary = { jobId: JobId, rootId: RootId, mode: ScanMode, status: ScanStatus, durationMs: number, added: number, updated: number, missing: number, relinked: number, issues: number, };
 
 export type SeriesSource = "manual" | "folder" | "rule";
+
+export type ServicesState = "starting" | "ready" | "failed";
+
+export type ServicesStatus = { state: ServicesState, error: IpcError | null, };
 
 export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
@@ -157,6 +161,7 @@ export const EVENTS = {
   thumbReady: "thumb:ready",
   jobsSummary: "jobs:summary",
   volumeChanged: "volume:changed",
+  appServices: "app:services",
 } as const;
 
 export type EventPayloads = {
@@ -166,6 +171,7 @@ export type EventPayloads = {
   [EVENTS.thumbReady]: ThumbReady;
   [EVENTS.jobsSummary]: JobsSummary;
   [EVENTS.volumeChanged]: VolumeDto;
+  [EVENTS.appServices]: ServicesStatus;
 };
 
 export function onEvent<K extends keyof EventPayloads>(

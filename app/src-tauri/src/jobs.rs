@@ -17,11 +17,11 @@ use benzi_core::{
 use benzi_ipc::{
     JobId, ScanMode, ScanPhase, ScanProgress, ScanStatus, ScanSummary, ThumbReady, ThumbReadyItem,
 };
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use std::{
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -67,17 +67,55 @@ pub(crate) fn gc_job() -> JobSpec {
     }
 }
 
-fn exists(db: &LibraryDb, target: Option<JobTarget>) -> Result<bool, DbError> {
-    let (sql, id) = match target {
-        Some(JobTarget::Root(id)) => ("SELECT EXISTS(SELECT 1 FROM roots WHERE id=?1)", id.0),
-        Some(JobTarget::Edition(id)) => ("SELECT EXISTS(SELECT 1 FROM editions WHERE id=?1)", id.0),
-        Some(JobTarget::Work(id)) => ("SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)", id.0),
-        None => return Ok(true),
-    };
-    db.read(|conn| Ok(conn.query_row(sql, [id], |r| r.get(0))?))
+pub(crate) fn root_is_active(removing: &Mutex<HashSet<RootId>>, root: RootId) -> bool {
+    removing.lock().is_ok_and(|marked| !marked.contains(&root))
 }
 
-type DoJob = dyn Fn(&Service, &Job, &JobContext) -> Result<JobOutcome, JobError> + Send + Sync;
+fn active_root(
+    conn: &Connection,
+    removing: &Mutex<HashSet<RootId>>,
+    root: RootId,
+) -> Result<bool, DbError> {
+    Ok(root_is_active(removing, root)
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roots WHERE id=?1)",
+            [root],
+            |r| r.get(0),
+        )?)
+}
+
+fn check_target(service: &Service, target: Option<JobTarget>) -> Result<(), JobError> {
+    let present = match target {
+        Some(JobTarget::Root(root)) => service
+            .db
+            .read(|conn| active_root(conn, &service.removing_roots, root))?,
+        Some(JobTarget::Edition(id)) => service.db.read(|conn| {
+            let root = conn
+                .query_row(
+                    "SELECT r.id FROM editions e JOIN roots r ON r.id=e.root_id WHERE e.id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(root.is_some_and(|root| root_is_active(&service.removing_roots, root)))
+        })?,
+        Some(JobTarget::Work(id)) => service.db.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)",
+                [id],
+                |r| r.get(0),
+            )?)
+        })?,
+        None => true,
+    };
+    if present {
+        Ok(())
+    } else {
+        Err(JobError::Code(ErrorCode::Cancelled))
+    }
+}
+
+type DoJob = dyn Fn(&Arc<Service>, &Job, &JobContext) -> Result<JobOutcome, JobError> + Send + Sync;
 
 struct Handler {
     name: &'static str,
@@ -95,13 +133,12 @@ impl JobHandler for Handler {
             .service
             .upgrade()
             .ok_or(JobError::Code(ErrorCode::Cancelled))?;
-        if ctx.is_cancelled() || !exists(&service.db, job.task.target)? {
+        if ctx.is_cancelled() {
             return Err(JobError::Code(ErrorCode::Cancelled));
         }
+        check_target(&service, job.task.target)?;
         let result = (self.run)(&service, job, ctx);
-        if job.task.target.is_some() && !exists(&service.db, job.task.target)? {
-            return Err(JobError::Code(ErrorCode::Cancelled));
-        }
+        check_target(&service, job.task.target)?;
         result
     }
 }
@@ -114,21 +151,6 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
             run,
         })
     };
-    let mount = Arc::downgrade(service);
-    let events = service.events.clone();
-    let cover = CoverJobHandler::new(
-        service.db.clone(),
-        service.thumbs.clone(),
-        move |id| mount.upgrade()?.fresh_mount(id).ok().flatten(),
-        move |id, rev| {
-            events.send(Event::Thumbs(ThumbReady {
-                items: vec![ThumbReadyItem {
-                    edition_id: benzi_ipc::EditionId(id.0),
-                    rev: rev.into(),
-                }],
-            }))
-        },
-    );
     let gc = ThumbsGcHandler::new(service.db.clone(), service.thumbs.clone());
     let scan_gate = Arc::new(Mutex::new(()));
     let mut handlers = Vec::new();
@@ -149,27 +171,11 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
         ));
     }
     handlers.extend([
-        wrap("fingerprint", Box::new(fingerprint)),
         wrap(
-            "cover",
-            Box::new(move |service, job, ctx| {
-                let Some(JobTarget::Edition(id)) = job.task.target else {
-                    return Err(JobError::Code(ErrorCode::InvalidArgument));
-                };
-                let source = service
-                    .db
-                    .read(|conn| benzi_core::query::edition_source(conn, id))?
-                    .ok_or(JobError::Code(ErrorCode::Cancelled))?;
-                if service
-                    .root_mount(&source)
-                    .map_err(JobError::Code)?
-                    .is_none()
-                {
-                    return Ok(JobOutcome::Requeue);
-                }
-                cover.run(job, ctx)
-            }),
+            "fingerprint",
+            Box::new(|service, job, ctx| fingerprint(service, job, ctx)),
         ),
+        wrap("cover", Box::new(cover)),
         wrap("thumbs_gc", Box::new(move |_, job, ctx| gc.run(job, ctx))),
         // TODO(T-P1-008)：应用文件夹规则。
         wrap(
@@ -178,6 +184,51 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
         ),
     ]);
     handlers
+}
+
+fn cover(service: &Arc<Service>, job: &Job, ctx: &JobContext) -> Result<JobOutcome, JobError> {
+    let Some(JobTarget::Edition(id)) = job.task.target else {
+        return Err(JobError::Code(ErrorCode::InvalidArgument));
+    };
+    let (edition, source) = service
+        .edition_now(id)?
+        .ok_or(JobError::Code(ErrorCode::Cancelled))?;
+    let root = edition.location.root_id;
+    if service
+        .root_mount(&source)
+        .map_err(JobError::Code)?
+        .is_none()
+    {
+        return Ok(JobOutcome::Requeue);
+    }
+    let mount_service = Arc::downgrade(service);
+    let ready_guard = service.removing_roots.clone();
+    let events = service.events.clone();
+    let handler = CoverJobHandler::new(
+        service.db.clone(),
+        service.thumbs.clone(),
+        move |volume| {
+            // 核心在读取前和渲染后、发布前都查询挂载点。
+            let service = mount_service.upgrade()?;
+            let mount = service.fresh_mount(volume).ok().flatten()?;
+            let active = service
+                .db
+                .read(|conn| active_root(conn, &service.removing_roots, root))
+                .ok()?;
+            active.then_some(mount)
+        },
+        move |id, rev| {
+            if root_is_active(&ready_guard, root) {
+                events.send(Event::Thumbs(ThumbReady {
+                    items: vec![ThumbReadyItem {
+                        edition_id: benzi_ipc::EditionId(id.0),
+                        rev: rev.into(),
+                    }],
+                }))
+            }
+        },
+    );
+    handler.run(job, ctx)
 }
 
 #[derive(PartialEq, Eq)]
@@ -228,6 +279,7 @@ fn visible_editions(
 fn publish_scan(
     service: &Service,
     root: RootId,
+    volume: VolumeId,
     before: BTreeMap<EditionId, Publication>,
 ) -> Result<(), JobError> {
     let after = visible_editions(&service.db, root, false)?;
@@ -253,19 +305,21 @@ fn publish_scan(
             covers.push(id);
         }
     }
-    service.events.changes(added, updated, vec![]);
     if !covers.is_empty() {
-        if let Ok(scheduler) = service.scheduler() {
-            thumbs::enqueue_covers(&scheduler, &covers)?;
-        } else {
-            service.db.write(move |tx| {
-                for id in covers {
-                    repo::enqueue(tx, &thumbs::cover_job(id, 3), now_ms())?;
-                }
-                Ok(())
-            })?;
+        let removing = service.removing_roots.clone();
+        let published = service.db.write(move |tx| {
+            if !active_root(tx, &removing, root)? {
+                return Ok(false);
+            }
+            thumbs::enqueue_covers(tx, &covers, volume)?;
+            Ok(true)
+        })?;
+        if !published {
+            return Err(JobError::Code(ErrorCode::Cancelled));
         }
     }
+    check_target(service, Some(JobTarget::Root(root)))?;
+    service.events.changes(added, updated, vec![]);
     service.wake(); // 扫描器在写入版本的同一事务中生成指纹任务。
     Ok(())
 }
@@ -332,34 +386,45 @@ fn scan_root(
     let before = visible_editions(&service.db, root, true)?;
     let start = Instant::now();
     let checkpoint = Cell::new(start);
-    let result = scan::run_scan(&service.db, &req, ctx.cancel_flag(), &|p| {
-        if checkpoint.get().elapsed() >= Duration::from_secs(5) && !ctx.is_cancelled() {
-            checkpoint.set(Instant::now());
-            // 重启时重新检查整个请求范围，断点记录上一轮已达到的阶段。
-            if let Err(e) = ctx.save_checkpoint(json!({
-                "phase": p.phase,
-                "dirsDone": p.dirs_done,
-                "editionsFound": p.editions_found,
-            })) {
-                log::warn!("保存扫描断点失败：{e}");
+    let removing = service.removing_roots.clone();
+    let result = scan::run_scan_guarded(
+        &service.db,
+        &req,
+        ctx.cancel_flag(),
+        Arc::new(move || root_is_active(&removing, root)),
+        &|p| {
+            if !root_is_active(&service.removing_roots, root) {
+                return;
             }
-        }
-        let phase = match p.phase {
-            "listing" => ScanPhase::Listing,
-            "ingesting" => ScanPhase::Ingesting,
-            "fingerprinting" => ScanPhase::Fingerprinting,
-            _ => ScanPhase::Checking,
-        };
-        service.events.send(Event::Progress(ScanProgress {
-            job_id: JobId(job.id.0),
-            root_id: benzi_ipc::RootId(root.0),
-            mode,
-            phase,
-            dirs_done: p.dirs_done as u64,
-            dirs_total: p.dirs_total.map(|n| n as u64),
-            editions_found: p.editions_found as u64,
-        }));
-    });
+            if checkpoint.get().elapsed() >= Duration::from_secs(5) && !ctx.is_cancelled() {
+                checkpoint.set(Instant::now());
+                // 重启时重新检查整个请求范围，断点记录上一轮已达到的阶段。
+                if let Err(e) = ctx.save_checkpoint(json!({
+                    "phase": p.phase,
+                    "dirsDone": p.dirs_done,
+                    "editionsFound": p.editions_found,
+                })) {
+                    log::warn!("保存扫描断点失败：{e}");
+                }
+            }
+            let phase = match p.phase {
+                "listing" => ScanPhase::Listing,
+                "ingesting" => ScanPhase::Ingesting,
+                "fingerprinting" => ScanPhase::Fingerprinting,
+                _ => ScanPhase::Checking,
+            };
+            service.events.send(Event::Progress(ScanProgress {
+                job_id: JobId(job.id.0),
+                root_id: benzi_ipc::RootId(root.0),
+                mode,
+                phase,
+                dirs_done: p.dirs_done as u64,
+                dirs_total: p.dirs_total.map(|n| n as u64),
+                editions_found: p.editions_found as u64,
+            }));
+        },
+    );
+    check_target(service, Some(JobTarget::Root(root)))?;
     let (status, stats) = match &result {
         Ok(summary) => (
             match summary.status {
@@ -385,9 +450,7 @@ fn scan_root(
         relinked: stats.editions_relinked as u64,
         issues: stats.issues as u64,
     }));
-    if exists(&service.db, Some(JobTarget::Root(root)))? {
-        publish_scan(service, root, before)?;
-    }
+    publish_scan(service, root, volume, before)?;
     if status == ScanStatus::Cancelled {
         return Err(JobError::Code(ErrorCode::Cancelled));
     }
@@ -435,14 +498,19 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
         return Ok(JobOutcome::Requeue);
     }
     let work = edition.work_id;
+    let root = edition.location.root_id;
+    let removing = service.removing_roots.clone();
     let saved = service.db.write(move |tx| {
+        if !active_root(tx, &removing, root)? {
+            return Ok(None);
+        }
         let current = editions::get(tx, id)?.ok_or(DbError::NotFound)?;
         if current.status != edition.status
             || current.file != edition.file
             || current.location != edition.location
             || current.fingerprint != edition.fingerprint
         {
-            return Ok(false);
+            return Ok(Some(false));
         }
         editions::set_fingerprint(
             tx,
@@ -453,12 +521,14 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
             }),
             now_ms(),
         )?;
-        repo::enqueue(tx, &thumbs::cover_job(id, 3), now_ms())?;
-        Ok(true)
+        repo::enqueue(tx, &thumbs::cover_job(id, source.volume_id, 3), now_ms())?;
+        Ok(Some(true))
     })?;
+    let saved = saved.ok_or(JobError::Code(ErrorCode::Cancelled))?;
     if !saved {
         return Ok(JobOutcome::Requeue);
     }
+    check_target(service, job.task.target)?;
     service.wake();
     service.events.updated(benzi_ipc::WorkId(work.0));
     Ok(JobOutcome::Done)
