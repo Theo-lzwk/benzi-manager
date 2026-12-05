@@ -51,6 +51,11 @@ export function ReaderViewport({
       return;
     const direction = event.deltaY > 0 ? 1 : -1;
     if (fit === "width") {
+      // 解码前的占位区域不能用来判断是否滚到了页边。
+      if (viewport.querySelector('.viewer-page[data-loading="true"]')) {
+        event.preventDefault();
+        return;
+      }
       const position = viewport.scrollTop;
       const bottom = viewport.scrollHeight - viewport.clientHeight;
       if (direction < 0 ? position > 1 : position < bottom - 1) return;

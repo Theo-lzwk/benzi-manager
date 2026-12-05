@@ -161,6 +161,29 @@ test("F 轮换三种适应方式，适应宽度到页底再翻，输入框保留
   expect(screen.getByRole<HTMLInputElement>("slider").value).toBe("5");
 });
 
+test("适宽模式等待当前屏解码，滚轮才可翻页", async () => {
+  writeUiPref("reader.fit", "width");
+  let finish!: () => void;
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    if (this.src !== pageUrl(editionId, 4, rev)) return Promise.resolve();
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  await open();
+  const stage = viewport();
+  await act(async () => fireEvent.wheel(stage, { deltaY: 100 }));
+  expectPage(5);
+  expect(screen.getByRole("status").textContent).toBe("正在加载页面…");
+  fireEvent.wheel(stage, { deltaY: 100 });
+  expectPage(5);
+  await act(async () => finish());
+  await act(async () => fireEvent.wheel(stage, { deltaY: 100 }));
+  expectPage(6);
+});
+
 test("翻页动效可关闭，快速翻页直接到目标屏", async () => {
   vi.useFakeTimers();
   await open();
@@ -382,6 +405,26 @@ test("数字键可跳页，RTL 滑块拖动只预览且松开时才跳转", asyn
   await act(async () => {
     fireEvent.change(slider, { target: { value: "3" } });
   });
+  expectPage(3);
+});
+
+test("拖动进度时取消或窗口失焦会撤销预览", async () => {
+  await open();
+  const slider = screen.getByRole("slider", { name: "阅读进度" });
+  fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+  fireEvent.change(slider, { target: { value: "2" } });
+  fireEvent.pointerCancel(window, { pointerId: 1 });
+  expect(screen.queryByLabelText("跳转预览")).toBeNull();
+  expectPage(4);
+
+  fireEvent.pointerDown(slider, { pointerId: 2, button: 0 });
+  fireEvent.change(slider, { target: { value: "6" } });
+  expect(screen.getByLabelText("跳转预览").textContent).toBe("6 / 8");
+  fireEvent.blur(window);
+  fireEvent.pointerUp(window, { pointerId: 2 });
+  expect(screen.queryByLabelText("跳转预览")).toBeNull();
+  expectPage(4);
+  await act(async () => fireEvent.change(slider, { target: { value: "3" } }));
   expectPage(3);
 });
 
