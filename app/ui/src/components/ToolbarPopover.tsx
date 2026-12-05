@@ -45,6 +45,7 @@ export function ToolbarPopover({
       className="toolbar-popover"
       ref={root}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
         if (open && event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
