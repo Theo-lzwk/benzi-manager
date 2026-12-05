@@ -36,16 +36,19 @@ pub(super) fn ipc_error(error: tauri::Error) -> IpcError {
 }
 
 fn apply_close<E>(
+    pending: &CloseRequests,
     action: CloseAction,
     hide: impl FnOnce() -> Result<(), E>,
     exit: impl FnOnce(),
 ) -> Result<(), E> {
+    pending.acknowledge();
     match action {
         CloseAction::Tray => hide(),
         CloseAction::Exit => {
             exit();
             Ok(())
         }
+        CloseAction::Cancel => Ok(()),
     }
 }
 
@@ -53,12 +56,11 @@ pub(super) fn app_window_close<R: Runtime>(
     app: AppHandle<R>,
     args: benzi_ipc::WindowCloseArgs,
 ) -> Result<(), IpcError> {
-    let window = main_window(&app)?;
-    app.state::<CloseRequests>().acknowledge();
     apply_close(
+        &app.state::<CloseRequests>(),
         args.action,
         || {
-            window.hide().map_err(ipc_error)?;
+            main_window(&app)?.hide().map_err(ipc_error)?;
             log::info!("主窗口已隐藏到托盘");
             Ok(())
         },
@@ -147,8 +149,16 @@ mod tests {
     #[test]
     fn close_dispatches_only_the_requested_action() {
         let calls = RefCell::new(Vec::new());
-        for action in [CloseAction::Tray, CloseAction::Exit] {
+        let pending = CloseRequests::default();
+        let now = Instant::now();
+        for (index, action) in [CloseAction::Cancel, CloseAction::Tray, CloseAction::Exit]
+            .into_iter()
+            .enumerate()
+        {
+            let requested = now + Duration::from_secs(20 * index as u64);
+            assert!(!pending.should_exit(requested));
             apply_close(
+                &pending,
                 action,
                 || {
                     calls.borrow_mut().push("hide");
@@ -159,16 +169,15 @@ mod tests {
             .unwrap();
         }
         assert_eq!(*calls.borrow(), ["hide", "exit"]);
+        assert!(!pending.should_exit(now + Duration::from_secs(60)));
     }
 
     #[test]
-    fn fallback_uses_the_first_unanswered_request_and_resets_on_reply() {
+    fn fallback_uses_the_first_unanswered_request() {
         let pending = CloseRequests::default();
         let now = Instant::now();
         assert!(!pending.should_exit(now));
         assert!(!pending.should_exit(now + Duration::from_millis(4999)));
         assert!(pending.should_exit(now + Duration::from_secs(5)));
-        pending.acknowledge();
-        assert!(!pending.should_exit(now + Duration::from_secs(20)));
     }
 }

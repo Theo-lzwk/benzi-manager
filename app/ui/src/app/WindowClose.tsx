@@ -14,6 +14,7 @@ export function WindowClose({
   const [open, setOpen] = useState(false);
   const [remember, setRemember] = useState(false);
   const busy = useRef(false);
+  const finishSavingEarly = useRef<(() => void) | null>(null);
   const { report } = useFeedback();
 
   async function close(action: CloseAction) {
@@ -29,10 +30,12 @@ export function WindowClose({
             await Promise.race([
               save.catch(report),
               new Promise<void>((resolve) => {
+                finishSavingEarly.current = resolve;
                 timer = setTimeout(resolve, 1000);
               }),
             ]);
           } finally {
+            finishSavingEarly.current = null;
             clearTimeout(timer);
           }
         }
@@ -46,6 +49,10 @@ export function WindowClose({
   }
 
   useIpcEvent(EVENTS.appCloseRequested, () => {
+    if (finishSavingEarly.current) {
+      finishSavingEarly.current();
+      return;
+    }
     if (busy.current || open) return;
     const action = readUiPref("closeAction");
     if (action === "ask") {
@@ -58,7 +65,7 @@ export function WindowClose({
 
   if (!open) return null;
   function choose(action: CloseAction) {
-    if (remember) writeUiPref("closeAction", action);
+    if (remember && action !== "cancel") writeUiPref("closeAction", action);
     void close(action);
   }
 
@@ -66,7 +73,7 @@ export function WindowClose({
     <Modal
       title="关闭窗口时"
       className="confirm-dialog"
-      onClose={() => setOpen(false)}
+      onClose={() => choose("cancel")}
     >
       <h2>关闭窗口时</h2>
       <label>
@@ -84,7 +91,7 @@ export function WindowClose({
         <button type="button" onClick={() => choose("exit")}>
           {closeActionLabels.exit}
         </button>
-        <button type="button" autoFocus onClick={() => setOpen(false)}>
+        <button type="button" autoFocus onClick={() => choose("cancel")}>
           取消
         </button>
       </div>
