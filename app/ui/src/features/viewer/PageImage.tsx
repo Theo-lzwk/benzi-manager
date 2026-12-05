@@ -141,7 +141,7 @@ export function PageImage({
 
   const current = result?.attempt === attempt ? result : undefined;
   return (
-    <div className="viewer-page">
+    <div className="viewer-page" data-loading={!current}>
       <div className="viewer-picture" ref={host} />
       {!current && <p role="status">正在加载页面…</p>}
       {current?.error && (
