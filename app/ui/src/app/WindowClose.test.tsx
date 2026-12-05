@@ -63,9 +63,10 @@ test("非法偏好回退为询问，取消不保存，记住选择后按偏好�
   fireEvent.click(
     within(closeDialog()).getByRole("checkbox", { name: "记住我的选择" }),
   );
-  fireEvent.click(within(closeDialog()).getByRole("button", { name: "取消" }));
-  expect(invoke.mock.calls.some(([name]) => name === "app_window_close")).toBe(
-    false,
+  await act(async () =>
+    fireEvent.click(
+      within(closeDialog()).getByRole("button", { name: "取消" }),
+    ),
   );
   expect(localStorage.getItem(prefKey)).toBe("invalid");
 
@@ -84,12 +85,28 @@ test("非法偏好回退为询问，取消不保存，记住选择后按偏好�
   expect(
     invoke.mock.calls.filter(([name]) => name === "app_window_close"),
   ).toEqual([
+    ["app_window_close", { args: { action: "cancel" } }],
     ["app_window_close", { args: { action: "tray" } }],
     ["app_window_close", { args: { action: "tray" } }],
   ]);
 });
 
-test.each(["保存完成", "等待超时"])(
+test("按 Esc 关闭询问弹窗时向后端回复取消", async () => {
+  const invoke = setup();
+  await requestClose();
+  // 原生 dialog 用 cancel 事件通知 Escape。
+  await act(async () =>
+    fireEvent(closeDialog(), new Event("cancel", { cancelable: true })),
+  );
+  expect(invoke).toHaveBeenCalledWith("app_window_close", {
+    args: { action: "cancel" },
+  });
+  expect(screen.queryByRole("dialog", { name: "关闭窗口时" })).toBeNull();
+  await requestClose();
+  expect(closeDialog()).toBeTruthy();
+});
+
+test.each(["保存完成", "等待超时", "再次关窗"])(
   "打开阅读器时先保存当前页，再退出（%s）",
   async (scenario) => {
     localStorage.setItem(prefKey, "exit");
@@ -115,7 +132,8 @@ test.each(["保存完成", "等待超时"])(
     expect(invoke).toHaveBeenCalledWith("progress_set", {
       args: { editionId: 1, page: 1 },
     });
-    await act(() => vi.advanceTimersByTimeAsync(999));
+    const wait = scenario === "再次关窗" ? 200 : 999;
+    await act(() => vi.advanceTimersByTimeAsync(wait));
     expect(
       invoke.mock.calls.some(([name]) => name === "app_window_close"),
     ).toBe(false);
@@ -123,10 +141,18 @@ test.each(["保存完成", "等待超时"])(
       invoke.mock.calls.filter(([name]) => name === "progress_set"),
     ).toHaveLength(1);
     if (scenario === "保存完成") await act(async () => finishSave(null));
+    else if (scenario === "再次关窗") await requestClose();
     else await act(() => vi.advanceTimersByTimeAsync(1));
     expect(invoke).toHaveBeenLastCalledWith("app_window_close", {
       args: { action: "exit" },
     });
+    if (scenario === "再次关窗") {
+      await act(async () => finishSave(null));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(
+        invoke.mock.calls.filter(([name]) => name === "app_window_close"),
+      ).toHaveLength(1);
+    }
   },
 );
 

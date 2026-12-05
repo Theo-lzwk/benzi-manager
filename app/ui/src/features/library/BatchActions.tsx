@@ -10,12 +10,10 @@ import { tagNames } from "../detail/tagNames";
 
 export function BatchActions({
   workIds,
-  total,
   refresh,
   clear,
 }: {
   workIds: WorkId[];
-  total: number;
   refresh: number;
   clear: () => void;
 }) {
@@ -69,7 +67,6 @@ export function BatchActions({
         {(close) => (
           <RemoveOptions
             workIds={workIds}
-            total={total}
             refresh={refresh}
             busy={busy}
             remove={async ({ tag, count: tagged }) => {
@@ -111,13 +108,11 @@ export function BatchActions({
 
 function RemoveOptions({
   workIds,
-  total,
   refresh,
   busy,
   remove,
 }: {
   workIds: WorkId[];
-  total: number;
   refresh: number;
   busy: boolean;
   remove: (
@@ -149,7 +144,6 @@ function RemoveOptions({
           <CountedOption
             label={tagNames[choice.tag.namespace] + "：" + choice.tag.name}
             count={choice.count}
-            total={total}
           />
         </button>
       ))}

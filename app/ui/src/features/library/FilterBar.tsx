@@ -32,14 +32,12 @@ function SearchableFilter({
   value,
   selectedName,
   options,
-  total,
   onChange,
 }: {
   label: string;
   value: number | null;
   selectedName?: string;
   options: Choice[];
-  total?: number;
   onChange: (id: number | null, name?: string) => void;
 }) {
   return (
@@ -54,7 +52,6 @@ function SearchableFilter({
           label={label}
           value={value}
           options={options}
-          total={total}
           choose={(choice) => {
             onChange(choice?.id ?? null, choice?.name);
             close();
@@ -69,13 +66,11 @@ function SearchableOptions({
   label,
   value,
   options,
-  total,
   choose,
 }: {
   label: string;
   value: number | null;
   options: Choice[];
-  total?: number;
   choose: (choice: Choice | null) => void;
 }) {
   const [text, setText] = useState("");
@@ -151,7 +146,6 @@ function SearchableOptions({
             <CountedOption
               label={choice.name}
               count={choice.count}
-              total={total}
               selected={value === choice.id}
               truncate
             />
@@ -235,27 +229,39 @@ export function useLibraryFacets(
   }>();
   const { report } = useFeedback();
   const schedule = useRef<{
-    query?: LibraryQuery;
     due?: number;
     started?: number;
-  }>({});
+    requested: number;
+    applied: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    schedule.current = { requested: 0, applied: 0 };
+    return () => {
+      schedule.current = null;
+    };
+  }, [query]);
+
   useLayoutEffect(() => {
     const timing = schedule.current;
+    if (!timing) return;
     if (!open) {
-      schedule.current = {};
+      timing.due = undefined;
+      timing.started = undefined;
       return;
     }
     const now = performance.now();
-    if (timing.query !== query) {
-      timing.query = query;
+    if (timing.started === undefined && timing.due === undefined) {
       timing.due = now + 200;
     }
     const due = timing.due ?? (timing.started ?? now) + 2000;
-    let current = true;
     const timer = setTimeout(
       () => {
         timing.due = undefined;
         timing.started = performance.now();
+        const request = ++timing.requested;
+        // 后台事件只重排计时器。同一查询以最新已采用的响应为准。
+        const isCurrent = () =>
+          schedule.current === timing && request > timing.applied;
         const load = commands.libraryFacets(query);
         const countAllStatuses =
           query.status === "all"
@@ -263,31 +269,29 @@ export function useLibraryFacets(
             : commands.libraryFacets({ ...query, status: "all" }).then(
                 ({ total }) => total,
                 (error: unknown) => {
-                  if (current) report(error);
+                  if (isCurrent()) report(error);
                   return undefined;
                 },
               );
         void Promise.all([load, countAllStatuses]).then(
           ([value, total]) => {
-            if (current)
-              setFacets({
-                query,
-                value,
-                // 状态分面只列正常和失效，全部还包括离线和无法读取。
-                allStatuses: query.status === "all" ? value.total : total,
-              });
+            if (!isCurrent()) return;
+            timing.applied = request;
+            setFacets({
+              query,
+              value,
+              // 状态分面只列正常和失效，全部还包括离线和无法读取。
+              allStatuses: query.status === "all" ? value.total : total,
+            });
           },
           (error: unknown) => {
-            if (current) report(error);
+            if (isCurrent()) report(error);
           },
         );
       },
       Math.max(0, Math.ceil(due - now)),
     );
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
+    return () => clearTimeout(timer);
   }, [query, open, refresh, report]);
   return open && facets?.query === query ? facets : undefined;
 }
@@ -300,7 +304,6 @@ export function FilterBar({
   seriesName,
   facets,
   allStatuses,
-  total,
   conditions,
   update,
   setTag,
@@ -314,7 +317,6 @@ export function FilterBar({
   seriesName?: string;
   facets?: LibraryFacets;
   allStatuses?: number;
-  total: number;
   conditions: ReturnType<typeof activeConditions>;
   update: Update;
   setTag: LibraryFilters["setTag"];
@@ -401,7 +403,6 @@ export function FilterBar({
           <RatingFilter
             value={query.ratingMin}
             counts={facets?.ratings}
-            total={total}
             onChange={(ratingMin) =>
               update({
                 ratingMin,
@@ -429,7 +430,6 @@ export function FilterBar({
             <CountedOption
               label="未评分"
               selected={query.unrated}
-              total={total}
               count={
                 facets &&
                 (facets.ratings.find((item) => item.bucket === null)?.count ??
@@ -462,7 +462,6 @@ export function FilterBar({
               <CountedOption
                 label={formatLabels[format]}
                 selected={query.formats.includes(format)}
-                total={total}
                 count={
                   facets &&
                   (facets.formats.find((item) => item.format === format)
@@ -485,7 +484,6 @@ export function FilterBar({
               >
                 <CountedOption
                   label={statuses[status]}
-                  total={total}
                   selected={query.status === status}
                   count={
                     status === "all"
@@ -507,7 +505,6 @@ export function FilterBar({
               seriesOptions.find(({ id }) => id === query.seriesId)?.name
             }
             options={seriesOptions}
-            total={total}
             onChange={setSeries}
           />
         </div>
@@ -520,7 +517,6 @@ export function FilterBar({
               rootOptions.find(({ id }) => id === query.rootId)?.name
             }
             options={rootOptions}
-            total={total}
             onChange={(rootId) => update({ rootId })}
           />
         </div>
@@ -534,7 +530,6 @@ export function FilterBar({
           onChange={setText}
           lookup={prefix || namespace ? { prefix, namespace } : null}
           onPick={pickTag}
-          countTotal={total}
           countFor={(tag) =>
             facets?.tags.find((item) => item.tag.id === tag.id)?.count
           }
@@ -587,7 +582,7 @@ export function FilterBar({
               title={labelFor(tag, tag.id)}
               onClick={() => pickTag(tag)}
             >
-              <CountedOption label={tag.name} count={count} total={total} />
+              <CountedOption label={tag.name} count={count} />
             </button>
           ))}
           {lessPopular.length > 0 && (
@@ -605,11 +600,7 @@ export function FilterBar({
                         close();
                       }}
                     >
-                      <CountedOption
-                        label={tag.name}
-                        count={count}
-                        total={total}
-                      />
+                      <CountedOption label={tag.name} count={count} />
                     </button>
                   ))}
                 </div>
