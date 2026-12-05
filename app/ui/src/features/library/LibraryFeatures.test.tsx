@@ -10,8 +10,16 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
-import type { IpcError, LibraryFacets, LibraryQuery, TagDto } from "../../ipc";
+import { CountedOption } from "../../components/WorkCount";
+import {
+  EVENTS,
+  type IpcError,
+  type LibraryFacets,
+  type LibraryQuery,
+  type TagDto,
+} from "../../ipc";
 import { createLibraryMock } from "../../mocks/libraryMock";
+import { emitMockEvent } from "../../ipc/mockEvents";
 import { defaultLibraryQuery } from "../../state/uiPrefs";
 
 let lifetime: AbortController;
@@ -90,33 +98,43 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
     );
   fireEvent.click(button("筛选"));
   const bar = screen.getByRole("region", { name: "筛选条件" });
-  await within(bar).findByRole("checkbox", { name: "ZIP · 35" });
+  await within(bar).findByRole("checkbox", { name: "ZIP 35 本" });
   fireEvent.click(button(/^评分下限/));
-  expect(screen.getByText("7 分 · 35")).toBeTruthy();
-  fireEvent.click(button("≥ 7 · 35"));
+  expect(screen.queryByLabelText("各评分档位的作品数")).toBeNull();
+  fireEvent.click(button("≥ 7 35 本"));
   await queryIs({ ratingMin: 7, ratingMax: null, unrated: false });
-  fireEvent.click(await screen.findByRole("button", { name: "未评分 · 3" }));
+  fireEvent.click(await screen.findByRole("button", { name: "未评分 3 本" }));
   await queryIs({ ratingMin: null, ratingMax: null, unrated: true });
   fireEvent.click(
-    await within(bar).findByRole("checkbox", { name: "ZIP · 35" }),
+    await within(bar).findByRole("checkbox", { name: "ZIP 35 本" }),
   );
   await queryIs({ formats: ["zip"] });
   fireEvent.click(within(bar).getByRole("checkbox", { name: /^CBZ/ }));
   await queryIs({ formats: ["zip", "cbz"] });
   const status = within(bar).getByLabelText("状态筛选");
   expect(
-    await within(status).findByRole("option", { name: "正常 · 35" }),
+    await within(status).findByRole("button", { name: "正常 35 本" }),
   ).toBeTruthy();
-  fireEvent.change(status, { target: { value: "missing" } });
+  expect(
+    within(status)
+      .getByRole("button", { name: /^全部/ })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  fireEvent.click(within(status).getByRole("button", { name: "失效" }));
   await queryIs({ status: "missing" });
+  expect(
+    within(status)
+      .getByRole("button", { name: "失效" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
 
   fireEvent.click(button(/^系列：不限/));
   const series = screen.getByRole("searchbox", { name: "搜索系列" });
   fireEvent.change(series, { target: { value: "示例系" } });
-  await screen.findByRole("button", { name: "示例系列 · 35" });
+  await screen.findByRole("button", { name: "示例系列 35 本" });
   fireEvent.keyDown(series, { key: "ArrowDown" });
   fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-  expect(document.activeElement).toBe(button("示例系列 · 35"));
+  expect(document.activeElement).toBe(button("示例系列 35 本"));
   fireEvent.click(document.activeElement!);
   await queryIs({ seriesId: 1 });
   fireEvent.click(button(/^根目录：不限/));
@@ -124,11 +142,13 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
   fireEvent.keyDown(root, { key: "Escape", isComposing: true });
   expect(root.isConnected).toBe(true);
   fireEvent.change(root, { target: { value: "示例资料库" } });
-  await screen.findByRole("button", { name: "示例资料库 · 35" });
+  await screen.findByRole("button", { name: "示例资料库 35 本" });
   fireEvent.keyDown(root, { key: "Enter" });
   await queryIs({ rootId: 1 });
 
-  fireEvent.click(await screen.findByRole("button", { name: "示例作者 · 35" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "示例作者 35 本" }),
+  );
   await queryIs({ includeTags: [1], excludeTags: [] });
   fireEvent.click(button("作者：示例作者，改为排除"));
   await queryIs({ includeTags: [], excludeTags: [1] });
@@ -178,23 +198,141 @@ test("分面计数等待 200 ms，丢弃后到的旧响应", async () => {
   expect(
     sent<LibraryQuery>("library_facets").map(({ status }) => status),
   ).toEqual(["all"]);
-  const status = screen.getByLabelText("状态筛选");
-  fireEvent.change(status, { target: { value: "missing" } });
+  const status = within(screen.getByLabelText("状态筛选"));
+  fireEvent.click(status.getByRole("button", { name: "失效" }));
   await advance(150);
-  fireEvent.change(status, { target: { value: "ok" } });
+  fireEvent.click(status.getByRole("button", { name: "正常" }));
   await advance(199);
   expect(sent("library_facets")).toHaveLength(1);
   await advance(1);
   expect(
     sent<LibraryQuery>("library_facets").map(({ status }) => status),
   ).toEqual(["all", "ok", "all"]);
-  expect(screen.getByRole("checkbox", { name: "ZIP · 12" })).toBeTruthy();
-  expect(
-    within(status).getByRole("option", { name: "全部 · 17" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: "ZIP 12 本" })).toBeTruthy();
+  expect(status.getByRole("button", { name: "全部 17 本" })).toBeTruthy();
   await act(async () => finishOld(counts(99)));
-  expect(screen.getByRole("checkbox", { name: "ZIP · 12" })).toBeTruthy();
-  expect(screen.queryByRole("checkbox", { name: "ZIP · 99" })).toBeNull();
+  expect(screen.getByRole("checkbox", { name: "ZIP 12 本" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "ZIP 99 本" })).toBeNull();
+});
+
+test("后台分面每两秒合并刷新，刷新期间保留计数并丢弃旧响应", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  let finishOld: (value: LibraryFacets) => void = () => undefined;
+  const old = new Promise<LibraryFacets>((resolve) => {
+    finishOld = resolve;
+  });
+  let calls = 0;
+  const { sent } = setup({
+    invoke: (name) =>
+      name === "library_facets"
+        ? [counts(9), old, counts(10)][calls++]
+        : undefined,
+  });
+  const changed = () =>
+    act(() =>
+      emitMockEvent(EVENTS.libraryChanged, {
+        added: [],
+        updated: [],
+        removed: [],
+        reset: true,
+      }),
+    );
+  fireEvent.click(button("筛选"));
+  await advance(200);
+  expect(screen.getByRole("checkbox", { name: "ZIP 9 本" })).toBeTruthy();
+  await changed();
+  await advance(1500);
+  await changed();
+  await advance(499);
+  expect(sent("library_facets")).toHaveLength(1);
+  expect(screen.getByRole("checkbox", { name: "ZIP 9 本" })).toBeTruthy();
+  await advance(1);
+  expect(sent("library_facets")).toHaveLength(2);
+  await changed();
+  await advance(1999);
+  expect(sent("library_facets")).toHaveLength(2);
+  await advance(1);
+  expect(sent("library_facets")).toHaveLength(3);
+  await act(async () => finishOld(counts(99)));
+  expect(screen.getByRole("checkbox", { name: "ZIP 10 本" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "ZIP 99 本" })).toBeNull();
+});
+
+test("排序菜单支持方向键、Enter 选中并查询、Esc 关闭后还原焦点", async () => {
+  const { sent } = setup();
+  const trigger = await screen.findByRole("button", { name: "排序：加入时间" });
+  fireEvent.click(trigger);
+  const menu = within(screen.getByRole("menu", { name: "排序" }));
+  const current = menu.getByRole("menuitemradio", { name: "加入时间" });
+  expect(current.getAttribute("aria-checked")).toBe("true");
+  expect(document.activeElement).toBe(current);
+  fireEvent.keyDown(current, { key: "ArrowDown" });
+  const title = menu.getByRole("menuitemradio", { name: "标题" });
+  expect(document.activeElement).toBe(title);
+  fireEvent.keyDown(title, { key: "Enter" });
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toMatchObject({
+      sort: "title",
+      randomSeed: null,
+    }),
+  );
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.getAttribute("aria-label")).toBe("排序：标题");
+  fireEvent.keyDown(trigger, { key: "ArrowUp" });
+  const random = screen.getByRole("menuitemradio", { name: "随机" });
+  expect(document.activeElement).toBe(random);
+  fireEvent.keyDown(random, { key: "Escape" });
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+test("数量按总数位数占位，零值隐藏并仅弱化未选中的名称", () => {
+  const { container, rerender } = render(
+    <CountedOption label="示例" count={9} total={1234} />,
+  );
+  const number = screen.getByRole("img", { name: "9 本" });
+  expect(number.textContent).toBe("9");
+  expect(number.style.minWidth).toBe("4ch");
+  rerender(<CountedOption label="示例" count={0} total={1234} />);
+  expect(screen.queryByLabelText("0 本")).toBeNull();
+  expect(container.textContent).toBe("示例");
+  expect(number.style.minWidth).toBe("4ch");
+  expect(container.firstElementChild?.getAttribute("data-empty")).toBe("true");
+  rerender(<CountedOption label="示例" count={0} total={1234} selected />);
+  expect(container.firstElementChild?.getAttribute("data-empty")).toBe("false");
+});
+
+test("系列和根目录长名称显示完整提示并使用单行省略样式", async () => {
+  const long = "示例长名称".repeat(32);
+  const mock = createLibraryMock(8, lifetime.signal);
+  setup({
+    invoke: (name) => {
+      if (name === "library_facets")
+        return {
+          ...counts(35),
+          series: [{ seriesId: 1, name: long, count: 35 }],
+        };
+      if (name === "roots_list") {
+        const roots = mock(name);
+        if (Array.isArray(roots))
+          return roots.map((root) => ({ ...root, displayName: long }));
+      }
+    },
+  });
+  fireEvent.click(button("筛选"));
+  for (const label of ["系列", "根目录"]) {
+    fireEvent.click(button(label + "：不限"));
+    const option = await screen.findByRole("button", {
+      name: long + " 35 本",
+    });
+    expect(option.getAttribute("title")).toBe(long);
+    const name = within(option).getByText(long);
+    expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
+    expect(getComputedStyle(name).whiteSpace).toBe("nowrap");
+    fireEvent.keyDown(screen.getByRole("searchbox", { name: "搜索" + label }), {
+      key: "Escape",
+    });
+  }
 });
 
 test("搜索和补全防抖，支持命名空间前缀且保留已有词与排除符", async () => {
@@ -401,9 +539,7 @@ test("全选取消延迟打开详情，筛选返回前无法批量修改旧结�
 
   fireEvent.click(button("筛选"));
   fireEvent.click(button("批量设评分"));
-  fireEvent.change(screen.getByLabelText("状态筛选"), {
-    target: { value: "missing" },
-  });
+  fireEvent.click(button(/^失效/));
   await advance(0);
   expect(finishQuery).toBeTypeOf("function");
   fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
@@ -431,7 +567,7 @@ test("批量加标签、移除标签、评分和清除评分回传正确参数�
     args: { workIds },
   });
   fireEvent.click(
-    await screen.findByRole("button", { name: "个人：批测 · 8" }),
+    await screen.findByRole("button", { name: "个人：批测 8 本" }),
   );
   await screen.findByText("已从 8 本移除「批测」");
   expect(invoke).toHaveBeenCalledWith("works_remove_tag", {
@@ -525,7 +661,7 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
   expect(within(all).getByRole("group", { name: "作者" })).toBeTruthy();
   expect(within(all).getByRole("group", { name: "属性" })).toBeTruthy();
   fireEvent.change(input, { target: { value: "个人:待" } });
-  await drawer.findByRole("option", { name: "待读 0" });
+  await drawer.findByRole("option", { name: "待读" });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() => expect(input).toHaveProperty("value", ""));

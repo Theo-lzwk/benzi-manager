@@ -1,16 +1,19 @@
 import { useState, type MouseEvent } from "react";
 import { Heart } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
+import { CountedOption } from "../../components/WorkCount";
 import type { LibraryFacets } from "../../ipc";
 
 export function RatingFilter({
   value,
   onChange,
   counts,
+  total,
 }: {
   value: number | null;
   onChange: (value: number | null) => void;
   counts?: LibraryFacets["ratings"];
+  total: number;
 }) {
   return (
     <ToolbarPopover
@@ -22,6 +25,7 @@ export function RatingFilter({
         <RatingOptions
           value={value}
           counts={counts}
+          total={total}
           confirm={(next) => {
             onChange(next);
             close();
@@ -36,10 +40,12 @@ function RatingOptions({
   value,
   confirm,
   counts,
+  total,
 }: {
   value: number | null;
   confirm: (value: number | null) => void;
   counts?: LibraryFacets["ratings"];
+  total: number;
 }) {
   const [draft, setDraft] = useState(value);
   const [hover, setHover] = useState<number | null>(null);
@@ -123,21 +129,15 @@ function RatingOptions({
             key={next ?? "all"}
             onClick={() => confirm(next)}
           >
-            {next === null ? "不限" : "≥ " + next}
-            {counts && " · " + countAt(next)}
+            <CountedOption
+              label={next === null ? "不限" : "≥ " + next}
+              count={countAt(next)}
+              total={total}
+              selected={next === value}
+            />
           </button>
         ))}
       </div>
-      {counts && (
-        <div className="rating-buckets" aria-label="各评分档位的作品数">
-          {Array.from({ length: 11 }, (_, bucket) => (
-            <span key={bucket}>
-              {bucket} 分 ·{" "}
-              {counts.find((item) => item.bucket === bucket)?.count ?? 0}
-            </span>
-          ))}
-        </div>
-      )}
     </>
   );
 }

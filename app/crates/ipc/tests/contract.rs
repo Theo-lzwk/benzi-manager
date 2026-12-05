@@ -74,6 +74,8 @@ fn dto_json_round_trips_match_wire_fixtures() {
         ProgressArgs,
         ViewportArgs,
         PauseArgs,
+        WindowCloseArgs,
+        SetFullscreenArgs,
         ScanProgress,
         ScanSummary,
         LibraryChanged,
@@ -146,8 +148,8 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 30);
-    assert_eq!(EVENTS.len(), 7);
+    assert_eq!(COMMANDS.len(), 33);
+    assert_eq!(EVENTS.len(), 8);
     let mut names = HashSet::new();
     for command in COMMANDS {
         assert!(names.insert(command.name), "命令重名：{}", command.name);
@@ -167,6 +169,9 @@ fn command_and_event_names_are_unique() {
         "works_remove_tag",
         "works_set_rating",
         "works_tag_counts",
+        "app_window_close",
+        "window_set_fullscreen",
+        "window_is_fullscreen",
     ] {
         assert!(names.contains(name), "命令缺失：{name}");
     }
@@ -175,4 +180,5 @@ fn command_and_event_names_are_unique() {
     for event in EVENTS {
         assert!(names.insert(event.name), "事件重名：{}", event.name);
     }
+    assert!(names.contains("app:close-requested"));
 }

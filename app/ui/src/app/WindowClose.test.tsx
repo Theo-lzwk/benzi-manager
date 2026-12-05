@@ -1,0 +1,151 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { App } from "../App";
+import { EVENTS } from "../ipc";
+import { emitMockEvent } from "../ipc/mockEvents";
+import { createLibraryMock } from "../mocks/libraryMock";
+
+let lifetime: AbortController;
+const prefKey = "benzi.ui.closeAction";
+
+afterEach(() => {
+  lifetime.abort();
+  cleanup();
+  clearMocks();
+  localStorage.clear();
+  vi.useRealTimers();
+});
+
+function setup(overrides?: (name: string) => unknown) {
+  lifetime = new AbortController();
+  const mock = createLibraryMock(8, lifetime.signal);
+  const invoke = vi.fn(
+    (name: string, payload?: Parameters<typeof mock>[1]) =>
+      overrides?.(name) ?? mock(name, payload),
+  );
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  return invoke;
+}
+
+const requestClose = () =>
+  act(() => emitMockEvent(EVENTS.appCloseRequested, null));
+const closeDialog = () => screen.getByRole("dialog", { name: "关闭窗口时" });
+
+test.each(["tray", "exit"] as const)(
+  "关窗偏好 %s 直接发送命令",
+  async (action) => {
+    localStorage.setItem(prefKey, action);
+    const invoke = setup();
+    await requestClose();
+    expect(invoke).toHaveBeenCalledWith("app_window_close", {
+      args: { action },
+    });
+    expect(screen.queryByRole("dialog", { name: "关闭窗口时" })).toBeNull();
+    expect(invoke.mock.calls.some(([name]) => name === "progress_set")).toBe(
+      false,
+    );
+  },
+);
+
+test("非法偏好回退为询问，取消不保存，记住选择后按偏好直接处理", async () => {
+  localStorage.setItem(prefKey, "invalid");
+  const invoke = setup();
+  await requestClose();
+  fireEvent.click(
+    within(closeDialog()).getByRole("checkbox", { name: "记住我的选择" }),
+  );
+  fireEvent.click(within(closeDialog()).getByRole("button", { name: "取消" }));
+  expect(invoke.mock.calls.some(([name]) => name === "app_window_close")).toBe(
+    false,
+  );
+  expect(localStorage.getItem(prefKey)).toBe("invalid");
+
+  await requestClose();
+  const checkbox =
+    within(closeDialog()).getByRole<HTMLInputElement>("checkbox");
+  expect(checkbox.checked).toBe(false);
+  fireEvent.click(checkbox);
+  await act(async () =>
+    fireEvent.click(
+      within(closeDialog()).getByRole("button", { name: "最小化到托盘" }),
+    ),
+  );
+  expect(localStorage.getItem(prefKey)).toBe("tray");
+  await requestClose();
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "app_window_close"),
+  ).toEqual([
+    ["app_window_close", { args: { action: "tray" } }],
+    ["app_window_close", { args: { action: "tray" } }],
+  ]);
+});
+
+test.each(["保存完成", "等待超时"])(
+  "打开阅读器时先保存当前页，再退出（%s）",
+  async (scenario) => {
+    localStorage.setItem(prefKey, "exit");
+    let finishSave: (result: null) => void = () => undefined;
+    const save = new Promise<null>((resolve) => {
+      finishSave = resolve;
+    });
+    const invoke = setup((name) =>
+      name === "progress_set" ? save : undefined,
+    );
+    fireEvent.click(await screen.findByText("サンプル作品 00001"));
+    const drawer = await screen.findByRole("dialog", { name: "作品详情" });
+    fireEvent.click(
+      await within(drawer).findByRole("button", { name: "打开" }),
+    );
+    const reader = await screen.findByRole("dialog", { name: "查看器" });
+    await within(reader).findByRole("slider");
+    vi.useFakeTimers();
+    fireEvent.keyDown(within(reader).getByRole("button", { name: "关闭" }), {
+      key: "ArrowRight",
+    });
+    await requestClose();
+    expect(invoke).toHaveBeenCalledWith("progress_set", {
+      args: { editionId: 1, page: 1 },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(999));
+    expect(
+      invoke.mock.calls.some(([name]) => name === "app_window_close"),
+    ).toBe(false);
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "progress_set"),
+    ).toHaveLength(1);
+    if (scenario === "保存完成") await act(async () => finishSave(null));
+    else await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(invoke).toHaveBeenLastCalledWith("app_window_close", {
+      args: { action: "exit" },
+    });
+  },
+);
+
+test("设置页可更改关窗偏好，随后收到关窗事件时使用新值", async () => {
+  const invoke = setup();
+  fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+  const select = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "关闭窗口时",
+  });
+  expect(Array.from(select.options, (option) => option.text)).toEqual([
+    "每次询问",
+    "最小化到托盘",
+    "退出",
+  ]);
+  expect(select.value).toBe("ask");
+  fireEvent.change(select, { target: { value: "exit" } });
+  expect(localStorage.getItem(prefKey)).toBe("exit");
+  await requestClose();
+  expect(invoke).toHaveBeenCalledWith("app_window_close", {
+    args: { action: "exit" },
+  });
+});

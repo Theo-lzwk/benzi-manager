@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { commands, type TagDto, type TagNamespace } from "../../ipc";
+import { CountedOption } from "../../components/WorkCount";
 import { useFeedback } from "../../state/feedback";
 import { namespaces, tagNames } from "./tagNames";
 
@@ -23,6 +24,7 @@ export function TagCombobox({
   onResetBackspace,
   disabled,
   countFor = (tag) => tag.workCount,
+  countTotal,
   hint,
   search,
 }: {
@@ -37,6 +39,7 @@ export function TagCombobox({
   onResetBackspace?: () => void;
   disabled?: boolean;
   countFor?: (tag: TagDto) => number | undefined;
+  countTotal?: number;
   hint?: ReactNode;
   search?: boolean;
 }) {
@@ -193,8 +196,12 @@ export function TagCombobox({
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => pick(tag)}
                       >
-                        {tag.name}
-                        <span>{countFor(tag)}</span>
+                        <CountedOption
+                          label={tag.name}
+                          count={countFor(tag)}
+                          total={countTotal}
+                          selected={index === active}
+                        />
                       </div>
                     ))}
                   </div>
