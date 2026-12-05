@@ -20,5 +20,8 @@ find crates src-tauri -name Cargo.toml -not -path '*/target/*' -print0 \
 cargo update -w --offline >/dev/null 2>&1 || cargo update -w >/dev/null
 
 echo "版本 $OLD -> $NEW"
-grep -rn "\"$OLD_RE\"\|=$OLD_RE\"" Cargo.toml ui/package.json src-tauri/tauri.conf.json crates/*/Cargo.toml src-tauri/Cargo.toml && { echo "仍有旧版本号残留" >&2; exit 1; }
+# 只检查本项目的版本字段，第三方依赖恰好同版本号（如 image-webp = "=0.2.4"）不算残留。
+grep -n "^version = \"$OLD_RE\"$" Cargo.toml && { echo "仍有旧版本号残留" >&2; exit 1; }
+grep -n "\"version\": \"$OLD_RE\"" ui/package.json src-tauri/tauri.conf.json && { echo "仍有旧版本号残留" >&2; exit 1; }
+grep -rn "path = \"[^\"]*\", version = \"=$OLD_RE\"" crates/*/Cargo.toml src-tauri/Cargo.toml && { echo "仍有旧版本号残留" >&2; exit 1; }
 git -C "$ROOT" diff --stat
