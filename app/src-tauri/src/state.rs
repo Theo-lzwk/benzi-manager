@@ -44,6 +44,7 @@ pub(crate) fn now_ms() -> i64 {
 pub(crate) struct AppState {
     pub(crate) info: AppInfo,
     pub(crate) schema_version: u32,
+    pub(crate) logs_opener: logging::LogsOpener,
     service: Result<Arc<Service>, IpcError>,
     lock: Option<File>,
 }
@@ -95,18 +96,24 @@ impl AppState {
                     schema_version,
                     error,
                 } => {
-                    log::warn!("主库只读预检失败：{}", error.message);
+                    // 读取根目录失败时，无法确认数据目录与登记的根目录不重叠。
+                    eprintln!(
+                        "ERROR 主库只读预检失败 code={} {}",
+                        crate::error::core_code(error.code).as_str(),
+                        error.message
+                    );
                     return Ok(Self {
                         info,
                         schema_version,
+                        logs_opener: logging::open_logs,
                         service: Err(error),
                         lock: None,
                     });
                 }
             };
         fs::create_dir_all(&info.data_dir).map_err(io_error)?;
-        let lock = paths::lock(&info.data_dir)?;
         data_ready(&info.data_dir);
+        let lock = paths::lock(&info.data_dir).inspect_err(logging::service_error)?;
         let library = LibraryDb::open(&info.data_dir)
             .map(Arc::new)
             .map_err(database);
@@ -144,15 +151,18 @@ impl AppState {
         Ok(Self {
             info,
             schema_version,
+            logs_opener: logging::open_logs,
             service,
             lock: Some(lock),
         })
     }
 
+    pub(crate) fn verified_data_dir(&self) -> Option<&Path> {
+        self.lock.as_ref().map(|_| self.info.data_dir.as_path())
+    }
+
     pub(crate) fn webview_data_dir(&self) -> Option<PathBuf> {
-        self.lock
-            .as_ref()
-            .map(|_| self.info.data_dir.join("webview2"))
+        self.verified_data_dir().map(|data| data.join("webview2"))
     }
 
     pub(crate) fn services_status(&self) -> ServicesStatus {

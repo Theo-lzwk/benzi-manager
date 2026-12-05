@@ -73,7 +73,7 @@ fn main() -> anyhow::Result<()> {
             log::info!(
                 "应用启动 版本={} 数据目录={} 主库版本={} 窗口出现={:.3}s",
                 state.info.version,
-                state.info.data_dir.display(),
+                paths::display_path(&state.info.data_dir),
                 state.schema_version,
                 started.elapsed().as_secs_f64(),
             );

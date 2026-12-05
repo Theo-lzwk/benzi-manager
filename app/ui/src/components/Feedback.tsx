@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { commands, toIpcError, type IpcError } from "../ipc";
+import { commands, isIpcError, toIpcError, type IpcError } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { Icon } from "./Icon";
 
@@ -29,9 +29,10 @@ export function reportFailure(
 ) {
   const error = toIpcError(failure);
   addNotice(errorMessage(error), error);
-  void commands
-    .appLog({ level: "warn", message: error.code + " " + error.message })
-    .catch(() => {});
+  const message = isIpcError(failure)
+    ? `ui 错误 code=${failure.code} retryable=${failure.retryable}`
+    : `ui 异常 ${failure instanceof Error ? failure.name : "Error"}`;
+  void commands.appLog({ level: "warn", message }).catch(() => {});
 }
 
 export interface Notice {
