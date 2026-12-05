@@ -605,11 +605,13 @@ export function createLibraryMock(
         });
         return ++jobId;
       }
-      case "edition_open": {
+      case "edition_open":
+      case "edition_reveal": {
         const { editionId } = args as EditionArgs;
         const card = required(cards.get(editionId), "找不到示例版本");
         if (card.status === "offline") fail("library_offline", "请接上硬盘");
         if (card.status === "missing") fail("not_found", "找不到示例版本");
+        if (name === "edition_reveal") return null;
         if (card.status === "unreadable")
           fail("corrupt_file", "无法读取示例版本");
         return {

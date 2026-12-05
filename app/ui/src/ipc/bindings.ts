@@ -185,6 +185,7 @@ export const commands = {
   foldersList: (args: FoldersArgs): Promise<Array<FolderNodeDto>> => call("folders_list", { args }),
   folderRuleSet: (args: FolderRuleArgs): Promise<JobId> => call("folder_rule_set", { args }),
   editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),
+  editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
   progressSet: (args: ProgressArgs): Promise<null> => call("progress_set", { args }),
   coversSetViewport: (args: ViewportArgs): Promise<null> => call("covers_set_viewport", { args }),
   jobsSummary: (): Promise<JobsSummary> => call("jobs_summary"),
