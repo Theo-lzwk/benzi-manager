@@ -282,7 +282,10 @@ impl Service {
         })
     }
 
-    fn reader_location(&self, source: &EditionSource) -> Result<EditionLocation, IpcError> {
+    pub(crate) fn edition_location(
+        &self,
+        source: &EditionSource,
+    ) -> Result<EditionLocation, IpcError> {
         let mount = self
             .root_mount(source)
             .map_err(error)?
@@ -297,10 +300,10 @@ impl Service {
     }
 
     fn reader_page_count(&self, source: &EditionSource) -> Result<u32, IpcError> {
-        let location = self.reader_location(source)?;
+        let location = self.edition_location(source)?;
         match page_count(&location) {
             Err(error) if error.code == wire::ErrorCode::NotFound => {
-                self.reader_location(source)?;
+                self.edition_location(source)?;
                 Err(error)
             }
             result => result,
