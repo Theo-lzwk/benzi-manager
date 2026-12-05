@@ -1,11 +1,20 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import type { PreviewCover } from "../components/Cover";
+import { suppressBrowserMenu } from "../components/editable";
 import { reportFailure, Toasts, type Notice } from "../components/Feedback";
 import { Icon } from "../components/Icon";
 import { WorkCountWidth } from "../components/WorkCount";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
+import { HistoryPage } from "../features/history/HistoryPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
@@ -39,6 +48,11 @@ const resetLibrary: LibraryChanged = {
 };
 
 export function AppFrame({ preview }: { preview?: PreviewCover }) {
+  useEffect(() => {
+    document.addEventListener("contextmenu", suppressBrowserMenu);
+    return () =>
+      document.removeEventListener("contextmenu", suppressBrowserMenu);
+  }, []);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [toastHosts, setToastHosts] = useState<HTMLElement[]>([]);
   const addNotice = useCallback((message: string, error?: Notice["error"]) => {
@@ -80,7 +94,7 @@ export function AppFrame({ preview }: { preview?: PreviewCover }) {
   );
 }
 
-type Page = "library" | "roots" | "folders" | "settings";
+type Page = "library" | "roots" | "folders" | "history" | "settings";
 
 function Workspace({ preview }: { preview?: PreviewCover }) {
   const { report } = useFeedback();
@@ -96,12 +110,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [theme, setTheme] = useUiPref("theme");
   const themeLabel = theme === "dark" ? "切换到浅色" : "切换到深色";
   const [detail, setDetail] = useState<WorkId>();
-  const [reading, setReading] = useState<EditionId>();
+  const [reading, setReading] = useState<{
+    editionId: EditionId;
+    title: string;
+  }>();
   const viewer = useRef<ViewerHandle>(null);
   const [lastSave, setLastSave] = useState<Promise<void>>();
   const [libraryRefresh, setLibraryRefresh] = useState(0);
   const [foldersRevision, setFoldersRevision] = useState(0);
   const [detailRefresh, setDetailRefresh] = useState(0);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+
+  function openViewer(editionId: EditionId, title: string) {
+    setReading({ editionId, title });
+  }
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -167,6 +189,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     roots.reload();
     setFoldersRevision((revision) => revision + 1);
     changeLibrary(resetLibrary);
+    setHistoryRefresh((revision) => revision + 1);
   });
 
   const scanProgress = [...scans.values()];
@@ -185,6 +208,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     { id: "library", label: "资料库", icon: "library" },
     { id: "roots", label: "根目录", icon: "folder" },
     { id: "folders", label: "文件夹含义", icon: "meaning" },
+    { id: "history", label: "阅读历史", icon: "history" },
   ] as const;
 
   return (
@@ -254,7 +278,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 scanningFound={scanningFound}
                 goToRoots={() => setPage("roots")}
                 open={setDetail}
-                openViewer={setReading}
+                openViewer={openViewer}
                 preview={preview}
               />
             </WorkCountWidth>
@@ -270,6 +294,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           )}
           {page === "folders" && (
             <FoldersPage roots={roots.value} revision={foldersRevision} />
+          )}
+          {page === "history" && (
+            <HistoryPage
+              key={historyRefresh}
+              openViewer={openViewer}
+              openDetail={setDetail}
+              preview={preview}
+            />
           )}
           {page === "settings" && <SettingsPage info={info.value} />}
         </main>
@@ -292,7 +324,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             setDetail(undefined);
           }}
           preview={preview}
-          openViewer={setReading}
+          openViewer={openViewer}
           onChanged={(id) => {
             store.invalidate({
               added: [],
@@ -306,13 +338,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       )}
       {reading !== undefined && (
         <Viewer
-          key={`viewer-${reading}`}
+          key={`viewer-${reading.editionId}`}
           ref={viewer}
-          editionId={reading}
+          editionId={reading.editionId}
+          title={reading.title}
           previousSave={lastSave}
           onClose={(save) => {
             if (save) setLastSave(save);
             setReading(undefined);
+            void Promise.resolve(save).then(() => {
+              store.invalidate(resetLibrary);
+              setLibraryRefresh((revision) => revision + 1);
+              setDetailRefresh((revision) => revision + 1);
+              setHistoryRefresh((revision) => revision + 1);
+            });
           }}
         />
       )}
