@@ -1766,7 +1766,10 @@ fn batch_commands_share_manual_rules_and_emit_one_library_change() {
             Ok(())
         })
         .unwrap();
-    assert!(matches!(changes.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(matches!(
+        changes.recv_timeout(Duration::from_millis(325)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
 
     call::<()>(
         &window,
