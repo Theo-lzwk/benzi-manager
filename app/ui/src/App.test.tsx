@@ -771,6 +771,21 @@ test("界面日志只记录普通异常的名称", async () => {
   );
 });
 
+test("界面日志省略调用方设置的异常名称", async () => {
+  const invoke = vi.fn(() => null);
+  mockIPC(invoke);
+  const failure = new TypeError("合成异常");
+  failure.name = "合成目录名";
+
+  reportFailure(failure, vi.fn());
+
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("app_log", {
+      args: { level: "warn", message: "ui 异常 Error" },
+    }),
+  );
+});
+
 function folderPageMock(failure?: IpcError) {
   const mock = createLibraryMock(1, lifetime.signal);
   const setRule = vi.fn((payload: Parameters<typeof mock>[1]) => {
