@@ -194,12 +194,30 @@ export function createLibraryMock(
   }
 
   function jobs(): JobsSummary {
+    const phases: JobsSummary["phases"] = [];
+    if (scans.size > 0)
+      phases.push({
+        phase: "scan",
+        queued: 0,
+        running: scans.size,
+        done: 0,
+        failed: 0,
+      });
+    if (coverQueue.size > 0)
+      phases.push({
+        phase: "cover",
+        queued: coverQueue.size,
+        running: 0,
+        done: 0,
+        failed: 0,
+      });
     return {
       queued: [0, coverQueue.size, 0, 0],
       running: scans.size,
       failed: 0,
       paused,
       applyingFolderRules: false,
+      phases,
     };
   }
 
@@ -262,7 +280,7 @@ export function createLibraryMock(
       mode,
       phase: mode === "incremental" ? "checking" : "listing",
       dirsDone: 0,
-      dirsTotal: directories,
+      dirsTotal: mode === "incremental" ? directories : null,
       editionsFound: 0,
     });
     return id;
@@ -411,6 +429,9 @@ export function createLibraryMock(
         } satisfies AppInfo;
       case "plugin:dialog|open":
         return "Z:/示例新增目录";
+      case "app_log":
+      case "app_open_logs":
+        return null;
       case "roots_list":
         return [...roots.values()].map((root) => ({ ...root }));
       case "roots_add": {

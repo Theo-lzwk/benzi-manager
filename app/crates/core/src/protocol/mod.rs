@@ -373,8 +373,8 @@ impl ProtocolHandler {
             .thread_name(|index| format!("benzi-protocol-{index}"))
             .panic_handler(|_| log::error!("协议后台请求异常退出"))
             .build()
-            .map_err(|error| {
-                log::error!("创建协议线程池失败：{error}");
+            .map_err(|_| {
+                log::error!("创建协议线程池失败 code=internal");
                 ErrorCode::Internal
             })?;
         Ok(Self {

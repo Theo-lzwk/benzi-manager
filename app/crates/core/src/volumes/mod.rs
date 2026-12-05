@@ -10,7 +10,7 @@ use crate::{
         },
         LibraryDb,
     },
-    error::DbError,
+    error::{DbError, ErrorCode},
     jobs::{default_io_limit, VolumeState},
     watch::callback::CallbackState,
 };
@@ -80,6 +80,18 @@ pub enum VolumeMonitorError {
     InvalidInterval,
 }
 
+impl VolumeMonitorError {
+    /// 返回可记录的稳定错误码，不包含设备或路径。
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Database(error) => error.code().as_str(),
+            Self::Platform(error) => error.code(),
+            Self::Thread(_) => ErrorCode::Internal.as_str(),
+            Self::InvalidInterval => ErrorCode::InvalidArgument.as_str(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Snapshot {
     volumes: BTreeMap<VolumeId, Observation>,
@@ -142,7 +154,7 @@ impl VolumeMonitor {
             .spawn(move || {
                 while rx.recv_timeout(interval) == Err(mpsc::RecvTimeoutError::Timeout) {
                     if let Err(error) = worker.check_now() {
-                        log::warn!("卷状态刷新失败：{error}");
+                        log::warn!("卷状态刷新失败 code={}", error.code());
                     }
                 }
             })?;
@@ -263,9 +275,6 @@ impl Monitor {
             Ok((volumes, locations, threads))
         })?;
         let mounted = self.platform.mounted_volumes()?;
-        for (_, code) in &mounted.skipped {
-            log::debug!("跳过不可用的盘符：{code}");
-        }
         let mounts: BTreeMap<_, _> = mounted
             .volumes
             .into_iter()
@@ -295,7 +304,7 @@ impl Monitor {
                         None
                     }
                     Err(error) => {
-                        log::debug!("卷属性查询失败：{}", error.code());
+                        log::debug!("卷属性查询失败 volume={} code={}", id.0, error.code());
                         None
                     }
                 }
@@ -375,7 +384,20 @@ impl Monitor {
                 let mount = next.volumes.get(&id)?.mount.clone();
                 let roots = changed_roots.remove(&id).unwrap_or_default();
                 let old_mount = previous.volumes.get(&id).and_then(|v| v.mount.as_ref());
-                (mount.as_ref() != old_mount || !roots.is_empty()).then_some(VolumeEvent {
+                let changed = mount.as_ref() != old_mount;
+                if changed {
+                    let transition = match (old_mount.is_some(), mount.is_some()) {
+                        (true, true) => "盘符变化",
+                        (_, true) => "上线",
+                        (_, false) => "离线",
+                    };
+                    log::info!(
+                        "卷{transition} volume={} serial={:08x}",
+                        id.0,
+                        volume.info.serial
+                    );
+                }
+                (changed || !roots.is_empty()).then_some(VolumeEvent {
                     volume_id: id,
                     serial: volume.info.serial,
                     mount,

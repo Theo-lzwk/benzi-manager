@@ -38,7 +38,10 @@ impl Drop for ReadLease<'_> {
         if let Some(connection) = self.connection.take() {
             if !connection.is_autocommit() {
                 if let Err(error) = connection.execute_batch("ROLLBACK") {
-                    log::error!("归还读连接时回滚失败：{error}");
+                    log::error!(
+                        "归还读连接时回滚失败 code={}",
+                        DbError::from(error).code().as_str()
+                    );
                 }
             }
             let _ = self.destination.send(connection);
@@ -232,7 +235,10 @@ fn quarantine_thumbs(data_dir: &Path) -> Result<(), DbError> {
             Err(error) => {
                 for (from, to) in moved.into_iter().rev() {
                     if let Err(restore) = fs::rename(to, from) {
-                        log::error!("无法恢复缩略图库文件：{restore}");
+                        log::error!(
+                            "无法恢复缩略图库文件 code={}",
+                            DbError::from(restore).code().as_str()
+                        );
                     }
                 }
                 return Err(error.into());
@@ -325,7 +331,7 @@ impl ThumbsDb {
         let writer = match Database::prepare(&data_dir, Kind::Thumbs) {
             Ok(writer) => writer,
             Err(error) if existing && error.code() != crate::error::ErrorCode::Busy => {
-                log::warn!("缩略图库将归档并重建：{error:?}");
+                log::warn!("缩略图库将归档并重建 code={}", error.code().as_str());
                 quarantine_thumbs(&data_dir)?;
                 Database::prepare(&data_dir, Kind::Thumbs)?
             }
