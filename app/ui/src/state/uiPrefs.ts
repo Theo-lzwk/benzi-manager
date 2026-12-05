@@ -1,10 +1,154 @@
 import { useSyncExternalStore } from "react";
+import type { LibraryQuery, TagDto } from "../ipc";
 
 const values = {
   theme: ["dark", "light"],
   coverFit: ["crop", "contain"],
   gridDensity: ["auto", "5", "6", "8"],
+  filterBarOpen: ["false", "true"],
 } as const;
+
+export const defaultLibraryQuery: LibraryQuery = {
+  text: null,
+  rootId: null,
+  includeTags: [],
+  excludeTags: [],
+  ratingMin: null,
+  ratingMax: null,
+  unrated: false,
+  formats: [],
+  seriesId: null,
+  status: "all",
+  sort: "added",
+  descending: true,
+  randomSeed: null,
+};
+
+let unsavedQuery: string | undefined;
+let unsavedTags: string | undefined;
+
+function validId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function ids(value: unknown) {
+  return Array.isArray(value) ? [...new Set(value.filter(validId))] : [];
+}
+
+function rating(value: unknown) {
+  return typeof value === "number" &&
+    value >= 0 &&
+    value <= 10 &&
+    Number.isInteger(value * 2)
+    ? value
+    : null;
+}
+
+export function readLibraryQuery(): LibraryQuery {
+  try {
+    const raw: unknown = JSON.parse(
+      unsavedQuery ?? localStorage.getItem("benzi.ui.libraryQuery") ?? "null",
+    );
+    if (!raw || typeof raw !== "object") return defaultLibraryQuery;
+    const value = raw as Partial<Record<keyof LibraryQuery, unknown>>;
+    const includeTags = ids(value.includeTags);
+    const included = new Set(includeTags);
+    const ratingMin = value.unrated === true ? null : rating(value.ratingMin);
+    const ratingMax = value.unrated === true ? null : rating(value.ratingMax);
+    const sort = value.sort;
+    return {
+      text:
+        typeof value.text === "string" && value.text.trim() ? value.text : null,
+      rootId: validId(value.rootId) ? value.rootId : null,
+      includeTags,
+      excludeTags: ids(value.excludeTags).filter((id) => !included.has(id)),
+      ratingMin,
+      ratingMax:
+        ratingMin !== null && ratingMax !== null && ratingMin > ratingMax
+          ? null
+          : ratingMax,
+      unrated: value.unrated === true,
+      formats: Array.isArray(value.formats)
+        ? [
+            ...new Set(
+              value.formats.filter(
+                (format): format is LibraryQuery["formats"][number] =>
+                  format === "folder" || format === "zip" || format === "cbz",
+              ),
+            ),
+          ]
+        : [],
+      seriesId: validId(value.seriesId) ? value.seriesId : null,
+      status:
+        value.status === "ok" || value.status === "missing"
+          ? value.status
+          : "all",
+      sort:
+        sort === "title" ||
+        sort === "rating" ||
+        sort === "last_read" ||
+        sort === "page_count" ||
+        sort === "random"
+          ? sort
+          : "added",
+      descending:
+        typeof value.descending === "boolean" ? value.descending : true,
+      randomSeed: null,
+    };
+  } catch {
+    return defaultLibraryQuery;
+  }
+}
+
+export function readLibraryTagLabels(): TagDto[] {
+  try {
+    const raw: unknown = JSON.parse(
+      unsavedTags ??
+        localStorage.getItem("benzi.ui.libraryTagLabels") ??
+        "null",
+    );
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (tag): tag is TagDto =>
+        tag &&
+        validId(tag.id) &&
+        typeof tag.name === "string" &&
+        tag.name.length > 0 &&
+        Number.isSafeInteger(tag.workCount) &&
+        tag.workCount >= 0 &&
+        [
+          "author",
+          "circle",
+          "ip",
+          "character",
+          "content",
+          "language",
+          "group",
+          "attribute",
+          "source",
+          "type",
+          "personal",
+        ].includes(tag.namespace),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function writeLibraryQuery(query: LibraryQuery, tags: TagDto[]) {
+  const saved: Partial<LibraryQuery> = { ...query };
+  delete saved.randomSeed;
+  const serialized = JSON.stringify(saved);
+  const labels = JSON.stringify(tags);
+  try {
+    localStorage.setItem("benzi.ui.libraryQuery", serialized);
+    localStorage.setItem("benzi.ui.libraryTagLabels", labels);
+    unsavedQuery = unsavedTags = undefined;
+  } catch {
+    unsavedQuery = serialized;
+    unsavedTags = labels;
+  }
+}
 
 type PrefName = keyof typeof values;
 type PrefValue<K extends PrefName> = (typeof values)[K][number];

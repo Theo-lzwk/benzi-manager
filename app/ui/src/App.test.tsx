@@ -371,7 +371,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
     await within(drawer).findByRole("option", { name: "待读 0" }),
   ).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("tags_list", {
-    args: { namespace: "personal", prefix: "待", limit: 8 },
+    args: { namespace: null, prefix: "待", limit: 8 },
   });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Enter" });
