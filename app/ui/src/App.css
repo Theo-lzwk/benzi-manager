@@ -543,6 +543,12 @@ button.icon-button {
   color: var(--text-dim);
   font: 10px var(--font-mono);
 }
+.tile-meta > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .rating-caption {
   color: var(--accent-ink);
   white-space: nowrap;
