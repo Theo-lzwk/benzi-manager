@@ -33,6 +33,7 @@ afterEach(() => {
   lifetime.abort();
   cleanup();
   clearMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
 });
@@ -47,6 +48,19 @@ function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
 }
 
 test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封面随列数更新", async () => {
+  let notifyResize: (() => void) | undefined;
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(measure: () => void) {
+        notifyResize = measure;
+      }
+      observe = observe;
+      disconnect = disconnect;
+    },
+  );
   const mock = createLibraryMock(500, lifetime.signal);
   const viewports: ViewportArgs["editionIds"][] = [];
   mockIPC(
@@ -57,9 +71,10 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
     },
     { shouldMockEvents: true },
   );
-  render(<App preview={previewCover} />);
+  const { unmount } = render(<App preview={previewCover} />);
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00001");
+  expect(observe).toHaveBeenCalledWith(grid);
   const tiles = () => within(grid).getAllByRole<HTMLElement>("option");
   expect(tiles()[0].style.width).toBe("180px");
   expect(tiles()[5].style.transform).toBe("translate(0px, 330px)");
@@ -90,8 +105,13 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
   expect(localStorage.getItem("benzi.ui.gridDensity")).toBe("8");
 
   const row = 330 + ((912 - 7 * 16) / 8 - 180) * (256 / 180);
+  Object.defineProperties(grid, {
+    clientWidth: { configurable: true, value: 912 },
+    clientHeight: { configurable: true, value: 400 },
+  });
+  act(() => notifyResize?.());
+  expect(tiles()[0].style.width).toBe("100px");
   scroll(grid, row * 3 + 1, 912, 400);
-  await waitFor(() => expect(tiles()[0].style.width).toBe("100px"));
   await waitFor(() =>
     expect(viewports.at(-1)).toEqual(
       Array.from(
@@ -100,6 +120,8 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
       ),
     ),
   );
+  unmount();
+  expect(disconnect).toHaveBeenCalled();
 });
 
 test("显示浮层设为完整显示后，封面墙和详情都应用偏好", async () => {
