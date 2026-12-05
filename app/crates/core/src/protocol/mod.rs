@@ -13,7 +13,7 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
     path::PathBuf,
     sync::{
-        mpsc::{self, Sender},
+        mpsc::{self, Receiver, Sender},
         Arc, Condvar, LazyLock, Mutex,
     },
     time::{Duration, Instant},
@@ -199,19 +199,42 @@ fn check_time(deadline: Instant) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-fn resolve(
-    source: &EditionSource,
-    mount: &std::path::Path,
+fn locate(
+    ctx: &dyn ProtocolContext,
     id: EditionId,
-) -> Result<EditionLocation, ErrorCode> {
-    source.resolve(mount).map_err(|e| {
-        if e.code() == ErrorCode::PathNotAllowed {
-            log::warn!("拒绝访问根目录之外的版本 id={}", id.0);
-            ErrorCode::NotFound
-        } else {
-            e.code()
-        }
-    })
+    deadline: Instant,
+) -> Result<(EditionSource, Option<EditionLocation>), ErrorCode> {
+    check_time(deadline)?;
+    let source = ctx.edition(id, deadline)?.ok_or(ErrorCode::NotFound)?;
+    if source.validate().is_err() {
+        log::warn!("拒绝无效的版本相对路径 id={}", id.0);
+        return Err(ErrorCode::PathNotAllowed);
+    }
+    check_time(deadline)?;
+    let mount = ctx.root_mount(&source, deadline)?;
+    check_time(deadline)?;
+    let location = mount
+        .as_deref()
+        .map(|mount| {
+            source.resolve(mount).map_err(|e| {
+                if e.code() == ErrorCode::PathNotAllowed {
+                    log::warn!("拒绝访问根目录之外的版本 id={}", id.0);
+                }
+                e.code()
+            })
+        })
+        .transpose()?;
+    check_time(deadline)?;
+    Ok((source, location))
+}
+
+fn read_page(
+    ctx: &dyn ProtocolContext,
+    location: Option<EditionLocation>,
+    index: u32,
+    deadline: Instant,
+) -> Result<PageBytes, ErrorCode> {
+    ctx.page(&location.ok_or(ErrorCode::LibraryOffline)?, index, deadline)
 }
 
 fn serve(
@@ -222,31 +245,19 @@ fn serve(
     events: &Sender<Event>,
 ) -> Result<Response, ErrorCode> {
     let (Route::Cover { id, .. } | Route::Page { id, .. }) = route;
-    check_time(deadline)?;
-    let source = ctx.edition(id, deadline)?.ok_or(ErrorCode::NotFound)?;
-    if source.validate().is_err() {
-        log::warn!("拒绝无效的版本相对路径 id={}", id.0);
-        return Err(ErrorCode::NotFound);
-    }
-    check_time(deadline)?;
-    let mount = ctx.root_mount(&source, deadline)?;
-    check_time(deadline)?;
-    let location = mount
-        .as_deref()
-        .map(|mount| resolve(&source, mount, id))
-        .transpose()?;
-    check_time(deadline)?;
+    let (source, location) = locate(ctx, id, deadline).map_err(|code| match code {
+        ErrorCode::PathNotAllowed => ErrorCode::NotFound,
+        other => other,
+    })?;
     match route {
-        Route::Page { index, .. } => {
-            let location = location.ok_or(ErrorCode::LibraryOffline)?;
-            match ctx.page(&location, index, deadline) {
-                Ok(page) => Ok(image_response(page.bytes, NO_STORE)),
-                Err(ErrorCode::UnsupportedFormat) => {
-                    Ok(error_response(415, ErrorCode::UnsupportedFormat))
-                }
-                Err(error) => Err(error),
+        Route::Page { index, .. } => match read_page(ctx, location, index, deadline) {
+            Ok(page) => Ok(image_response(page.bytes, NO_STORE)),
+            Err(ErrorCode::UnsupportedFormat) => {
+                Ok(error_response(415, ErrorCode::UnsupportedFormat))
             }
-        }
+            Err(ErrorCode::InvalidArgument) => Err(ErrorCode::NotFound),
+            Err(error) => Err(error),
+        },
         Route::Cover { rev, .. } => {
             let cached = match ctx.cover(id, deadline)? {
                 Some(cover) if cover.rev == rev || location.is_none() => {
@@ -389,6 +400,55 @@ impl ProtocolHandler {
         self.handle_until(route, ctx, Instant::now() + TOTAL_TIMEOUT, COVER_TIMEOUT)
     }
 
+    fn submit<T: Send + 'static>(
+        &self,
+        ctx: &dyn ProtocolContext,
+        deadline: Instant,
+        is_cover: bool,
+        run: impl FnOnce(&dyn ProtocolContext, Sender<T>) + Send + 'static,
+    ) -> Result<Receiver<T>, ErrorCode> {
+        // 封面在进入共享队列前先取得自己的额度，给读页保留槽位。
+        let cover_slot = if is_cover {
+            Some(self.cover_slots.take(deadline)?)
+        } else {
+            None
+        };
+        let slot = self.slots.take(deadline)?;
+        let ctx = ctx.clone_for_request();
+        let (send, receive) = mpsc::channel();
+        self.workers.spawn(move || {
+            // 已开始的系统调用可能越过截止时间，完成前仍占用槽位。
+            let _slots = (slot, cover_slot);
+            run(&*ctx, send);
+        });
+        Ok(receive)
+    }
+
+    fn probe_until(
+        &self,
+        ctx: &dyn ProtocolContext,
+        id: EditionId,
+        index: u32,
+        deadline: Instant,
+    ) -> Result<(), ErrorCode> {
+        let receive = self.submit(ctx, deadline, false, move |ctx, send| {
+            let result = locate(ctx, id, deadline)
+                .and_then(|(_, location)| read_page(ctx, location, index, deadline))
+                .and_then(|page| {
+                    check_time(deadline)?;
+                    page.validate_header()
+                });
+            let _ = send.send(result);
+        })?;
+        let result = receive.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        check_time(deadline)?;
+        match result {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(ErrorCode::Timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal),
+        }
+    }
+
     fn handle_until(
         &self,
         route: Route,
@@ -396,27 +456,14 @@ impl ProtocolHandler {
         deadline: Instant,
         cover: Duration,
     ) -> Response {
-        // 封面在进入共享队列前先取得自己的额度，给读页保留槽位。
-        let cover_slot = if matches!(&route, Route::Cover { .. }) {
-            match self.cover_slots.take(deadline) {
-                Ok(slot) => Some(slot),
-                Err(error) => return failed(error),
-            }
-        } else {
-            None
-        };
-        let slot = match self.slots.take(deadline) {
-            Ok(slot) => slot,
+        let is_cover = matches!(&route, Route::Cover { .. });
+        let receive = match self.submit(ctx, deadline, is_cover, move |ctx, send| {
+            let result = serve(route, ctx, deadline, cover, &send);
+            let _ = send.send(Event::Complete(result));
+        }) {
+            Ok(receive) => receive,
             Err(error) => return failed(error),
         };
-        let ctx = ctx.clone_for_request();
-        let (send, receive) = mpsc::channel();
-        self.workers.spawn(move || {
-            // 已开始的系统调用可能越过截止时间，完成前仍占用槽位。
-            let _slots = (slot, cover_slot);
-            let result = serve(route, &*ctx, deadline, cover, &send);
-            let _ = send.send(Event::Complete(result));
-        });
         let mut next = deadline;
         let mut fallback = None;
         loop {
@@ -464,4 +511,14 @@ pub fn handle(route: Route, ctx: &dyn ProtocolContext) -> Response {
         Ok(handler) => handler.handle_until(route, ctx, deadline, COVER_TIMEOUT),
         Err(error) => failed(*error),
     }
+}
+
+/// 在协议线程池中读取一页并检查图像头部，排队和读页共用协议的总时限。
+/// 此函数等待后台结果，适配层应在阻塞线程中调用。
+pub fn page_probe(ctx: &dyn ProtocolContext, id: EditionId, index: u32) -> Result<(), ErrorCode> {
+    let deadline = Instant::now() + TOTAL_TIMEOUT;
+    DEFAULT_HANDLER
+        .as_ref()
+        .map_err(|code| *code)?
+        .probe_until(ctx, id, index, deadline)
 }

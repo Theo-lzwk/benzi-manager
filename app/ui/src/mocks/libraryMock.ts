@@ -800,6 +800,12 @@ export function createLibraryMock(
         update([editionId]);
         return null;
       }
+      case "history_list":
+        return { entries: [], next: null };
+      case "history_delete":
+      case "history_clear":
+      case "page_probe":
+        return null;
       case "covers_set_viewport": {
         const { editionIds } = args as ViewportArgs;
         coverQueue.clear();

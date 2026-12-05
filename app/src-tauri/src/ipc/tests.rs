@@ -146,6 +146,11 @@ fn invokes_every_command_through_the_registered_handler() {
             assert_eq!(info.version, "0.1.6-test");
         } else if command.name == "app_log" {
             call::<()>(&window, command.name, body);
+        } else if command.name == "page_probe" {
+            assert_eq!(
+                call::<Option<ErrorCode>>(&window, command.name, body),
+                Some(ErrorCode::DbTooNew)
+            );
         } else if command.name == "app_open_logs" {
             let expected = if cfg!(windows) {
                 benzi_ipc::ErrorCode::PathNotAllowed
@@ -183,7 +188,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        2
+        3
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -261,7 +266,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        2
+        3
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -789,6 +794,98 @@ fn edition_reveal_passes_verified_folder_and_archive_to_explorer() {
 
 #[cfg(windows)]
 #[test]
+fn page_probe_reports_image_and_resolution_errors_through_ipc() {
+    use benzi_platform::MountedVolume;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Probe {
+        mount: PathBuf,
+        online: AtomicBool,
+    }
+
+    impl VolumeProbe for Probe {
+        fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+            let volumes = self.online.load(Ordering::Relaxed).then(|| MountedVolume {
+                mount: self.mount.clone(),
+                serial: 42,
+            });
+            Ok(MountedVolumes {
+                volumes: volumes.into_iter().collect(),
+                skipped: vec![],
+            })
+        }
+
+        fn volume_of(&self, _: &Path) -> Result<VolumeInfo, PlatformError> {
+            panic!("读页只应按序列号查询挂载点");
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic-library");
+    let component = "合成読頁".repeat(24);
+    let book = format!("{component}/{component}/{component}");
+    let folder = library.join(&book);
+    assert!(folder.as_os_str().to_string_lossy().encode_utf16().count() > 260);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("01.bmp"), synthetic_bmp()).unwrap();
+    fs::write(folder.join("02.bmp"), b"BM").unwrap();
+    let (mount, root_rel) =
+        benzi_platform::split_volume_path(&library.canonicalize().unwrap()).unwrap();
+    let probe = Arc::new(Probe {
+        mount,
+        online: AtomicBool::new(true),
+    });
+    let state =
+        AppState::open_with_probe(app_config(&temp.path().join("data")), |_| {}, probe.clone())
+            .unwrap();
+    let service = state.service().unwrap();
+    service
+        .db
+        .write(move |tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,42,0);
+             INSERT INTO works(id,title,title_norm,created_at,updated_at)
+             VALUES (1,'Synthetic','synthetic',0,0);",
+            )?;
+            tx.execute(
+                "INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+             VALUES (1,1,?1,'Synthetic',0)",
+                [root_rel],
+            )?;
+            tx.execute(
+                "INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,
+                                  mtime_ns,page_count,added_at,updated_at,seen_scan_id)
+             VALUES (1,1,1,?1,'Synthetic','folder',100,0,2,0,0,0),
+                    (2,1,1,'../outside','Synthetic outside','folder',100,0,2,0,0,0);",
+                [book],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (_app, window) = mock_app(state);
+    let page_probe = |id, index| {
+        call::<Option<ErrorCode>>(
+            &window,
+            "page_probe",
+            json!({"args": {"editionId": id, "index": index}}),
+        )
+    };
+    assert_eq!(page_probe(1, 0), None);
+    assert_eq!(page_probe(1, 1), Some(ErrorCode::CorruptFile));
+    assert_eq!(page_probe(1, 2), Some(ErrorCode::InvalidArgument));
+    assert_eq!(page_probe(1, -1), Some(ErrorCode::InvalidArgument));
+    assert_eq!(
+        page_probe(1, i64::from(u32::MAX) + 1),
+        Some(ErrorCode::InvalidArgument)
+    );
+    assert_eq!(page_probe(2, 0), Some(ErrorCode::PathNotAllowed));
+    assert_eq!(page_probe(3, 0), Some(ErrorCode::NotFound));
+    probe.online.store(false, Ordering::Relaxed);
+    assert_eq!(page_probe(1, 0), Some(ErrorCode::LibraryOffline));
+}
+
+#[cfg(windows)]
+#[test]
 fn scans_and_uses_the_library_through_ipc_and_protocol() {
     use std::os::windows::ffi::OsStrExt;
 
@@ -812,7 +909,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        2
+        3
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -919,6 +1016,34 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     );
     let ready = call::<Vec<WorkCard>>(&window, "library_cards", cards_body.clone());
     assert_eq!(ready[0].progress_page, Some(0));
+    // 固定会话的时长，无需等待心跳。
+    service
+        .db
+        .write(move |tx| {
+            assert_eq!(
+                tx.execute(
+                    "UPDATE reading_sessions SET started_at=ended_at-10000 WHERE edition_id=?1",
+                    [edition.0],
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+    let history_args = json!({"args": {"before": null, "limit": 50}});
+    let history: HistoryPage = call(&window, "history_list", history_args.clone());
+    assert_eq!(history.entries.len(), 1);
+    let entry = &history.entries[0];
+    assert_eq!(
+        (entry.work_id, entry.edition_id, entry.pages_turned),
+        (work, edition, 0)
+    );
+    assert_eq!(
+        entry.cover_rev.as_deref(),
+        Some(ready[0].cover_rev.as_str())
+    );
+    assert!(entry.available);
+    assert!(history.next.is_none());
 
     let context = crate::protocol::Context(service.clone());
     let page_url = format!(
@@ -949,8 +1074,47 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         call::<Settings>(&window, "settings_set", json!({"args": settings})),
         settings
     );
-    let after_settings = call::<Vec<WorkCard>>(&window, "library_cards", cards_body);
+    let after_settings = call::<Vec<WorkCard>>(&window, "library_cards", cards_body.clone());
     assert_ne!(after_settings[0].cover_rev, ready[0].cover_rev);
+    let updated_history: HistoryPage = call(&window, "history_list", history_args.clone());
+    assert_eq!(
+        updated_history.entries[0].cover_rev.as_deref(),
+        Some(after_settings[0].cover_rev.as_str())
+    );
+    call::<()>(
+        &window,
+        "history_delete",
+        json!({"args": {"sessionIds": [entry.session_id, -1]}}),
+    );
+    assert!(
+        call::<HistoryPage>(&window, "history_list", history_args.clone())
+            .entries
+            .is_empty()
+    );
+    call::<()>(
+        &window,
+        "progress_set",
+        json!({"args": {"editionId": edition, "page": 0}}),
+    );
+    let session_count = || {
+        service
+            .db
+            .read(|conn| {
+                Ok(
+                    conn.query_row("SELECT count(*) FROM reading_sessions", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(session_count(), 1);
+    call::<()>(&window, "history_clear", json!({}));
+    assert_eq!(session_count(), 0);
+    assert_eq!(
+        call::<Vec<WorkCard>>(&window, "library_cards", cards_body)[0].progress_page,
+        Some(0)
+    );
     settings.thumb_size = 1025;
     assert_eq!(
         fail(&window, "settings_set", json!({"args": settings})),
