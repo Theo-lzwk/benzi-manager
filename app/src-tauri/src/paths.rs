@@ -39,6 +39,22 @@ pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+pub(crate) fn display_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if rest
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"UNC\"))
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
+            return rest.to_owned();
+        }
+    }
+    path.into_owned()
+}
+
 pub(crate) fn within(path: &Path, parent: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -535,6 +551,19 @@ mod tests {
         );
         drop(first);
         assert!(lock(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn display_path_keeps_only_the_display_form_of_windows_prefixes() {
+        for (path, display) in [
+            (r"\\?\C:\数据", r"C:\数据"),
+            (r"\\?\unc\server\share\数据", r"\\server\share\数据"),
+            (r"\\?\Volume{guid}\data", r"\\?\Volume{guid}\data"),
+            (r"C:\数据", r"C:\数据"),
+            ("", ""),
+        ] {
+            assert_eq!(display_path(Path::new(path)), display);
+        }
     }
 
     #[test]

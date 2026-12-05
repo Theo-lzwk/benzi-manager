@@ -1,5 +1,5 @@
 use crate::{
-    error::{path_string, with_cause},
+    error::{error, path_string, with_cause},
     logging,
     state::{AppState, Service},
 };
@@ -15,6 +15,19 @@ macro_rules! tauri_command {
             tauri::async_runtime::spawn_blocking(move || logging::report(args))
                 .await
                 .map_err(|e| with_cause(ErrorCode::Internal, &e))
+        }
+    };
+    (open_logs_command $name:ident() -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name(state: State<'_, AppState>) -> Result<$returns, IpcError> {
+            let data = state
+                .verified_data_dir()
+                .ok_or_else(|| error(ErrorCode::PathNotAllowed))?
+                .to_owned();
+            let open_logs = state.logs_opener;
+            tauri::async_runtime::spawn_blocking(move || open_logs(&data))
+                .await
+                .map_err(|e| with_cause(ErrorCode::Internal, &e))?
         }
     };
     (state $name:ident() -> $returns:ty) => {

@@ -260,28 +260,30 @@ pub(crate) fn report(args: AppLogArgs) {
 }
 
 #[cfg(any(windows, test))]
-fn open_with(data: &Path, launch: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), IpcError> {
+pub(crate) fn open_with(
+    data: &Path,
+    launch: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), IpcError> {
     let directory = data.join("logs");
     prepare_directory(&directory)?;
     launch(&directory).map_err(io_error)
 }
 
-impl crate::state::Service {
-    pub(crate) fn app_open_logs(&self) -> Result<(), IpcError> {
-        #[cfg(windows)]
-        {
-            open_with(&self.data_dir, |directory| {
-                std::process::Command::new("explorer.exe")
-                    .arg(directory)
-                    .spawn()
-                    .map(drop)
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            Err(error(ErrorCode::NotImplemented))
-        }
-    }
+pub(crate) type LogsOpener = fn(&Path) -> Result<(), IpcError>;
+
+#[cfg(windows)]
+pub(crate) fn open_logs(data: &Path) -> Result<(), IpcError> {
+    open_with(data, |directory| {
+        std::process::Command::new("explorer.exe")
+            .arg(directory)
+            .spawn()
+            .map(drop)
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_logs(_data: &Path) -> Result<(), IpcError> {
+    Err(error(ErrorCode::NotImplemented))
 }
 
 pub(crate) fn service_error(error: &IpcError) {

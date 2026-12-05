@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { reportFailure } from "./components/Feedback";
 import {
   commands,
   EVENTS,
@@ -719,7 +720,7 @@ test("空资料库扫描时累加各根目录发现的本数", async () => {
   ).toBeTruthy();
 });
 
-test("界面报告只记录错误码和消息，日志命令失败不会递归报告", async () => {
+test("界面日志只记录 IPC 错误码和重试标记，日志命令失败不会递归报告", async () => {
   const mock = createLibraryMock(0, lifetime.signal);
   const failure = {
     code: "io",
@@ -743,13 +744,31 @@ test("界面报告只记录错误码和消息，日志命令失败不会递归�
   );
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("app_log", {
-      args: { level: "warn", message: "io 打开失败" },
+      args: { level: "warn", message: "ui 错误 code=io retryable=true" },
     }),
   );
   expect(invoke.mock.calls.filter(([name]) => name === "app_log")).toHaveLength(
     1,
   );
   expect(screen.getAllByRole("alert")).toHaveLength(1);
+});
+
+test("界面日志只记录普通异常的名称", async () => {
+  const invoke = vi.fn(() => null);
+  mockIPC(invoke);
+  const addNotice = vi.fn();
+  reportFailure(new TypeError("合成的私人名称"), addNotice);
+  expect(addNotice).toHaveBeenCalledWith("未知错误", {
+    code: "internal",
+    detail: "TypeError: 合成的私人名称",
+    message: "未知错误",
+    retryable: false,
+  });
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("app_log", {
+      args: { level: "warn", message: "ui 异常 TypeError" },
+    }),
+  );
 });
 
 function folderPageMock(failure?: IpcError) {
