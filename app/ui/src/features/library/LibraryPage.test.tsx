@@ -34,6 +34,7 @@ afterEach(() => {
   cleanup();
   clearMocks();
   vi.useRealTimers();
+  localStorage.clear();
 });
 
 function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
@@ -44,6 +45,161 @@ function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
   element.scrollTop = top;
   fireEvent.scroll(element);
 }
+
+test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封面随列数更新", async () => {
+  const mock = createLibraryMock(500, lifetime.signal);
+  const viewports: ViewportArgs["editionIds"][] = [];
+  mockIPC(
+    (command, payload) => {
+      if (command === "covers_set_viewport")
+        viewports.push((payload as { args: ViewportArgs }).args.editionIds);
+      return mock(command, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App preview={previewCover} />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00001");
+  const tiles = () => within(grid).getAllByRole<HTMLElement>("option");
+  expect(tiles()[0].style.width).toBe("180px");
+  expect(tiles()[5].style.transform).toBe("translate(0px, 330px)");
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  expect(grid.getAttribute("aria-activedescendant")).toBe("work-6");
+  fireEvent.keyDown(grid, { key: "ArrowUp" });
+
+  const display = screen.getByRole("button", { name: "显示" });
+  for (const [columns, label] of [
+    [5, "大（约 2×5）"],
+    [6, "中（约 3×6）"],
+    [8, "小（约 4×8）"],
+  ] as const) {
+    fireEvent.click(display);
+    const panel = screen.getByRole("dialog", { name: "显示" });
+    fireEvent.click(within(panel).getByRole("radio", { name: label }));
+    fireEvent.keyDown(panel, { key: "Escape" });
+    const width = (1024 - (columns - 1) * 16) / columns;
+    expect(parseFloat(tiles()[0].style.width)).toBeCloseTo(width);
+    const row = 330 + (width - 180) * (256 / 180);
+    expect(tiles()[columns].style.transform).toBe(`translate(0px, ${row}px)`);
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(grid.getAttribute("aria-activedescendant")).toBe(
+      "work-" + (columns + 1),
+    );
+    fireEvent.keyDown(grid, { key: "ArrowUp" });
+  }
+  expect(localStorage.getItem("benzi.ui.gridDensity")).toBe("8");
+
+  const row = 330 + ((912 - 7 * 16) / 8 - 180) * (256 / 180);
+  scroll(grid, row * 3 + 1, 912, 400);
+  await waitFor(() => expect(tiles()[0].style.width).toBe("100px"));
+  await waitFor(() =>
+    expect(viewports.at(-1)).toEqual(
+      Array.from(
+        { length: 8 * Math.ceil(401 / row) },
+        (_, index) => 25 + index,
+      ),
+    ),
+  );
+});
+
+test("显示浮层设为完整显示后，封面墙和详情都应用偏好", async () => {
+  mockIPC(createLibraryMock(20, lifetime.signal), { shouldMockEvents: true });
+  render(<App preview={previewCover} />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00001");
+  expect(grid.querySelector(".cover-fit-crop img")).toBeTruthy();
+  const display = screen.getByRole("button", { name: "显示" });
+  fireEvent.click(display);
+  const panel = screen.getByRole("dialog", { name: "显示" });
+  const fit = within(panel).getByRole("radio", { name: "完整显示" });
+  fireEvent.click(fit);
+  fireEvent.keyDown(fit, { key: "Escape" });
+  expect(localStorage.getItem("benzi.ui.coverFit")).toBe("contain");
+  expect(grid.querySelector(".cover-fit-contain img")).toBeTruthy();
+
+  fireEvent.keyDown(grid, { key: "Enter" });
+  const detail = await screen.findByRole("dialog", { name: "作品详情" });
+  const cover = await within(detail).findByRole("img", { name: /的封面$/ });
+  expect(cover.closest(".cover-fit-contain")).toBeTruthy();
+});
+
+test("评分下限支持半星、整星、快捷项、键盘与取消", async () => {
+  const mock = createLibraryMock(20, lifetime.signal);
+  const limits: LibraryQuery["ratingMin"][] = [];
+  mockIPC(
+    (command, payload) => {
+      if (command === "library_query") {
+        limits.push((payload as { args: LibraryQuery }).args.ratingMin);
+      }
+      return mock(command, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  await screen.findByRole("listbox", { name: "封面墙" });
+  const trigger = screen.getByRole("button", { name: /^评分下限/ });
+  const panel = () => screen.getByRole("dialog", { name: "评分下限" });
+  const stars = () => within(panel()).getByRole("slider", { name: "最低评分" });
+  const open = () => {
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(stars());
+  };
+  const closed = () => {
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("dialog", { name: "评分下限" })).toBeNull();
+  };
+
+  expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+  open();
+  const fourth = stars().children[3];
+  vi.spyOn(fourth, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 0, 40, 36),
+  );
+  fireEvent.mouseMove(fourth, { clientX: 20 });
+  expect(panel().querySelector("output")?.textContent).toBe("≥ 7.5");
+  expect(limits.at(-1)).toBeNull();
+  fireEvent.click(fourth, { clientX: 20 });
+  await waitFor(() => expect(limits.at(-1)).toBe(7.5));
+  open();
+  fireEvent.keyDown(stars(), { key: "ArrowRight" });
+  expect(stars().getAttribute("aria-valuenow")).toBe("8");
+  fireEvent.keyDown(stars(), { key: "ArrowLeft" });
+  fireEvent.keyDown(stars(), { key: "ArrowLeft" });
+  fireEvent.keyDown(stars(), { key: "Enter" });
+  await waitFor(() => expect(limits.at(-1)).toBe(7));
+  closed();
+  expect(document.activeElement).toBe(trigger);
+
+  open();
+  const whole = stars().children[3];
+  vi.spyOn(whole, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 0, 40, 36),
+  );
+  fireEvent.click(whole, { clientX: 40 });
+  await waitFor(() => expect(limits.at(-1)).toBe(8));
+  open();
+  fireEvent.keyDown(stars(), { key: "ArrowLeft" });
+  expect(stars().getAttribute("aria-valuenow")).toBe("7.5");
+  fireEvent.keyDown(stars(), { key: "Escape" });
+  closed();
+  expect(limits.at(-1)).toBe(8);
+
+  open();
+  fireEvent.click(screen.getByRole("searchbox", { name: "搜索作品" }));
+  closed();
+  expect(limits.at(-1)).toBe(8);
+  for (const next of [6, 7, 8, 9, null]) {
+    open();
+    fireEvent.click(
+      within(panel()).getByRole("button", {
+        name: next === null ? "不限" : `≥ ${next}`,
+      }),
+    );
+    await waitFor(() => expect(limits.at(-1)).toBe(next));
+    closed();
+  }
+});
 
 test("2.5 万项宽屏滚动时封面节点少于 300，只取新窗口内未缓存的卡片", async () => {
   const mock = createLibraryMock(25_000, lifetime.signal);
