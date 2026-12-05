@@ -390,14 +390,13 @@ impl Service {
             Err(e) => return Err(e),
         };
         let scheduler = self.scheduler()?;
-        let (start_page, opts) = self
+        let (start_page, rev) = self
             .db
             .write(move |tx| {
-                if query::edition_source(tx, id)?.as_ref() != Some(&source) {
-                    return Err(DbError::NotFound);
-                }
+                let current = check_reader_edition(tx, &edition, &source)?;
                 let start_page = history::open(tx, id, count, now_ms())?;
-                Ok((start_page, settings::get(tx)?))
+                let rev = dto::rev(&current.file, current.fingerprint, &settings::get(tx)?);
+                Ok((start_page, rev))
             })
             .map_err(database)?;
         scheduler.set_reader_active(true);
@@ -405,7 +404,7 @@ impl Service {
             edition_id: args.edition_id,
             page_count: count,
             start_page,
-            rev: dto::rev(&edition.file, edition.fingerprint, &opts),
+            rev,
         })
     }
 
@@ -453,11 +452,10 @@ impl Service {
             return Err(error(ErrorCode::InvalidArgument).with_detail("页码超出版本页数"));
         }
         let scheduler = self.scheduler()?;
-        self.db
+        let work = self
+            .db
             .write(move |tx| {
-                if query::edition_source(tx, id)?.as_ref() != Some(&source) {
-                    return Err(DbError::NotFound);
-                }
+                let current = check_reader_edition(tx, &edition, &source)?;
                 history::set_progress(
                     tx,
                     editions::Progress {
@@ -466,11 +464,12 @@ impl Service {
                         page_count: count,
                         updated_at: now_ms(),
                     },
-                )
+                )?;
+                Ok(current.work_id)
             })
             .map_err(database)?;
         scheduler.set_reader_active(true);
-        self.events.updated(wire::WorkId(edition.work_id.0));
+        self.events.updated(wire::WorkId(work.0));
         Ok(())
     }
 
@@ -588,6 +587,25 @@ impl Service {
         }
         Ok(dto::settings(opts))
     }
+}
+
+fn check_reader_edition(
+    tx: &Transaction<'_>,
+    observed: &editions::Edition,
+    source: &EditionSource,
+) -> Result<editions::Edition, DbError> {
+    if query::edition_source(tx, observed.id)?.as_ref() != Some(source) {
+        return Err(DbError::NotFound);
+    }
+    let current = editions::get(tx, observed.id)?.ok_or(DbError::NotFound)?;
+    // 已在事务外读页。同一路径被扫描更新后，旧页数不能用于新会话或进度。
+    if current.file.size_bytes != observed.file.size_bytes
+        || current.file.mtime_ns != observed.file.mtime_ns
+        || current.file.page_count != observed.file.page_count
+    {
+        return Err(DbError::Conflict("阅读期间版本文件信息已更新"));
+    }
+    Ok(current)
 }
 
 fn page_count(location: &EditionLocation) -> Result<u32, IpcError> {
