@@ -36,6 +36,22 @@ beforeEach(() => {
   lifetime = new AbortController();
 });
 
+test("普通区域屏蔽系统右键菜单，编辑框放行，卡片仍有程序菜单", async () => {
+  mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  const nav = screen.getByRole("navigation", { name: "主导航" });
+  expect(fireEvent.contextMenu(nav)).toBe(false);
+  expect(screen.queryByRole("menu")).toBeNull();
+  const search = await screen.findByRole("combobox", { name: "搜索作品" });
+  expect(fireEvent.contextMenu(search)).toBe(true);
+  expect(screen.queryByRole("menu")).toBeNull();
+  const title = await screen.findByText("サンプル作品 00001");
+  expect(fireEvent.contextMenu(title, { clientX: 20, clientY: 20 })).toBe(
+    false,
+  );
+  expect(screen.getByRole("menu")).toBeTruthy();
+});
+
 afterEach(() => {
   lifetime.abort();
   cleanup();
