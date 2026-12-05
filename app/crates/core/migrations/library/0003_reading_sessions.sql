@@ -1,5 +1,5 @@
 CREATE TABLE reading_sessions (
-  id           INTEGER PRIMARY KEY,
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
   edition_id   INTEGER NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
   started_at   INTEGER NOT NULL,
   ended_at     INTEGER NOT NULL,

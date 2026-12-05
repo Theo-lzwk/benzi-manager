@@ -261,3 +261,33 @@ fn history_delete_validates_size_and_clear_preserves_progress() {
         Some(progress(5, 25, 20_000))
     );
 }
+
+#[test]
+fn history_clear_does_not_reuse_ids_and_stale_delete_keeps_new_session() {
+    let (_temp, db) = setup();
+    for start in [20_000, 2_000_000] {
+        open(&db, 25, start);
+        db.write(move |tx| history::set_progress(tx, progress(5, 25, start + 10_000)))
+            .unwrap();
+    }
+    let old_ids: Vec<_> = list(&db, 50, None)
+        .entries
+        .into_iter()
+        .map(|entry| entry.session_id)
+        .collect();
+    assert_eq!(old_ids.len(), 2);
+
+    db.write(history::clear).unwrap();
+    assert_eq!(session_count(&db), 0);
+    open(&db, 25, 2_020_000);
+    db.write(|tx| history::set_progress(tx, progress(6, 25, 2_030_000)))
+        .unwrap();
+    let new_page = list(&db, 50, None);
+    assert_eq!(new_page.entries.len(), 1);
+    let new_id = new_page.entries[0].session_id;
+    assert!(old_ids.iter().all(|&old_id| new_id > old_id));
+
+    db.write(move |tx| history::delete(tx, &old_ids)).unwrap();
+    assert_eq!(session_count(&db), 1);
+    assert_eq!(list(&db, 50, None).entries[0].session_id, new_id);
+}
