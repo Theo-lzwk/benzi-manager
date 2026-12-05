@@ -76,7 +76,7 @@ export function WindowClose({
       onClose={() => choose("cancel")}
     >
       <h2>关闭窗口时</h2>
-      <label>
+      <label className="close-remember">
         <input
           type="checkbox"
           checked={remember}

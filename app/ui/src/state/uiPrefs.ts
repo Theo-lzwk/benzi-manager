@@ -7,7 +7,15 @@ const values = {
   gridDensity: ["auto", "5", "6", "8"],
   filterBarOpen: ["false", "true"],
   closeAction: ["ask", "tray", "exit"],
+  "reader.direction": ["ltr", "rtl"],
+  "reader.fit": ["window", "width", "original"],
+  "reader.spread": ["single", "double"],
+  "reader.coverAlone": ["true", "false"],
+  "reader.animation": ["true", "false"],
 } as const;
+
+const prefix = "benzi.ui.";
+const oldDirectionKey = "benzi.viewer.direction";
 
 export const defaultLibraryQuery: LibraryQuery = {
   text: null,
@@ -177,16 +185,32 @@ function isPrefValue<K extends PrefName>(
 export function readUiPref<K extends PrefName>(name: K): PrefValue<K> {
   const fallback = values[name][0];
   try {
-    const value = unsaved.get(name) ?? localStorage.getItem("benzi.ui." + name);
+    const saved = localStorage.getItem(prefix + name);
+    const value = unsaved.get(name) ?? saved;
+    if (name === "reader.direction") {
+      const legacy = localStorage.getItem(oldDirectionKey);
+      if (legacy !== null) {
+        const direction = value ?? legacy;
+        try {
+          if (saved === null && isPrefValue(name, direction))
+            localStorage.setItem(prefix + name, direction);
+          localStorage.removeItem(oldDirectionKey);
+        } catch {
+          // 迁移失败时保留旧值，后续读取时可以再试。
+        }
+        return isPrefValue(name, direction) ? direction : fallback;
+      }
+    }
     return isPrefValue(name, value) ? value : fallback;
   } catch {
-    return fallback;
+    const value = unsaved.get(name) ?? null;
+    return isPrefValue(name, value) ? value : fallback;
   }
 }
 
 export function writeUiPref<K extends PrefName>(name: K, value: PrefValue<K>) {
   try {
-    localStorage.setItem("benzi.ui." + name, value);
+    localStorage.setItem(prefix + name, value);
     unsaved.delete(name);
   } catch {
     // 存储不可用时，同一页面里的控件仍共享偏好。
