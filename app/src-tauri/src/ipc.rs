@@ -9,6 +9,21 @@ use std::sync::Arc;
 use tauri::{Builder, Runtime, State};
 
 macro_rules! tauri_command {
+    (window_command $name:ident($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name<R: Runtime>(
+            app: tauri::AppHandle<R>,
+            args: $args,
+        ) -> Result<$returns, IpcError> {
+            crate::window::$name(app, args)
+        }
+    };
+    (window_command $name:ident() -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name<R: Runtime>(app: tauri::AppHandle<R>) -> Result<$returns, IpcError> {
+            crate::window::$name(app)
+        }
+    };
     (log_command $name:ident($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn $name(args: $args) -> Result<$returns, IpcError> {

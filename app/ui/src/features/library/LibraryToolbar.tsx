@@ -1,4 +1,5 @@
 import { Icon } from "../../components/Icon";
+import { ToolbarPopover } from "../../components/ToolbarPopover";
 import type { LibraryQuery, SortKey } from "../../ipc";
 import { DisplayOptions } from "./DisplayOptions";
 import { LibrarySearch } from "./LibrarySearch";
@@ -50,20 +51,29 @@ export function LibraryToolbar({
         {filterCount > 0 && <span className="filter-count">{filterCount}</span>}
       </button>
       <div className="sort-tools">
-        <select
-          aria-label="排序"
-          value={query.sort}
-          onChange={(event) => {
-            const sort = event.target.value as SortKey;
-            update({ sort, randomSeed: sort === "random" ? Date.now() : null });
-          }}
-        >
-          {Object.entries(sortLabels).map(([value, label]) => (
-            <option value={value} key={value}>
-              {label}
-            </option>
-          ))}
-        </select>
+        <ToolbarPopover label="排序" trigger={sortLabels[query.sort]} menu>
+          {(close) =>
+            (Object.keys(sortLabels) as SortKey[]).map((sort) => (
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={query.sort === sort}
+                data-popover-focus={query.sort === sort || undefined}
+                tabIndex={-1}
+                key={sort}
+                onClick={() => {
+                  update({
+                    sort,
+                    randomSeed: sort === "random" ? Date.now() : null,
+                  });
+                  close();
+                }}
+              >
+                {sortLabels[sort]}
+              </button>
+            ))
+          }
+        </ToolbarPopover>
         <button
           type="button"
           className="order-button"
