@@ -2,7 +2,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { MenuAnchor } from "./ContextMenu";
 import type { useVirtualWindow } from "./useVirtualWindow";
-import { useWorkClicks, type WorkClicks } from "./useWorkClicks";
+import type { WorkClicks } from "./useWorkClicks";
 
 export const LIST_ROW_HEIGHT = 52;
 export function VirtualList({
@@ -10,7 +10,7 @@ export function VirtualList({
   ids,
   active,
   setActive,
-  clicks,
+  clicks: work,
   selected,
   onMenu,
   header,
@@ -27,7 +27,6 @@ export function VirtualList({
   renderRow: (id: WorkId) => ReactNode;
 }) {
   const { attach, onScroll, height, start, end } = window;
-  const work = useWorkClicks(clicks);
   const current =
     active >= window.visibleStart && active < window.visibleEnd
       ? active

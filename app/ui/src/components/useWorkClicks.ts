@@ -1,19 +1,18 @@
-import { useEffect, useRef, type MouseEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, type MouseEvent } from "react";
 import type { WorkId } from "../ipc";
 
-export type WorkClicks = {
+type WorkClickHandlers = {
   open: (id: WorkId) => void;
   read: (id: WorkId) => void;
   activate: (id: WorkId, event: MouseEvent) => void;
 };
 
-export function useWorkClicks({ open, read, activate }: WorkClicks) {
+export function useWorkClicks({ open, read, activate }: WorkClickHandlers) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  function cancel() {
+  const cancel = useCallback(() => {
     clearTimeout(timer.current);
-  }
+  }, []);
+  useLayoutEffect(() => cancel, [cancel]);
 
   return {
     cancel,
@@ -35,3 +34,5 @@ export function useWorkClicks({ open, read, activate }: WorkClicks) {
     },
   };
 }
+
+export type WorkClicks = ReturnType<typeof useWorkClicks>;

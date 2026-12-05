@@ -2,7 +2,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { MenuAnchor } from "./ContextMenu";
 import type { useVirtualWindow } from "./useVirtualWindow";
-import { useWorkClicks, type WorkClicks } from "./useWorkClicks";
+import type { WorkClicks } from "./useWorkClicks";
 
 export const TILE_WIDTH = 180;
 export const TILE_GAP = 16;
@@ -13,7 +13,7 @@ export function VirtualGrid({
   ids,
   active,
   setActive,
-  clicks,
+  clicks: work,
   selected,
   onMenu,
   renderTile,
@@ -39,7 +39,6 @@ export function VirtualGrid({
     onScroll,
     height,
   } = window;
-  const work = useWorkClicks(clicks);
   const current =
     active >= window.visibleStart && active < window.visibleEnd
       ? active

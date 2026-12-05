@@ -22,6 +22,7 @@ import {
 import { EmptyState, errorMessage } from "../../components/Feedback";
 import { Icon } from "../../components/Icon";
 import { useVirtualWindow } from "../../components/useVirtualWindow";
+import { useWorkClicks } from "../../components/useWorkClicks";
 import {
   TILE_GAP,
   TILE_HEIGHT,
@@ -194,6 +195,7 @@ export function LibraryPage({
     ready ? store.scheduleQuery : skipQuery,
   );
   const ids = result.value?.data.ids ?? emptyIds;
+  const currentResults = result.value?.query === query;
   const [selection, setSelection] = useState({
     resultIds: ids,
     selected: noSelection,
@@ -225,6 +227,7 @@ export function LibraryPage({
       clearSelection(id);
       return;
     }
+    if (!currentResults) return;
     setSelection((current) => {
       const start =
         current.anchor === undefined ? -1 : ids.indexOf(current.anchor);
@@ -250,6 +253,7 @@ export function LibraryPage({
   function selectionKeys(event: KeyboardEvent<HTMLElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && workIds.length) {
+      cancelClick();
       clearSelection();
       window.focus();
       event.preventDefault();
@@ -259,19 +263,24 @@ export function LibraryPage({
       event.target instanceof HTMLElement &&
       event.target.closest(".virtual-scroll")
     ) {
-      setSelection({
-        resultIds: ids,
-        selected: new Set(ids),
-        anchor: ids[active],
-      });
+      cancelClick();
+      if (currentResults) {
+        setSelection({
+          resultIds: ids,
+          selected: new Set(ids),
+          anchor: ids[active],
+        });
+      }
       event.preventDefault();
     }
   }
-  const clicks = {
+  const clicks = useWorkClicks({
     open: openDetail,
     read: (id: WorkId) => void read(id),
     activate,
-  };
+  });
+  const { cancel: cancelClick } = clicks;
+  useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);
   const grid = view === "grid";
   const [density] = useUiPref("gridDensity");
   const window = useVirtualWindow(
@@ -541,16 +550,14 @@ export function LibraryPage({
             }}
           />
         ))}
-      {workIds.length > 0 && (
-        <BatchActions
-          workIds={workIds}
-          refresh={refresh}
-          clear={() => {
-            clearSelection();
-            window.focus();
-          }}
-        />
-      )}
+      <BatchActions
+        workIds={currentResults ? workIds : emptyIds}
+        refresh={refresh}
+        clear={() => {
+          clearSelection();
+          window.focus();
+        }}
+      />
       {menu && (
         <ContextMenu
           anchor={menu.anchor}
