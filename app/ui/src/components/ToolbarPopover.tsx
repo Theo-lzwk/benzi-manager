@@ -45,10 +45,27 @@ export function ToolbarPopover({
       className="toolbar-popover"
       ref={root}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
         if (open && event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
           close();
+        }
+        if (
+          !event.defaultPrevented &&
+          (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+          event.target instanceof HTMLButtonElement &&
+          panel.current?.contains(event.target)
+        ) {
+          const buttons = Array.from(
+            panel.current.querySelectorAll<HTMLButtonElement>("button:enabled"),
+          );
+          const index = buttons.indexOf(event.target);
+          if (index >= 0) {
+            const offset = event.key === "ArrowDown" ? 1 : buttons.length - 1;
+            buttons[(index + offset) % buttons.length]?.focus();
+            event.preventDefault();
+          }
         }
       }}
     >

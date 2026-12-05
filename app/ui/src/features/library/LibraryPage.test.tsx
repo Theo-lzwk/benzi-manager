@@ -175,6 +175,7 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   );
   render(<App />);
   await screen.findByRole("listbox", { name: "封面墙" });
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
   const trigger = screen.getByRole("button", { name: /^评分下限/ });
   const panel = () => screen.getByRole("dialog", { name: "评分下限" });
   const slider = () =>
@@ -232,14 +233,14 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   expect(limits.at(-1)).toBe(7.5);
 
   open();
-  fireEvent.click(screen.getByRole("searchbox", { name: "搜索作品" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "搜索作品" }));
   closed();
   expect(limits.at(-1)).toBe(7.5);
   for (const next of [6, 7, 8, 9, null]) {
     open();
     fireEvent.click(
       within(panel()).getByRole("button", {
-        name: next === null ? "不限" : `≥ ${next}`,
+        name: new RegExp(next === null ? "^不限" : `^≥ ${next}(?: ·|$)`),
       }),
     );
     await waitFor(() => expect(limits.at(-1)).toBe(next));
@@ -340,7 +341,7 @@ test("文字列表虚拟化，列标题排序，搜索防抖后重置滚动", as
   render(<App />);
   await screen.findByRole("listbox", { name: "封面墙" });
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
-  const table = screen.getByRole("table", { name: "作品列表" });
+  const table = screen.getByRole("grid", { name: "作品列表" });
   expect(within(table).getAllByRole("columnheader")).toHaveLength(7);
   const scroller = within(table).getByRole("rowgroup");
   scroll(scroller, 5000, 1024, 520);
@@ -359,7 +360,7 @@ test("文字列表虚拟化，列标题排序，搜索防抖后重置滚动", as
   );
   expect(scroller.scrollTop).toBe(0);
   scroll(scroller, 2000, 1024, 520);
-  const search = screen.getByRole("searchbox", { name: "搜索作品" });
+  const search = screen.getByRole("combobox", { name: "搜索作品" });
   fireEvent.change(search, { target: { value: "00" } });
   fireEvent.change(search, { target: { value: "00155" } });
   expect(queries.at(-1)?.text).toBeNull();
@@ -518,7 +519,7 @@ test.each(["封面墙", "文字列表"] as const)(
 
     fireEvent.contextMenu(item, { clientX: 120, clientY: 140 });
     expect(
-      item.getAttribute(view === "封面墙" ? "aria-selected" : "aria-current"),
+      item.getAttribute(view === "封面墙" ? "data-active" : "aria-current"),
     ).toBe("true");
     expect(document.activeElement).toBe(action("打开详情"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
@@ -740,7 +741,7 @@ test("手动滚动后选中项、键盘焦点与回车打开的作品一致", as
     expect(grid.querySelectorAll(".cover-tile")).toHaveLength(12),
   );
   expect(grid.getAttribute("aria-activedescendant")).toBe("work-5");
-  expect(grid.querySelector('[aria-selected="true"]')?.id).toBe("work-5");
+  expect(grid.querySelector('[data-active="true"]')?.id).toBe("work-5");
   fireEvent.keyDown(grid, { key: "Enter" });
   const drawer = screen.getByRole("dialog", { name: "作品详情" });
   expect(
@@ -767,6 +768,7 @@ test("筛选失败后收起旧结果，重试使用当前筛选", async () => {
   render(<App />);
   await screen.findByText("サンプル作品 00001");
   failQuery = true;
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
   fireEvent.change(screen.getByLabelText("状态筛选"), {
     target: { value: "missing" },
   });
