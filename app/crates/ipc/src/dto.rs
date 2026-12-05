@@ -2,6 +2,28 @@ use crate::IpcError;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// 用户决定的关窗动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAction {
+    Tray,
+    Exit,
+}
+
+/// 处理主窗口关闭请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowCloseArgs {
+    pub action: CloseAction,
+}
+
+/// 设置主窗口全屏状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFullscreenArgs {
+    pub fullscreen: bool,
+}
+
 macro_rules! ids {
     ($($name:ident),+ $(,)?) => {$(
         #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, TS)]

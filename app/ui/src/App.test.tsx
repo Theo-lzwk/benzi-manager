@@ -368,7 +368,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   });
   fireEvent.change(input, { target: { value: "待" } });
   expect(
-    await within(drawer).findByRole("option", { name: "待读 0" }),
+    await within(drawer).findByRole("option", { name: "待读" }),
   ).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("tags_list", {
     args: { namespace: null, prefix: "待", limit: 8 },

@@ -17,6 +17,8 @@ export type BusType = "usb" | "sata" | "nvme" | "sas" | "scsi" | "virtual" | "un
 
 export type CardsArgs = { ids: Array<WorkId>, };
 
+export type CloseAction = "tray" | "exit";
+
 export type DirKind = "book" | "category" | "multivolume" | "other";
 
 export type EditionArgs = { editionId: EditionId, };
@@ -105,6 +107,8 @@ export type ServicesState = "starting" | "ready" | "failed";
 
 export type ServicesStatus = { state: ServicesState, error: IpcError | null, };
 
+export type SetFullscreenArgs = { fullscreen: boolean, };
+
 export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
 export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], };
@@ -139,6 +143,8 @@ export type VolumeDto = { id: VolumeId, serialHex: string, label: string | null,
 
 export type VolumeId = number;
 
+export type WindowCloseArgs = { action: CloseAction, };
+
 export type WorkArgs = { workId: WorkId, };
 
 export type WorkCard = { id: WorkId, title: string, rating: number | null, primaryEditionId: EditionId, format: EditionFormat, pageCount: number, status: EditionStatus, coverRev: string, tags: Array<TagChip>, addedAt: number, lastReadAt: number | null, progressPage: number | null, };
@@ -165,6 +171,9 @@ export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
   appLog: (args: AppLogArgs): Promise<null> => call("app_log", { args }),
   appOpenLogs: (): Promise<null> => call("app_open_logs"),
+  appWindowClose: (args: WindowCloseArgs): Promise<null> => call("app_window_close", { args }),
+  windowSetFullscreen: (args: SetFullscreenArgs): Promise<null> => call("window_set_fullscreen", { args }),
+  windowIsFullscreen: (): Promise<boolean> => call("window_is_fullscreen"),
   rootsList: (): Promise<Array<RootDto>> => call("roots_list"),
   rootsAdd: (args: AddRootArgs): Promise<RootDto> => call("roots_add", { args }),
   rootsRemove: (args: RemoveRootArgs): Promise<null> => call("roots_remove", { args }),
@@ -202,6 +211,7 @@ export const EVENTS = {
   jobsSummary: "jobs:summary",
   volumeChanged: "volume:changed",
   appServices: "app:services",
+  appCloseRequested: "app:close-requested",
 } as const;
 
 export type EventPayloads = {
@@ -212,6 +222,7 @@ export type EventPayloads = {
   [EVENTS.jobsSummary]: JobsSummary;
   [EVENTS.volumeChanged]: VolumeDto;
   [EVENTS.appServices]: ServicesStatus;
+  [EVENTS.appCloseRequested]: null;
 };
 
 export function onEvent<K extends keyof EventPayloads>(

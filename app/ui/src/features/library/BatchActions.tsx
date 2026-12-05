@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { Rating } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
+import { CountedOption } from "../../components/WorkCount";
 import { commands, type WorkId } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import { useResource } from "../../state/useResource";
@@ -9,10 +10,12 @@ import { tagNames } from "../detail/tagNames";
 
 export function BatchActions({
   workIds,
+  total,
   refresh,
   clear,
 }: {
   workIds: WorkId[];
+  total: number;
   refresh: number;
   clear: () => void;
 }) {
@@ -66,6 +69,7 @@ export function BatchActions({
         {(close) => (
           <RemoveOptions
             workIds={workIds}
+            total={total}
             refresh={refresh}
             busy={busy}
             remove={async ({ tag, count: tagged }) => {
@@ -107,11 +111,13 @@ export function BatchActions({
 
 function RemoveOptions({
   workIds,
+  total,
   refresh,
   busy,
   remove,
 }: {
   workIds: WorkId[];
+  total: number;
   refresh: number;
   busy: boolean;
   remove: (
@@ -140,7 +146,11 @@ function RemoveOptions({
           disabled={busy}
           onClick={() => remove(choice)}
         >
-          {tagNames[choice.tag.namespace]}：{choice.tag.name} · {choice.count}
+          <CountedOption
+            label={tagNames[choice.tag.namespace] + "：" + choice.tag.name}
+            count={choice.count}
+            total={total}
+          />
         </button>
       ))}
       {tags?.length === 0 && <p className="muted">所选作品没有标签</p>}

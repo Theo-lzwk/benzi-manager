@@ -769,9 +769,7 @@ test("筛选失败后收起旧结果，重试使用当前筛选", async () => {
   await screen.findByText("サンプル作品 00001");
   failQuery = true;
   fireEvent.click(screen.getByRole("button", { name: "筛选" }));
-  fireEvent.change(screen.getByLabelText("状态筛选"), {
-    target: { value: "missing" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: /^失效/ }));
   await screen.findByText("示例查询繁忙", { selector: ".toast span" });
   expect(screen.queryByRole("listbox", { name: "封面墙" })).toBeNull();
   failQuery = false;
