@@ -27,16 +27,18 @@ export function VirtualList({
       ? active
       : window.visibleStart;
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (ids.length === 0) return;
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>, index: number) {
+    const id = ids[index];
+    if (id === undefined) return;
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
       return;
-    const row = document.getElementById("work-" + ids[current]);
+    const row = document.getElementById("work-" + id);
     if (!row) return;
     event.preventDefault();
-    setActive(current);
+    event.stopPropagation();
+    setActive(index);
     const rect = row.getBoundingClientRect();
-    onMenu(ids[current], {
+    onMenu(id, {
       x: rect.left,
       y: rect.bottom,
       trigger:
@@ -62,7 +64,7 @@ export function VirtualList({
         onScroll={onScroll}
         role="rowgroup"
         tabIndex={0}
-        onKeyDown={onKeyDown}
+        onKeyDown={(event) => onKeyDown(event, current)}
       >
         <div className="virtual-space" style={{ height }}>
           {ids.slice(start, end).map((id, offset) => {
@@ -76,6 +78,7 @@ export function VirtualList({
                 aria-rowindex={index + 2}
                 aria-current={index === current ? true : undefined}
                 onFocus={() => setActive(index)}
+                onKeyDown={(event) => onKeyDown(event, index)}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   window.focus();

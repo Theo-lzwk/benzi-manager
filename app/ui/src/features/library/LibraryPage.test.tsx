@@ -554,6 +554,21 @@ test.each(["封面墙", "文字列表"] as const)(
   },
 );
 
+test("列表视口尚未更新时，快捷键使用实际获得焦点的缓冲行", async () => {
+  const invoke = vi.fn(createLibraryMock(20, lifetime.signal));
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  // 默认视口为 720px，只覆盖前 14 行，缓冲区已渲染第 15 行。
+  const title = await screen.findByRole("button", {
+    name: "サンプル作品 00015",
+  });
+  act(() => title.focus());
+  fireEvent.keyDown(title, { key: "F10", shiftKey: true });
+  fireEvent.click(screen.getByRole("menuitem", { name: "打开详情" }));
+  expect(invoke).toHaveBeenCalledWith("work_get", { args: { workId: 15 } });
+});
+
 test("离线和失效的主版本禁用定位并显示原因", async () => {
   const mock = createLibraryMock(20, lifetime.signal);
   const invoke = vi.fn(mock);

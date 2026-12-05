@@ -282,6 +282,7 @@ impl Service {
         })
     }
 
+    /// 解析阅读与资源管理器共用的版本位置，并区分离线与文件缺失。
     pub(crate) fn edition_location(
         &self,
         source: &EditionSource,
