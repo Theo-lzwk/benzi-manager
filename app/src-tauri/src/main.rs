@@ -16,6 +16,7 @@ mod reveal;
 mod roots;
 mod state;
 mod watch;
+mod window;
 
 use benzi_core::config;
 use events::Event;
@@ -31,11 +32,7 @@ fn main() -> anyhow::Result<()> {
     logging::install_panic_hook();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            window::show_main(app)
         }))
         .plugin(tauri_plugin_dialog::init());
     let app = ipc::register(protocol::register(builder))
@@ -64,12 +61,13 @@ fn main() -> anyhow::Result<()> {
             let directory = state.webview_data_dir();
             app.manage(state);
             let builder = WebviewWindowBuilder::from_config(app, window)?;
-            match directory {
+            let main_window = match directory {
                 Some(directory) => builder.data_directory(directory),
                 // 预检故障时，WebView 使用系统配置位置，不触碰尚未确认安全的数据目录。
                 None => builder.incognito(true),
             }
             .build()?;
+            window::install(&main_window)?;
             let state = app.state::<AppState>();
             log::info!(
                 "应用启动 版本={} 数据目录={} 主库版本={} 窗口出现={:.3}s",

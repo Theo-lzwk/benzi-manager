@@ -1,6 +1,7 @@
 import { useState, type MouseEvent } from "react";
 import { Heart } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
+import { CountedOption } from "../../components/WorkCount";
 import type { LibraryFacets } from "../../ipc";
 
 export function RatingFilter({
@@ -123,21 +124,14 @@ function RatingOptions({
             key={next ?? "all"}
             onClick={() => confirm(next)}
           >
-            {next === null ? "不限" : "≥ " + next}
-            {counts && " · " + countAt(next)}
+            <CountedOption
+              label={next === null ? "不限" : "≥ " + next}
+              count={countAt(next)}
+              selected={next === value}
+            />
           </button>
         ))}
       </div>
-      {counts && (
-        <div className="rating-buckets" aria-label="各评分档位的作品数">
-          {Array.from({ length: 11 }, (_, bucket) => (
-            <span key={bucket}>
-              {bucket} 分 ·{" "}
-              {counts.find((item) => item.bucket === bucket)?.count ?? 0}
-            </span>
-          ))}
-        </div>
-      )}
     </>
   );
 }

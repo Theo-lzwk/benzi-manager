@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { commands, type TagDto, type TagNamespace } from "../../ipc";
+import { CountedOption } from "../../components/WorkCount";
 import { useFeedback } from "../../state/feedback";
 import { namespaces, tagNames } from "./tagNames";
 
@@ -193,8 +194,11 @@ export function TagCombobox({
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => pick(tag)}
                       >
-                        {tag.name}
-                        <span>{countFor(tag)}</span>
+                        <CountedOption
+                          label={tag.name}
+                          count={countFor(tag)}
+                          selected={index === active}
+                        />
                       </div>
                     ))}
                   </div>

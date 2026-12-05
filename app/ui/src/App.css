@@ -424,9 +424,13 @@ button.icon-button {
 }
 .facet-picker {
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 6px;
-  min-width: 178px;
-  max-width: min(280px, 65vw);
+  min-width: 0;
+  min-height: 0;
+}
+.facet-picker > input {
+  min-width: 0;
 }
 .facet-picker-options {
   display: grid;
@@ -439,13 +443,52 @@ button.icon-button {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.rating-buckets {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-  margin-top: 8px;
+.facet-picker .facet-picker-options {
+  --facet-row-height: 32px;
+  gap: 0;
+  max-height: calc(10 * var(--facet-row-height));
+}
+.facet-picker .facet-picker-options button {
+  min-width: 0;
+  height: var(--facet-row-height);
+  min-height: var(--facet-row-height);
+  padding-block: 0;
+}
+.counted-option {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+}
+.counted-option-label {
+  min-width: 0;
+}
+.counted-option[data-empty="true"] .counted-option-label {
+  color: var(--text-dim);
+}
+.work-count {
+  flex: none;
   font-size: 11px;
   color: var(--text-dim);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.facet-picker .counted-option,
+.tag-suggestions .counted-option {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+}
+.status-segments {
+  display: flex;
+}
+.status-segments button + button {
+  margin-inline-start: -1px;
+}
+.status-bar,
+.collection-total,
+.batch-actions output {
+  font-variant-numeric: tabular-nums;
 }
 .batch-actions {
   display: flex;
@@ -515,6 +558,24 @@ button.icon-button {
 }
 .toolbar-popover:last-child .toolbar-popover-panel {
   inset-inline-end: 0;
+}
+.toolbar-popover .viewport-popover-panel {
+  inset-inline-end: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 32px));
+  min-width: 0;
+}
+.sort-tools [role="menu"] {
+  inset-inline-end: 0;
+  display: grid;
+  gap: 4px;
+}
+.sort-tools [role="menuitemradio"] {
+  text-align: start;
+}
+.sort-tools [aria-checked="true"] {
+  border-color: var(--accent-ink);
 }
 .rating-filter-trigger {
   max-width: 120px;
@@ -1199,11 +1260,6 @@ dialog::backdrop {
 .tag-suggestions [role="option"][aria-selected="true"] {
   background: var(--raised);
 }
-.tag-suggestions span {
-  color: var(--text-dim);
-  font-family: var(--font-mono);
-}
-
 .confirm-dialog {
   width: min(440px, calc(100% - 24px));
   max-width: none;
