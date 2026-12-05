@@ -31,6 +31,41 @@ test("写入 localStorage 后同步同一页面里挂载的 hook", () => {
   expect(localStorage.getItem("benzi.ui.gridDensity")).toBe("8");
 });
 
+test.each([
+  ["reader.direction", "ltr", "rtl"],
+  ["reader.fit", "window", "width"],
+  ["reader.spread", "single", "double"],
+  ["reader.coverAlone", "true", "false"],
+  ["reader.animation", "true", "false"],
+] as const)("阅读偏好 %s 可读写，非法值回退", (name, fallback, value) => {
+  expect(readUiPref(name)).toBe(fallback);
+  const key = "benzi.ui." + name;
+  writeUiPref(name, value);
+  expect(localStorage.getItem(key)).toBe(value);
+  expect(readUiPref(name)).toBe(value);
+  localStorage.setItem(key, "invalid");
+  expect(readUiPref(name)).toBe(fallback);
+});
+
+test("旧阅读方向迁移后删除，新键优先，非法旧值回退", () => {
+  const legacy = "benzi.viewer.direction";
+  const current = "benzi.ui.reader.direction";
+  localStorage.setItem(legacy, "rtl");
+  expect(readUiPref("reader.direction")).toBe("rtl");
+  expect(localStorage.getItem(legacy)).toBeNull();
+  expect(localStorage.getItem(current)).toBe("rtl");
+
+  writeUiPref("reader.direction", "ltr");
+  localStorage.setItem(legacy, "rtl");
+  expect(readUiPref("reader.direction")).toBe("ltr");
+  expect(localStorage.getItem(legacy)).toBeNull();
+
+  localStorage.removeItem(current);
+  localStorage.setItem(legacy, "invalid");
+  expect(readUiPref("reader.direction")).toBe("ltr");
+  expect(localStorage.getItem(legacy)).toBeNull();
+});
+
 test("localStorage 读取和写入抛异常时仍可使用和同步偏好", () => {
   const unavailable = () => {
     throw new DOMException("存储不可用", "SecurityError");

@@ -1,12 +1,16 @@
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type Ref,
 } from "react";
+import { hasEditingMenu } from "../../components/editable";
 import { Modal } from "../../components/Feedback";
 import {
   commands,
@@ -16,16 +20,23 @@ import {
   type OpenEditionResult,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
-import { PageImage } from "./PageImage";
+import { useUiPref } from "../../state/uiPrefs";
+import { PageImage, usePageCache } from "./PageImage";
+import { ReaderProgress } from "./ReaderProgress";
+import { ReaderViewport, fitLabels } from "./ReaderViewport";
+import { pageLabel, pagesIn, screenAt } from "./spread";
 
-const directionKey = "benzi.viewer.direction";
+const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
+const fits = ["window", "width", "original"] as const;
 
-function readDirection() {
-  try {
-    return localStorage.getItem(directionKey) === "rtl";
-  } catch {
-    return false;
-  }
+function subscribeMotion(listener: () => void) {
+  const media = window.matchMedia(reducedMotionQuery);
+  media.addEventListener("change", listener);
+  return () => media.removeEventListener("change", listener);
+}
+
+function reducedMotion() {
+  return window.matchMedia(reducedMotionQuery).matches;
 }
 
 export type ViewerHandle = {
@@ -34,11 +45,13 @@ export type ViewerHandle = {
 
 export function Viewer({
   editionId,
+  title = "查看器",
   previousSave,
   onClose,
   ref,
 }: {
   editionId: EditionId;
+  title?: string;
   previousSave?: Promise<void>;
   onClose: (save?: Promise<void>) => void;
   ref?: Ref<ViewerHandle>;
@@ -47,9 +60,27 @@ export function Viewer({
   const [edition, setEdition] = useState<OpenEditionResult>();
   const [error, setError] = useState<IpcError>();
   const [page, setPage] = useState(0);
-  const [rtl, setRtl] = useState(readDirection);
+  const [direction, setDirection] = useUiPref("reader.direction");
+  const [fit, setFit] = useUiPref("reader.fit");
+  const [spread, setSpread] = useUiPref("reader.spread");
+  const [coverAlone, setCoverAlone] = useUiPref("reader.coverAlone");
+  const [animation, setAnimation] = useUiPref("reader.animation");
+  const reduceMotion = useSyncExternalStore(subscribeMotion, reducedMotion);
+  const [slide, setSlide] = useState<{
+    first: number;
+    side: "left" | "right";
+  }>();
   const [jump, setJump] = useState<string>();
+  const [fullscreen, setFullscreen] = useState(false);
+  const [toolbarHidden, setToolbarHidden] = useState(false);
+  const [landscapes, setLandscapes] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
+  const fullscreenTouched = useRef(false);
+  const fullscreenPending = useRef(false);
   const closing = useRef(false);
+  const toolbar = useRef<HTMLElement>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const stage = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -75,6 +106,21 @@ export function Viewer({
       active = false;
     };
   }, [editionId, previousSave]);
+
+  useEffect(() => {
+    let active = true;
+    void commands.windowIsFullscreen().then(
+      (value) => {
+        if (active && !fullscreenTouched.current) setFullscreen(value);
+      },
+      (error: unknown) => {
+        if (active) report(error);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [report]);
 
   function saveProgress() {
     const args = { editionId, page: currentPage.current };
@@ -112,181 +158,356 @@ export function Viewer({
 
   useImperativeHandle(ref, () => ({ saveProgress: flushProgress }));
 
-  function close() {
-    if (closing.current) return;
+  const scheduleHide = useCallback(() => {
+    clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      if (!toolbar.current?.contains(document.activeElement))
+        setToolbarHidden(true);
+    }, 2000);
+  }, []);
+
+  useEffect(() => {
+    scheduleHide();
+    return () => clearTimeout(hideTimer.current);
+  }, [scheduleHide]);
+
+  function wakeToolbar() {
+    setToolbarHidden(false);
+    scheduleHide();
+  }
+
+  async function setWindowFullscreen(next: boolean) {
+    if (fullscreenPending.current) return false;
+    fullscreenPending.current = true;
+    fullscreenTouched.current = true;
+    try {
+      await commands.windowSetFullscreen({ fullscreen: next });
+      setFullscreen(next);
+      return true;
+    } catch (failure) {
+      report(failure);
+      return false;
+    } finally {
+      fullscreenPending.current = false;
+    }
+  }
+
+  async function close() {
+    if (closing.current || fullscreenPending.current) return;
     closing.current = true;
+    if (fullscreen && !(await setWindowFullscreen(false))) {
+      closing.current = false;
+      return;
+    }
     onClose(flushProgress());
   }
 
+  function escape() {
+    if (fullscreenPending.current) return;
+    if (fullscreen) void setWindowFullscreen(false);
+    else void close();
+  }
+
+  const rtl = direction === "rtl";
+  const count = edition?.pageCount ?? 0;
+  const locate = useCallback(
+    (index: number) =>
+      screenAt(
+        index,
+        count,
+        spread === "double",
+        coverAlone === "true",
+        landscapes,
+      ),
+    [count, coverAlone, landscapes, spread],
+  );
+  const screen = locate(page);
+  const wanted = useMemo(() => {
+    if (!count) return [];
+    if (spread === "single")
+      return [page, page + 1, page + 2, page - 1, page - 2].filter(
+        (index) => index >= 0 && index < count,
+      );
+    const current = locate(page);
+    return [
+      ...pagesIn(current),
+      ...(current.last + 1 < count ? pagesIn(locate(current.last + 1)) : []),
+      ...(current.first > 0 ? pagesIn(locate(current.first - 1)) : []),
+    ];
+  }, [count, locate, page, spread]);
+  const confirmLandscape = useCallback((index: number) => {
+    setLandscapes((known) =>
+      known.has(index) ? known : new Set([...known, index]),
+    );
+  }, []);
+  const load = usePageCache(edition, wanted, confirmLandscape);
+
   function go(target: number) {
-    if (!edition?.pageCount) return;
-    const next = Math.max(0, Math.min(edition.pageCount - 1, target));
-    if (next === currentPage.current) return;
+    if (!count) return;
+    const next = Math.max(0, Math.min(count - 1, target));
+    const previous = currentPage.current;
+    if (next === previous) return;
+    const { first } = locate(next);
+    setSlide(
+      first === locate(previous).first
+        ? undefined
+        : {
+            first,
+            side: next > previous !== rtl ? "right" : "left",
+          },
+    );
     currentPage.current = next;
     setPage(next);
     clearTimeout(debounce.current);
     debounce.current = setTimeout(saveProgress, 500);
   }
 
-  function move(offset: number) {
-    go(currentPage.current + offset);
+  function move(offset: -1 | 1) {
+    const { first, last } = locate(currentPage.current);
+    const target = offset > 0 ? last + 1 : first - 1;
+    if (target >= 0 && target < count) go(locate(target).first);
+  }
+
+  function cycleFit() {
+    setFit(fits[(fits.indexOf(fit) + 1) % fits.length]);
+  }
+
+  function toggleSpread() {
+    setSlide(undefined);
+    setSpread(spread === "single" ? "double" : "single");
+  }
+
+  function focusStage() {
+    stage.current?.focus({ preventScroll: true });
   }
 
   function keyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      return;
-    }
+    const target = event.target;
     if (
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      event.target instanceof HTMLInputElement ||
-      (event.key === " " && event.target instanceof HTMLButtonElement)
+      (target instanceof Element &&
+        target.closest("input, textarea, select")) ||
+      hasEditingMenu(target) ||
+      (event.key === " " && target instanceof HTMLButtonElement)
     )
       return;
 
-    switch (event.key) {
-      case "ArrowLeft":
+    const key = event.key.toLowerCase();
+    if (
+      fit === "original" &&
+      event.shiftKey &&
+      (key === "arrowleft" || key === "arrowright")
+    ) {
+      stage.current?.scrollBy({ left: key === "arrowleft" ? -80 : 80 });
+      event.preventDefault();
+      return;
+    }
+
+    switch (key) {
+      case "escape":
+        if (!event.repeat) escape();
+        break;
+      case "f11":
+        if (!event.repeat && !closing.current)
+          void setWindowFullscreen(!fullscreen);
+        break;
+      case "f":
+        if (!event.repeat) cycleFit();
+        break;
+      case "d":
+        if (!event.repeat) toggleSpread();
+        break;
+      case "arrowleft":
         move(rtl ? 1 : -1);
         break;
-      case "ArrowRight":
+      case "arrowright":
         move(rtl ? -1 : 1);
         break;
-      case "PageUp":
+      case "pageup":
         move(-1);
         break;
-      case "PageDown":
+      case "pagedown":
       case " ":
         move(1);
         break;
-      case "Home":
+      case "home":
         go(0);
         break;
-      case "End":
-        go((edition?.pageCount ?? 1) - 1);
+      case "end":
+        go(count - 1);
         break;
       default:
-        return;
+        if (count && /^\d$/u.test(event.key)) setJump(event.key);
+        else return;
     }
     event.preventDefault();
     event.stopPropagation();
   }
 
-  function toggleDirection() {
-    const next = !rtl;
-    setRtl(next);
-    try {
-      localStorage.setItem(directionKey, next ? "rtl" : "ltr");
-    } catch {
-      // 无法写入时仍可在本次阅读中切换。
-    }
-    stage.current?.focus({ preventScroll: true });
-  }
+  const slideClass =
+    animation === "true" && !reduceMotion && slide?.first === screen.first
+      ? ` viewer-slide-${slide.side}`
+      : "";
 
-  const pageCount = edition?.pageCount ?? 0;
   return (
-    <Modal title="查看器" className="viewer" onClose={close}>
-      <div className="viewer-layout" onKeyDown={keyDown}>
-        <header className="viewer-toolbar">
-          {!!pageCount && (
-            <button
-              type="button"
-              onClick={toggleDirection}
-              aria-label="切换阅读方向"
-            >
-              {rtl ? "右→左（日漫）" : "左→右"}
-            </button>
+    <Modal
+      title="查看器"
+      className="viewer"
+      onClose={() => {
+        if (
+          !hasEditingMenu(document.activeElement) &&
+          !(document.activeElement instanceof HTMLInputElement)
+        )
+          escape();
+      }}
+    >
+      <div
+        className="viewer-layout"
+        onKeyDownCapture={wakeToolbar}
+        onKeyDown={keyDown}
+        onMouseMove={wakeToolbar}
+      >
+        <header
+          className="viewer-toolbar"
+          ref={toolbar}
+          data-hidden={toolbarHidden}
+          onFocus={wakeToolbar}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              scheduleHide();
+          }}
+        >
+          <h2 title={title}>{title}</h2>
+          {!!count && (
+            <>
+              {jump === undefined ? (
+                <button
+                  type="button"
+                  title="跳转页码"
+                  onClick={() => setJump(String(page + 1))}
+                >
+                  {pageLabel(screen, count)}
+                </button>
+              ) : (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const target = Number(jump);
+                    if (
+                      !Number.isInteger(target) ||
+                      target < 1 ||
+                      target > count
+                    )
+                      return;
+                    go(target - 1);
+                    setJump(undefined);
+                    focusStage();
+                  }}
+                >
+                  <input
+                    autoFocus
+                    type="number"
+                    aria-label="跳转页码"
+                    min={1}
+                    max={count}
+                    required
+                    value={jump}
+                    onChange={(event) => setJump(event.currentTarget.value)}
+                    onBlur={() => setJump(undefined)}
+                  />
+                  <span> / {count}</span>
+                </form>
+              )}
+              <button type="button" title="切换适应方式 (F)" onClick={cycleFit}>
+                {fitLabels[fit]}
+              </button>
+              <button
+                type="button"
+                title="切换单页或双页 (D)"
+                onClick={toggleSpread}
+              >
+                {spread === "double" ? "双页" : "单页"}
+              </button>
+              <button
+                type="button"
+                aria-pressed={coverAlone === "true"}
+                disabled={spread === "single"}
+                onClick={() => {
+                  setSlide(undefined);
+                  setCoverAlone(coverAlone === "true" ? "false" : "true");
+                }}
+              >
+                封面单独
+              </button>
+              <button
+                type="button"
+                aria-label="切换阅读方向"
+                onClick={() => setDirection(rtl ? "ltr" : "rtl")}
+              >
+                {rtl ? "右→左（日漫）" : "左→右"}
+              </button>
+              <button
+                type="button"
+                aria-pressed={animation === "true"}
+                onClick={() => {
+                  setSlide(undefined);
+                  setAnimation(animation === "true" ? "false" : "true");
+                }}
+              >
+                翻页动画
+              </button>
+            </>
           )}
-          <button type="button" className="viewer-close" onClick={close}>
+          <button
+            type="button"
+            title="切换全屏 (F11)"
+            onClick={() => {
+              void setWindowFullscreen(!fullscreen);
+            }}
+          >
+            {fullscreen ? "退出全屏" : "全屏"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void close();
+            }}
+          >
             关闭
           </button>
         </header>
-        <div
-          className="viewer-stage"
-          tabIndex={0}
-          ref={stage}
-          onWheel={(event) => {
-            if (event.deltaY) move(Math.sign(event.deltaY));
-          }}
+        <ReaderViewport
+          stage={stage}
+          fit={fit}
+          first={screen.first}
+          rtl={rtl}
+          ready={!!count}
+          move={move}
         >
           {error ? (
             <p role="alert">{error.message}</p>
           ) : !edition ? (
             <p role="status">正在打开版本…</p>
-          ) : pageCount === 0 ? (
+          ) : count === 0 ? (
             <p role="status">这个版本没有可显示的页面</p>
           ) : (
-            <>
-              <PageImage edition={edition} page={page} />
-              <button
-                type="button"
-                className="viewer-zone viewer-left"
-                aria-label={rtl ? "下一页" : "上一页"}
-                onClick={() => {
-                  move(rtl ? 1 : -1);
-                  stage.current?.focus({ preventScroll: true });
-                }}
-              />
-              <button
-                type="button"
-                className="viewer-zone viewer-right"
-                aria-label={rtl ? "上一页" : "下一页"}
-                onClick={() => {
-                  move(rtl ? -1 : 1);
-                  stage.current?.focus({ preventScroll: true });
-                }}
-              />
-            </>
-          )}
-        </div>
-        {!!pageCount && (
-          <footer className="viewer-progress">
-            {jump === undefined ? (
-              <button type="button" onClick={() => setJump(String(page + 1))}>
-                {page + 1} / {pageCount}
-              </button>
-            ) : (
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const target = Number(jump);
-                  if (
-                    !Number.isInteger(target) ||
-                    target < 1 ||
-                    target > pageCount
-                  )
-                    return;
-                  go(target - 1);
-                  setJump(undefined);
-                  stage.current?.focus({ preventScroll: true });
-                }}
-              >
-                <input
-                  autoFocus
-                  type="number"
-                  aria-label="跳转页码"
-                  min={1}
-                  max={pageCount}
-                  required
-                  value={jump}
-                  onChange={(event) => setJump(event.currentTarget.value)}
-                  onBlur={() => setJump(undefined)}
+            <div key={screen.first} className={`viewer-spread${slideClass}`}>
+              {pagesIn(screen).map((index) => (
+                <PageImage
+                  key={index}
+                  editionId={editionId}
+                  page={index}
+                  load={load}
+                  focusStage={focusStage}
                 />
-                <span> / {pageCount}</span>
-              </form>
-            )}
-            <input
-              type="range"
-              aria-label="阅读进度"
-              min={1}
-              max={pageCount}
-              value={page + 1}
-              onChange={(event) => go(event.currentTarget.valueAsNumber - 1)}
-            />
-          </footer>
+              ))}
+            </div>
+          )}
+        </ReaderViewport>
+        {!!count && (
+          <ReaderProgress page={page} count={count} rtl={rtl} go={go} />
         )}
       </div>
     </Modal>

@@ -1,0 +1,242 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "../../App";
+import {
+  coverUrl,
+  type HistoryArgs,
+  type HistoryEntry,
+  type HistoryPage as HistoryPageData,
+} from "../../ipc";
+import { createLibraryMock } from "../../mocks/libraryMock";
+import { HistoryPage } from "./HistoryPage";
+import { historyGroups, readingDuration, readingTime } from "./historyDates";
+
+let lifetime: AbortController;
+
+beforeEach(() => {
+  lifetime = new AbortController();
+});
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  lifetime.abort();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+function entry(
+  sessionId: number,
+  changes: Partial<HistoryEntry> = {},
+): HistoryEntry {
+  const endedAt = Date.now();
+  return {
+    sessionId,
+    editionId: 1,
+    workId: 1,
+    title: `示例阅读 ${sessionId}`,
+    coverRev: "0123abcd",
+    startedAt: endedAt - 35_000,
+    endedAt,
+    startPage: 0,
+    endPage: 5,
+    maxPage: 5,
+    pageCount: 20,
+    pagesTurned: 5,
+    available: true,
+    ...changes,
+  };
+}
+
+test("固定本地时区下按今天、昨天、本年日期和跨年日期分组", () => {
+  vi.stubEnv("TZ", "Etc/UTC");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-06T00:05:00Z"));
+  const entries = [
+    entry(1, { endedAt: Date.parse("2026-12-06T00:04:00Z") }),
+    entry(2, { endedAt: Date.parse("2026-12-05T23:50:00Z") }),
+    entry(3, { endedAt: Date.parse("2026-12-03T21:40:00Z") }),
+    entry(4, { endedAt: Date.parse("2026-12-03T00:01:00Z") }),
+    entry(5, { endedAt: Date.parse("2025-12-03T10:10:00Z") }),
+  ];
+  expect(
+    historyGroups(entries).map(({ label, entries }) => [
+      label,
+      entries.map(({ sessionId }) => sessionId),
+    ]),
+  ).toEqual([
+    ["今天", [1]],
+    ["昨天", [2]],
+    ["12 月 3 日（周四）", [3, 4]],
+    ["2025 年 12 月 3 日（周三）", [5]],
+  ]);
+  expect(
+    readingTime(
+      entry(6, {
+        startedAt: Date.parse("2026-12-03T21:05:00Z"),
+        endedAt: Date.parse("2026-12-03T21:40:00Z"),
+      }),
+    ),
+  ).toBe("21:05–21:40");
+});
+
+test.each([
+  [35, "不到 1 分钟"],
+  [60, "1 分钟"],
+  [2100, "35 分钟"],
+  [3600, "1 小时"],
+  [5460, "1 小时 31 分钟"],
+] as const)("阅读时长 %i 秒显示为 %s", (seconds, label) => {
+  expect(
+    readingDuration(entry(1, { startedAt: 0, endedAt: seconds * 1000 })),
+  ).toBe(label);
+});
+
+test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与确认清除全部", async () => {
+  const first = entry(5);
+  const unavailable = entry(4, { available: false });
+  const next = { endedAt: unavailable.endedAt, id: unavailable.sessionId };
+  const openViewer = vi.fn();
+  const openDetail = vi.fn();
+  const invoke = vi.fn((name, payload) => {
+    if (name === "history_list") {
+      const { before } = (payload as { args: HistoryArgs }).args;
+      return before
+        ? { entries: [entry(3)], next: null }
+        : ({ entries: [first, unavailable], next } satisfies HistoryPageData);
+    }
+    if (name === "history_delete" || name === "history_clear") return null;
+    throw new Error(name);
+  });
+  mockIPC(invoke);
+  render(<HistoryPage openViewer={openViewer} openDetail={openDetail} />);
+  const read = await screen.findByRole("button", {
+    name: `继续阅读 ${first.title}`,
+  });
+  const blocked = screen.getByRole("button", {
+    name: `继续阅读 ${unavailable.title}`,
+  });
+  expect(invoke).toHaveBeenCalledWith("history_list", {
+    args: { before: null, limit: 50 },
+  });
+  expect(blocked.getAttribute("aria-disabled")).toBe("true");
+  expect(within(blocked).getByText("磁盘离线或版本已失效")).toBeTruthy();
+  expect(within(read).getByText("读到第 6 / 20 页")).toBeTruthy();
+  expect(within(read).getByText("不到 1 分钟")).toBeTruthy();
+  expect(read.querySelector("img")?.getAttribute("src")).toBe(
+    coverUrl(first.editionId, first.coverRev!),
+  );
+  fireEvent.click(blocked);
+  expect(openViewer).not.toHaveBeenCalled();
+  fireEvent.click(read);
+  expect(openViewer).toHaveBeenCalledWith(first.editionId, first.title);
+
+  const region = screen.getByRole("region", { name: "阅读历史" });
+  await act(async () => fireEvent.scroll(region));
+  expect(invoke).toHaveBeenCalledWith("history_list", {
+    args: { before: next, limit: 50 },
+  });
+  expect(
+    screen.getByRole("button", { name: "继续阅读 示例阅读 3" }),
+  ).toBeTruthy();
+  expect(screen.getAllByRole("heading", { name: "今天" })).toHaveLength(1);
+
+  fireEvent.contextMenu(blocked, { clientX: 20, clientY: 20 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "打开详情" }));
+  expect(openDetail).toHaveBeenCalledWith(unavailable.workId);
+  fireEvent.click(
+    screen.getByRole("button", { name: `${first.title}的记录操作` }),
+  );
+  await act(async () =>
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除这条记录" })),
+  );
+  expect(invoke).toHaveBeenCalledWith("history_delete", {
+    args: { sessionIds: [first.sessionId] },
+  });
+  expect(
+    screen.queryByRole("button", { name: `继续阅读 ${first.title}` }),
+  ).toBeNull();
+
+  const clear = screen.getByRole("button", { name: "清除全部" });
+  fireEvent.click(clear);
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "清除全部阅读历史" })).getByRole(
+      "button",
+      { name: "取消" },
+    ),
+  );
+  expect(invoke.mock.calls.some(([name]) => name === "history_clear")).toBe(
+    false,
+  );
+  fireEvent.click(clear);
+  await act(async () =>
+    fireEvent.click(
+      within(
+        screen.getByRole("dialog", { name: "清除全部阅读历史" }),
+      ).getByRole("button", { name: "清除全部" }),
+    ),
+  );
+  expect(invoke).toHaveBeenCalledWith("history_clear", {});
+  expect(screen.getByRole("heading", { name: "还没有阅读记录" })).toBeTruthy();
+});
+
+test.each([false, true])(
+  "关闭阅读器保存完成后重新获取当前页面，历史=%s",
+  async (history) => {
+    const record = entry(1);
+    const mock = createLibraryMock(3, lifetime.signal);
+    let finishSave: (() => void) | undefined;
+    const invoke = vi.fn((name, payload) => {
+      if (name === "history_list") return { entries: [record], next: null };
+      if (name === "progress_set")
+        return new Promise((resolve) => {
+          finishSave = () => resolve(null);
+        });
+      return mock(name, payload);
+    });
+    mockIPC(invoke, { shouldMockEvents: true });
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+    render(<App />);
+    if (history) {
+      fireEvent.click(screen.getByRole("button", { name: "阅读历史" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: `继续阅读 ${record.title}` }),
+      );
+    } else {
+      fireEvent.click(await screen.findByText("サンプル作品 00001"));
+      const detail = await screen.findByRole("dialog", { name: "作品详情" });
+      fireEvent.click(
+        await within(detail).findByRole("button", { name: "打开" }),
+      );
+    }
+    const viewer = within(
+      await screen.findByRole("dialog", { name: "查看器" }),
+    );
+    expect(invoke).toHaveBeenCalledWith("edition_open", {
+      args: { editionId: 1 },
+    });
+    expect(await viewer.findByRole("slider")).toBeTruthy();
+    const query = history ? "history_list" : "library_query";
+    const calls = () =>
+      invoke.mock.calls.filter(([name]) => name === query).length;
+    const before = calls();
+    await act(async () =>
+      fireEvent.click(viewer.getByRole("button", { name: "关闭" })),
+    );
+    expect(finishSave).toBeDefined();
+    expect(calls()).toBe(before);
+    await act(async () => finishSave?.());
+    await waitFor(() => expect(calls()).toBeGreaterThan(before));
+  },
+);
