@@ -14,9 +14,13 @@ fn page_probe_uses_the_protocol_deadline() {
     let (_dir, mut ctx) = Fake::new();
     let blocked = Arc::new(Mutex::new(()));
     let release = blocked.lock().unwrap();
+    let (entered, started) = mpsc::channel();
     ctx.page_hook = Some(Arc::new({
         let blocked = Arc::clone(&blocked);
-        move || drop(blocked.lock().unwrap())
+        move || {
+            let _ = entered.send(());
+            drop(blocked.lock().unwrap());
+        }
     }));
     let handler = ProtocolHandler::new(2).unwrap();
     assert_eq!(
@@ -24,10 +28,11 @@ fn page_probe_uses_the_protocol_deadline() {
             &ctx,
             EditionId(1),
             0,
-            Instant::now() + Duration::from_millis(100)
+            Instant::now() + Duration::from_millis(500)
         ),
         Err(ErrorCode::Timeout)
     );
+    started.try_recv().unwrap();
     drop(release);
 }
 
