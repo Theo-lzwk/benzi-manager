@@ -2,6 +2,19 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.2.3]
+
+P2 第二批开始（后端）。界面在 T-P2-004 接上，这一版界面上看不出变化。
+
+### 新增
+
+- 查询扩展、搜索与批量命令（T-P2-003，S003 §3）：
+  - `library_query` 新增评分区间、未评分、格式、系列等条件；
+  - 搜索同时匹配标题、标签和系列。支持引号、`-` 排除，以及 `tag:` / `series:` / `title:` / 命名空间前缀（中文冒号也可以）。全角和半角、大小写、平假名和片假名都视为相同（迁移 `0002_search.sql` 加搜索键列，启动时回填）；
+  - `library_facets`：每个筛选维度的本数，每个维度只忽略它自己的条件；
+  - 批量命令 `works_add_tag` / `works_remove_tag` / `works_set_rating` / `works_tag_counts`：1–50,000 本、一个事务完成，规则与单本相同；
+  - 命令行 `benzi query-bench`。实测（Release，2.5 万本）：三词搜索 p95 42 ms，facets p95 76 ms，全选加标签 174 ms。
+
 ## [0.2.2]
 
 P2 第一批完成（第 9 项）。
