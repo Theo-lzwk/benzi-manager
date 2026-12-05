@@ -23,6 +23,23 @@ export function errorMessage(error: IpcError) {
   return error.code === "not_implemented" ? "此功能尚未实现" : error.message;
 }
 
+const standardErrorNames = new Set([
+  "AggregateError",
+  "Error",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+]);
+
+function logErrorName(failure: unknown) {
+  // Error.name 可由调用方改写，日志只保留标准异常名称。
+  const name = failure instanceof Error ? failure.name : "Error";
+  return standardErrorNames.has(name) ? name : "Error";
+}
+
 export function reportFailure(
   failure: unknown,
   addNotice: (message: string, error: IpcError) => void,
@@ -31,7 +48,7 @@ export function reportFailure(
   addNotice(errorMessage(error), error);
   const message = isIpcError(failure)
     ? `ui 错误 code=${failure.code} retryable=${failure.retryable}`
-    : `ui 异常 ${failure instanceof Error ? failure.name : "Error"}`;
+    : `ui 异常 ${logErrorName(failure)}`;
   void commands.appLog({ level: "warn", message }).catch(() => {});
 }
 
