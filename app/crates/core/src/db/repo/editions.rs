@@ -4,7 +4,10 @@ use super::{
     check_batch, check_dir, check_path, normalize, scans, tags::TagChip, text_enum, DirId,
     EditionId, RootId, ScanRunId, WorkId,
 };
-use crate::error::{DbError, ErrorCode};
+use crate::{
+    error::{DbError, ErrorCode},
+    query::search_fold,
+};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
 text_enum! {
@@ -81,7 +84,8 @@ pub fn insert_batch(
 ) -> Result<Vec<EditionId>, DbError> {
     check_batch(editions)?;
     let mut add_work = tx.prepare_cached(
-        "INSERT INTO works(title,title_norm,created_at,updated_at) VALUES (?1,?2,?3,?3) RETURNING id",
+        "INSERT INTO works(title,title_norm,search_key,created_at,updated_at)
+         VALUES (?1,?2,?3,?4,?4) RETURNING id",
     )?;
     let mut add_edition = tx.prepare_cached(
         "INSERT INTO editions(work_id,root_id,dir_id,rel_path,name,format,size_bytes,mtime_ns,
@@ -93,7 +97,12 @@ pub fn insert_batch(
         .map(|new| {
             check_location(tx, &new.location)?;
             let work: WorkId = add_work.query_row(
-                params![new.location.name, normalize(&new.location.name), now],
+                params![
+                    new.location.name,
+                    normalize(&new.location.name),
+                    search_fold(&new.location.name),
+                    now
+                ],
                 |r| r.get(0),
             )?;
             Ok(add_edition.query_row(

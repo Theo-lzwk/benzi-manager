@@ -1,7 +1,7 @@
 //! 标签、手工否决和作品的系列归属。
 
 use super::{normalize, text_enum, SeriesId, TagId, WorkId};
-use crate::error::DbError;
+use crate::{error::DbError, query::search_fold};
 use rusqlite::{params, Connection, Transaction};
 
 text_enum! {
@@ -48,6 +48,32 @@ pub struct Tag {
     pub work_count: i64,
 }
 
+/// 标签及指定作品集合内的计数。标签资料仍带全库计数。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TagCount {
+    pub tag: Tag,
+    pub count: u64,
+}
+
+/// 读取一个标签及其全库作品数。
+pub fn get(conn: &Connection, id: TagId) -> Result<Tag, DbError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT t.id,t.namespace,t.name,(SELECT count(*) FROM work_tags WHERE tag_id=t.id)
+         FROM tags t WHERE t.id=?1",
+        )?
+        .query_row([id], tag_from_row)?)
+}
+
+pub(crate) fn tag_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tag> {
+    Ok(Tag {
+        id: row.get(0)?,
+        namespace: row.get(1)?,
+        name: row.get(2)?,
+        work_count: row.get(3)?,
+    })
+}
+
 /// 在写事务中按命名空间和归一化名称取得或创建标签，保留第一次存入的显示名。
 pub fn get_or_create(
     tx: &Transaction<'_>,
@@ -61,10 +87,10 @@ pub fn get_or_create(
         return Err(DbError::InvalidArgument("标签名不能为空"));
     }
     tx.prepare_cached(
-        "INSERT INTO tags(namespace,name,name_norm,created_at) VALUES (?1,?2,?3,?4)
+        "INSERT INTO tags(namespace,name,name_norm,search_key,created_at) VALUES (?1,?2,?3,?4,?5)
          ON CONFLICT(namespace,name_norm) DO NOTHING",
     )?
-    .execute(params![namespace, name, normalized, now])?;
+    .execute(params![namespace, name, normalized, search_fold(name), now])?;
     Ok(tx
         .prepare_cached("SELECT id FROM tags WHERE namespace=?1 AND name_norm=?2")?
         .query_row(params![namespace, normalized], |r| r.get(0))?)
@@ -114,18 +140,39 @@ pub fn add(tx: &Transaction<'_>, tag: WorkTag) -> Result<bool, DbError> {
         != 0)
 }
 
+/// 添加一条已确认的手动标签关联并解除否决。
+pub fn add_manual(
+    tx: &Transaction<'_>,
+    work_id: WorkId,
+    tag_id: TagId,
+    now: i64,
+) -> Result<(), DbError> {
+    add(
+        tx,
+        WorkTag {
+            work_id,
+            tag_id,
+            source: TagSource::Manual,
+            confidence: 1.0,
+            confirmed: true,
+            created_at: now,
+        },
+    )?;
+    Ok(())
+}
+
 /// 在写事务中手动删除标签关联，对被移除的自动来源记录否决。
 pub fn remove(tx: &Transaction<'_>, work: WorkId, tag: TagId, now: i64) -> Result<bool, DbError> {
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO tag_vetoes(work_id,tag_id,created_at)
          SELECT work_id,tag_id,?3 FROM work_tags WHERE work_id=?1 AND tag_id=?2 AND source<>'manual'
          ON CONFLICT(work_id,tag_id) DO NOTHING",
-        params![work, tag, now],
-    )?;
-    Ok(tx.execute(
-        "DELETE FROM work_tags WHERE work_id=?1 AND tag_id=?2",
-        params![work, tag],
-    )? != 0)
+    )?
+    .execute(params![work, tag, now])?;
+    Ok(tx
+        .prepare_cached("DELETE FROM work_tags WHERE work_id=?1 AND tag_id=?2")?
+        .execute(params![work, tag])?
+        != 0)
 }
 
 /// 在写事务中批量删除作品上指定来源的标签关联。自动重算不会产生人工否决。
@@ -167,14 +214,7 @@ pub fn list(
          AND (?2 IS NULL OR substr(t.name_norm,1,length(?2))=?2)
          ORDER BY t.name_norm,t.namespace,t.id LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![namespace, normalized, limit], |r| {
-        Ok(Tag {
-            id: r.get(0)?,
-            namespace: r.get(1)?,
-            name: r.get(2)?,
-            work_count: r.get(3)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![namespace, normalized, limit], tag_from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -195,16 +235,14 @@ pub fn get_or_create_series(
     if normalized.is_empty() {
         return Err(DbError::InvalidArgument("系列名不能为空"));
     }
-    tx.execute(
-        "INSERT INTO series(name,name_norm,source,created_at) VALUES (?1,?2,?3,?4)
+    tx.prepare_cached(
+        "INSERT INTO series(name,name_norm,search_key,source,created_at) VALUES (?1,?2,?3,?4,?5)
          ON CONFLICT(name_norm) DO NOTHING",
-        params![name, normalized, source, now],
-    )?;
-    Ok(tx.query_row(
-        "SELECT id FROM series WHERE name_norm=?1",
-        [normalized],
-        |r| r.get(0),
-    )?)
+    )?
+    .execute(params![name, normalized, search_fold(name), source, now])?;
+    Ok(tx
+        .prepare_cached("SELECT id FROM series WHERE name_norm=?1")?
+        .query_row([normalized], |r| r.get(0))?)
 }
 
 /// 作品的系列归属与可选序号。

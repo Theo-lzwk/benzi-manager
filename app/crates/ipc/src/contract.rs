@@ -15,11 +15,16 @@ macro_rules! ipc_commands {
             async roots_rescan(RescanArgs) -> JobId;
             async volumes_list() -> Vec<VolumeDto>;
             async library_query(LibraryQuery) -> LibraryQueryResult;
+            async library_facets(LibraryQuery) -> LibraryFacets;
             async library_cards(CardsArgs) -> Vec<WorkCard>;
             async work_get(WorkArgs) -> WorkDetail;
             async work_set_rating(SetRatingArgs) -> ();
             async work_add_tag(AddTagArgs) -> WorkTagDto;
             async work_remove_tag(RemoveTagArgs) -> ();
+            async works_add_tag(WorksTagArgs) -> TagDto;
+            async works_remove_tag(WorksUntagArgs) -> ();
+            async works_set_rating(WorksRatingArgs) -> ();
+            async works_tag_counts(WorksArgs) -> Vec<TagCount>;
             async tags_list(TagsListArgs) -> Vec<TagDto>;
             async folders_list(FoldersArgs) -> Vec<FolderNodeDto>;
             async folder_rule_set(FolderRuleArgs) -> JobId;
