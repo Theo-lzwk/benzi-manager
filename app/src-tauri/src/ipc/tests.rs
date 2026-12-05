@@ -130,6 +130,8 @@ fn invokes_every_command_through_the_registered_handler() {
     drop(db);
     let fixtures: Value =
         serde_json::from_str(include_str!("../../../crates/ipc/tests/wire-fixtures.json")).unwrap();
+    // 模拟运行时照样注册打开日志命令，文件占用目标目录可阻止打开实际窗口。
+    fs::write(data.path().join("logs"), []).unwrap();
     let (app, window) = open_app(data.path());
     for command in COMMANDS {
         let body = match command.args_type() {
@@ -144,6 +146,13 @@ fn invokes_every_command_through_the_registered_handler() {
             assert_eq!(info.version, "0.1.6-test");
         } else if command.name == "app_log" {
             call::<()>(&window, command.name, body);
+        } else if command.name == "app_open_logs" {
+            let expected = if cfg!(windows) {
+                benzi_ipc::ErrorCode::PathNotAllowed
+            } else {
+                benzi_ipc::ErrorCode::NotImplemented
+            };
+            assert_eq!(fail(&window, command.name, body), expected);
         } else {
             assert_eq!(
                 fail(&window, command.name, body),
@@ -1178,36 +1187,125 @@ fn removing_root_reprojects_shared_work_from_surviving_editions() {
     }
 }
 
+fn in_log_test_child(test: &str) -> bool {
+    // 独立子进程安装全局日志门面，避免影响并行测试。
+    const CHILD: &str = "BENZI_TEST_FILE_LOG_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .env("BENZI_LOG", "info")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    print!("{stdout}");
+    false
+}
+
+fn read_logs(data: &Path) -> String {
+    fs::read_dir(data.join("logs"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn logging_survives_an_unavailable_database_after_path_verification() {
+    if !in_log_test_child(
+        "ipc::tests::logging_survives_an_unavailable_database_after_path_verification",
+    ) {
+        return;
+    }
+
+    let (_temp, unverified) = uncheckpointed_db();
+    let before = file_metadata(&unverified);
+    let state =
+        AppState::open_logged(app_config(&unverified), std::time::Instant::now(), |_| {}).unwrap();
+    let (app, window) = mock_app(state);
+    assert!(app.state::<AppState>().verified_data_dir().is_none());
+    assert_eq!(
+        fail(&window, "app_open_logs", json!({})),
+        benzi_ipc::ErrorCode::PathNotAllowed
+    );
+    assert_eq!(file_metadata(&unverified), before);
+
+    let data = tempfile::tempdir().unwrap();
+    crate::paths::write_roots_file(data.path(), &[]).unwrap();
+    fs::write(
+        data.path().join("library.db"),
+        b"synthetic invalid database",
+    )
+    .unwrap();
+    let mut state =
+        AppState::open_logged(app_config(data.path()), std::time::Instant::now(), |_| {}).unwrap();
+    let status = state.services_status();
+    assert_eq!(status.state, ServicesState::Failed);
+    let code = status.error.unwrap().code;
+    let log = read_logs(data.path());
+    assert!(
+        log.lines().any(|line| {
+            line.contains(" ERROR ")
+                && line.contains(&format!(
+                    "后台服务启动失败 code={}",
+                    crate::error::core_code(code).as_str()
+                ))
+        }),
+        "{log}"
+    );
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LAUNCHED: AtomicBool = AtomicBool::new(false);
+    assert_eq!(
+        state.verified_data_dir(),
+        Some(data.path().canonicalize().unwrap().as_path())
+    );
+    state.logs_opener = |data| {
+        crate::logging::open_with(data, |path| {
+            assert_eq!(path, data.join("logs"));
+            assert!(path.is_dir());
+            LAUNCHED.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+    };
+    let (_app, window) = mock_app(state);
+    call::<()>(&window, "app_open_logs", json!({}));
+    assert!(LAUNCHED.load(Ordering::Relaxed));
+}
+
 #[cfg(windows)]
 #[test]
-fn scan_logs_are_private_and_fingerprints_relabel_or_enqueue_covers() {
+fn scan_logs_are_private_and_relabels_belong_to_the_fingerprint_batch() {
+    if in_log_test_child(
+        "ipc::tests::scan_logs_are_private_and_relabels_belong_to_the_fingerprint_batch",
+    ) {
+        synthetic_scan_and_fingerprints(false);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn fingerprint_retry_enqueues_cover_after_a_failed_transaction() {
+    if in_log_test_child("ipc::tests::fingerprint_retry_enqueues_cover_after_a_failed_transaction")
+    {
+        synthetic_scan_and_fingerprints(true);
+    }
+}
+
+#[cfg(windows)]
+fn synthetic_scan_and_fingerprints(fail_enqueue: bool) {
     use crate::events::Event;
     use benzi_core::{
         db::repo::{editions, settings, thumbs as cache, EditionId as DbEditionId},
+        jobs::JobPhase,
         thumbs::cover_rev,
     };
-
-    // 独立子进程让本测试可以安装全局日志门面，避免影响并行测试。
-    const CHILD: &str = "BENZI_TEST_SYNTHETIC_LOG_CHILD";
-    const TEST: &str =
-        "ipc::tests::scan_logs_are_private_and_fingerprints_relabel_or_enqueue_covers";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", TEST, "--nocapture"])
-            .env(CHILD, "1")
-            .env("BENZI_LOG", "info")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(stdout.contains("扫描结束"));
-        println!("{stdout}");
-        return;
-    }
 
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
@@ -1306,14 +1404,59 @@ fn scan_logs_are_private_and_fingerprints_relabel_or_enqueue_covers() {
         .read(|conn| cache::get_failure(conn, broken, &failed_rev))
         .unwrap()
         .unwrap();
-    service
-        .thumbs
-        .write(move |tx| cache::delete(tx, missing))
-        .unwrap();
+    let summary = scheduler.summary().unwrap();
+    assert!(summary
+        .phases
+        .iter()
+        .any(|p| p.phase == JobPhase::Fingerprint));
+    assert!(summary.phases.iter().all(|p| p.phase != JobPhase::Cover));
+    assert_eq!(read_logs(&data).matches("批次结束 阶段=cover").count(), 1);
+
+    if fail_enqueue {
+        service
+            .thumbs
+            .write(move |tx| cache::delete(tx, missing))
+            .unwrap();
+        service
+            .db
+            .write(move |tx| {
+                tx.execute_batch(&format!(
+                    "CREATE TRIGGER reject_cover_enqueue BEFORE INSERT ON jobs
+                 WHEN NEW.kind='cover' AND NEW.target_id={}
+                 BEGIN SELECT RAISE(ABORT, 'synthetic enqueue failure'); END;",
+                    missing.0
+                ))?;
+                Ok(())
+            })
+            .unwrap();
+    }
     scheduler.set_reader_active(false);
+    if fail_enqueue {
+        wait_for(|| {
+            count_jobs(&format!(
+                "kind='fingerprint' AND target_id={} AND state='queued' AND attempts=1",
+                missing.0
+            )) == 1
+        });
+        assert!(revisions(missing).1.is_some());
+        assert_eq!(count_jobs("kind='cover'"), 3);
+        service
+            .db
+            .write(move |tx| {
+                tx.execute_batch("DROP TRIGGER reject_cover_enqueue")?;
+                tx.execute(
+                    "UPDATE jobs SET not_before=0 WHERE kind='fingerprint' AND target_id=?1",
+                    [missing],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        scheduler.wake();
+    }
+    let cover_count = if fail_enqueue { 4 } else { 3 };
     wait_for(|| {
         count_jobs("kind='fingerprint' AND state='done'") == 3
-            && count_jobs("kind='cover' AND state='done'") == 4
+            && count_jobs("kind='cover' AND state='done'") == cover_count
     });
 
     let current = revisions(good).1.unwrap();
@@ -1343,7 +1486,7 @@ fn scan_logs_are_private_and_fingerprints_relabel_or_enqueue_covers() {
             "kind='cover' AND target_id={} AND priority=2",
             missing.0
         )),
-        2
+        if fail_enqueue { 2 } else { 1 }
     );
     for id in [good, broken] {
         assert_eq!(
@@ -1364,26 +1507,51 @@ fn scan_logs_are_private_and_fingerprints_relabel_or_enqueue_covers() {
         "app_log",
         json!({"args": {"level": "warn", "message": message}}),
     );
-    assert!(scheduler.summary().unwrap().phases.iter().all(|p| {
-        !matches!(
-            p.phase,
-            benzi_core::jobs::JobPhase::Cover | benzi_core::jobs::JobPhase::Fingerprint
-        )
-    }));
-    state.shutdown();
-    let text: String = fs::read_dir(data.join("logs"))
+    assert!(scheduler
+        .summary()
         .unwrap()
-        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-        .collect();
+        .phases
+        .iter()
+        .all(|p| { !matches!(p.phase, JobPhase::Cover | JobPhase::Fingerprint) }));
+    if !fail_enqueue {
+        // 模拟指纹已写且缓存已是正式标签时，任务因重启再次运行。
+        service
+            .db
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE jobs SET state='queued', finished_at=NULL
+                 WHERE kind='fingerprint' AND target_id IN (?1, ?2)",
+                    [good, broken],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        scheduler.wake();
+        wait_for(|| count_jobs("kind='fingerprint' AND state='done'") == 3);
+        assert_eq!(count_jobs("kind='cover'"), 3);
+        scheduler.summary().unwrap();
+    }
+    state.shutdown();
+    let text = read_logs(&data);
     assert!(text.contains("扫描结束"));
     assert!(text.contains("批次结束 阶段=scan"));
-    assert!(text.contains("批次结束 阶段=fingerprint"));
-    let relabels: u64 = text
+    let cover_batches: Vec<_> = text
         .lines()
-        .filter_map(|line| line.split_once("改标签="))
-        .map(|(_, count)| count.parse::<u64>().unwrap())
-        .sum();
-    assert_eq!(relabels, 2);
+        .filter(|line| line.contains("批次结束 阶段=cover"))
+        .collect();
+    assert_eq!(cover_batches.len(), if fail_enqueue { 2 } else { 1 });
+    assert!(cover_batches.iter().all(|line| !line.contains("改标签=")));
+    let fingerprint_batches: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("批次结束 阶段=fingerprint"))
+        .collect();
+    let relabel_count = if fail_enqueue { 2 } else { 3 };
+    assert_eq!(fingerprint_batches.len(), if fail_enqueue { 1 } else { 2 });
+    assert!(fingerprint_batches[0].ends_with(&format!("改标签={relabel_count}")));
+    if !fail_enqueue {
+        assert!(fingerprint_batches[1].ends_with("改标签=0"));
+    }
+    assert!(text.find(cover_batches[0]).unwrap() < text.find(fingerprint_batches[0]).unwrap());
     assert!(text.contains(&format!("ui: {}\n", "字".repeat(2_000))));
     assert!(!text.contains(&message));
     assert!(!text.contains(library.to_str().unwrap()));

@@ -13,7 +13,7 @@ use benzi_core::{
         JobSpec, JobTarget,
     },
     scan::{self, ScanOutcome, ScanRequest},
-    thumbs::{self, CoverJobHandler, ThumbsGcHandler},
+    thumbs::{self, CoverJobHandler, CoverRelabel, ThumbsGcHandler},
 };
 use benzi_ipc::{
     JobId, ScanMode, ScanPhase, ScanProgress, ScanStatus, ScanSummary, ThumbReady, ThumbReadyItem,
@@ -533,32 +533,41 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
     let (edition, source) = service
         .edition_now(id)?
         .ok_or(JobError::Code(ErrorCode::Cancelled))?;
-    if edition.status != editions::EditionStatus::Ok || edition.fingerprint.is_some() {
+    if edition.status != editions::EditionStatus::Ok {
         return Ok(JobOutcome::Done);
     }
-    let Some(mount) = service.root_mount(&source).map_err(JobError::Code)? else {
-        return Ok(JobOutcome::Requeue);
-    };
-    let location = source
-        .resolve(&mount)
-        .map_err(|e| JobError::Code(e.code()))?;
-    let fp = match source.format {
-        editions::EditionFormat::Folder => folder_fp(&location.path),
-        editions::EditionFormat::Zip | editions::EditionFormat::Cbz => {
-            benzi_core::fingerprint::zip_fp(&location.path)
+    // 指纹可能已在上次尝试中提交，后续的封面处理仍需要完成。
+    let fingerprint = if let Some(fingerprint) = edition.fingerprint {
+        fingerprint
+    } else {
+        let Some(mount) = service.root_mount(&source).map_err(JobError::Code)? else {
+            return Ok(JobOutcome::Requeue);
+        };
+        let location = source
+            .resolve(&mount)
+            .map_err(|e| JobError::Code(e.code()))?;
+        let bytes = match source.format {
+            editions::EditionFormat::Folder => folder_fp(&location.path),
+            editions::EditionFormat::Zip | editions::EditionFormat::Cbz => {
+                benzi_core::fingerprint::zip_fp(&location.path)
+            }
         }
-    }
-    .map_err(|e| JobError::Code(e.code()))?;
+        .map_err(|e| JobError::Code(e.code()))?;
+        if service
+            .root_mount(&source)
+            .map_err(JobError::Code)?
+            .as_ref()
+            != Some(&mount)
+        {
+            return Ok(JobOutcome::Requeue);
+        }
+        editions::Fingerprint {
+            bytes,
+            algorithm: FP_ALGO,
+        }
+    };
     if ctx.is_cancelled() {
         return Err(JobError::Code(ErrorCode::Cancelled));
-    }
-    if service
-        .root_mount(&source)
-        .map_err(JobError::Code)?
-        .as_ref()
-        != Some(&mount)
-    {
-        return Ok(JobOutcome::Requeue);
     }
     let work = edition.work_id;
     let root = edition.location.root_id;
@@ -578,10 +587,6 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
         let opts = settings::get(tx)?;
         let quality = u8::try_from(opts.thumb_quality)
             .map_err(|_| DbError::InvalidArgument("封面质量超出范围"))?;
-        let fingerprint = editions::Fingerprint {
-            bytes: fp,
-            algorithm: FP_ALGO,
-        };
         let rev = |fingerprint| {
             thumbs::cover_rev(
                 fingerprint,
@@ -591,15 +596,17 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
                 quality,
             )
         };
-        let previous = rev(current.fingerprint);
-        editions::set_fingerprint(tx, id, Some(fingerprint), now_ms())?;
+        let previous = rev(None);
+        if current.fingerprint.is_none() {
+            editions::set_fingerprint(tx, id, Some(fingerprint), now_ms())?;
+        }
         Ok(Some(Some((previous, rev(Some(fingerprint))))))
     })?;
     let Some((previous, current)) = revisions.ok_or(JobError::Code(ErrorCode::Cancelled))? else {
         return Ok(JobOutcome::Requeue);
     };
     check_target(service, job.task.target)?;
-    let (cover, failure) = thumbs::relabel_cover(
+    let relabel = thumbs::relabel_cover(
         service.db.clone(),
         &service.thumbs,
         id,
@@ -608,27 +615,31 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
     )
     .unwrap_or_else(|e| {
         log::warn!("封面改标签失败 edition={} code={}", id.0, e.code().as_str());
-        (false, false)
+        CoverRelabel::Missing
     });
-    if cover {
-        service.events.send(Event::Thumbs(ThumbReady {
-            items: vec![ThumbReadyItem {
-                edition_id: benzi_ipc::EditionId(id.0),
-                rev: current,
-            }],
-        }));
-    }
-    if cover || failure {
-        ctx.record_cover_relabel();
-    } else {
-        let removing = service.removing_roots.clone();
-        service.db.write(move |tx| {
-            if active_root(tx, &removing, root)? && editions::get(tx, id)?.is_some() {
-                repo::enqueue(tx, &thumbs::cover_job(id, source.volume_id, 2), now_ms())?;
+    match relabel {
+        CoverRelabel::Updated { cover } => {
+            ctx.record_cover_relabel();
+            if cover {
+                service.events.send(Event::Thumbs(ThumbReady {
+                    items: vec![ThumbReadyItem {
+                        edition_id: benzi_ipc::EditionId(id.0),
+                        rev: current,
+                    }],
+                }));
             }
-            Ok(())
-        })?;
-        service.wake();
+        }
+        CoverRelabel::Current => {}
+        CoverRelabel::Missing => {
+            let removing = service.removing_roots.clone();
+            service.db.write(move |tx| {
+                if active_root(tx, &removing, root)? && editions::get(tx, id)?.is_some() {
+                    repo::enqueue(tx, &thumbs::cover_job(id, source.volume_id, 2), now_ms())?;
+                }
+                Ok(())
+            })?;
+            service.wake();
+        }
     }
     service.events.updated(benzi_ipc::WorkId(work.0));
     Ok(JobOutcome::Done)
