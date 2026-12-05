@@ -45,6 +45,7 @@ pub(crate) struct AppState {
     pub(crate) info: AppInfo,
     pub(crate) schema_version: u32,
     pub(crate) logs_opener: logging::LogsOpener,
+    pub(crate) explorer_launcher: Option<crate::reveal::Launcher>,
     service: Result<Arc<Service>, IpcError>,
     lock: Option<File>,
 }
@@ -106,6 +107,7 @@ impl AppState {
                         info,
                         schema_version,
                         logs_opener: logging::open_logs,
+                        explorer_launcher: crate::reveal::LAUNCHER,
                         service: Err(error),
                         lock: None,
                     });
@@ -152,6 +154,7 @@ impl AppState {
             info,
             schema_version,
             logs_opener: logging::open_logs,
+            explorer_launcher: crate::reveal::LAUNCHER,
             service,
             lock: Some(lock),
         })

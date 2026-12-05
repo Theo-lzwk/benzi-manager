@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { WorkId } from "../ipc";
+import type { MenuAnchor } from "./ContextMenu";
 import type { useVirtualWindow } from "./useVirtualWindow";
 
 export const TILE_WIDTH = 180;
@@ -13,6 +14,7 @@ export function VirtualGrid({
   setActive,
   open,
   read,
+  onMenu,
   renderTile,
 }: {
   window: ReturnType<typeof useVirtualWindow>;
@@ -21,6 +23,7 @@ export function VirtualGrid({
   setActive: (index: number) => void;
   open: (id: WorkId) => void;
   read: (id: WorkId) => void;
+  onMenu: (id: WorkId, anchor: MenuAnchor) => void;
   renderTile: (id: WorkId) => ReactNode;
 }) {
   const {
@@ -44,6 +47,23 @@ export function VirtualGrid({
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (ids.length === 0) return;
+    if (
+      event.key === "ContextMenu" ||
+      (event.shiftKey && event.key === "F10")
+    ) {
+      const tile = document.getElementById("work-" + ids[current]);
+      if (!tile) return;
+      event.preventDefault();
+      clearTimeout(clickTimer.current);
+      setActive(current);
+      const rect = tile.getBoundingClientRect();
+      onMenu(ids[current], {
+        x: rect.left,
+        y: rect.bottom,
+        trigger: event.currentTarget,
+      });
+      return;
+    }
     let next = current;
     switch (event.key) {
       case "ArrowLeft":
@@ -97,6 +117,20 @@ export function VirtualGrid({
               aria-selected={index === current}
               aria-posinset={index + 1}
               aria-setsize={ids.length}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                clearTimeout(clickTimer.current);
+                window.focus();
+                setActive(index);
+                onMenu(id, {
+                  x: event.clientX,
+                  y: event.clientY,
+                  trigger:
+                    document.activeElement instanceof HTMLElement
+                      ? document.activeElement
+                      : null,
+                });
+              }}
               style={{
                 width: columnWidth,
                 height: rowHeight - TILE_GAP,
