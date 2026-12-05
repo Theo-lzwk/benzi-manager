@@ -13,21 +13,24 @@ export function ReaderProgress({
 }) {
   const drag = useRef<{ id: number; index: number }>(null);
   const [preview, setPreview] = useState<number>();
-  const finish = useEffectEvent((event: PointerEvent) => {
+  const finish = useEffectEvent((event?: PointerEvent) => {
     const pending = drag.current;
-    if (!pending || event.pointerId !== pending.id) return;
+    if (!pending || (event && event.pointerId !== pending.id)) return;
     drag.current = null;
     setPreview(undefined);
-    if (event.type === "pointerup") go(pending.index);
+    if (event?.type === "pointerup") go(pending.index);
   });
 
   useEffect(() => {
     const release = (event: PointerEvent) => finish(event);
+    const blur = () => finish();
     window.addEventListener("pointerup", release, true);
     window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", blur);
     return () => {
       window.removeEventListener("pointerup", release, true);
       window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", blur);
     };
   }, []);
 

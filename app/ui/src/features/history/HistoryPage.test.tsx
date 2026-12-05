@@ -60,15 +60,15 @@ function entry(
 }
 
 test("固定本地时区下按今天、昨天、本年日期和跨年日期分组", () => {
-  vi.stubEnv("TZ", "Etc/UTC");
+  vi.stubEnv("TZ", "Asia/Tokyo");
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-12-06T00:05:00Z"));
+  vi.setSystemTime(new Date("2026-12-05T15:05:00Z"));
   const entries = [
-    entry(1, { endedAt: Date.parse("2026-12-06T00:04:00Z") }),
-    entry(2, { endedAt: Date.parse("2026-12-05T23:50:00Z") }),
-    entry(3, { endedAt: Date.parse("2026-12-03T21:40:00Z") }),
-    entry(4, { endedAt: Date.parse("2026-12-03T00:01:00Z") }),
-    entry(5, { endedAt: Date.parse("2025-12-03T10:10:00Z") }),
+    entry(1, { endedAt: Date.parse("2026-12-05T15:04:00Z") }),
+    entry(2, { endedAt: Date.parse("2026-12-05T14:50:00Z") }),
+    entry(3, { endedAt: Date.parse("2026-12-03T12:40:00Z") }),
+    entry(4, { endedAt: Date.parse("2026-12-02T15:01:00Z") }),
+    entry(5, { endedAt: Date.parse("2025-12-02T15:10:00Z") }),
   ];
   expect(
     historyGroups(entries).map(({ label, entries }) => [
@@ -84,8 +84,8 @@ test("固定本地时区下按今天、昨天、本年日期和跨年日期分�
   expect(
     readingTime(
       entry(6, {
-        startedAt: Date.parse("2026-12-03T21:05:00Z"),
-        endedAt: Date.parse("2026-12-03T21:40:00Z"),
+        startedAt: Date.parse("2026-12-03T12:05:00Z"),
+        endedAt: Date.parse("2026-12-03T12:40:00Z"),
       }),
     ),
   ).toBe("21:05–21:40");
