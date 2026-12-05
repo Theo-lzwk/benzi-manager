@@ -107,10 +107,12 @@ export function useVirtualWindow(
     const rowTop = Math.floor(index / columns) * lineHeight;
     const node = ref.current;
     if (!node) return;
-    if (rowTop < node.scrollTop) node.scrollTop = rowTop;
-    else if (rowTop + lineHeight > node.scrollTop + viewport.height) {
-      node.scrollTop = rowTop + lineHeight - viewport.height;
-    }
+    const bottomAligned = rowTop + lineHeight - viewport.height;
+    // 行比视口高时，首尾对齐之间的滚动位置都能铺满视口。
+    const minTop = Math.min(rowTop, bottomAligned);
+    const maxTop = Math.max(rowTop, bottomAligned);
+    const top = Math.max(minTop, Math.min(node.scrollTop, maxTop));
+    if (top !== node.scrollTop) node.scrollTop = top;
     measure();
   }
 

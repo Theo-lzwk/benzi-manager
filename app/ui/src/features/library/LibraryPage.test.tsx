@@ -120,6 +120,22 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
       ),
     ),
   );
+
+  Object.defineProperty(grid, "clientHeight", {
+    configurable: true,
+    value: 200,
+  });
+  grid.scrollTop = 0;
+  act(() => notifyResize?.());
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  expect(grid.getAttribute("aria-activedescendant")).toBe("work-9");
+  const revealedTop = grid.scrollTop;
+  expect(revealedTop).toBeGreaterThanOrEqual(row);
+  expect(revealedTop).toBeLessThanOrEqual(row * 2 - 200);
+  fireEvent.keyDown(grid, { key: "ArrowRight" });
+  expect(grid.getAttribute("aria-activedescendant")).toBe("work-10");
+  expect(grid.scrollTop).toBe(revealedTop);
+
   unmount();
   expect(disconnect).toHaveBeenCalled();
 });
