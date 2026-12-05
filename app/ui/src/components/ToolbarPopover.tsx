@@ -86,6 +86,10 @@ export function ToolbarPopover({
     <div
       className="toolbar-popover"
       ref={root}
+      onBlur={(event) => {
+        if (menu && open && !event.currentTarget.contains(event.relatedTarget))
+          setState("closed");
+      }}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
         if (

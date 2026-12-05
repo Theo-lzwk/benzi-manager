@@ -175,7 +175,7 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
 });
 
 test("分面计数等待 200 ms，丢弃后到的旧响应", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   let finishOld: (value: LibraryFacets) => void = () => undefined;
   const old = new Promise<LibraryFacets>((resolve) => {
     finishOld = resolve;
@@ -284,6 +284,15 @@ test("排序菜单支持方向键、Enter 选中并查询、Esc 关闭后还原�
   fireEvent.keyDown(random, { key: "Escape" });
   expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
   expect(document.activeElement).toBe(trigger);
+
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(
+    screen.getByRole("menuitemradio", { name: "标题" }),
+  );
+  const outside = search();
+  act(() => outside.focus());
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(document.activeElement).toBe(outside);
 });
 
 test("数量按总数位数占位，零值隐藏并仅弱化未选中的名称", () => {
