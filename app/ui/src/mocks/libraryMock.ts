@@ -13,6 +13,7 @@ import {
   type FoldersArgs,
   type IpcError,
   type JobsSummary,
+  type LibraryFacets,
   type LibraryQuery,
   type LibraryQueryResult,
   type OpenEditionResult,
@@ -27,6 +28,7 @@ import {
   type Settings,
   type SetRatingArgs,
   type TagDto,
+  type TagCount,
   type TagsListArgs,
   type ViewportArgs,
   type VolumeDto,
@@ -35,6 +37,10 @@ import {
   type WorkDetail,
   type WorkId,
   type WorkTagDto,
+  type WorksArgs,
+  type WorksRatingArgs,
+  type WorksTagArgs,
+  type WorksUntagArgs,
 } from "../ipc";
 import { emitMockEvent } from "../ipc/mockEvents";
 import { normalizeTag } from "../features/detail/tagNames";
@@ -299,30 +305,105 @@ export function createLibraryMock(
       }));
   }
 
-  function query(args: LibraryQuery): LibraryQueryResult {
-    const text = normalizeTag(args.text ?? "");
-    const found = [...cards.values()].filter((card) => {
-      const matchesStatus =
-        args.status === "all" ||
-        (args.status === "ok"
-          ? card.status === "ok" || card.status === "offline"
-          : card.status === "missing");
+  function searchFold(text: string) {
+    return normalizeTag(text)
+      .replace(/[ァ-ヶ]/gu, (ch) =>
+        String.fromCharCode(ch.charCodeAt(0) - 0x60),
+      )
+      .replace(/\s+/gu, " ");
+  }
+
+  function seriesFor(id: WorkId): WorkDetail["series"] {
+    return id % 5 === 1
+      ? [
+          {
+            seriesId: 1,
+            name: "示例系列",
+            ordinal: (id % 9) + 1,
+            source: "folder",
+          },
+        ]
+      : [];
+  }
+
+  function matching(args: LibraryQuery) {
+    const words = Array.from(
+      (args.text ?? "").matchAll(/(?:[^\s"]|"[^"]*("|$))+/gu),
+      ([word]) => {
+        const negative = word.startsWith("-");
+        const token = negative ? word.slice(1) : word;
+        const separator = token.search(/[:：]/u);
+        const head = separator < 0 ? "" : searchFold(token.slice(0, separator));
+        const scope = [
+          "title",
+          "series",
+          "tag",
+          "author",
+          "circle",
+          "ip",
+          "character",
+          "content",
+          "language",
+          "group",
+          "attribute",
+          "source",
+          "type",
+          "personal",
+        ].includes(head)
+          ? head
+          : "";
+        const value = scope ? token.slice(separator + 1) : token;
+        return { negative, scope, term: searchFold(value.replaceAll('"', "")) };
+      },
+    ).filter(({ term }) => term);
+    return [...cards.values()].filter((card) => {
       if (
-        !matchesStatus ||
+        (args.status !== "all" && card.status !== args.status) ||
         (args.rootId !== null && rootOf.get(card.id) !== args.rootId) ||
+        (args.unrated && card.rating !== null) ||
         (args.ratingMin !== null &&
           (card.rating === null || card.rating < args.ratingMin)) ||
-        (text && !normalizeTag(card.title).includes(text))
+        (args.ratingMax !== null &&
+          (card.rating === null || card.rating > args.ratingMax)) ||
+        (args.formats.length > 0 && !args.formats.includes(card.format)) ||
+        (args.seriesId !== null &&
+          !seriesFor(card.id).some(
+            (series) => series.seriesId === args.seriesId,
+          ))
       )
         return false;
-      if (args.includeTags.length === 0 && args.excludeTags.length === 0)
+      if (
+        !words.length &&
+        args.includeTags.length === 0 &&
+        args.excludeTags.length === 0
+      )
         return true;
-      const tagIds = new Set(getWorkTags(card.id).map((entry) => entry.tag.id));
+      const entries = getWorkTags(card.id);
+      const tagIds = new Set(entries.map((entry) => entry.tag.id));
       return (
+        words.every(({ negative, scope, term }) => {
+          const found =
+            ((!scope || scope === "title") &&
+              searchFold(card.title).includes(term)) ||
+            ((!scope || scope === "series") &&
+              seriesFor(card.id).some((series) =>
+                searchFold(series.name).includes(term),
+              )) ||
+            entries.some(
+              ({ tag }) =>
+                (!scope || scope === "tag" || scope === tag.namespace) &&
+                searchFold(tag.name).includes(term),
+            );
+          return found !== negative;
+        }) &&
         args.includeTags.every((id) => tagIds.has(id)) &&
         args.excludeTags.every((id) => !tagIds.has(id))
       );
     });
+  }
+
+  function query(args: LibraryQuery): LibraryQueryResult {
+    const found = matching(args);
     const seed = args.randomSeed ?? 0;
     const randomOrder = (id: WorkId) =>
       Math.imul((id + seed) ^ ((id + seed) >>> 16), 0x45d9f3b) >>> 0;
@@ -348,12 +429,67 @@ export function createLibraryMock(
     return { ids: found.map((card) => card.id), total: found.length };
   }
 
-  function update(id: WorkId) {
+  function tagCounts(ids: WorkId[]): TagCount[] {
+    const counts = new Map<number, TagCount>();
+    for (const id of ids) {
+      for (const { tag } of getWorkTags(id)) {
+        const previous = counts.get(tag.id);
+        if (previous) previous.count++;
+        else counts.set(tag.id, { tag, count: 1 });
+      }
+    }
+    return [...counts.values()].sort(
+      (a, b) => b.count - a.count || a.tag.id - b.tag.id,
+    );
+  }
+
+  function facets(args: LibraryQuery): LibraryFacets {
+    function group<K>(
+      fields: Partial<LibraryQuery>,
+      value: (card: WorkCard) => K,
+    ) {
+      const counts = new Map<K, number>();
+      for (const card of matching({ ...args, ...fields })) {
+        const key = value(card);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      return [...counts];
+    }
+    const ids = matching(args).map(({ id }) => id);
+    return {
+      total: ids.length,
+      formats: group({ formats: [] }, ({ format }) => format).map(
+        ([format, count]) => ({ format, count }),
+      ),
+      statuses: group({ status: "all" }, ({ status }) => status).flatMap(
+        ([status, count]) =>
+          status === "ok" || status === "missing" ? [{ status, count }] : [],
+      ),
+      roots: group({ rootId: null }, ({ id }) => rootOf.get(id)).flatMap(
+        ([rootId, count]) => (rootId === undefined ? [] : [{ rootId, count }]),
+      ),
+      ratings: group(
+        { unrated: false, ratingMin: null, ratingMax: null },
+        ({ rating }) => (rating === null ? null : Math.floor(rating)),
+      ).map(([bucket, count]) => ({ bucket, count })),
+      series: group(
+        { seriesId: null },
+        ({ id }) => seriesFor(id)[0]?.seriesId,
+      ).flatMap(([seriesId, count]) =>
+        seriesId === undefined ? [] : [{ seriesId, name: "示例系列", count }],
+      ),
+      tags: tagCounts(ids)
+        .filter(({ tag }) => !args.includeTags.includes(tag.id))
+        .slice(0, 30),
+    };
+  }
+
+  function update(ids: WorkId[]) {
     void emitMockEvent(EVENTS.libraryChanged, {
       added: [],
-      updated: [id],
+      updated: ids.length > 1000 ? [] : ids,
       removed: [],
-      reset: false,
+      reset: ids.length > 1000,
     });
   }
 
@@ -397,21 +533,74 @@ export function createLibraryMock(
       card,
       editions: [edition],
       tags: getWorkTags(id),
-      series:
-        id % 5 === 1
-          ? [
-              {
-                seriesId: 1,
-                name: "示例系列",
-                ordinal: (id % 9) + 1,
-                source: "folder",
-              },
-            ]
-          : [],
+      series: seriesFor(id),
       folderPath,
       acquiredAt: null,
       ratingSource: sources.get(id) ?? null,
     };
+  }
+
+  function selectedIds({ workIds }: WorksArgs) {
+    if (workIds.length === 0 || workIds.length > 50_000)
+      fail("invalid_argument", "批量操作须选中 1 至 50000 本作品");
+    return [...new Set(workIds)].filter((id) => cards.has(id));
+  }
+
+  function rate(ids: WorkId[], rating: SetRatingArgs["rating"]) {
+    if (
+      rating !== null &&
+      (rating < 0 || rating > 10 || !Number.isInteger(rating * 2))
+    )
+      fail("invalid_argument", "评分应为 0 到 10 分，步长 0.5");
+    for (const id of ids) {
+      const card = required(cards.get(id), "找不到示例作品");
+      card.rating = rating;
+      if (rating === null) sources.delete(id);
+      else sources.set(id, "manual");
+    }
+    update(ids);
+  }
+
+  function addTag(
+    ids: WorkId[],
+    { namespace, name }: Omit<AddTagArgs, "workId">,
+  ) {
+    const normal = normalizeTag(name);
+    if (!normal) fail("invalid_argument", "标签名称不能为空");
+    let tag = [...tags.values()].find(
+      (tag) => tag.namespace === namespace && normalizeTag(tag.name) === normal,
+    );
+    if (!tag) {
+      tag = { id: ++tagId, namespace, name: name.trim(), workCount: 0 };
+      tags.set(tag.id, tag);
+    }
+    const entry = manualTag(tag);
+    for (const id of ids) {
+      vetoes.get(id)?.delete(tag.id);
+      workTags.set(id, [
+        ...getWorkTags(id).filter((old) => old.tag.id !== entry.tag.id),
+        entry,
+      ]);
+    }
+    update(ids);
+    return entry;
+  }
+
+  function untag(ids: WorkId[], tagId: TagDto["id"]) {
+    for (const id of ids) {
+      const entries = getWorkTags(id);
+      const removed = entries.find((entry) => entry.tag.id === tagId);
+      if (removed && removed.source !== "manual") {
+        const veto = vetoes.get(id) ?? new Set();
+        veto.add(tagId);
+        vetoes.set(id, veto);
+      }
+      workTags.set(
+        id,
+        entries.filter((entry) => entry.tag.id !== tagId),
+      );
+    }
+    update(ids);
   }
 
   return (name, payload) => {
@@ -487,6 +676,8 @@ export function createLibraryMock(
         }));
       case "library_query":
         return query(args as LibraryQuery);
+      case "library_facets":
+        return facets(args as LibraryQuery);
       case "library_cards": {
         const { ids } = args as CardsArgs;
         if (ids.length > 200)
@@ -497,56 +688,34 @@ export function createLibraryMock(
         return detail((args as WorkArgs).workId);
       case "work_set_rating": {
         const { workId, rating } = args as SetRatingArgs;
-        const card = required(cards.get(workId), "找不到示例作品");
-        if (
-          rating !== null &&
-          (rating < 0 || rating > 10 || !Number.isInteger(rating * 2))
-        ) {
-          fail("invalid_argument", "评分应为 0 到 10 分，步长 0.5");
-        }
-        card.rating = rating;
-        if (rating === null) sources.delete(workId);
-        else sources.set(workId, "manual");
-        update(workId);
+        rate([workId], rating);
         return null;
       }
       case "work_add_tag": {
-        const { workId, namespace, name } = args as AddTagArgs;
+        const { workId, ...tag } = args as AddTagArgs;
         required(cards.get(workId), "找不到示例作品");
-        const normal = normalizeTag(name);
-        if (!normal) fail("invalid_argument", "标签名称不能为空");
-        let tag = [...tags.values()].find(
-          (tag) =>
-            tag.namespace === namespace && normalizeTag(tag.name) === normal,
-        );
-        if (!tag) {
-          tag = { id: ++tagId, namespace, name: name.trim(), workCount: 0 };
-          tags.set(tag.id, tag);
-        }
-        const entry = manualTag(tag);
-        vetoes.get(workId)?.delete(tag.id);
-        workTags.set(workId, [
-          ...getWorkTags(workId).filter((old) => old.tag.id !== entry.tag.id),
-          entry,
-        ]);
-        update(workId);
-        return entry;
+        return addTag([workId], tag);
       }
       case "work_remove_tag": {
         const { workId, tagId } = args as RemoveTagArgs;
         required(cards.get(workId), "找不到示例作品");
-        const entries = getWorkTags(workId);
-        const removed = entries.find((entry) => entry.tag.id === tagId);
-        if (removed && removed.source !== "manual") {
-          const veto = vetoes.get(workId) ?? new Set();
-          veto.add(tagId);
-          vetoes.set(workId, veto);
-        }
-        workTags.set(
-          workId,
-          entries.filter((entry) => entry.tag.id !== tagId),
-        );
-        update(workId);
+        untag([workId], tagId);
+        return null;
+      }
+      case "works_tag_counts":
+        return tagCounts(selectedIds(args as WorksArgs));
+      case "works_add_tag": {
+        const batch = args as WorksTagArgs;
+        return addTag(selectedIds(batch), batch).tag;
+      }
+      case "works_remove_tag": {
+        const batch = args as WorksUntagArgs;
+        untag(selectedIds(batch), batch.tagId);
+        return null;
+      }
+      case "works_set_rating": {
+        const batch = args as WorksRatingArgs;
+        rate(selectedIds(batch), batch.rating);
         return null;
       }
       case "tags_list": {
@@ -628,7 +797,7 @@ export function createLibraryMock(
           fail("invalid_argument", "页码超出范围");
         card.progressPage = page;
         card.lastReadAt = Date.now();
-        update(editionId);
+        update([editionId]);
         return null;
       }
       case "covers_set_viewport": {
