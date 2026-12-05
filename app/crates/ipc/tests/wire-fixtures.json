@@ -1,4 +1,6 @@
 {
+  "WindowCloseArgs": { "action": "tray" },
+  "SetFullscreenArgs": { "fullscreen": true },
   "AppInfo": {
     "version": "0.0.5",
     "dataDir": "测试/数据",

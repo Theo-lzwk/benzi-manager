@@ -620,6 +620,7 @@ export function createLibraryMock(
         return "Z:/示例新增目录";
       case "app_log":
       case "app_open_logs":
+      case "app_window_close":
         return null;
       case "roots_list":
         return [...roots.values()].map((root) => ({ ...root }));

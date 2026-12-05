@@ -1,9 +1,11 @@
 import {
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
   useRef,
   useState,
   type KeyboardEvent,
+  type Ref,
 } from "react";
 import { Modal } from "../../components/Feedback";
 import {
@@ -26,14 +28,20 @@ function readDirection() {
   }
 }
 
+export type ViewerHandle = {
+  saveProgress: () => Promise<void> | undefined;
+};
+
 export function Viewer({
   editionId,
   previousSave,
   onClose,
+  ref,
 }: {
   editionId: EditionId;
   previousSave?: Promise<void>;
   onClose: (save?: Promise<void>) => void;
+  ref?: Ref<ViewerHandle>;
 }) {
   const { report } = useFeedback();
   const [edition, setEdition] = useState<OpenEditionResult>();
@@ -97,11 +105,17 @@ export function Viewer({
     };
   }, [edition]);
 
+  function flushProgress() {
+    clearTimeout(debounce.current);
+    return edition?.pageCount ? saveProgress() : undefined;
+  }
+
+  useImperativeHandle(ref, () => ({ saveProgress: flushProgress }));
+
   function close() {
     if (closing.current) return;
     closing.current = true;
-    clearTimeout(debounce.current);
-    onClose(edition?.pageCount ? saveProgress() : undefined);
+    onClose(flushProgress());
   }
 
   function go(target: number) {

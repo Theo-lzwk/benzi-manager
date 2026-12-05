@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PreviewCover } from "../components/Cover";
 import { reportFailure, Toasts, type Notice } from "../components/Feedback";
@@ -8,7 +8,7 @@ import { FoldersPage } from "../features/folders/FoldersPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
-import { Viewer } from "../features/viewer/Viewer";
+import { Viewer, type ViewerHandle } from "../features/viewer/Viewer";
 import {
   commands,
   EVENTS,
@@ -27,6 +27,7 @@ import { useIpcEvent } from "../state/useIpcEvent";
 import { useResource } from "../state/useResource";
 import { SettingsPage } from "./SettingsPage";
 import { StatusBar } from "./StatusBar";
+import { WindowClose } from "./WindowClose";
 
 let nextNoticeId = 0;
 const resetLibrary: LibraryChanged = {
@@ -95,6 +96,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const themeLabel = theme === "dark" ? "切换到浅色" : "切换到深色";
   const [detail, setDetail] = useState<WorkId>();
   const [reading, setReading] = useState<EditionId>();
+  const viewer = useRef<ViewerHandle>(null);
   const [lastSave, setLastSave] = useState<Promise<void>>();
   const [libraryRefresh, setLibraryRefresh] = useState(0);
   const [foldersRevision, setFoldersRevision] = useState(0);
@@ -302,6 +304,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       {reading !== undefined && (
         <Viewer
           key={`viewer-${reading}`}
+          ref={viewer}
           editionId={reading}
           previousSave={lastSave}
           onClose={(save) => {
@@ -310,6 +313,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           }}
         />
       )}
+      <WindowClose viewer={viewer} />
     </div>
   );
 }

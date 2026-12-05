@@ -60,6 +60,7 @@ fn open_app(data_dir: &Path) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
 fn mock_app(state: AppState) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
     let app = register(mock_builder())
         .manage(state)
+        .manage(crate::window::CloseRequests::default())
         .build(mock_context(noop_assets()))
         .unwrap();
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -105,17 +106,18 @@ fn main_window_can_listen_and_unlisten_with_app_permissions() {
         .data_directory(std::env::temp_dir())
         .build()
         .unwrap();
-    let event = "app:services";
-    let id: u32 = call(
-        &webview,
-        "plugin:event|listen",
-        json!({"event": event, "target": { "kind": "Any" }, "handler": 1}),
-    );
-    call::<()>(
-        &webview,
-        "plugin:event|unlisten",
-        json!({"event": event, "eventId": id}),
-    );
+    for event in EVENTS {
+        let id: u32 = call(
+            &webview,
+            "plugin:event|listen",
+            json!({"event": event.name, "target": { "kind": "Any" }, "handler": 1}),
+        );
+        call::<()>(
+            &webview,
+            "plugin:event|unlisten",
+            json!({"event": event.name, "eventId": id}),
+        );
+    }
 }
 
 #[test]
@@ -144,8 +146,13 @@ fn invokes_every_command_through_the_registered_handler() {
             let info = call::<AppInfo>(&window, command.name, body);
             assert_eq!(info.schema_version, 99);
             assert_eq!(info.version, "0.1.6-test");
-        } else if command.name == "app_log" {
+        } else if matches!(
+            command.name,
+            "app_log" | "app_window_close" | "window_set_fullscreen"
+        ) {
             call::<()>(&window, command.name, body);
+        } else if command.name == "window_is_fullscreen" {
+            call::<bool>(&window, command.name, body);
         } else if command.name == "app_open_logs" {
             let expected = if cfg!(windows) {
                 benzi_ipc::ErrorCode::PathNotAllowed
