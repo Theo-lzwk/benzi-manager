@@ -1,7 +1,8 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { MenuAnchor } from "./ContextMenu";
 import type { useVirtualWindow } from "./useVirtualWindow";
+import { useWorkClicks, type WorkClicks } from "./useWorkClicks";
 
 export const TILE_WIDTH = 180;
 export const TILE_GAP = 16;
@@ -12,8 +13,8 @@ export function VirtualGrid({
   ids,
   active,
   setActive,
-  open,
-  read,
+  clicks,
+  selected,
   onMenu,
   renderTile,
 }: {
@@ -21,8 +22,8 @@ export function VirtualGrid({
   ids: WorkId[];
   active: number;
   setActive: (index: number) => void;
-  open: (id: WorkId) => void;
-  read: (id: WorkId) => void;
+  clicks: WorkClicks;
+  selected: ReadonlySet<WorkId>;
   onMenu: (id: WorkId, anchor: MenuAnchor) => void;
   renderTile: (id: WorkId) => ReactNode;
 }) {
@@ -38,8 +39,7 @@ export function VirtualGrid({
     onScroll,
     height,
   } = window;
-  const clickTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(clickTimer.current), []);
+  const work = useWorkClicks(clicks);
   const current =
     active >= window.visibleStart && active < window.visibleEnd
       ? active
@@ -54,7 +54,7 @@ export function VirtualGrid({
       const tile = document.getElementById("work-" + ids[current]);
       if (!tile) return;
       event.preventDefault();
-      clearTimeout(clickTimer.current);
+      work.cancel();
       setActive(current);
       const rect = tile.getBoundingClientRect();
       onMenu(ids[current], {
@@ -79,8 +79,7 @@ export function VirtualGrid({
         next += columns;
         break;
       case "Enter":
-        clearTimeout(clickTimer.current);
-        open(ids[current]);
+        work.open(ids[current]);
         event.preventDefault();
         return;
       default:
@@ -99,6 +98,7 @@ export function VirtualGrid({
       onScroll={onScroll}
       role="listbox"
       aria-label="封面墙"
+      aria-multiselectable
       tabIndex={0}
       onKeyDown={onKeyDown}
       aria-activedescendant={"work-" + ids[current]}
@@ -114,12 +114,13 @@ export function VirtualGrid({
               id={"work-" + id}
               key={id}
               role="option"
-              aria-selected={index === current}
+              aria-selected={selected.has(id)}
+              data-active={index === current}
               aria-posinset={index + 1}
               aria-setsize={ids.length}
               onContextMenu={(event) => {
                 event.preventDefault();
-                clearTimeout(clickTimer.current);
+                work.cancel();
                 window.focus();
                 setActive(index);
                 onMenu(id, {
@@ -139,20 +140,16 @@ export function VirtualGrid({
               onClick={(event) => {
                 window.focus();
                 setActive(index);
-                clearTimeout(clickTimer.current);
-                // 等待双击判定，避免详情弹窗拦截第二次点击。
-                if (event.detail === 1) {
-                  clickTimer.current = setTimeout(() => open(id), 500);
-                } else if (event.detail === 0) {
-                  open(id);
-                }
+                work.click(event, id);
               }}
-              onDoubleClick={() => {
-                clearTimeout(clickTimer.current);
-                read(id);
-              }}
+              onDoubleClick={(event) => work.doubleClick(event, id)}
             >
               {renderTile(id)}
+              {selected.has(id) && (
+                <span className="selection-check" aria-hidden="true">
+                  ✓
+                </span>
+              )}
             </div>
           );
         })}

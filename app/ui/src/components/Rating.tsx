@@ -85,6 +85,7 @@ export function Rating({
           <button
             type="button"
             key={index}
+            data-popover-focus={index === 0 ? true : undefined}
             aria-disabled={disabled}
             aria-label={index + 1 + " 颗心"}
             onClick={(event) => {

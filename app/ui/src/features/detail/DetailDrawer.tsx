@@ -12,6 +12,8 @@ import { Rating } from "../../components/Rating";
 import {
   commands,
   type EditionId,
+  type TagDto,
+  type TagId,
   type TagNamespace,
   type WorkDetail,
   type WorkId,
@@ -28,6 +30,7 @@ type Edit = (detail: WorkDetail) => WorkDetail;
 export function DetailDrawer({
   workId,
   close,
+  onFilterTag,
   onChanged,
   openViewer,
   refresh,
@@ -36,6 +39,7 @@ export function DetailDrawer({
 }: {
   workId: WorkId;
   close: () => void;
+  onFilterTag: (tag: TagDto) => void;
   onChanged: (id: WorkId) => void;
   openViewer: (id: EditionId) => void;
   refresh: number;
@@ -47,12 +51,34 @@ export function DetailDrawer({
   const resource = useResource(load, refresh);
   const [optimistic, setOptimistic] = useState<{ edit: Edit }>();
   const [confirmTag, setConfirmTag] = useState<WorkTagDto>();
+  const [highlightedTag, setHighlightedTag] = useState<TagId>();
   const detail =
     resource.value && (optimistic?.edit(resource.value) ?? resource.value);
   const card = detail?.card;
   const primary = detail?.editions.find(
     (edition) => edition.id === card?.primaryEditionId,
   );
+  const groups = namespaces
+    .map((namespace) => ({
+      namespace,
+      tags:
+        detail?.tags.filter((entry) => entry.tag.namespace === namespace) ?? [],
+    }))
+    .filter(({ tags }) => tags.length > 0);
+  const lastTag = groups.at(-1)?.tags.at(-1);
+
+  function backspaceTag() {
+    if (!lastTag) return;
+    if (highlightedTag === lastTag.tag.id) {
+      setHighlightedTag(undefined);
+      removeTag(lastTag);
+    } else {
+      setHighlightedTag(lastTag.tag.id);
+      document
+        .getElementById("detail-tag-" + lastTag.tag.id)
+        ?.scrollIntoView?.({ block: "nearest" });
+    }
+  }
 
   async function mutate(
     edit: Edit,
@@ -177,62 +203,65 @@ export function DetailDrawer({
             </div>
           </div>
           <section className="detail-section">
-            <h3>文件夹</h3>
-            {detail.folderPath.length ? (
-              <ol className="breadcrumbs" aria-label="相对文件夹路径">
-                {detail.folderPath.map((segment, index) => (
-                  <li key={index}>{segment}</li>
-                ))}
-              </ol>
-            ) : (
-              <p className="muted">根目录</p>
-            )}
-          </section>
-          <section className="detail-section">
             <h3>标签</h3>
-            {namespaces.map((namespace) => {
-              const tags = detail.tags.filter(
-                (entry) => entry.tag.namespace === namespace,
-              );
-              return (
-                tags.length > 0 && (
-                  <div key={namespace} className="tag-group">
-                    <h4>{tagNames[namespace]}</h4>
-                    <ul>
-                      {tags.map((entry) => (
-                        <li
-                          key={entry.tag.id}
-                          className={
-                            entry.source === "manual" ? "tag" : "tag automatic"
-                          }
+            <div className="detail-tags">
+              {groups.map(({ namespace, tags }) => (
+                <div key={namespace} className="tag-group">
+                  <h4>{tagNames[namespace]}</h4>
+                  <ul>
+                    {tags.map((entry) => (
+                      <li
+                        key={entry.tag.id}
+                        id={"detail-tag-" + entry.tag.id}
+                        data-highlighted={highlightedTag === entry.tag.id}
+                        className={
+                          entry.source === "manual" ? "tag" : "tag automatic"
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="tag-filter-link"
+                          aria-label={"筛选标签 " + entry.tag.name}
+                          disabled={entry.tag.id < 1}
+                          onClick={() => onFilterTag(entry.tag)}
                         >
                           {entry.tag.name}
-                          <button
-                            type="button"
-                            disabled={!!optimistic}
-                            aria-label={"删除标签 " + entry.tag.name}
-                            onClick={() =>
-                              entry.source === "manual"
-                                ? removeTag(entry)
-                                : setConfirmTag(entry)
-                            }
-                          >
-                            <Icon name="close" width="13" height="13" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )
-              );
-            })}
-            <TagEditor disabled={!!optimistic} add={addTag} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!!optimistic}
+                          aria-label={"删除标签 " + entry.tag.name}
+                          onClick={() =>
+                            entry.source === "manual"
+                              ? removeTag(entry)
+                              : setConfirmTag(entry)
+                          }
+                        >
+                          <Icon name="close" width="13" height="13" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+            <TagEditor
+              disabled={!!optimistic}
+              add={addTag}
+              onEmptyBackspace={backspaceTag}
+              onResetBackspace={() => setHighlightedTag(undefined)}
+            />
+            <span className="visually-hidden" role="status">
+              {highlightedTag === lastTag?.tag.id &&
+                lastTag &&
+                "再按一次退格键删除「" + lastTag.tag.name + "」"}
+            </span>
           </section>
           <section className="detail-section">
             <h3>
               版本 <span className="muted">{detail.editions.length}</span>
             </h3>
-            <ul className="detail-entries">
+            <ul className="detail-entries detail-editions">
               {detail.editions.map((edition) => (
                 <li key={edition.id}>
                   <span>{edition.relPath}</span>
@@ -243,6 +272,18 @@ export function DetailDrawer({
                 </li>
               ))}
             </ul>
+          </section>
+          <section className="detail-section">
+            <h3>文件夹</h3>
+            {detail.folderPath.length ? (
+              <ol className="breadcrumbs" aria-label="相对文件夹路径">
+                {detail.folderPath.map((segment, index) => (
+                  <li key={index}>{segment}</li>
+                ))}
+              </ol>
+            ) : (
+              <p className="muted">根目录</p>
+            )}
           </section>
           <section className="detail-section">
             <h3>系列</h3>

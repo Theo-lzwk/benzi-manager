@@ -6,6 +6,7 @@ import { Icon } from "../components/Icon";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
 import { LibraryPage } from "../features/library/LibraryPage";
+import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
 import { Viewer } from "../features/viewer/Viewer";
 import {
@@ -84,6 +85,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const info = useResource(commands.appInfo);
   const [services, setServices] = useState<ServicesStatus>();
   const roots = useResource(commands.rootsList);
+  const filters = useLibraryFilters();
   const initialJobs = useResource(commands.jobsSummary);
   const [jobs, setJobs] = useState<JobsSummary>();
   const [scans, setScans] = useState<Map<JobId, ScanProgress>>(() => new Map());
@@ -243,7 +245,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             <LibraryPage
               store={store}
               refresh={libraryRefresh}
-              hasRoots={roots.value && roots.value.length > 0}
+              roots={roots.value}
+              filters={filters}
               scanningFound={scanningFound}
               goToRoots={() => setPage("roots")}
               open={setDetail}
@@ -279,6 +282,10 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           store={store}
           refresh={detailRefresh}
           close={() => setDetail(undefined)}
+          onFilterTag={(tag) => {
+            filters.setTag(tag, "include");
+            setDetail(undefined);
+          }}
           preview={preview}
           openViewer={setReading}
           onChanged={(id) => {

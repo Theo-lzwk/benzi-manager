@@ -2,6 +2,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { MenuAnchor } from "./ContextMenu";
 import type { useVirtualWindow } from "./useVirtualWindow";
+import { useWorkClicks, type WorkClicks } from "./useWorkClicks";
 
 export const LIST_ROW_HEIGHT = 52;
 export function VirtualList({
@@ -9,6 +10,8 @@ export function VirtualList({
   ids,
   active,
   setActive,
+  clicks,
+  selected,
   onMenu,
   header,
   renderRow,
@@ -17,11 +20,14 @@ export function VirtualList({
   ids: WorkId[];
   active: number;
   setActive: (index: number) => void;
+  clicks: WorkClicks;
+  selected: ReadonlySet<WorkId>;
   onMenu: (id: WorkId, anchor: MenuAnchor) => void;
   header: ReactNode;
   renderRow: (id: WorkId) => ReactNode;
 }) {
   const { attach, onScroll, height, start, end } = window;
+  const work = useWorkClicks(clicks);
   const current =
     active >= window.visibleStart && active < window.visibleEnd
       ? active
@@ -30,12 +36,30 @@ export function VirtualList({
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>, index: number) {
     const id = ids[index];
     if (id === undefined) return;
+    if (event.target === event.currentTarget) {
+      if (event.key === "Enter") {
+        work.open(id);
+        event.preventDefault();
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const next = Math.min(
+          ids.length - 1,
+          Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)),
+        );
+        setActive(next);
+        window.reveal(next);
+        event.preventDefault();
+        return;
+      }
+    }
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
       return;
     const row = document.getElementById("work-" + id);
     if (!row) return;
     event.preventDefault();
     event.stopPropagation();
+    work.cancel();
     setActive(index);
     const rect = row.getBoundingClientRect();
     onMenu(id, {
@@ -51,8 +75,9 @@ export function VirtualList({
   return (
     <div
       className="virtual-table"
-      role="table"
+      role="grid"
       aria-label="作品列表"
+      aria-multiselectable
       aria-rowcount={ids.length + 1}
     >
       <div className="work-row work-head" role="row" aria-rowindex={1}>
@@ -77,10 +102,12 @@ export function VirtualList({
                 role="row"
                 aria-rowindex={index + 2}
                 aria-current={index === current ? true : undefined}
+                aria-selected={selected.has(id)}
                 onFocus={() => setActive(index)}
                 onKeyDown={(event) => onKeyDown(event, index)}
                 onContextMenu={(event) => {
                   event.preventDefault();
+                  work.cancel();
                   window.focus();
                   setActive(index);
                   onMenu(id, {
@@ -92,11 +119,26 @@ export function VirtualList({
                         : null,
                   });
                 }}
+                onClick={(event) => {
+                  if (
+                    event.detail !== 0 ||
+                    event.target === event.currentTarget
+                  )
+                    window.focus();
+                  setActive(index);
+                  work.click(event, id);
+                }}
+                onDoubleClick={(event) => work.doubleClick(event, id)}
                 style={{
                   transform: "translateY(" + index * LIST_ROW_HEIGHT + "px)",
                 }}
               >
                 {renderRow(id)}
+                {selected.has(id) && (
+                  <span className="selection-check" aria-hidden="true">
+                    ✓
+                  </span>
+                )}
               </div>
             );
           })}
