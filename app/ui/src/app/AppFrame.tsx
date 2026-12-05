@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PreviewCover } from "../components/Cover";
 import { errorMessage, Toasts, type Notice } from "../components/Feedback";
@@ -22,6 +22,7 @@ import {
 } from "../ipc";
 import { FeedbackContext, useFeedback } from "../state/feedback";
 import { LibraryStore } from "../state/libraryStore";
+import { useUiPref } from "../state/uiPrefs";
 import { useIpcEvent } from "../state/useIpcEvent";
 import { useResource } from "../state/useResource";
 import { SettingsPage } from "./SettingsPage";
@@ -92,7 +93,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [scans, setScans] = useState<Map<JobId, ScanProgress>>(() => new Map());
   const [store] = useState(() => new LibraryStore(report));
   const [page, setPage] = useState<Page>("library");
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [theme, setTheme] = useUiPref("theme");
+  const themeLabel = theme === "dark" ? "切换到浅色" : "切换到深色";
   const [detail, setDetail] = useState<WorkId>();
   const [reading, setReading] = useState<EditionId>();
   const [lastSave, setLastSave] = useState<Promise<void>>();
@@ -100,7 +102,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [foldersRevision, setFoldersRevision] = useState(0);
   const [detailRefresh, setDetailRefresh] = useState(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
@@ -159,7 +161,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     { id: "library", label: "资料库", icon: "library" },
     { id: "roots", label: "根目录", icon: "folder" },
     { id: "folders", label: "文件夹含义", icon: "meaning" },
-    { id: "settings", label: "设置", icon: "settings" },
   ] as const;
 
   return (
@@ -176,14 +177,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             </span>
           </h1>
         </div>
-        <button
-          type="button"
-          className="theme-button"
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-        >
-          <Icon name={theme === "dark" ? "light" : "dark"} />
-          {theme === "dark" ? "切换到浅色" : "切换到深色"}
-        </button>
       </header>
       {databaseError && (
         <div className="database-banner" role="alert">
@@ -206,6 +199,25 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               </button>
             ))}
           </nav>
+          <div className="sidebar-actions">
+            <button
+              type="button"
+              aria-label={themeLabel}
+              title={themeLabel}
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            >
+              <Icon name={theme === "dark" ? "light" : "dark"} />
+            </button>
+            <button
+              type="button"
+              aria-label="设置"
+              title="设置"
+              aria-current={page === "settings" ? "page" : undefined}
+              onClick={() => setPage("settings")}
+            >
+              <Icon name="settings" />
+            </button>
+          </div>
         </aside>
         <main className="main-area">
           {page === "library" && (

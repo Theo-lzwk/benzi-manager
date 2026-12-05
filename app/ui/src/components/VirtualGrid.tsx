@@ -23,7 +23,18 @@ export function VirtualGrid({
   read: (id: WorkId) => void;
   renderTile: (id: WorkId) => ReactNode;
 }) {
-  const { start, end, columns, reveal, attach, onScroll, height } = window;
+  const {
+    start,
+    end,
+    columns,
+    columnWidth,
+    columnGap,
+    rowHeight,
+    reveal,
+    attach,
+    onScroll,
+    height,
+  } = window;
   const clickTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(clickTimer.current), []);
   const current =
@@ -75,8 +86,8 @@ export function VirtualGrid({
       <div className="virtual-space" style={{ height }}>
         {ids.slice(start, end).map((id, offset) => {
           const index = start + offset;
-          const x = (index % columns) * (TILE_WIDTH + TILE_GAP);
-          const y = Math.floor(index / columns) * TILE_HEIGHT;
+          const x = (index % columns) * (columnWidth + columnGap);
+          const y = Math.floor(index / columns) * rowHeight;
           return (
             <div
               className="cover-tile"
@@ -86,7 +97,11 @@ export function VirtualGrid({
               aria-selected={index === current}
               aria-posinset={index + 1}
               aria-setsize={ids.length}
-              style={{ transform: "translate(" + x + "px, " + y + "px)" }}
+              style={{
+                width: columnWidth,
+                height: rowHeight - TILE_GAP,
+                transform: `translate(${x}px, ${y}px)`,
+              }}
               onClick={(event) => {
                 window.focus();
                 setActive(index);

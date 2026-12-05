@@ -1,5 +1,7 @@
 import { Icon } from "../../components/Icon";
 import type { LibraryQuery, SortKey, StatusFilter } from "../../ipc";
+import { DisplayOptions } from "./DisplayOptions";
+import { RatingFilter } from "./RatingFilter";
 
 export const sortLabels: Record<SortKey, string> = {
   added: "加入时间",
@@ -64,23 +66,10 @@ export function LibraryToolbar({
           {query.descending ? "↓" : "↑"}
         </button>
       </div>
-      <select
-        aria-label="评分下限"
-        value={query.ratingMin ?? ""}
-        onChange={(event) =>
-          update({
-            ratingMin:
-              event.target.value === "" ? null : Number(event.target.value),
-          })
-        }
-      >
-        <option value="">评分不限</option>
-        {Array.from({ length: 21 }, (_, index) => (
-          <option key={index} value={index / 2}>
-            {index / 2} 分及以上
-          </option>
-        ))}
-      </select>
+      <RatingFilter
+        value={query.ratingMin}
+        onChange={(ratingMin) => update({ ratingMin })}
+      />
       <select
         aria-label="状态筛选"
         value={query.status}
@@ -112,6 +101,7 @@ export function LibraryToolbar({
           <Icon name="list" />
         </button>
       </div>
+      <DisplayOptions />
     </div>
   );
 }
