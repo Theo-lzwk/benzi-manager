@@ -822,7 +822,10 @@ fn page_probe_reports_image_and_resolution_errors_through_ipc() {
 
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("synthetic-library");
-    let folder = library.join("book");
+    let component = "合成読頁".repeat(24);
+    let book = format!("{component}/{component}/{component}");
+    let folder = library.join(&book);
+    assert!(folder.as_os_str().to_string_lossy().encode_utf16().count() > 260);
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("01.bmp"), synthetic_bmp()).unwrap();
     fs::write(folder.join("02.bmp"), b"BM").unwrap();
@@ -849,11 +852,12 @@ fn page_probe_reports_image_and_resolution_errors_through_ipc() {
              VALUES (1,1,?1,'Synthetic',0)",
                 [root_rel],
             )?;
-            tx.execute_batch(
+            tx.execute(
                 "INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,
                                   mtime_ns,page_count,added_at,updated_at,seen_scan_id)
-             VALUES (1,1,1,'book','Synthetic','folder',100,0,2,0,0,0),
+             VALUES (1,1,1,?1,'Synthetic','folder',100,0,2,0,0,0),
                     (2,1,1,'../outside','Synthetic outside','folder',100,0,2,0,0,0);",
+                [book],
             )?;
             Ok(())
         })
@@ -1087,7 +1091,26 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
             .entries
             .is_empty()
     );
+    call::<()>(
+        &window,
+        "progress_set",
+        json!({"args": {"editionId": edition, "page": 0}}),
+    );
+    let session_count = || {
+        service
+            .db
+            .read(|conn| {
+                Ok(
+                    conn.query_row("SELECT count(*) FROM reading_sessions", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(session_count(), 1);
     call::<()>(&window, "history_clear", json!({}));
+    assert_eq!(session_count(), 0);
     assert_eq!(
         call::<Vec<WorkCard>>(&window, "library_cards", cards_body)[0].progress_page,
         Some(0)
