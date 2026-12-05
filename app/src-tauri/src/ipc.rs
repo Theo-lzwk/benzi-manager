@@ -1,9 +1,9 @@
 use crate::{
-    error::{error, path_string, with_cause},
-    logging, reveal,
+    error::{error, path_string, wire_code, with_cause},
+    logging, protocol, reveal,
     state::{AppState, Service},
 };
-use benzi_core::error::ErrorCode;
+use benzi_core::{db::repo::EditionId as DbEditionId, error::ErrorCode as CoreCode};
 use benzi_ipc::*;
 use std::sync::Arc;
 use tauri::{Builder, Runtime, State};
@@ -14,7 +14,7 @@ macro_rules! tauri_command {
         async fn $name(args: $args) -> Result<$returns, IpcError> {
             tauri::async_runtime::spawn_blocking(move || logging::report(args))
                 .await
-                .map_err(|e| with_cause(ErrorCode::Internal, &e))
+                .map_err(|e| with_cause(CoreCode::Internal, &e))
         }
     };
     (open_logs_command $name:ident() -> $returns:ty) => {
@@ -22,12 +22,12 @@ macro_rules! tauri_command {
         async fn $name(state: State<'_, AppState>) -> Result<$returns, IpcError> {
             let data = state
                 .verified_data_dir()
-                .ok_or_else(|| error(ErrorCode::PathNotAllowed))?
+                .ok_or_else(|| error(CoreCode::PathNotAllowed))?
                 .to_owned();
             let open_logs = state.logs_opener;
             tauri::async_runtime::spawn_blocking(move || open_logs(&data))
                 .await
-                .map_err(|e| with_cause(ErrorCode::Internal, &e))?
+                .map_err(|e| with_cause(CoreCode::Internal, &e))?
         }
     };
     (reveal_command $name:ident($args:ty) -> $returns:ty) => {
@@ -35,11 +35,35 @@ macro_rules! tauri_command {
         async fn $name(state: State<'_, AppState>, args: $args) -> Result<$returns, IpcError> {
             let launch = state
                 .explorer_launcher
-                .ok_or_else(|| error(ErrorCode::NotImplemented))?;
+                .ok_or_else(|| error(CoreCode::NotImplemented))?;
             background(state.service()?, move |service| {
                 reveal::edition(service, args, launch)
             })
             .await
+        }
+    };
+    (page_probe_command $name:ident($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name(state: State<'_, AppState>, args: $args) -> Result<$returns, IpcError> {
+            let Ok(index) = u32::try_from(args.index) else {
+                return Ok(Some(ErrorCode::InvalidArgument));
+            };
+            let service = match state.service() {
+                Ok(service) => service,
+                Err(error) => return Ok(Some(error.code)),
+            };
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                benzi_core::protocol::page_probe(
+                    &protocol::Context(service),
+                    DbEditionId(args.edition_id.0),
+                    index,
+                )
+            })
+            .await;
+            Ok(match result {
+                Ok(probe) => probe.err().map(wire_code),
+                Err(_) => Some(ErrorCode::Internal),
+            })
         }
     };
     (state $name:ident() -> $returns:ty) => {
@@ -76,7 +100,7 @@ async fn background<T: Send + 'static>(
 ) -> Result<T, IpcError> {
     tauri::async_runtime::spawn_blocking(move || operation(&service))
         .await
-        .map_err(|e| with_cause(ErrorCode::Internal, &e))?
+        .map_err(|e| with_cause(CoreCode::Internal, &e))?
 }
 
 macro_rules! register_commands {
