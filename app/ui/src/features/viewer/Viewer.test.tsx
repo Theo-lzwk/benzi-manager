@@ -7,7 +7,13 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { pageUrl, type IpcError, type ProgressArgs } from "../../ipc";
+import {
+  pageUrl,
+  type ErrorCode,
+  type IpcError,
+  type ProgressArgs,
+} from "../../ipc";
+import { writeUiPref } from "../../state/uiPrefs";
 import { Viewer } from "./Viewer";
 
 const editionId = 17;
@@ -31,11 +37,13 @@ afterEach(() => {
   clearMocks();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  writeUiPref("reader.direction", "ltr");
 });
 
-async function open(startPage = 3, onClose = vi.fn()) {
+async function open(startPage = 3, probe: ErrorCode | null = null) {
+  const onClose = vi.fn();
   const writes: ProgressArgs[] = [];
-  mockIPC((name, payload) => {
+  const invoke = vi.fn((name, payload) => {
     if (name === "edition_open") {
       expect(payload).toEqual({ args: { editionId } });
       return { editionId, pageCount, startPage, rev };
@@ -44,11 +52,15 @@ async function open(startPage = 3, onClose = vi.fn()) {
       writes.push((payload as { args: ProgressArgs }).args);
       return null;
     }
+    if (name === "page_probe") return probe;
+    if (name === "window_is_fullscreen") return false;
+    if (name === "window_set_fullscreen") return null;
     throw new Error(name);
   });
+  mockIPC(invoke);
   const viewer = render(<Viewer editionId={editionId} onClose={onClose} />);
   await act(async () => {});
-  return { ...viewer, writes, onClose };
+  return { ...viewer, writes, onClose, invoke };
 }
 
 function press(key: string) {
@@ -61,16 +73,216 @@ function expectPage(page: number) {
   ).toBeTruthy();
 }
 
-test("从 startPage 打开并预加载后两页和前一页，命中时使用原解码节点", async () => {
+const viewport = () => screen.getByRole("region", { name: "阅读页面" });
+const range = (label: string) =>
+  screen.getByRole("button", { name: `${label} / 8` });
+
+test("双页封面单独，RTL 以右页为先，预加载前后各一屏", async () => {
+  writeUiPref("reader.spread", "double");
+  writeUiPref("reader.direction", "rtl");
+  await open(3);
+  expect(range("4–5")).toBeTruthy();
+  expect(viewport().getAttribute("dir")).toBe("rtl");
+  expect(
+    screen.getAllByRole("img").map((node) => node.getAttribute("alt")),
+  ).toEqual(["第 4 页", "第 5 页"]);
+  expect(requests.map((image) => image.src)).toEqual(
+    [3, 4, 5, 6, 1, 2].map((index) => pageUrl(editionId, index, rev)),
+  );
+  await act(async () => press("ArrowLeft"));
+  expect(range("6–7")).toBeTruthy();
+  await act(async () => press("Home"));
+  expectPage(1);
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "封面单独" })),
+  );
+  expect(range("1–2")).toBeTruthy();
+  await act(async () => press("ArrowLeft"));
+  expect(range("3–4")).toBeTruthy();
+});
+
+test("切换单双页保留当前页，横版页确认后单独显示并从下一页配对", async () => {
+  let finish!: () => void;
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    if (this.src !== pageUrl(editionId, 2, rev)) return Promise.resolve();
+    Object.defineProperty(this, "naturalWidth", { value: 1200 });
+    Object.defineProperty(this, "naturalHeight", { value: 800 });
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  await open(2);
+  expectPage(3);
+  await act(async () => press("D"));
+  expect(range("2–3")).toBeTruthy();
+  await act(async () => press("D"));
+  expectPage(3);
+  await act(async () => press("D"));
+  await act(async () => finish());
+  expectPage(3);
+  await act(async () => press("PageDown"));
+  expect(range("4–5")).toBeTruthy();
+  await act(async () => press("PageUp"));
+  expectPage(3);
+  await act(async () => press("PageUp"));
+  expectPage(2);
+});
+
+test("F 轮换三种适应方式，适应宽度到页底再翻，输入框保留按键", async () => {
+  await open();
+  const stage = viewport();
+  expect(stage.classList.contains("viewer-fit-window")).toBe(true);
+  press("f");
+  expect(stage.classList.contains("viewer-fit-width")).toBe(true);
+  Object.defineProperties(stage, {
+    scrollHeight: { value: 420 },
+    clientHeight: { value: 200 },
+  });
+  expect(fireEvent.wheel(stage, { deltaY: 100 })).toBe(true);
+  expectPage(4);
+  stage.scrollTop = 220;
+  await act(async () => {
+    expect(fireEvent.wheel(stage, { deltaY: 100 })).toBe(false);
+  });
+  expectPage(5);
+  expect(stage.scrollTop).toBe(0);
+  press("F");
+  expect(stage.classList.contains("viewer-fit-original")).toBe(true);
+  press("F");
+  expect(stage.classList.contains("viewer-fit-window")).toBe(true);
+  fireEvent.click(range("5"));
+  const input = screen.getByRole("spinbutton", { name: "跳转页码" });
+  for (const key of ["D", "F", "F11", "ArrowRight"])
+    expect(fireEvent.keyDown(input, { key })).toBe(true);
+  expect(screen.getByRole("button", { name: "单页" })).toBeTruthy();
+  expect(stage.classList.contains("viewer-fit-window")).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("slider").value).toBe("5");
+});
+
+test("适宽模式等待当前屏解码，滚轮才可翻页", async () => {
+  writeUiPref("reader.fit", "width");
+  let finish!: () => void;
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    if (this.src !== pageUrl(editionId, 4, rev)) return Promise.resolve();
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  await open();
+  const stage = viewport();
+  await act(async () => fireEvent.wheel(stage, { deltaY: 100 }));
+  expectPage(5);
+  expect(screen.getByRole("status").textContent).toBe("正在加载页面…");
+  fireEvent.wheel(stage, { deltaY: 100 });
+  expectPage(5);
+  await act(async () => finish());
+  await act(async () => fireEvent.wheel(stage, { deltaY: 100 }));
+  expectPage(6);
+});
+
+test("翻页动效可关闭，快速翻页直接到目标屏", async () => {
+  vi.useFakeTimers();
+  await open();
+  await act(async () => {
+    press("ArrowRight");
+    press("ArrowRight");
+    press("ArrowRight");
+  });
+  expectPage(7);
+  expect(viewport().querySelector(".viewer-slide-right")).toBeTruthy();
+  expect(screen.getByRole("img", { name: "第 7 页" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "翻页动画" }));
+  await act(async () => press("ArrowLeft"));
+  expectPage(6);
+  expect(viewport().querySelector('[class*="viewer-slide-"]')).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  expectPage(6);
+});
+
+test("原始大小可拖动，也可用 Shift 加方向键横向移动", async () => {
+  writeUiPref("reader.fit", "original");
+  await open();
+  const stage = viewport();
+  vi.spyOn(stage, "setPointerCapture").mockImplementation(() => {});
+  fireEvent.pointerDown(stage, {
+    pointerId: 1,
+    button: 0,
+    clientX: 150,
+    clientY: 160,
+  });
+  fireEvent.pointerMove(stage, { pointerId: 1, clientX: 70, clientY: 100 });
+  expect(stage.scrollLeft).toBe(80);
+  expect(stage.scrollTop).toBe(60);
+  fireEvent.lostPointerCapture(stage, { pointerId: 1 });
+  fireEvent.pointerMove(stage, { pointerId: 1, clientX: 20, clientY: 30 });
+  expect(stage.scrollLeft).toBe(80);
+  fireEvent.keyDown(stage, { key: "ArrowRight", shiftKey: true });
+  expect(stage.scrollLeft).toBe(160);
+  expectPage(4);
+});
+
+test("系统要求减少动效时不添加翻页动画", async () => {
+  const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+  Object.defineProperty(media, "matches", { value: true });
+  vi.spyOn(window, "matchMedia").mockReturnValue(media);
+  await open();
+  await act(async () => press("ArrowRight"));
+  expectPage(5);
+  expect(viewport().querySelector('[class*="viewer-slide-"]')).toBeNull();
+});
+
+test("工具栏静止两秒后隐藏，按键和移动唤醒，焦点在工具栏中时保持显示", async () => {
+  vi.useFakeTimers();
+  const { container } = await open();
+  const toolbar = container.querySelector(".viewer-toolbar");
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  await advance(1999);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  await advance(1);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  fireEvent.mouseMove(viewport());
+  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  const button = screen.getByRole("button", { name: "全屏" });
+  act(() => button.focus());
+  await advance(2000);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  act(() => viewport().focus());
+  await advance(2000);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  await act(async () => press("ArrowRight"));
+  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+});
+
+test("F11 调用全屏，第一次 Esc 退出全屏，第二次 Esc 才关闭", async () => {
+  const { invoke, onClose } = await open();
+  await act(async () => press("F11"));
+  expect(invoke).toHaveBeenCalledWith("window_set_fullscreen", {
+    args: { fullscreen: true },
+  });
+  expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
+  await act(async () => press("Escape"));
+  expect(invoke).toHaveBeenCalledWith("window_set_fullscreen", {
+    args: { fullscreen: false },
+  });
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => press("Escape"));
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+test("从 startPage 打开并预加载前后各两页，命中时使用原解码节点", async () => {
   await open();
   expectPage(4);
   expect(requests.map((image) => image.src)).toEqual(
-    [3, 4, 5, 2].map((index) => pageUrl(editionId, index, rev)),
+    [3, 4, 5, 2, 1].map((index) => pageUrl(editionId, index, rev)),
   );
   expect(screen.getByRole("img", { name: "第 4 页" })).toBe(requests[0]);
   await act(async () => press("ArrowRight"));
   expect(screen.getByRole("img", { name: "第 5 页" })).toBe(requests[1]);
-  expect(requests.slice(4).map((image) => image.src)).toEqual([
+  expect(requests.slice(5).map((image) => image.src)).toEqual([
     pageUrl(editionId, 6, rev),
   ]);
 });
@@ -85,13 +297,20 @@ test("跳页和关闭时清除不再需要的待解码图片地址", async () =>
   const { unmount } = await open();
   const original = requests.slice();
   await act(async () => press("End"));
-  expect(original).toHaveLength(4);
-  expect(original.every((image) => !image.hasAttribute("src"))).toBe(true);
-  const last = requests.slice(4);
+  expect(original).toHaveLength(5);
+  expect(original.map((image) => image.hasAttribute("src"))).toEqual([
+    false,
+    false,
+    true,
+    false,
+    false,
+  ]);
+  const last = requests.slice(5);
   expect(last).toHaveLength(2);
   expect(last.every((image) => image.hasAttribute("src"))).toBe(true);
   unmount();
   expect(last.every((image) => !image.hasAttribute("src"))).toBe(true);
+  expect(original[2].hasAttribute("src")).toBe(false);
 });
 
 test("翻回失败页时重新解码，恢复后显示图片", async () => {
@@ -166,19 +385,47 @@ test("存储不可用时默认左到右，并可在本次阅读中切换", async
   expect(toggle.textContent).toBe("右→左（日漫）");
 });
 
-test("可通过页码输入和拖动阅读进度跳页", async () => {
+test("数字键可跳页，RTL 滑块拖动只预览且松开时才跳转", async () => {
+  writeUiPref("reader.direction", "rtl");
   await open();
-  fireEvent.click(screen.getByRole("button", { name: "4 / 8" }));
+  press("7");
   const input = screen.getByRole("spinbutton", { name: "跳转页码" });
-  fireEvent.change(input, { target: { value: "7" } });
+  expect(input).toHaveProperty("value", "7");
   await act(async () => fireEvent.submit(input.closest("form")!));
   expectPage(7);
-  await act(async () => {
-    fireEvent.change(screen.getByRole("slider", { name: "阅读进度" }), {
-      target: { value: "2" },
-    });
-  });
+  const slider = screen.getByRole("slider", { name: "阅读进度" });
+  expect(slider.getAttribute("dir")).toBe("rtl");
+  fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+  fireEvent.change(slider, { target: { value: "2" } });
+  expect(screen.getByLabelText("跳转预览").textContent).toBe("2 / 8");
+  expectPage(7);
+  await act(async () => fireEvent.pointerUp(document.body, { pointerId: 1 }));
   expectPage(2);
+  expect(screen.queryByLabelText("跳转预览")).toBeNull();
+  await act(async () => {
+    fireEvent.change(slider, { target: { value: "3" } });
+  });
+  expectPage(3);
+});
+
+test("拖动进度时取消或窗口失焦会撤销预览", async () => {
+  await open();
+  const slider = screen.getByRole("slider", { name: "阅读进度" });
+  fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+  fireEvent.change(slider, { target: { value: "2" } });
+  fireEvent.pointerCancel(window, { pointerId: 1 });
+  expect(screen.queryByLabelText("跳转预览")).toBeNull();
+  expectPage(4);
+
+  fireEvent.pointerDown(slider, { pointerId: 2, button: 0 });
+  fireEvent.change(slider, { target: { value: "6" } });
+  expect(screen.getByLabelText("跳转预览").textContent).toBe("6 / 8");
+  fireEvent.blur(window);
+  fireEvent.pointerUp(window, { pointerId: 2 });
+  expect(screen.queryByLabelText("跳转预览")).toBeNull();
+  expectPage(4);
+  await act(async () => fireEvent.change(slider, { target: { value: "3" } }));
+  expectPage(3);
 });
 
 test("进度在最后一次翻页后防抖 500 ms，20 秒心跳和 Esc 关闭保存", async () => {
@@ -224,21 +471,30 @@ test.each([
   expect(close).toHaveBeenCalledWith(undefined);
 });
 
-test.each([404, 415, 503, 0])("单页错误 %i 后仍可继续翻页", async (status) => {
-  vi.spyOn(HTMLImageElement.prototype, "decode").mockRejectedValueOnce(
+test.each([
+  ["library_offline", "磁盘离线，请插上磁盘后重试"],
+  ["unsupported_format", "不支持此页面的格式"],
+  ["corrupt_file", "文件已损坏"],
+  ["not_found", "找不到页面或版本"],
+  ["io", "读取页面失败"],
+  [null, "图像解码失败"],
+] as const)("坏页探测 %s，点击重试可恢复", async (code, message) => {
+  vi.mocked(HTMLImageElement.prototype.decode).mockRejectedValueOnce(
     new Error(),
   );
-  vi.spyOn(performance, "getEntriesByName").mockImplementation(() => [
-    {
-      startTime: performance.now(),
-      responseStatus: status,
-    } as PerformanceResourceTiming,
-  ]);
-  await open();
+  const { invoke } = await open(3, code);
+  expect(invoke).toHaveBeenCalledWith("page_probe", {
+    args: { editionId, index: 3 },
+  });
   expect(screen.getByRole("alert").textContent).toBe(
-    `这一页无法显示（${status || "错误码不可用"}）`,
+    `这一页无法显示：${message}`,
   );
-  await act(async () => press("ArrowRight"));
-  expect(screen.getByRole("img", { name: "第 5 页" })).toBeTruthy();
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "重试" })),
+  );
+  expect(screen.getByRole("img", { name: "第 4 页" })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "page_probe"),
+  ).toHaveLength(1);
 });

@@ -1,127 +1,163 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { pageUrl, type OpenEditionResult } from "../../ipc";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  commands,
+  pageUrl,
+  toIpcError,
+  type EditionId,
+  type ErrorCode,
+  type OpenEditionResult,
+} from "../../ipc";
 
-type PageStatus = { failed: false } | { failed: true; errorCode?: number };
 type CachedPage = {
   image: HTMLImageElement;
-  pending: Promise<PageStatus>;
-  loaded?: PageStatus;
+  pending: Promise<HTMLImageElement | null>;
+  ready: boolean;
 };
 
-async function decodePage(
-  image: HTMLImageElement,
-  url: string,
-): Promise<PageStatus> {
-  const started = performance.now();
-  image.src = url;
-  try {
-    await image.decode();
-    return { failed: false };
-  } catch {
-    // img 的错误事件没有 HTTP 状态。浏览器公开资源计时时才有错误码。
-    const failed = performance
-      .getEntriesByName(url, "resource")
-      .filter((entry) => entry.startTime >= started)
-      .at(-1) as PerformanceResourceTiming | undefined;
-    const code = failed?.responseStatus ?? 0;
-    return { failed: true, errorCode: code >= 400 ? code : undefined };
-  }
+function release(entry: CachedPage) {
+  if (!entry.ready) entry.image.removeAttribute("src");
 }
 
-function releasePage(entry: CachedPage) {
-  if (!entry.loaded) entry.image.removeAttribute("src");
-}
-
-export function PageImage({
-  edition,
-  page,
-}: {
-  edition: OpenEditionResult;
-  page: number;
-}) {
-  const { editionId, rev, pageCount } = edition;
-  const host = useRef<HTMLDivElement>(null);
+export function usePageCache(
+  edition: OpenEditionResult | undefined,
+  wanted: readonly number[],
+  onLandscape: (index: number) => void,
+) {
   const cache = useRef(new Map<number, CachedPage>());
-  const [result, setResult] = useState<{ page: number; load: PageStatus }>();
+  const load = useCallback(
+    (index: number): Promise<HTMLImageElement | null> => {
+      if (!edition) return Promise.resolve(null);
+      const images = cache.current;
+      const cached = images.get(index);
+      if (cached) return cached.pending;
+      const image = new Image();
+      image.src = pageUrl(edition.editionId, index, edition.rev);
+      const entry = {
+        image,
+        ready: false,
+        pending: image.decode().then(
+          () => {
+            if (images.get(index) !== entry) return null;
+            entry.ready = true;
+            if (image.naturalWidth > image.naturalHeight) onLandscape(index);
+            return image;
+          },
+          () => {
+            // 回到失败页或点重试时重新请求。
+            if (images.get(index) === entry) images.delete(index);
+            return null;
+          },
+        ),
+      };
+      images.set(index, entry);
+      return entry.pending;
+    },
+    [edition, onLandscape],
+  );
 
   useLayoutEffect(() => {
     const images = cache.current;
     return () => {
-      for (const entry of images.values()) releasePage(entry);
+      for (const entry of images.values()) release(entry);
       images.clear();
     };
   }, []);
 
   useLayoutEffect(() => {
-    const container = host.current;
     const images = cache.current;
-    let active = true;
-
-    function load(index: number) {
-      const cached = images.get(index);
-      if (cached) return cached;
-      const image = new Image();
-      const entry: CachedPage = {
-        image,
-        pending: decodePage(image, pageUrl(editionId, index, rev)).then(
-          (load) => {
-            entry.loaded = load;
-            // 短暂的错误允许在回到本页时重试。
-            if (load.failed && images.get(index) === entry)
-              images.delete(index);
-            return load;
-          },
-        ),
-      };
-      images.set(index, entry);
-      return entry;
-    }
-
-    const first = Math.max(0, page - 1);
-    const last = Math.min(pageCount - 1, page + 2);
     for (const [index, entry] of images) {
-      if (index < first || index > last) {
-        releasePage(entry);
+      if (!wanted.includes(index)) {
+        release(entry);
         images.delete(index);
       }
     }
-    const current = load(page);
-    function showImage() {
-      // 直接挂载解码完成的节点，避免 no-store 协议地址再次加载。
-      current.image.alt = `第 ${page + 1} 页`;
-      container?.replaceChildren(current.image);
+    for (const index of wanted) void load(index);
+  }, [load, wanted]);
+
+  return load;
+}
+
+const errorLabels: Partial<Record<ErrorCode, string>> = {
+  library_offline: "磁盘离线，请插上磁盘后重试",
+  not_found: "找不到页面或版本",
+  io: "读取页面失败",
+  unsupported_format: "不支持此页面的格式",
+  corrupt_file: "文件已损坏",
+  path_not_allowed: "页面路径不在资料库范围内",
+  path_not_unicode: "无法识别页面路径",
+  permission_denied: "没有读取权限",
+  invalid_argument: "页码无效",
+  busy: "读取服务繁忙",
+  timeout: "读取页面超时",
+};
+
+export function PageImage({
+  editionId,
+  page,
+  load,
+  focusStage,
+}: {
+  editionId: EditionId;
+  page: number;
+  load: ReturnType<typeof usePageCache>;
+  focusStage: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ attempt: number; error?: string }>();
+
+  useLayoutEffect(() => {
+    const container = host.current;
+    let active = true;
+    async function show() {
+      const image = await load(page);
+      if (!active) return;
+      if (image) {
+        // 直接挂载解码完成的节点，避免 no-store 协议地址再次加载。
+        image.alt = `第 ${page + 1} 页`;
+        image.draggable = false;
+        container?.replaceChildren(image);
+        setResult({ attempt });
+        return;
+      }
+      let code: ErrorCode | null;
+      try {
+        code = await commands.pageProbe({ editionId, index: page });
+      } catch (error) {
+        code = toIpcError(error).code;
+      }
+      if (active)
+        setResult({
+          attempt,
+          error: (code && errorLabels[code]) || "图像解码失败",
+        });
     }
-    function display(load: PageStatus) {
-      if (!load.failed) showImage();
-      setResult({ page, load });
-    }
-    if (current.loaded) {
-      display(current.loaded);
-    } else {
-      setResult(undefined);
-      void current.pending.then((load) => {
-        if (active) display(load);
-      });
-    }
-    for (const index of [page + 1, page + 2, page - 1]) {
-      if (index >= first && index <= last) void load(index);
-    }
+    void show();
     return () => {
       active = false;
       container?.replaceChildren();
     };
-  }, [editionId, rev, pageCount, page]);
+  }, [attempt, editionId, load, page]);
 
-  const current = result?.page === page ? result.load : undefined;
+  const current = result?.attempt === attempt ? result : undefined;
   return (
-    <>
+    <div className="viewer-page" data-loading={!current}>
       <div className="viewer-picture" ref={host} />
       {!current && <p role="status">正在加载页面…</p>}
-      {current?.failed && (
-        <p role="alert">
-          这一页无法显示（{current.errorCode ?? "错误码不可用"}）
-        </p>
+      {current?.error && (
+        <div className="viewer-page-error">
+          <p role="alert">这一页无法显示：{current.error}</p>
+          <button
+            type="button"
+            onClick={() => {
+              focusStage();
+              setAttempt(attempt + 1);
+            }}
+          >
+            重试
+          </button>
+        </div>
       )}
-    </>
+    </div>
   );
 }

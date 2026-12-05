@@ -117,7 +117,7 @@ export function LibraryPage({
   scanningFound?: number;
   goToRoots: () => void;
   open: (id: WorkId) => void;
-  openViewer: (id: EditionId) => void;
+  openViewer: (id: EditionId, title: string) => void;
   preview?: PreviewCover;
 }) {
   const { report } = useFeedback();
@@ -154,7 +154,7 @@ export function LibraryPage({
     pendingOpen.current = undefined;
     const card = store.getCard(id);
     if (card) {
-      openViewer(card.primaryEditionId);
+      openViewer(card.primaryEditionId, card.title);
       return;
     }
 
@@ -164,7 +164,7 @@ export function LibraryPage({
     try {
       const work = await request;
       if (pendingOpen.current === request)
-        openViewer(work.card.primaryEditionId);
+        openViewer(work.card.primaryEditionId, work.card.title);
     } catch (error) {
       if (pendingOpen.current === request) report(error);
     } finally {
