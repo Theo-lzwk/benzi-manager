@@ -112,7 +112,9 @@
     "suggested": { "meaning": "topic_container", "value": null, "source": "suggested" }
   },
   "OpenEditionResult": { "editionId": 4, "pageCount": 12, "startPage": 0, "rev": "1a" },
-  "JobsSummary": { "queued": [0, 1, 2, 3], "running": 1, "failed": 0, "paused": false, "applyingFolderRules": true },
+  "JobsSummary": { "queued": [0, 1, 2, 3], "running": 1, "failed": 0, "paused": false, "applyingFolderRules": true, "phases": [{ "phase": "folder_rules", "queued": 1, "running": 0, "done": 2, "failed": 0 }] },
+  "PhaseProgress": { "phase": "cover", "queued": 1, "running": 0, "done": 2, "failed": 1 },
+  "AppLogArgs": { "level": "warn", "message": "io 无法访问文件" },
   "Settings": {
     "scanThreads": null,
     "watchQuietSecs": 3,

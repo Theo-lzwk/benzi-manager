@@ -326,29 +326,106 @@ fn jobs_cancel_queued_and_running() {
 }
 
 #[test]
+fn phases_count_only_this_batch_and_ignore_cancelled_and_old_jobs() {
+    let f = Fixture::new();
+    let history = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64 - 10_000;
+    let delayed =
+        f.db.write(move |tx| {
+            tx.execute(
+                "INSERT INTO jobs(kind,priority,state,resource,created_at,updated_at,finished_at)
+             VALUES ('cover',2,'done','cpu',?1,?1,?1),('cover',2,'failed','cpu',?1,?1,?1)",
+                [history],
+            )?;
+            // 启动时封面阶段已经繁忙，旧任务的终态依然不能算入首批。
+            jobs::enqueue(
+                tx,
+                &JobSpec {
+                    not_before: Some(i64::MAX),
+                    ..cpu(3, 2)
+                },
+                history,
+            )
+        })
+        .unwrap();
+    let scheduler = f.start(1, |_, _| Ok(JobOutcome::Done));
+    scheduler.set_paused(true);
+    let initial = scheduler.summary().unwrap();
+    assert_eq!(
+        initial.phases,
+        [PhaseProgress {
+            phase: JobPhase::Cover,
+            queued: 1,
+            running: 0,
+            done: 0,
+            failed: 0,
+        }]
+    );
+    let [first, second, cancelled] =
+        [cpu(1, 2), cpu(2, 2), cpu(4, 2)].map(|spec| scheduler.enqueue(spec).unwrap());
+    assert!(scheduler.cancel_id(cancelled).unwrap());
+    thread::sleep(Duration::from_millis(5));
+    scheduler.set_paused(false);
+    f.state(first, JobState::Done);
+    f.state(second, JobState::Done);
+    let summary = scheduler.summary().unwrap();
+    assert_eq!(summary.failed, 1);
+    assert_eq!(
+        summary.phases,
+        [PhaseProgress {
+            phase: JobPhase::Cover,
+            queued: 1,
+            running: 0,
+            done: 2,
+            failed: 0,
+        }]
+    );
+    f.db.write(move |tx| {
+        tx.execute("UPDATE jobs SET not_before=NULL WHERE id=?1", [delayed])?;
+        Ok(())
+    })
+    .unwrap();
+    scheduler.wake();
+    f.state(delayed, JobState::Done);
+    assert!(scheduler.summary().unwrap().phases.is_empty());
+    scheduler.set_paused(true);
+    scheduler.enqueue(cpu(5, 2)).unwrap();
+    assert_eq!(
+        scheduler.summary().unwrap().phases,
+        [PhaseProgress {
+            phase: JobPhase::Cover,
+            queued: 1,
+            running: 0,
+            done: 0,
+            failed: 0,
+        }]
+    );
+    scheduler.shutdown(LIMIT).unwrap();
+}
+
+#[test]
 fn jobs_visible_set_changes() {
     let f = Fixture::new();
     let s = f.start(1, |_, _| Ok(JobOutcome::Done));
     s.set_paused(true);
-    let a = s.enqueue(cpu(1, 3)).unwrap();
-    let b = s.enqueue(cpu(2, 3)).unwrap();
+    let a = s.enqueue(cpu(1, 2)).unwrap();
+    let b = s.enqueue(cpu(2, 2)).unwrap();
     // 协议请求可以提级一个从未出现在视口集合里的封面。
     let requested = s.enqueue(cpu(4, 1)).unwrap();
     s.set_visible("cover", &[1]).unwrap();
-    assert_eq!((f.job(a).task.priority, f.job(b).task.priority), (1, 3));
+    assert_eq!((f.job(a).task.priority, f.job(b).task.priority), (1, 2));
     assert_eq!(f.job(requested).task.priority, 1);
     s.set_visible("cover", &[2, 3]).unwrap();
-    let c = s.enqueue(cpu(3, 3)).unwrap();
+    let c = s.enqueue(cpu(3, 2)).unwrap();
     assert_eq!(
         (
             f.job(a).task.priority,
             f.job(b).task.priority,
             f.job(c).task.priority
         ),
-        (3, 1, 1)
+        (2, 1, 1)
     );
     s.set_visible("cover", &[]).unwrap();
-    assert_eq!(s.summary().unwrap().queued, [0, 1, 0, 3]);
+    assert_eq!(s.summary().unwrap().queued, [0, 1, 3, 0]);
     s.shutdown(LIMIT).unwrap();
 }
 
@@ -634,11 +711,11 @@ fn jobs_corrupt_rows_fail_individually_and_wake_waiters() {
 }
 
 #[test]
-fn jobs_restart_resets_only_active_priority_one_covers() {
+fn jobs_restart_upgrades_active_cover_and_fingerprint_priorities() {
     let f = Fixture::new();
     f.volumes.set_online(VolumeId(1), false);
     let io = JobResource::Io(VolumeId(1));
-    let (queued, running, other, normal, done) =
+    let (queued, running, other, normal, done, old_cover, old_fingerprint) =
         f.db.write(move |tx| {
             let queued = jobs::enqueue(tx, &spec(1, 1, io), 0)?;
             let running = jobs::enqueue(tx, &spec(2, 1, io), 0)?;
@@ -657,13 +734,30 @@ fn jobs_restart_resets_only_active_priority_one_covers() {
                 "UPDATE jobs SET state='done', finished_at=9223372036854775807 WHERE id=?1",
                 [done],
             )?;
-            Ok((queued, running, other, normal, done))
+            let old_cover = jobs::enqueue(tx, &spec(6, 3, io), 0)?;
+            let old_fingerprint = jobs::enqueue(
+                tx,
+                &JobSpec {
+                    kind: JobKind::Fingerprint,
+                    ..spec(7, 2, io)
+                },
+                0,
+            )?;
+            Ok((
+                queued,
+                running,
+                other,
+                normal,
+                done,
+                old_cover,
+                old_fingerprint,
+            ))
         })
         .unwrap();
     let s = f.start(1, |_, _| Ok(JobOutcome::Done));
-    for id in [queued, running] {
+    for id in [queued, running, old_cover] {
         let job = f.job(id);
-        assert_eq!((job.state, job.task.priority), (JobState::Queued, 3));
+        assert_eq!((job.state, job.task.priority), (JobState::Queued, 2));
     }
     assert_eq!(
         (
@@ -673,6 +767,7 @@ fn jobs_restart_resets_only_active_priority_one_covers() {
         ),
         (1, 2, 1)
     );
+    assert_eq!(f.job(old_fingerprint).task.priority, 3);
     s.set_visible("cover", &[1]).unwrap();
     assert_eq!(f.job(queued).task.priority, 1);
     s.shutdown(LIMIT).unwrap();

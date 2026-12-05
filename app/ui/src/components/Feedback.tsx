@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import type { IpcError } from "../ipc";
+import { commands, toIpcError, type IpcError } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { Icon } from "./Icon";
 
@@ -21,6 +21,17 @@ export function EmptyState({
 
 export function errorMessage(error: IpcError) {
   return error.code === "not_implemented" ? "此功能尚未实现" : error.message;
+}
+
+export function reportFailure(
+  failure: unknown,
+  addNotice: (message: string, error: IpcError) => void,
+) {
+  const error = toIpcError(failure);
+  addNotice(errorMessage(error), error);
+  void commands
+    .appLog({ level: "warn", message: error.code + " " + error.message })
+    .catch(() => {});
 }
 
 export interface Notice {

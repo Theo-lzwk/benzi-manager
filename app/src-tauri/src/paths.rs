@@ -68,25 +68,27 @@ pub(crate) fn listable(path: &Path) -> io::Result<()> {
     fs::read_dir(path)?.next().transpose().map(drop)
 }
 
-fn check_file_destination(path: &Path) -> Result<(), IpcError> {
+pub(crate) fn check_file_destination(path: &Path) -> Result<(), IpcError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(io_error(e)),
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(error(ErrorCode::PathNotAllowed));
-        }
-    }
-    if !metadata.is_file() {
+    if is_link(&metadata) || !metadata.is_file() {
         return Err(error(ErrorCode::PathNotAllowed));
     }
     Ok(())
+}
+
+pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
 }
 
 pub(crate) fn lock(data: &Path) -> Result<File, IpcError> {
@@ -497,8 +499,8 @@ impl RootsManifest {
         match result {
             Ok(()) => self.pending = false,
             Err(e) => log::warn!(
-                "根目录清单待同步：{}",
-                e.detail.as_deref().unwrap_or(&e.message)
+                "根目录清单待同步 code={}",
+                crate::error::core_code(e.code).as_str()
             ),
         }
     }

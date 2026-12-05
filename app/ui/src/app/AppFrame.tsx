@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PreviewCover } from "../components/Cover";
-import { errorMessage, Toasts, type Notice } from "../components/Feedback";
+import { reportFailure, Toasts, type Notice } from "../components/Feedback";
 import { Icon } from "../components/Icon";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
@@ -11,7 +11,6 @@ import { Viewer } from "../features/viewer/Viewer";
 import {
   commands,
   EVENTS,
-  toIpcError,
   type EditionId,
   type JobId,
   type JobsSummary,
@@ -56,10 +55,7 @@ export function AppFrame({ preview }: { preview?: PreviewCover }) {
   }, []);
   const feedback = useMemo(
     () => ({
-      report: (failure: unknown) => {
-        const error = toIpcError(failure);
-        addNotice(errorMessage(error), error);
-      },
+      report: (failure: unknown) => reportFailure(failure, addNotice),
       notify: (message: string) => addNotice(message),
       mountToasts: (host: HTMLElement) => {
         setToastHosts((hosts) => [...hosts, host]);
@@ -132,7 +128,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       );
     },
   );
-  useIpcEvent(EVENTS.jobsSummary, setJobs);
+  function scanJobsActive(summary?: JobsSummary) {
+    return summary?.phases.some(
+      ({ phase }) => phase === "scan" || phase === "verify",
+    );
+  }
+
+  useIpcEvent(EVENTS.jobsSummary, (summary) => {
+    if (scanJobsActive(jobs) && !scanJobsActive(summary)) roots.reload();
+    setJobs(summary);
+  });
   useIpcEvent(EVENTS.thumbReady, (payload) => store.ready(payload));
   useIpcEvent(EVENTS.scanProgress, (scan) => {
     setScans((current) => new Map(current).set(scan.jobId, scan));
@@ -152,6 +157,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     changeLibrary(resetLibrary);
   });
 
+  const scanProgress = [...scans.values()];
+  const directoryScans = scanProgress.filter((scan) => scan.mode !== "verify");
+  const currentJobs = jobs ?? initialJobs.value;
+  const scanningLibrary =
+    directoryScans.length > 0 ||
+    currentJobs?.phases.some(({ phase }) => phase === "scan");
+  const scanningFound =
+    scanningLibrary && roots.value?.every((root) => root.editionCount === 0)
+      ? directoryScans.reduce((count, scan) => count + scan.editionsFound, 0)
+      : undefined;
   const databaseError =
     info.error &&
     ["database", "db_too_new", "migration_failed"].includes(info.error.code);
@@ -213,6 +228,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               store={store}
               refresh={libraryRefresh}
               hasRoots={roots.value && roots.value.length > 0}
+              scanningFound={scanningFound}
               goToRoots={() => setPage("roots")}
               open={setDetail}
               openViewer={setReading}
@@ -223,7 +239,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             <RootsPage
               roots={roots.value}
               error={roots.error}
-              scanning={new Set([...scans.values()].map((scan) => scan.rootId))}
+              scanning={new Set(scanProgress.map((scan) => scan.rootId))}
               reload={roots.reload}
               removed={() => changeLibrary(resetLibrary)}
             />
@@ -235,8 +251,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         </main>
       </div>
       <StatusBar
-        scans={[...scans.values()]}
-        jobs={jobs ?? initialJobs.value}
+        scans={scanProgress}
+        jobs={currentJobs}
         roots={roots.value}
         services={services ?? info.value?.services}
       />

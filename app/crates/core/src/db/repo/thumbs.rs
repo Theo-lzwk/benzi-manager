@@ -51,6 +51,26 @@ pub fn put(tx: &Transaction<'_>, cover: &NewCover) -> Result<(), DbError> {
     Ok(())
 }
 
+/// 更新匹配的封面及失败标记，保留原始内容。分别返回两个表是否命中。
+pub fn relabel(
+    tx: &Transaction<'_>,
+    edition: EditionId,
+    previous: &str,
+    current: &str,
+) -> Result<(bool, bool), DbError> {
+    check_rev(current)?;
+    let args = params![edition, previous, current];
+    let cover = tx.execute(
+        "UPDATE covers SET rev=?3 WHERE edition_id=?1 AND rev=?2",
+        args,
+    )?;
+    let failure = tx.execute(
+        "UPDATE cover_failures SET rev=?3 WHERE edition_id=?1 AND rev=?2",
+        args,
+    )?;
+    Ok((cover != 0, failure != 0))
+}
+
 /// 在缩略图库读连接上读取封面版本号与编码数据。
 pub fn get(conn: &Connection, edition: EditionId) -> Result<Option<Cover>, DbError> {
     Ok(conn

@@ -1,5 +1,6 @@
 use crate::{
     error::{path_string, with_cause},
+    logging,
     state::{AppState, Service},
 };
 use benzi_core::error::ErrorCode;
@@ -8,6 +9,14 @@ use std::sync::Arc;
 use tauri::{Builder, Runtime, State};
 
 macro_rules! tauri_command {
+    (log_command $name:ident($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name(args: $args) -> Result<$returns, IpcError> {
+            tauri::async_runtime::spawn_blocking(move || logging::report(args))
+                .await
+                .map_err(|e| with_cause(ErrorCode::Internal, &e))
+        }
+    };
     (state $name:ident() -> $returns:ty) => {
         #[tauri::command]
         fn $name(state: State<'_, AppState>) -> Result<$returns, IpcError> {
