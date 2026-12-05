@@ -5,9 +5,10 @@ use crate::{
     scan::ScanError,
 };
 use flate2::{Decompress, FlushDecompress, Status};
+use image::{ImageError, ImageFormat};
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 use thiserror::Error;
@@ -115,10 +116,43 @@ pub struct PageBytes {
     pub mime: ImageMime,
 }
 
+impl PageBytes {
+    /// 解析图像头部并检查尺寸，无需解码像素。
+    pub fn validate_header(&self) -> Result<(), ErrorCode> {
+        let format = match self.mime {
+            ImageMime::Jpeg => ImageFormat::Jpeg,
+            ImageMime::Png => ImageFormat::Png,
+            ImageMime::Gif => ImageFormat::Gif,
+            ImageMime::Bmp => ImageFormat::Bmp,
+            ImageMime::WebP => {
+                let decoder = image_webp::WebPDecoder::new(Cursor::new(&self.bytes))
+                    .map_err(|_| ErrorCode::CorruptFile)?;
+                return validate_dimensions(decoder.dimensions());
+            }
+        };
+        let dimensions = image::io::Reader::with_format(Cursor::new(&self.bytes), format)
+            .into_dimensions()
+            .map_err(|err| match err {
+                ImageError::Unsupported(_) | ImageError::Limits(_) => ErrorCode::UnsupportedFormat,
+                _ => ErrorCode::CorruptFile,
+            })?;
+        validate_dimensions(dimensions)
+    }
+}
+
+fn validate_dimensions((width, height): (u32, u32)) -> Result<(), ErrorCode> {
+    if width == 0 || height == 0 {
+        return Err(ErrorCode::CorruptFile);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Error)]
 pub enum PageError {
     #[error("找不到页面")]
     NotFound,
+    #[error("页码超出范围")]
+    OutOfRange,
     #[error("路径解析到资料根目录以外")]
     OutsideRoot,
     #[error("不支持的页面格式")]
@@ -135,7 +169,7 @@ impl PageError {
     /// 返回该错误的稳定契约代码。
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::NotFound => ErrorCode::NotFound,
+            Self::NotFound | Self::OutOfRange => ErrorCode::NotFound,
             Self::OutsideRoot => ErrorCode::PathNotAllowed,
             Self::Unsupported => ErrorCode::UnsupportedFormat,
             Self::Corrupt | Self::Index(ScanError::Corrupt) => ErrorCode::CorruptFile,
@@ -164,7 +198,7 @@ pub fn read_page(edition: &EditionLocation, index: u32) -> Result<PageBytes, Pag
 
 fn folder_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
     let pages = list_folder_pages(path)?;
-    let page = pages.get(index as usize).ok_or(PageError::NotFound)?;
+    let page = pages.get(index as usize).ok_or(PageError::OutOfRange)?;
     if page.size > MAX_PAGE_BYTES {
         return Err(PageError::Corrupt);
     }
@@ -198,7 +232,7 @@ fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
         .get(index as usize)
         .and_then(|&idx| catalog.entries.get(idx))
         .cloned()
-        .ok_or(PageError::NotFound)?;
+        .ok_or(PageError::OutOfRange)?;
     let central_start = catalog.central_range.start;
     // 只保留所选条目，解压时不再持有完整中央目录和索引。
     drop(catalog);
