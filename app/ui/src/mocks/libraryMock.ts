@@ -621,7 +621,10 @@ export function createLibraryMock(
       case "app_log":
       case "app_open_logs":
       case "app_window_close":
+      case "window_set_fullscreen":
         return null;
+      case "window_is_fullscreen":
+        return false;
       case "roots_list":
         return [...roots.values()].map((root) => ({ ...root }));
       case "roots_add": {

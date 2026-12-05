@@ -41,7 +41,7 @@ export function DetailDrawer({
   close: () => void;
   onFilterTag: (tag: TagDto) => void;
   onChanged: (id: WorkId) => void;
-  openViewer: (id: EditionId) => void;
+  openViewer: (id: EditionId, title: string) => void;
   refresh: number;
   store: LibraryStore;
   preview?: PreviewCover;
@@ -192,7 +192,7 @@ export function DetailDrawer({
                 type="button"
                 className="primary"
                 disabled={card.status !== "ok"}
-                onClick={() => openViewer(card.primaryEditionId)}
+                onClick={() => openViewer(card.primaryEditionId, card.title)}
               >
                 打开 <Icon name="arrow" />
               </button>
