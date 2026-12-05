@@ -3,10 +3,14 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
 import { Cover, type PreviewCover } from "../../components/Cover";
@@ -29,6 +33,7 @@ import {
   commands,
   type EditionId,
   type LibraryQuery,
+  type RootDto,
   type SortKey,
   type WorkCard,
   type WorkId,
@@ -37,24 +42,14 @@ import { useFeedback } from "../../state/feedback";
 import type { LibraryStore } from "../../state/libraryStore";
 import { useResource } from "../../state/useResource";
 import { useUiPref } from "../../state/uiPrefs";
+import { BatchActions } from "./BatchActions";
+import { activeConditions, FilterBar, useLibraryFacets } from "./FilterBar";
 import { LibraryToolbar, sortLabels, type LibraryView } from "./LibraryToolbar";
+import type { LibraryFilters } from "./useLibraryFilters";
 
-const initialQuery: LibraryQuery = {
-  text: null,
-  rootId: null,
-  includeTags: [],
-  excludeTags: [],
-  ratingMin: null,
-  ratingMax: null,
-  unrated: false,
-  formats: [],
-  seriesId: null,
-  status: "all",
-  sort: "added",
-  descending: true,
-  randomSeed: null,
-};
 const emptyIds: WorkId[] = [];
+const noSelection = new Set<WorkId>();
+const skipQuery = () => undefined;
 
 const Tile = memo(function Tile({
   card,
@@ -106,7 +101,8 @@ const listColumns: { label: string; sort?: SortKey }[] = [
 export function LibraryPage({
   store,
   refresh,
-  hasRoots,
+  roots,
+  filters,
   scanningFound,
   goToRoots,
   open,
@@ -115,7 +111,8 @@ export function LibraryPage({
 }: {
   store: LibraryStore;
   refresh: number;
-  hasRoots: boolean | undefined;
+  roots?: RootDto[];
+  filters: LibraryFilters;
   scanningFound?: number;
   goToRoots: () => void;
   open: (id: WorkId) => void;
@@ -124,8 +121,17 @@ export function LibraryPage({
 }) {
   const { report } = useFeedback();
   const [view, setView] = useState<LibraryView>("grid");
-  const [query, setQuery] = useState(initialQuery);
-  const [search, setSearch] = useState("");
+  const { query, ready } = filters;
+  const [search, setSearch] = useState(query.text ?? "");
+  const [filterOpen, setFilterOpen] = useUiPref("filterBarOpen");
+  const filterId = useId();
+  const counts = useLibraryFacets(
+    query,
+    ready && filterOpen === "true",
+    refresh,
+  );
+  const facets = counts?.value;
+  const hasRoots = roots && roots.length > 0;
   const [active, setActive] = useState(0);
   const [menu, setMenu] = useState<{ id: WorkId; anchor: MenuAnchor }>();
   const closeMenu = useCallback(() => setMenu(undefined), []);
@@ -139,6 +145,7 @@ export function LibraryPage({
 
   function openDetail(id: WorkId) {
     pendingOpen.current = undefined;
+    clearSelection(id);
     open(id);
   }
 
@@ -181,8 +188,90 @@ export function LibraryPage({
     async () => ({ query, data: await commands.libraryQuery(query) }),
     [query],
   );
-  const result = useResource(queryLibrary, refresh, store.scheduleQuery);
+  const result = useResource(
+    queryLibrary,
+    refresh,
+    ready ? store.scheduleQuery : skipQuery,
+  );
   const ids = result.value?.data.ids ?? emptyIds;
+  const [selection, setSelection] = useState({
+    resultIds: ids,
+    selected: noSelection,
+    anchor: undefined as WorkId | undefined,
+  });
+  if (selection.resultIds !== ids) {
+    const available = new Set(ids);
+    const selected = [...selection.selected].filter((id) => available.has(id));
+    setSelection({
+      resultIds: ids,
+      selected:
+        selected.length === selection.selected.size
+          ? selection.selected
+          : new Set(selected),
+      anchor:
+        selection.anchor !== undefined && available.has(selection.anchor)
+          ? selection.anchor
+          : undefined,
+    });
+  }
+  const workIds = useMemo(() => [...selection.selected], [selection.selected]);
+
+  function clearSelection(anchor?: WorkId) {
+    setSelection({ resultIds: ids, selected: noSelection, anchor });
+  }
+
+  function activate(id: WorkId, event: MouseEvent) {
+    if (!event.ctrlKey && !event.shiftKey) {
+      clearSelection(id);
+      return;
+    }
+    setSelection((current) => {
+      const start =
+        current.anchor === undefined ? -1 : ids.indexOf(current.anchor);
+      if (event.shiftKey && start !== -1) {
+        const end = ids.indexOf(id);
+        const range = ids.slice(Math.min(start, end), Math.max(start, end) + 1);
+        return {
+          ...current,
+          selected: new Set(
+            event.ctrlKey ? [...current.selected, ...range] : range,
+          ),
+        };
+      }
+      const selected = event.ctrlKey
+        ? new Set(current.selected)
+        : new Set<WorkId>();
+      if (selected.has(id)) selected.delete(id);
+      else selected.add(id);
+      return { resultIds: ids, selected, anchor: id };
+    });
+  }
+
+  function selectionKeys(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.key === "Escape" && workIds.length) {
+      clearSelection();
+      window.focus();
+      event.preventDefault();
+    } else if (
+      event.ctrlKey &&
+      event.key.toLowerCase() === "a" &&
+      event.target instanceof HTMLElement &&
+      event.target.closest(".virtual-scroll")
+    ) {
+      setSelection({
+        resultIds: ids,
+        selected: new Set(ids),
+        anchor: ids[active],
+      });
+      event.preventDefault();
+    }
+  }
+  const clicks = {
+    open: openDetail,
+    read: (id: WorkId) => void read(id),
+    activate,
+  };
   const grid = view === "grid";
   const [density] = useUiPref("gridDensity");
   const window = useVirtualWindow(
@@ -203,6 +292,8 @@ export function LibraryPage({
     rowHeight,
   } = window;
   const previous = useRef(result.value);
+
+  useLayoutEffect(() => setTop(0), [query, setTop]);
 
   useLayoutEffect(() => {
     const old = previous.current;
@@ -226,23 +317,49 @@ export function LibraryPage({
   }, [columns, query, result.value, rowHeight, setTop, top]);
   const cardVersion = useSyncExternalStore(store.subscribe, store.getVersion);
 
-  function update(fields: Partial<LibraryQuery>) {
+  function resetNavigation() {
     pendingOpen.current = undefined;
     closeMenu();
-    window.reset();
     setActive(0);
-    setQuery((current) => ({ ...current, ...fields }));
   }
 
-  const applySearch = useEffectEvent((text: string) =>
-    update({ text: text || null }),
-  );
+  function update(fields: Partial<LibraryQuery>) {
+    resetNavigation();
+    filters.update(fields);
+  }
+
+  const applySearch = useEffectEvent((text: string | null) => update({ text }));
   useEffect(() => {
-    const text = search.trim();
-    if ((query.text ?? "") === text) return;
+    const text = search.trim() ? search : null;
+    if (!ready || query.text === text) return;
     const timer = setTimeout(() => applySearch(text), 200);
     return () => clearTimeout(timer);
-  }, [search, query.text]);
+  }, [search, query.text, ready]);
+
+  function clearText() {
+    setSearch("");
+    if (query.text !== null) update({ text: null });
+  }
+
+  function setTag(...args: Parameters<LibraryFilters["setTag"]>) {
+    resetNavigation();
+    filters.setTag(...args);
+  }
+
+  function setSeries(...args: Parameters<LibraryFilters["setSeries"]>) {
+    resetNavigation();
+    filters.setSeries(...args);
+  }
+
+  const tagLabels = [
+    ...filters.tags,
+    ...(facets?.tags.map(({ tag }) => tag) ?? []),
+  ];
+  const rootName = roots?.find((root) => root.id === query.rootId)?.displayName;
+  const seriesName =
+    filters.seriesName ??
+    facets?.series.find(({ seriesId }) => seriesId === query.seriesId)?.name;
+  const conditions = activeConditions(query, tagLabels, rootName, seriesName);
 
   useEffect(() => {
     store.ensure(ids.slice(start, end));
@@ -318,7 +435,7 @@ export function LibraryPage({
         : undefined;
 
   return (
-    <section className="library-page">
+    <section className="library-page" onKeyDown={selectionKeys}>
       <div className="page-heading">
         <h2>资料库</h2>
         {result.value && (
@@ -327,22 +444,46 @@ export function LibraryPage({
           </span>
         )}
       </div>
-      <LibraryToolbar
-        query={query}
-        search={search}
-        setSearch={setSearch}
-        update={update}
-        view={view}
-        setView={(nextView) => {
-          if (nextView !== view) {
-            pendingOpen.current = undefined;
-            closeMenu();
-            window.reset();
-            setActive(0);
-            setView(nextView);
+      {ready && (
+        <LibraryToolbar
+          query={query}
+          search={search}
+          setSearch={setSearch}
+          update={update}
+          view={view}
+          filterId={filterId}
+          filterOpen={filterOpen === "true"}
+          filterCount={conditions.length}
+          toggleFilters={() =>
+            setFilterOpen(filterOpen === "true" ? "false" : "true")
           }
-        }}
-      />
+          setView={(nextView) => {
+            if (nextView !== view) {
+              pendingOpen.current = undefined;
+              closeMenu();
+              window.reset();
+              setActive(0);
+              setView(nextView);
+            }
+          }}
+        />
+      )}
+      {ready && filterOpen === "true" && (
+        <FilterBar
+          id={filterId}
+          query={query}
+          tags={tagLabels}
+          roots={roots}
+          seriesName={seriesName}
+          facets={facets}
+          allStatuses={counts?.allStatuses}
+          conditions={conditions}
+          update={update}
+          setTag={setTag}
+          setSeries={setSeries}
+          clearText={clearText}
+        />
+      )}
       {ids.length > 0 &&
         (grid ? (
           <VirtualGrid
@@ -353,8 +494,8 @@ export function LibraryPage({
               pendingOpen.current = undefined;
               setActive(index);
             }}
-            open={openDetail}
-            read={(id) => void read(id)}
+            clicks={clicks}
+            selected={selection.selected}
             onMenu={openMenu}
             renderTile={(id) => (
               <Tile card={store.getCard(id)} store={store} preview={preview} />
@@ -366,38 +507,50 @@ export function LibraryPage({
             ids={ids}
             active={active}
             setActive={setActive}
+            clicks={clicks}
+            selected={selection.selected}
             onMenu={openMenu}
             header={header}
             renderRow={(id) => {
               const card = store.getCard(id);
               return card ? (
                 <>
-                  <div role="cell">
+                  <div role="gridcell">
                     <button
                       className="row-title"
+                      type="button"
                       title={card.title}
-                      onClick={() => openDetail(id)}
                     >
                       {card.title}
                     </button>
                   </div>
-                  <div role="cell">{card.rating ?? "—"}</div>
-                  <div role="cell">{card.pageCount}</div>
-                  <div role="cell">{formatLabels[card.format]}</div>
-                  <div role="cell">{displayDate(card.addedAt)}</div>
-                  <div role="cell">{displayDate(card.lastReadAt)}</div>
-                  <div role="cell" className={"status-" + card.status}>
+                  <div role="gridcell">{card.rating ?? "—"}</div>
+                  <div role="gridcell">{card.pageCount}</div>
+                  <div role="gridcell">{formatLabels[card.format]}</div>
+                  <div role="gridcell">{displayDate(card.addedAt)}</div>
+                  <div role="gridcell">{displayDate(card.lastReadAt)}</div>
+                  <div role="gridcell" className={"status-" + card.status}>
                     {statusLabels[card.status]}
                   </div>
                 </>
               ) : (
-                <div role="cell" className="muted">
+                <div role="gridcell" className="muted">
                   {card === null ? "作品已移除" : "正在读取…"}
                 </div>
               );
             }}
           />
         ))}
+      {workIds.length > 0 && (
+        <BatchActions
+          workIds={workIds}
+          refresh={refresh}
+          clear={() => {
+            clearSelection();
+            window.focus();
+          }}
+        />
+      )}
       {menu && (
         <ContextMenu
           anchor={menu.anchor}

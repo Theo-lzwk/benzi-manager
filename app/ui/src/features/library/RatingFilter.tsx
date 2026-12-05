@@ -1,13 +1,16 @@
 import { useState, type MouseEvent } from "react";
 import { Heart } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
+import type { LibraryFacets } from "../../ipc";
 
 export function RatingFilter({
   value,
   onChange,
+  counts,
 }: {
   value: number | null;
   onChange: (value: number | null) => void;
+  counts?: LibraryFacets["ratings"];
 }) {
   return (
     <ToolbarPopover
@@ -18,6 +21,7 @@ export function RatingFilter({
       {(close) => (
         <RatingOptions
           value={value}
+          counts={counts}
           confirm={(next) => {
             onChange(next);
             close();
@@ -31,13 +35,25 @@ export function RatingFilter({
 function RatingOptions({
   value,
   confirm,
+  counts,
 }: {
   value: number | null;
   confirm: (value: number | null) => void;
+  counts?: LibraryFacets["ratings"];
 }) {
   const [draft, setDraft] = useState(value);
   const [hover, setHover] = useState<number | null>(null);
   const shown = hover ?? draft;
+  function countAt(minimum: number | null) {
+    return counts?.reduce(
+      (total, { bucket, count }) =>
+        total +
+        (minimum === null || (bucket !== null && bucket >= minimum)
+          ? count
+          : 0),
+      0,
+    );
+  }
 
   function scoreAtPointer(event: MouseEvent<HTMLElement>, index: number) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -108,9 +124,20 @@ function RatingOptions({
             onClick={() => confirm(next)}
           >
             {next === null ? "不限" : "≥ " + next}
+            {counts && " · " + countAt(next)}
           </button>
         ))}
       </div>
+      {counts && (
+        <div className="rating-buckets" aria-label="各评分档位的作品数">
+          {Array.from({ length: 11 }, (_, bucket) => (
+            <span key={bucket}>
+              {bucket} 分 ·{" "}
+              {counts.find((item) => item.bucket === bucket)?.count ?? 0}
+            </span>
+          ))}
+        </div>
+      )}
     </>
   );
 }

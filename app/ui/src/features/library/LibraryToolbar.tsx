@@ -1,7 +1,7 @@
 import { Icon } from "../../components/Icon";
-import type { LibraryQuery, SortKey, StatusFilter } from "../../ipc";
+import type { LibraryQuery, SortKey } from "../../ipc";
 import { DisplayOptions } from "./DisplayOptions";
-import { RatingFilter } from "./RatingFilter";
+import { LibrarySearch } from "./LibrarySearch";
 
 export const sortLabels: Record<SortKey, string> = {
   added: "加入时间",
@@ -21,6 +21,10 @@ export function LibraryToolbar({
   update,
   view,
   setView,
+  filterOpen,
+  filterCount,
+  filterId,
+  toggleFilters,
 }: {
   query: LibraryQuery;
   search: string;
@@ -28,19 +32,23 @@ export function LibraryToolbar({
   update: (fields: Partial<LibraryQuery>) => void;
   view: LibraryView;
   setView: (view: LibraryView) => void;
+  filterOpen: boolean;
+  filterCount: number;
+  filterId: string;
+  toggleFilters: () => void;
 }) {
   return (
-    <div className="library-toolbar" role="group" aria-label="资料库筛选">
-      <label className="search-box">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={search}
-          placeholder="搜索作品标题"
-          aria-label="搜索作品"
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </label>
+    <div className="library-toolbar" role="group" aria-label="资料库工具栏">
+      <LibrarySearch value={search} onChange={setSearch} />
+      <button
+        type="button"
+        aria-expanded={filterOpen}
+        aria-controls={filterOpen ? filterId : undefined}
+        onClick={toggleFilters}
+      >
+        筛选
+        {filterCount > 0 && <span className="filter-count">{filterCount}</span>}
+      </button>
       <div className="sort-tools">
         <select
           aria-label="排序"
@@ -66,21 +74,6 @@ export function LibraryToolbar({
           {query.descending ? "↓" : "↑"}
         </button>
       </div>
-      <RatingFilter
-        value={query.ratingMin}
-        onChange={(ratingMin) => update({ ratingMin })}
-      />
-      <select
-        aria-label="状态筛选"
-        value={query.status}
-        onChange={(event) =>
-          update({ status: event.target.value as StatusFilter })
-        }
-      >
-        <option value="all">全部状态</option>
-        <option value="ok">正常</option>
-        <option value="missing">失效</option>
-      </select>
       <div className="view-switch" role="group" aria-label="视图">
         <button
           type="button"

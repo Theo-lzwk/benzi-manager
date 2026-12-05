@@ -1,0 +1,494 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "../../App";
+import type { IpcError, LibraryFacets, LibraryQuery, TagDto } from "../../ipc";
+import { createLibraryMock } from "../../mocks/libraryMock";
+import { defaultLibraryQuery } from "../../state/uiPrefs";
+
+let lifetime: AbortController;
+beforeEach(() => {
+  lifetime = new AbortController();
+});
+afterEach(() => {
+  lifetime.abort();
+  cleanup();
+  clearMocks();
+  localStorage.clear();
+  vi.useRealTimers();
+});
+
+const author: TagDto = {
+  id: 1,
+  namespace: "author",
+  name: "示例作者",
+  workCount: 35,
+};
+
+function counts(count: number): LibraryFacets {
+  return {
+    total: count,
+    formats: [{ format: "zip", count }],
+    statuses: [{ status: "ok", count }],
+    roots: [{ rootId: 1, count }],
+    ratings: [
+      { bucket: 7, count },
+      { bucket: null, count: 3 },
+    ],
+    series: [{ seriesId: 1, name: "示例系列", count }],
+    tags: [{ tag: author, count }],
+  };
+}
+
+function setup(
+  options: {
+    count?: number;
+    invoke?: (
+      name: string,
+      payload?: Parameters<ReturnType<typeof createLibraryMock>>[1],
+    ) => unknown;
+  } = {},
+) {
+  const mock = createLibraryMock(options.count ?? 8, lifetime.signal);
+  const invoke = vi.fn(
+    (name: string, payload?: Parameters<typeof mock>[1]) =>
+      options.invoke?.(name, payload) ?? mock(name, payload),
+  );
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  return {
+    invoke,
+    sent: <T,>(name: string) =>
+      invoke.mock.calls
+        .filter(([command]) => command === name)
+        .map(([, payload]) => (payload as { args: T }).args),
+  };
+}
+
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const search = () => screen.getByRole("combobox", { name: "搜索作品" });
+const sample = (id: number) => "サンプル作品 " + String(id).padStart(5, "0");
+async function advance(ms: number) {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+test("筛选各组发送对应查询，条件可以逐个移除和清除", async () => {
+  const { sent } = setup({
+    invoke: (name) => (name === "library_facets" ? counts(35) : undefined),
+  });
+  const queryIs = (fields: Partial<LibraryQuery>) =>
+    waitFor(() =>
+      expect(sent<LibraryQuery>("library_query").at(-1)).toMatchObject(fields),
+    );
+  fireEvent.click(button("筛选"));
+  const bar = screen.getByRole("region", { name: "筛选条件" });
+  await within(bar).findByRole("checkbox", { name: "ZIP · 35" });
+  fireEvent.click(button(/^评分下限/));
+  expect(screen.getByText("7 分 · 35")).toBeTruthy();
+  fireEvent.click(button("≥ 7 · 35"));
+  await queryIs({ ratingMin: 7, ratingMax: null, unrated: false });
+  fireEvent.click(await screen.findByRole("button", { name: "未评分 · 3" }));
+  await queryIs({ ratingMin: null, ratingMax: null, unrated: true });
+  fireEvent.click(
+    await within(bar).findByRole("checkbox", { name: "ZIP · 35" }),
+  );
+  await queryIs({ formats: ["zip"] });
+  fireEvent.click(within(bar).getByRole("checkbox", { name: /^CBZ/ }));
+  await queryIs({ formats: ["zip", "cbz"] });
+  const status = within(bar).getByLabelText("状态筛选");
+  expect(
+    await within(status).findByRole("option", { name: "正常 · 35" }),
+  ).toBeTruthy();
+  fireEvent.change(status, { target: { value: "missing" } });
+  await queryIs({ status: "missing" });
+
+  fireEvent.click(button(/^系列：不限/));
+  const series = screen.getByRole("searchbox", { name: "搜索系列" });
+  fireEvent.change(series, { target: { value: "示例系" } });
+  await screen.findByRole("button", { name: "示例系列 · 35" });
+  fireEvent.keyDown(series, { key: "ArrowDown" });
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(button("示例系列 · 35"));
+  fireEvent.click(document.activeElement!);
+  await queryIs({ seriesId: 1 });
+  fireEvent.click(button(/^根目录：不限/));
+  const root = screen.getByRole("searchbox", { name: "搜索根目录" });
+  fireEvent.change(root, { target: { value: "示例资料库" } });
+  await screen.findByRole("button", { name: "示例资料库 · 35" });
+  fireEvent.keyDown(root, { key: "Enter" });
+  await queryIs({ rootId: 1 });
+
+  fireEvent.click(await screen.findByRole("button", { name: "示例作者 · 35" }));
+  await queryIs({ includeTags: [1], excludeTags: [] });
+  fireEvent.click(button("作者：示例作者，改为排除"));
+  await queryIs({ includeTags: [], excludeTags: [1] });
+  fireEvent.click(button("作者：示例作者，改为包含"));
+  await queryIs({ includeTags: [1], excludeTags: [] });
+  fireEvent.click(button("移除条件 包含 作者：示例作者"));
+  await queryIs({ includeTags: [], excludeTags: [] });
+
+  const tag = within(bar).getByRole("combobox", { name: "筛选标签" });
+  fireEvent.change(tag, { target: { value: "个人：待" } });
+  await screen.findByRole("option", { name: "待读" });
+  expect(sent("tags_list").at(-1)).toMatchObject({
+    namespace: "personal",
+    prefix: "待",
+  });
+  fireEvent.keyDown(tag, { key: "ArrowDown" });
+  fireEvent.keyDown(tag, { key: "Enter" });
+  await queryIs({ includeTags: [3] });
+
+  expect(button(/^筛选/).textContent).toBe("筛选7");
+  fireEvent.click(button("清除全部"));
+  await queryIs(defaultLibraryQuery);
+  expect(screen.queryByRole("group", { name: "已生效条件" })).toBeNull();
+});
+
+test("分面计数等待 200 ms，丢弃后到的旧响应", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let finishOld: (value: LibraryFacets) => void = () => undefined;
+  const old = new Promise<LibraryFacets>((resolve) => {
+    finishOld = resolve;
+  });
+  let calls = 0;
+  const { sent } = setup({
+    invoke: (name, payload) =>
+      name === "library_facets"
+        ? ++calls === 1
+          ? old
+          : (payload as { args: LibraryQuery }).args.status === "all"
+            ? counts(17)
+            : counts(12)
+        : undefined,
+  });
+  fireEvent.click(button("筛选"));
+  await advance(199);
+  expect(sent("library_facets")).toEqual([]);
+  await advance(1);
+  expect(
+    sent<LibraryQuery>("library_facets").map(({ status }) => status),
+  ).toEqual(["all"]);
+  const status = screen.getByLabelText("状态筛选");
+  fireEvent.change(status, { target: { value: "missing" } });
+  await advance(150);
+  fireEvent.change(status, { target: { value: "ok" } });
+  await advance(199);
+  expect(sent("library_facets")).toHaveLength(1);
+  await advance(1);
+  expect(
+    sent<LibraryQuery>("library_facets").map(({ status }) => status),
+  ).toEqual(["all", "ok", "all"]);
+  expect(screen.getByRole("checkbox", { name: "ZIP · 12" })).toBeTruthy();
+  expect(
+    within(status).getByRole("option", { name: "全部 · 17" }),
+  ).toBeTruthy();
+  await act(async () => finishOld(counts(99)));
+  expect(screen.getByRole("checkbox", { name: "ZIP · 12" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "ZIP · 99" })).toBeNull();
+});
+
+test("搜索和补全防抖，支持命名空间前缀且保留已有词与排除符", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let resolveOld: (value: TagDto[]) => void = () => undefined;
+  const old = new Promise<TagDto[]>((resolve) => {
+    resolveOld = resolve;
+  });
+  const { sent } = setup({
+    invoke: (name, payload) =>
+      name === "tags_list" &&
+      (payload as { args: { prefix: string } }).args.prefix === "候"
+        ? old
+        : undefined,
+  });
+  await advance(0);
+  expect(search().getAttribute("placeholder")).toBe(
+    "搜索标题、标签… 例如 author:名字",
+  );
+  fireEvent.change(search(), { target: { value: "候" } });
+  await advance(200);
+  expect(sent("tags_list")).toEqual([
+    { namespace: null, prefix: "候", limit: 8 },
+  ]);
+  fireEvent.change(search(), { target: { value: "临时" } });
+  await advance(120);
+  fireEvent.change(search(), {
+    target: { value: 'title:"示例作品" -AUTHOR：示' },
+  });
+  expect(screen.getByText(/空格分隔关键词/u)).toBeTruthy();
+  await advance(199);
+  expect(sent("tags_list")).toHaveLength(1);
+  expect(sent<LibraryQuery>("library_query").at(-1)?.text).toBe("候");
+  await advance(1);
+  expect(sent("tags_list").at(-1)).toEqual({
+    namespace: "author",
+    prefix: "示",
+    limit: 8,
+  });
+  expect(sent<LibraryQuery>("library_query").at(-1)?.text).toBe(
+    'title:"示例作品" -AUTHOR：示',
+  );
+  const options = screen.getByRole("listbox", { name: "搜索作品建议" });
+  expect(
+    within(options).getByRole("option", { name: /^示例作者/ }),
+  ).toBeTruthy();
+  await act(async () => resolveOld([{ ...author, name: "过期建议" }]));
+  expect(
+    within(options).queryByRole("option", { name: /^过期建议/ }),
+  ).toBeNull();
+  fireEvent.keyDown(search(), { key: "ArrowDown" });
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(search()).toHaveProperty("value", 'title:"示例作品" -author:示例作者');
+  await advance(200);
+  expect(sent<LibraryQuery>("library_query").at(-1)?.text).toBe(
+    'title:"示例作品" -author:示例作者',
+  );
+  expect(
+    sent<LibraryQuery>("library_query").some(({ text }) => text === "临时"),
+  ).toBe(false);
+});
+
+test("恢复开合与查询偏好，保留合法引用并丢弃非法字段和已删除引用", async () => {
+  localStorage.setItem("benzi.ui.filterBarOpen", "true");
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({
+      text: "00001",
+      includeTags: [1, 1, 999, "3"],
+      excludeTags: [1, 997],
+      rootId: 999,
+      seriesId: 1,
+      ratingMin: 7.5,
+      ratingMax: 6,
+      unrated: false,
+      formats: ["zip", "rar", "zip"],
+      status: "offline",
+      sort: "random",
+      randomSeed: 55,
+      descending: "invalid",
+    }),
+  );
+  const { sent } = setup();
+  await screen.findByRole("region", { name: "筛选条件" });
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toEqual({
+      ...defaultLibraryQuery,
+      text: "00001",
+      includeTags: [1],
+      seriesId: 1,
+      formats: ["zip"],
+      ratingMin: 7.5,
+      sort: "random",
+    }),
+  );
+  expect(button("移除条件 包含 作者：示例作者")).toBeTruthy();
+  expect(button("移除条件 系列：示例系列")).toBeTruthy();
+  expect(search()).toHaveProperty("value", "00001");
+  fireEvent.click(button(/^筛选/));
+  expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe("false");
+  const saved = JSON.parse(
+    localStorage.getItem("benzi.ui.libraryQuery") ?? "{}",
+  ) as LibraryQuery;
+  expect(saved).not.toHaveProperty("randomSeed");
+  expect(saved.includeTags).toEqual([1]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("恢复时仅移除已删除的系列条件", async () => {
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({ seriesId: 999, unrated: true, ratingMin: 6, rootId: 1 }),
+  );
+  const { sent } = setup();
+  await screen.findByRole("combobox", { name: "搜索作品" });
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toEqual({
+      ...defaultLibraryQuery,
+      rootId: 1,
+      unrated: true,
+    }),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test.each(["封面墙", "文字列表"] as const)(
+  "%s 支持点选、范围、全选、取消和结果收缩，保留详情与双击阅读",
+  async (view) => {
+    const { invoke } = setup();
+    if (view === "文字列表") fireEvent.click(button(view));
+    const viewport =
+      (
+        await screen.findByRole(view === "封面墙" ? "listbox" : "grid", {
+          name: view === "封面墙" ? "封面墙" : "作品列表",
+        })
+      ).querySelector(".virtual-scroll") ??
+      screen.getByRole("listbox", { name: "封面墙" });
+    const item = (id: number) =>
+      viewport.querySelector<HTMLElement>("#work-" + id)!;
+    const selected = (id: number) => item(id).getAttribute("aria-selected");
+    const selection = () => screen.queryByRole("group", { name: "批量操作" });
+    await screen.findByText(sample(1));
+    fireEvent.click(item(1), { ctrlKey: true });
+    expect(selected(1)).toBe("true");
+    expect(item(1).querySelector(".selection-check")?.textContent).toBe("✓");
+    fireEvent.click(item(1), { ctrlKey: true });
+    expect(selected(1)).toBe("false");
+    fireEvent.click(item(1), { ctrlKey: true });
+    fireEvent.click(item(3), { shiftKey: true });
+    expect([1, 2, 3].map(selected)).toEqual(["true", "true", "true"]);
+    expect(screen.getByText("已选 3 本")).toBeTruthy();
+    fireEvent.keyDown(viewport, { key: "a", ctrlKey: true });
+    expect(screen.getByText("已选 8 本")).toBeTruthy();
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(selection()).toBeNull();
+
+    fireEvent.keyDown(viewport, { key: "A", ctrlKey: true });
+    fireEvent.change(search(), { target: { value: "00002" } });
+    await screen.findByText("已选 1 本");
+    expect(selected(2)).toBe("true");
+    fireEvent.change(search(), { target: { value: "" } });
+    await screen.findByText(sample(1));
+    expect(selected(1)).toBe("false");
+    fireEvent.click(item(1));
+    const drawer = await screen.findByRole("dialog", { name: "作品详情" });
+    await within(drawer).findByRole("heading", { name: sample(1) });
+    expect(selection()).toBeNull();
+    fireEvent.click(within(drawer).getByRole("button", { name: "关闭详情" }));
+
+    fireEvent.click(item(2), { detail: 1 });
+    fireEvent.click(item(2), { detail: 2 });
+    fireEvent.doubleClick(item(2));
+    await within(
+      await screen.findByRole("dialog", { name: "查看器" }),
+    ).findByRole("slider");
+    expect(invoke).toHaveBeenCalledWith("edition_open", {
+      args: { editionId: 2 },
+    });
+    expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  },
+);
+
+test("批量加标签、移除标签、评分和清除评分回传正确参数及反馈", async () => {
+  const { invoke } = setup();
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  fireEvent.keyDown(grid, { ctrlKey: true, key: "a" });
+  const workIds = [1, 2, 3, 4, 5, 6, 7, 8];
+  fireEvent.click(button("批量加标签"));
+  const input = screen.getByRole("combobox", { name: "标签名称" });
+  fireEvent.change(input, { target: { value: "personal:批测" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText("已给 8 本加上「批测」");
+  expect(invoke).toHaveBeenCalledWith("works_add_tag", {
+    args: { workIds, namespace: "personal", name: "批测" },
+  });
+  fireEvent.click(button("批量移除标签"));
+  expect(invoke).toHaveBeenCalledWith("works_tag_counts", {
+    args: { workIds },
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "个人：批测 · 8" }),
+  );
+  await screen.findByText("已从 8 本移除「批测」");
+  expect(invoke).toHaveBeenCalledWith("works_remove_tag", {
+    args: { workIds, tagId: 5 },
+  });
+
+  fireEvent.click(button("批量设评分"));
+  fireEvent.click(button("4 颗心"));
+  fireEvent.click(button("应用评分"));
+  await screen.findByText("已给 8 本设为 8 分");
+  expect(invoke).toHaveBeenCalledWith("works_set_rating", {
+    args: { workIds, rating: 8 },
+  });
+  fireEvent.click(button("批量设评分"));
+  fireEvent.click(button("清除评分"));
+  await screen.findByText("已清除 8 本的评分");
+  expect(invoke).toHaveBeenCalledWith("works_set_rating", {
+    args: { workIds, rating: null },
+  });
+  fireEvent.click(button("取消选择"));
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
+});
+
+test("批量操作失败通过统一报告，保留选择和重试入口", async () => {
+  const { invoke } = setup({
+    invoke: (name) => {
+      if (name === "works_set_rating")
+        throw {
+          code: "busy",
+          message: "示例批量写入失败",
+          retryable: true,
+          detail: null,
+        } satisfies IpcError;
+    },
+  });
+  fireEvent.keyDown(await screen.findByRole("listbox", { name: "封面墙" }), {
+    ctrlKey: true,
+    key: "a",
+  });
+  fireEvent.click(button("批量设评分"));
+  fireEvent.click(button("清除评分"));
+  await screen.findByText("示例批量写入失败");
+  expect(invoke).toHaveBeenCalledWith("app_log", {
+    args: { level: "warn", message: "ui 错误 code=busy retryable=true" },
+  });
+  expect(screen.getByText("已选 8 本")).toBeTruthy();
+  expect(button("清除评分")).toHaveProperty("disabled", false);
+  expect(screen.queryByText("已清除 8 本的评分")).toBeNull();
+});
+
+test("详情补全按命名空间分组，回车添加，两次退格删除，单击标签套用筛选", async () => {
+  const { sent, invoke } = setup();
+  fireEvent.click(button("筛选"));
+  fireEvent.click(await screen.findByText(sample(1)));
+  const drawer = within(
+    await screen.findByRole("dialog", { name: "作品详情" }),
+  );
+  expect(await drawer.findByRole("heading", { name: "标签" })).toBeTruthy();
+  expect(drawer.getByRole("heading", { name: "版本 1" })).toBeTruthy();
+  const input = drawer.getByRole("combobox", { name: "标签名称" });
+  fireEvent.change(input, { target: { value: "示例" } });
+  const all = await drawer.findByRole("listbox", { name: "标签名称建议" });
+  expect(within(all).getByRole("group", { name: "作者" })).toBeTruthy();
+  expect(within(all).getByRole("group", { name: "属性" })).toBeTruthy();
+  fireEvent.change(input, { target: { value: "个人:待" } });
+  await drawer.findByRole("option", { name: "待读 0" });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(input).toHaveProperty("value", ""));
+  expect(invoke).toHaveBeenCalledWith("work_add_tag", {
+    args: { workId: 1, namespace: "personal", name: "待读" },
+  });
+
+  const chip = drawer
+    .getByRole("button", { name: "筛选标签 待读" })
+    .closest("li");
+  fireEvent.keyDown(input, { key: "Backspace" });
+  expect(chip?.getAttribute("data-highlighted")).toBe("true");
+  expect(sent("work_remove_tag")).toEqual([]);
+  fireEvent.keyDown(input, { key: "Backspace", repeat: true });
+  expect(sent("work_remove_tag")).toEqual([]);
+  fireEvent.keyDown(input, { key: "Backspace" });
+  await waitFor(() =>
+    expect(drawer.queryByRole("button", { name: "筛选标签 待读" })).toBeNull(),
+  );
+  expect(sent("work_remove_tag")).toEqual([{ workId: 1, tagId: 3 }]);
+
+  fireEvent.click(drawer.getByRole("button", { name: "筛选标签 示例作者" }));
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "移除条件 包含 作者：示例作者" }),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)?.includeTags).toEqual([
+      1,
+    ]),
+  );
+});
