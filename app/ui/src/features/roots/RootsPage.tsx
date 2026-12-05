@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { displayDate } from "../../components/displays";
+import { displayDate, displayPath } from "../../components/displays";
 import {
   ConfirmDialog,
   EmptyState,
@@ -17,7 +17,7 @@ import { useFeedback } from "../../state/feedback";
 
 const scanActions: { mode: ScanMode; label: string }[] = [
   { mode: "incremental", label: "增量检查" },
-  { mode: "full", label: "全量重扫" },
+  { mode: "full", label: "全量扫描" },
   { mode: "verify", label: "校验" },
 ];
 
@@ -35,6 +35,7 @@ export function RootsPage({
   removed: () => void;
 }) {
   const [path, setPath] = useState("");
+  const [addedName, setAddedName] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [pending, setPending] = useState<RootDto["id"]>();
@@ -57,10 +58,10 @@ export function RootsPage({
     if (!path.trim() || adding || browsing) return;
     setAdding(true);
     try {
-      await commands.rootsAdd({ path });
+      const root = await commands.rootsAdd({ path });
+      setAddedName(root.displayName);
       setPath("");
       reload();
-      notify("根目录已添加，等待全量扫描");
     } catch (error) {
       report(error);
     } finally {
@@ -136,59 +137,79 @@ export function RootsPage({
           </button>
         </div>
       </form>
-      {roots?.map((root) => (
-        <article className="root-card" key={root.id}>
-          <div className="root-title">
-            <Icon name={root.online ? "folder" : "offline"} />
-            <h3>{root.displayName}</h3>
-            <span className={root.online ? "status-ok" : "status-offline"}>
-              {root.online ? "在线" : "离线"}
-            </span>
-            {(root.scanning || scanning.has(root.id)) && (
-              <span className="scan-label">扫描中</span>
-            )}
-          </div>
-          <p className="path">{root.path ?? root.lastKnownPath}</p>
-          <dl className="root-metadata">
-            <div>
-              <dt>本数</dt>
-              <dd>{root.editionCount.toLocaleString("zh-CN")}</dd>
+      {addedName !== undefined && (
+        <div className="root-registration">
+          <p role="status">
+            已添加「{addedName}
+            」，正在扫描。进度见底部状态栏：先扫描目录，再生成封面，最后计算版本指纹。扫描期间可以正常浏览已入库的本子。
+          </p>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="关闭添加提示"
+            onClick={() => setAddedName(undefined)}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+      )}
+      {roots?.map((root) => {
+        const isScanning = root.scanning || scanning.has(root.id);
+        return (
+          <article className="root-card" key={root.id}>
+            <div className="root-title">
+              <Icon name={root.online ? "folder" : "offline"} />
+              <h3>{root.displayName}</h3>
+              <span className={root.online ? "status-ok" : "status-offline"}>
+                {root.online ? "在线" : "离线"}
+              </span>
+              {isScanning && <span className="scan-label">正在扫描</span>}
             </div>
-            <div>
-              <dt>失效数</dt>
-              <dd>{root.missingCount.toLocaleString("zh-CN")}</dd>
-            </div>
-            <div>
-              <dt>上次全量扫描</dt>
-              <dd>{displayDate(root.lastFullScanAt)}</dd>
-            </div>
-            <div>
-              <dt>上次检查</dt>
-              <dd>{displayDate(root.lastCheckAt)}</dd>
-            </div>
-          </dl>
-          <div className="root-actions">
-            {scanActions.map(({ mode, label }) => (
+            <p className="path">
+              {displayPath(root.path ?? root.lastKnownPath)}
+            </p>
+            <dl className="root-metadata">
+              <div>
+                <dt>本数</dt>
+                <dd>{root.editionCount.toLocaleString("zh-CN")}</dd>
+              </div>
+              <div>
+                <dt>失效数</dt>
+                <dd>{root.missingCount.toLocaleString("zh-CN")}</dd>
+              </div>
+              <div>
+                <dt>上次全量扫描</dt>
+                <dd>{displayDate(root.lastFullScanAt)}</dd>
+              </div>
+              <div>
+                <dt>上次检查</dt>
+                <dd>{displayDate(root.lastCheckAt)}</dd>
+              </div>
+            </dl>
+            <div className="root-actions">
+              {scanActions.map(({ mode, label }) => (
+                <button
+                  type="button"
+                  key={mode}
+                  disabled={isScanning || pending !== undefined}
+                  title={isScanning ? "正在扫描" : undefined}
+                  onClick={() => void rescan(root.id, mode)}
+                >
+                  {label}
+                </button>
+              ))}
               <button
                 type="button"
-                key={mode}
+                className="text-danger"
                 disabled={pending !== undefined}
-                onClick={() => void rescan(root.id, mode)}
+                onClick={() => setConfirm(root)}
               >
-                {label}
+                删除
               </button>
-            ))}
-            <button
-              type="button"
-              className="text-danger"
-              disabled={pending !== undefined}
-              onClick={() => setConfirm(root)}
-            >
-              删除
-            </button>
-          </div>
-        </article>
-      ))}
+            </div>
+          </article>
+        );
+      })}
       {roots?.length === 0 && <EmptyState title="添加你的第一个资料库文件夹" />}
       {!roots && (
         <p role="status" className="loading">

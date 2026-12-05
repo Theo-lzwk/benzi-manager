@@ -250,7 +250,10 @@ fn backup(source: &Connection, data_dir: &Path, version: i32) -> Result<(), DbEr
     };
     if let Err(error) = copy() {
         if let Err(cleanup) = fs::remove_file(&pending) {
-            log::warn!("无法清除不完整的数据库备份：{cleanup}");
+            log::warn!(
+                "无法清除不完整的数据库备份 code={}",
+                DbError::from(cleanup).code().as_str()
+            );
         }
         return Err(error);
     }

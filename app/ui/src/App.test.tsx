@@ -22,6 +22,7 @@ import {
   type FolderRuleArgs,
   type FoldersArgs,
   type IpcError,
+  type JobsSummary,
   type RootDto,
   type WorkDetail,
 } from "./ipc";
@@ -42,9 +43,10 @@ afterEach(() => {
 
 test("显示版本和只读设置，深浅主题可切换", async () => {
   const mock = createLibraryMock(0, lifetime.signal);
+  const openLogs = vi.fn(() => null);
   const info: AppInfo = {
     version: "9.9.9-test",
-    dataDir: "テスト/数据",
+    dataDir: String.raw`\\?\X:\示例数据`,
     library: null,
     libraryReadable: false,
     schemaVersion: 1,
@@ -52,7 +54,11 @@ test("显示版本和只读设置，深浅主题可切换", async () => {
   };
   mockIPC(
     (command, payload) =>
-      command === "app_info" ? info : mock(command, payload),
+      command === "app_info"
+        ? info
+        : command === "app_open_logs"
+          ? openLogs()
+          : mock(command, payload),
     { shouldMockEvents: true },
   );
   render(<App />);
@@ -63,7 +69,10 @@ test("显示版本和只读设置，深浅主题可切换", async () => {
     await screen.findByRole("heading", { name: "添加你的第一个资料库文件夹" }),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "设置" }));
-  expect(screen.getByText(info.dataDir)).toBeTruthy();
+  expect(screen.getByText(String.raw`X:\示例数据`)).toBeTruthy();
+  expect(screen.getByText(String.raw`X:\示例数据\logs`)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "打开日志文件夹" }));
+  expect(openLogs).toHaveBeenCalledOnce();
   expect(await screen.findByText("扫描线程数")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "切换到浅色" }));
@@ -187,7 +196,7 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
         missingCount: 0,
         lastFullScanAt: null,
         lastCheckAt: null,
-        scanning: false,
+        scanning: true,
       };
       return added;
     }
@@ -224,6 +233,15 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
     await screen.findByRole("heading", { name: "示例新增目录" })
   ).closest("article")!;
 
+  expect(screen.getByText(/已添加「示例新增目录」，正在扫描/)).toBeTruthy();
+  expect(within(article).getByText("正在扫描")).toBeTruthy();
+  for (const name of ["全量扫描", "增量检查", "校验"]) {
+    const action = within(article).getByRole("button", { name });
+    expect(action).toHaveProperty("disabled", true);
+    expect(action.title).toBe("正在扫描");
+  }
+  fireEvent.click(screen.getByRole("button", { name: "关闭添加提示" }));
+  expect(screen.queryByText(/已添加「示例新增目录」/)).toBeNull();
   fireEvent.click(within(article).getByRole("button", { name: "删除" }));
   let dialog = screen.getByRole("dialog");
   expect(
@@ -543,11 +561,40 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
       running: 1,
       failed: 0,
       paused: false,
-      applyingFolderRules: false,
+      applyingFolderRules: true,
+      phases: [
+        { phase: "scan", queued: 0, running: 1, done: 0, failed: 0 },
+        { phase: "cover", queued: 3, running: 1, done: 2, failed: 1 },
+        { phase: "fingerprint", queued: 2, running: 1, done: 3, failed: 0 },
+        { phase: "verify", queued: 1, running: 0, done: 0, failed: 0 },
+        { phase: "folder_rules", queued: 0, running: 1, done: 1, failed: 0 },
+        { phase: "thumbs_gc", queued: 1, running: 0, done: 0, failed: 0 },
+      ],
     });
   });
-  expect(within(footer).getByText("扫描中 3 个目录")).toBeTruthy();
-  expect(within(footer).getByText("可见封面排队 8 个")).toBeTruthy();
+  expect(
+    within(footer).getByRole("progressbar", { name: "扫描 1 / 4" }),
+  ).toHaveProperty("value", 1);
+  expect(within(footer).getByText("封面 2 / 7 · 失败 1")).toBeTruthy();
+  for (const name of ["指纹 3 / 6", "校验 0 / 1", "应用规则 1 / 2"])
+    expect(within(footer).getByRole("progressbar", { name })).toBeTruthy();
+  expect(within(footer).getAllByRole("progressbar")).toHaveLength(5);
+
+  await act(() =>
+    emitMockEvent(EVENTS.scanProgress, {
+      jobId: 5,
+      rootId: 1,
+      mode: "full",
+      phase: "listing",
+      dirsDone: 0,
+      dirsTotal: null,
+      editionsFound: 9,
+    }),
+  );
+  const progress = within(footer).getByRole("progressbar", {
+    name: "扫描：已发现 9 本",
+  });
+  expect(progress.getAttribute("value")).toBeNull();
   await act(() =>
     emitMockEvent(EVENTS.scanFinished, {
       jobId: 5,
@@ -562,7 +609,80 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
       issues: 0,
     }),
   );
-  expect(within(footer).getByText("扫描空闲")).toBeTruthy();
+  const idle: JobsSummary = {
+    queued: [0, 0, 0, 0],
+    running: 0,
+    failed: 0,
+    paused: false,
+    applyingFolderRules: false,
+    phases: [],
+  };
+  await act(() => emitMockEvent(EVENTS.jobsSummary, idle));
+  expect(within(footer).getByText("后台空闲")).toBeTruthy();
+  expect(within(footer).queryByRole("progressbar")).toBeNull();
+  await act(() => emitMockEvent(EVENTS.jobsSummary, { ...idle, paused: true }));
+  expect(within(footer).getByText("后台已暂停")).toBeTruthy();
+});
+
+test("空资料库扫描时累加各根目录发现的本数", async () => {
+  const mock = createLibraryMock(0, lifetime.signal);
+  mockIPC(mock, { shouldMockEvents: true });
+  const first = mock("roots_add", { args: { path: "Z:/合成甲" } }) as RootDto;
+  const second = mock("roots_add", { args: { path: "Z:/合成乙" } }) as RootDto;
+  render(<App />);
+  await screen.findByRole("heading", { name: "正在扫描资料库…已发现 0 本" });
+  await act(async () => {
+    for (const [root, found] of [
+      [first, 2],
+      [second, 3],
+    ] as const) {
+      await emitMockEvent(EVENTS.scanProgress, {
+        jobId: root.id,
+        rootId: root.id,
+        mode: "full",
+        phase: "listing",
+        dirsDone: 0,
+        dirsTotal: null,
+        editionsFound: found,
+      });
+    }
+  });
+  expect(
+    screen.getByRole("heading", { name: "正在扫描资料库…已发现 5 本" }),
+  ).toBeTruthy();
+});
+
+test("界面报告只记录错误码和消息，日志命令失败不会递归报告", async () => {
+  const mock = createLibraryMock(0, lifetime.signal);
+  const failure = {
+    code: "io",
+    message: "打开失败",
+    detail: "合成的底层详情",
+    retryable: true,
+  } satisfies IpcError;
+  const invoke = vi.fn((name: string, payload: Parameters<typeof mock>[1]) => {
+    if (name === "app_open_logs" || name === "app_log") throw failure;
+    return mock(name, payload);
+  });
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "打开日志文件夹" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    "打开失败",
+  );
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("app_log", {
+      args: { level: "warn", message: "io 打开失败" },
+    }),
+  );
+  expect(invoke.mock.calls.filter(([name]) => name === "app_log")).toHaveLength(
+    1,
+  );
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
 });
 
 function folderPageMock(failure?: IpcError) {
@@ -649,6 +769,7 @@ test("状态栏显示后台正在应用文件夹规则", async () => {
     failed: 0,
     paused: false,
     applyingFolderRules: false,
+    phases: [],
   };
   const applying = { ...summary, applyingFolderRules: true };
   await act(() => emitMockEvent(EVENTS.jobsSummary, applying));

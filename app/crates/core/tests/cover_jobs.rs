@@ -178,7 +178,7 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(job.task.priority, 3);
+    assert_eq!(job.task.priority, 2);
     assert_eq!(job.task.resource, JobResource::Io(volume));
     assert_eq!(job.attempts, 0);
     assert_eq!(job.state, JobState::Queued);

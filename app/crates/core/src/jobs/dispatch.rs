@@ -1,4 +1,4 @@
-use super::*;
+use super::{phases::Batches, *};
 #[cfg(test)]
 mod tests;
 use crate::db::repo::jobs::JobState;
@@ -138,13 +138,15 @@ impl Workers {
 }
 
 struct Running {
+    kind: JobKind,
+    target: Option<JobTarget>,
     resource: JobResource,
     cancelled: Arc<AtomicBool>,
     generation: Option<u64>,
     saw_offline: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Completion {
     Cancel,
     Requeue { defer: bool },
@@ -174,7 +176,7 @@ impl Completion {
     }
 }
 
-type Committed = (JobId, Result<Option<WaitResult>, ErrorCode>);
+type Committed = (JobId, Completion, Result<Option<WaitResult>, ErrorCode>);
 
 fn write_completions(
     db: &LibraryDb,
@@ -190,7 +192,7 @@ fn write_completions(
             if stop_batch.load(Ordering::Acquire) {
                 break;
             }
-            results.push((id, Ok(change.persist(tx, id, now)?)));
+            results.push((id, change, Ok(change.persist(tx, id, now)?)));
         }
         Ok(results)
     });
@@ -218,7 +220,7 @@ fn write_completions(
                     );
                     e.code()
                 });
-            (id, result)
+            (id, change, result)
         })
         .collect()
 }
@@ -244,6 +246,8 @@ pub(super) struct Dispatcher {
     summary_tx: mpsc::Sender<JobsSummary>,
     summary_thread: JoinHandle<()>,
     summary_pending: bool,
+    batches: Batches,
+    cover_relabels: Arc<AtomicU64>,
     last_summary: Option<(JobsSummary, Instant)>,
 }
 
@@ -257,6 +261,7 @@ impl Dispatcher {
         stopping: Arc<AtomicBool>,
         callback: Callback,
     ) -> Result<Self, JobError> {
+        let batches = Batches::new();
         let mut registered = HashMap::new();
         for handler in handlers {
             if registered.insert(handler.kind(), handler).is_some() {
@@ -270,7 +275,7 @@ impl Dispatcher {
             let now = now_ms();
             repo::recover_cancellations(tx, now)?;
             repo::requeue_running(tx, now)?;
-            repo::reset_cover_priorities(tx, now)?;
+            repo::reset_priorities(tx, now)?;
             repo::prune(tx, now)?;
             Ok(repo::discover_resources(tx, now)?.0)
         })?;
@@ -305,6 +310,8 @@ impl Dispatcher {
             summary_tx,
             summary_thread,
             summary_pending: false,
+            batches,
+            cover_relabels: Arc::new(AtomicU64::new(0)),
             last_summary: None,
         })
     }
@@ -440,24 +447,27 @@ impl Dispatcher {
         Ok(())
     }
 
-    pub(super) fn summary(&self) -> Result<JobsSummary, JobError> {
-        Ok(self.db.read(|c| repo::summary(c, self.paused))?)
+    pub(super) fn summary(&mut self) -> Result<JobsSummary, JobError> {
+        Ok(self
+            .batches
+            .summary(&self.db, self.paused, &self.cover_relabels)?)
     }
 
     fn report(&mut self) -> Result<Option<Instant>, JobError> {
         if !self.dirty || self.summary_pending {
             return Ok(None);
         }
-        if let Some((_, last)) = self.last_summary {
+        if let Some((_, last)) = &self.last_summary {
+            let last = *last;
             if last + SECOND > Instant::now() {
                 return Ok(Some(last + SECOND));
             }
         }
         let summary = self.summary()?;
         self.dirty = false;
-        if self.last_summary.map(|(s, _)| s) != Some(summary) {
+        if self.last_summary.as_ref().map(|(s, _)| s) != Some(&summary) {
             self.summary_tx
-                .send(summary)
+                .send(summary.clone())
                 .map_err(|_| JobError::Code(ErrorCode::Internal))?;
             self.summary_pending = true;
             self.last_summary = Some((summary, Instant::now()));
@@ -511,8 +521,19 @@ impl Dispatcher {
                 Some((id, self.completion(self.running.get(&id)?, outcome)))
             })
             .collect();
-        for (id, result) in write_completions(&self.db, &self.stopping, changes) {
-            self.running.remove(&id);
+        for (id, change, result) in write_completions(&self.db, &self.stopping, changes) {
+            let run = self.running.remove(&id);
+            if let (Some(run), Completion::Fail(code), Ok(Some(WaitResult::Failed))) =
+                (run, change, &result)
+            {
+                log::warn!(
+                    "任务最终失败 kind={} target={:?} job={} code={}",
+                    run.kind.as_str(),
+                    run.target,
+                    id.0,
+                    code.as_str(),
+                );
+            }
             if let Some(terminal) = result.transpose() {
                 self.notify(id, terminal);
             }
@@ -615,12 +636,15 @@ impl Dispatcher {
                 id,
                 cancelled: cancelled.clone(),
                 stopping: self.stopping.clone(),
+                cover_relabels: self.cover_relabels.clone(),
                 db: self.db.clone(),
             };
             let handler = self.handlers.get(job.task.kind.as_str()).cloned();
             self.running.insert(
                 id,
                 Running {
+                    kind: job.task.kind,
+                    target: job.task.target,
                     resource: job.task.resource,
                     cancelled,
                     generation: match job.task.resource {

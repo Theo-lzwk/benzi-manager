@@ -147,7 +147,28 @@ pub(crate) fn core_settings(s: Settings) -> settings::Settings {
     }
 }
 
-pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary, applying_folder_rules: bool) -> JobsSummary {
+pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary) -> JobsSummary {
+    use benzi_core::jobs::JobPhase as CorePhase;
+
+    let applying_folder_rules = s.phases.iter().any(|p| p.phase == CorePhase::FolderRules);
+    let phases = s
+        .phases
+        .into_iter()
+        .map(|p| PhaseProgress {
+            phase: match p.phase {
+                CorePhase::Scan => JobPhase::Scan,
+                CorePhase::Cover => JobPhase::Cover,
+                CorePhase::Fingerprint => JobPhase::Fingerprint,
+                CorePhase::Verify => JobPhase::Verify,
+                CorePhase::FolderRules => JobPhase::FolderRules,
+                CorePhase::ThumbsGc => JobPhase::ThumbsGc,
+            },
+            queued: p.queued as u64,
+            running: p.running as u64,
+            done: p.done as u64,
+            failed: p.failed as u64,
+        })
+        .collect();
     JobsSummary {
         queued: (
             s.queued[0] as u64,
@@ -159,6 +180,7 @@ pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary, applying_folder_rules: bool
         failed: s.failed as u64,
         paused: s.paused,
         applying_folder_rules,
+        phases,
     }
 }
 

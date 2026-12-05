@@ -42,6 +42,8 @@ wire_enums! {
     ScanPhase { Listing, Checking, Ingesting, Fingerprinting }
     ScanStatus { Ok, Partial, Failed, Cancelled }
     ServicesState { Starting, Ready, Failed }
+    JobPhase { Scan, Cover, Fingerprint, Verify, FolderRules, ThumbsGc }
+    AppLogLevel { Error, Warn, Info }
 }
 
 macro_rules! wire_structs {
@@ -213,7 +215,20 @@ wire_structs! {
         failed: u64,
         paused: bool,
         applying_folder_rules: bool,
+        phases: Vec<PhaseProgress>,
     }
+    PhaseProgress {
+        phase: JobPhase,
+        #[ts(type = "number")]
+        queued: u64,
+        #[ts(type = "number")]
+        running: u64,
+        #[ts(type = "number")]
+        done: u64,
+        #[ts(type = "number")]
+        failed: u64,
+    }
+    AppLogArgs { level: AppLogLevel, message: String }
     Settings {
         #[serde(deserialize_with = "Deserialize::deserialize")]
         scan_threads: Option<u32>,
