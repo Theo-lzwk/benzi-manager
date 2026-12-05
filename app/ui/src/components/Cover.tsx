@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { coverUrl, type EditionId, type WorkCard } from "../ipc";
 import type { LibraryStore } from "../state/libraryStore";
+import { useUiPref } from "../state/uiPrefs";
 import { formatLabels, statusLabels } from "./displays";
 import { Icon } from "./Icon";
 
@@ -17,8 +18,9 @@ export function Cover({
   preview?: PreviewCover;
   large?: boolean;
 }) {
+  const [fit] = useUiPref("coverFit");
   return (
-    <div className={"cover-image cover-" + card.status}>
+    <div className={`cover-image cover-${card.status} cover-fit-${fit}`}>
       <CoverPicture
         key={card.primaryEditionId + ":" + card.coverRev}
         card={card}
