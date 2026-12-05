@@ -37,6 +37,8 @@ export function BatchActions({
     }
   }
 
+  if (!workIds.length) return null;
+
   return (
     <div
       className="batch-actions"
@@ -119,13 +121,16 @@ function RemoveOptions({
   const load = useCallback(
     async () => ({
       workIds,
+      refresh,
       tags: await commands.worksTagCounts({ workIds }),
     }),
-    [workIds],
+    [workIds, refresh],
   );
-  const result = useResource(load, refresh);
+  const result = useResource(load);
   const tags =
-    result.value?.workIds === workIds ? result.value?.tags : undefined;
+    result.value?.workIds === workIds && result.value.refresh === refresh
+      ? result.value.tags
+      : undefined;
   return (
     <div className="facet-picker-options">
       {tags?.map((choice) => (

@@ -121,6 +121,8 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
   await queryIs({ seriesId: 1 });
   fireEvent.click(button(/^根目录：不限/));
   const root = screen.getByRole("searchbox", { name: "搜索根目录" });
+  fireEvent.keyDown(root, { key: "Escape", isComposing: true });
+  expect(root.isConnected).toBe(true);
   fireEvent.change(root, { target: { value: "示例资料库" } });
   await screen.findByRole("button", { name: "示例资料库 · 35" });
   fireEvent.keyDown(root, { key: "Enter" });
@@ -356,7 +358,7 @@ test.each(["封面墙", "文字列表"] as const)(
     fireEvent.change(search(), { target: { value: "" } });
     await screen.findByText(sample(1));
     expect(selected(1)).toBe("false");
-    fireEvent.click(item(1));
+    fireEvent.click(item(1), { detail: 1 });
     const drawer = await screen.findByRole("dialog", { name: "作品详情" });
     await within(drawer).findByRole("heading", { name: sample(1) });
     expect(selection()).toBeNull();
@@ -374,6 +376,42 @@ test.each(["封面墙", "文字列表"] as const)(
     expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
   },
 );
+
+test("全选取消延迟打开详情，筛选返回前无法批量修改旧结果", async () => {
+  let finishQuery: (() => void) | undefined;
+  const { sent } = setup({
+    invoke: (name, payload) => {
+      if (
+        name === "library_query" &&
+        (payload as { args: LibraryQuery }).args.status === "missing"
+      )
+        return new Promise((resolve) => {
+          finishQuery = () => resolve({ ids: [], total: 0 });
+        });
+    },
+  });
+  await screen.findByText(sample(1));
+  vi.useFakeTimers();
+  const grid = screen.getByRole("listbox", { name: "封面墙" });
+  fireEvent.click(screen.getByText(sample(1)), { detail: 1 });
+  fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
+  await advance(500);
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.getByText("已选 8 本")).toBeTruthy();
+
+  fireEvent.click(button("筛选"));
+  fireEvent.click(button("批量设评分"));
+  fireEvent.change(screen.getByLabelText("状态筛选"), {
+    target: { value: "missing" },
+  });
+  await advance(0);
+  expect(finishQuery).toBeTypeOf("function");
+  fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
+  expect(screen.queryByRole("button", { name: "清除评分" })).toBeNull();
+  await act(() => finishQuery?.());
+  expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
+  expect(sent("works_set_rating")).toEqual([]);
+});
 
 test("批量加标签、移除标签、评分和清除评分回传正确参数及反馈", async () => {
   const { invoke } = setup();
@@ -442,6 +480,34 @@ test("批量操作失败通过统一报告，保留选择和重试入口", async
   expect(screen.getByText("已选 8 本")).toBeTruthy();
   expect(button("清除评分")).toHaveProperty("disabled", false);
   expect(screen.queryByText("已清除 8 本的评分")).toBeNull();
+});
+
+test("重新选择时仍等待前一笔批量写入", async () => {
+  let finishWrite: (() => void) | undefined;
+  const { sent } = setup({
+    invoke: (name) => {
+      if (name === "works_set_rating")
+        return new Promise((resolve) => {
+          finishWrite = () => resolve(null);
+        });
+    },
+  });
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  function selectAll() {
+    fireEvent.keyDown(grid, { ctrlKey: true, key: "a" });
+  }
+  selectAll();
+  fireEvent.click(button("批量设评分"));
+  fireEvent.click(button("清除评分"));
+  fireEvent.click(button("取消选择"));
+  selectAll();
+  fireEvent.click(button("批量设评分"));
+  expect(button("清除评分")).toHaveProperty("disabled", true);
+  expect(sent("works_set_rating")).toHaveLength(1);
+
+  await act(() => finishWrite?.());
+  expect(button("清除评分")).toHaveProperty("disabled", false);
+  expect(screen.getByText("已清除 8 本的评分")).toBeTruthy();
 });
 
 test("详情补全按命名空间分组，回车添加，两次退格删除，单击标签套用筛选", async () => {
