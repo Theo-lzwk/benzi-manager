@@ -188,8 +188,8 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
         id: 3,
         volumeId: 3,
         displayName: "示例新增目录",
-        path,
-        lastKnownPath: path,
+        path: "\\\\?\\Z:\\示例新增目录",
+        lastKnownPath: "\\\\?\\Z:\\示例新增目录",
         online: true,
         enabled: true,
         editionCount: 0,
@@ -234,6 +234,7 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
   ).closest("article")!;
 
   expect(screen.getByText(/已添加「示例新增目录」，正在扫描/)).toBeTruthy();
+  expect(within(article).getByText("Z:\\示例新增目录")).toBeTruthy();
   expect(within(article).getByText("正在扫描")).toBeTruthy();
   for (const name of ["全量扫描", "增量检查", "校验"]) {
     const action = within(article).getByRole("button", { name });
@@ -622,6 +623,46 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
   expect(within(footer).queryByRole("progressbar")).toBeNull();
   await act(() => emitMockEvent(EVENTS.jobsSummary, { ...idle, paused: true }));
   expect(within(footer).getByText("后台已暂停")).toBeTruthy();
+});
+
+test("根目录在初始校验结束后重新启用扫描按钮", async () => {
+  const mock = createLibraryMock(1, lifetime.signal);
+  let scanning = true;
+  const idle = mock("jobs_summary") as JobsSummary;
+  mockIPC(
+    (name, payload) => {
+      if (name === "roots_list") {
+        return (mock(name, payload) as RootDto[]).map((root) => ({
+          ...root,
+          scanning: root.id === 1 && scanning,
+        }));
+      }
+      if (name === "jobs_summary") {
+        return {
+          ...idle,
+          running: 1,
+          phases: [
+            { phase: "verify", queued: 0, running: 1, done: 0, failed: 0 },
+          ],
+        } satisfies JobsSummary;
+      }
+      if (name === "covers_set_viewport") return null;
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
+  const article = (
+    await screen.findByRole("heading", { name: "示例资料库" })
+  ).closest("article")!;
+  const action = within(article).getByRole("button", { name: "全量扫描" });
+  await screen.findByRole("progressbar", { name: "校验 0 / 1" });
+  expect(action).toHaveProperty("disabled", true);
+
+  scanning = false;
+  await act(() => emitMockEvent(EVENTS.jobsSummary, idle));
+  await waitFor(() => expect(action).toHaveProperty("disabled", false));
 });
 
 test("空资料库扫描时累加各根目录发现的本数", async () => {
