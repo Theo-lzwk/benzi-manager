@@ -145,7 +145,7 @@ test("显示浮层设为完整显示后，封面墙和详情都应用偏好", as
   expect(cover.closest(".cover-fit-contain")).toBeTruthy();
 });
 
-test("评分下限支持半星、整星、快捷项、键盘与取消", async () => {
+test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快捷项与取消", async () => {
   const mock = createLibraryMock(20, lifetime.signal);
   const limits: LibraryQuery["ratingMin"][] = [];
   mockIPC(
@@ -161,11 +161,12 @@ test("评分下限支持半星、整星、快捷项、键盘与取消", async ()
   await screen.findByRole("listbox", { name: "封面墙" });
   const trigger = screen.getByRole("button", { name: /^评分下限/ });
   const panel = () => screen.getByRole("dialog", { name: "评分下限" });
-  const stars = () => within(panel()).getByRole("slider", { name: "最低评分" });
+  const slider = () =>
+    within(panel()).getByRole("slider", { name: "最低评分" });
   const open = () => {
     fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(stars());
+    expect(document.activeElement).toBe(slider());
   };
   const closed = () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -173,44 +174,51 @@ test("评分下限支持半星、整星、快捷项、键盘与取消", async ()
   };
 
   expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+  expect(trigger.textContent).toContain("评分不限");
   open();
-  const fourth = stars().children[3];
+  const fourth = slider().children[3];
   vi.spyOn(fourth, "getBoundingClientRect").mockReturnValue(
     new DOMRect(10, 0, 40, 36),
   );
   fireEvent.mouseMove(fourth, { clientX: 20 });
-  expect(panel().querySelector("output")?.textContent).toBe("≥ 7.5");
+  expect(panel().querySelector("output")?.textContent).toBe("≥ 7");
+  expect(fourth.querySelector("clipPath rect")?.getAttribute("width")).toBe(
+    "12",
+  );
   expect(limits.at(-1)).toBeNull();
   fireEvent.click(fourth, { clientX: 20 });
-  await waitFor(() => expect(limits.at(-1)).toBe(7.5));
-  open();
-  fireEvent.keyDown(stars(), { key: "ArrowRight" });
-  expect(stars().getAttribute("aria-valuenow")).toBe("8");
-  fireEvent.keyDown(stars(), { key: "ArrowLeft" });
-  fireEvent.keyDown(stars(), { key: "ArrowLeft" });
-  fireEvent.keyDown(stars(), { key: "Enter" });
   await waitFor(() => expect(limits.at(-1)).toBe(7));
   closed();
   expect(document.activeElement).toBe(trigger);
 
   open();
-  const whole = stars().children[3];
+  const whole = slider().children[3];
   vi.spyOn(whole, "getBoundingClientRect").mockReturnValue(
     new DOMRect(10, 0, 40, 36),
   );
   fireEvent.click(whole, { clientX: 40 });
   await waitFor(() => expect(limits.at(-1)).toBe(8));
   open();
-  fireEvent.keyDown(stars(), { key: "ArrowLeft" });
-  expect(stars().getAttribute("aria-valuenow")).toBe("7.5");
-  fireEvent.keyDown(stars(), { key: "Escape" });
+  fireEvent.keyDown(slider(), { key: "ArrowLeft" });
+  expect(slider().getAttribute("aria-valuenow")).toBe("7.5");
+  fireEvent.keyDown(slider(), { key: "ArrowRight" });
+  expect(slider().getAttribute("aria-valuenow")).toBe("8");
+  fireEvent.keyDown(slider(), { key: "ArrowLeft" });
+  fireEvent.keyDown(slider(), { key: "Enter" });
+  await waitFor(() => expect(limits.at(-1)).toBe(7.5));
   closed();
-  expect(limits.at(-1)).toBe(8);
+  expect(trigger.textContent).toContain("≥ 7.5");
+
+  open();
+  fireEvent.keyDown(slider(), { key: "ArrowRight" });
+  fireEvent.keyDown(slider(), { key: "Escape" });
+  closed();
+  expect(limits.at(-1)).toBe(7.5);
 
   open();
   fireEvent.click(screen.getByRole("searchbox", { name: "搜索作品" }));
   closed();
-  expect(limits.at(-1)).toBe(8);
+  expect(limits.at(-1)).toBe(7.5);
   for (const next of [6, 7, 8, 9, null]) {
     open();
     fireEvent.click(
