@@ -201,19 +201,10 @@ fn project(result: &mut Effects, rules: &RootRules, path: &str, work_name: &str)
 }
 
 fn series_id(tx: &Transaction<'_>, name: &str, now: i64) -> Result<Option<SeriesId>, DbError> {
-    let normalized = name.nfkc().collect::<String>().trim().to_lowercase();
-    if normalized.is_empty() {
+    if name.nfkc().all(char::is_whitespace) {
         return Ok(None);
     }
-    tx.prepare_cached(
-        "INSERT INTO series(name,name_norm,source,created_at) VALUES (?1,?2,'folder',?3)
-         ON CONFLICT(name_norm) DO NOTHING",
-    )?
-    .execute(params![name, normalized, now])?;
-    Ok(Some(
-        tx.prepare_cached("SELECT id FROM series WHERE name_norm=?1")?
-            .query_row([normalized], |r| r.get(0))?,
-    ))
+    tags::get_or_create_series(tx, name, tags::SeriesSource::Folder, now).map(Some)
 }
 
 fn write_batch(tx: &Transaction<'_>, works: &[(WorkId, Effects)], now: i64) -> Result<(), DbError> {
