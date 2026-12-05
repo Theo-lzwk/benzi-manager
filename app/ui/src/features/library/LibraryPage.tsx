@@ -35,6 +35,7 @@ import {
 import { useFeedback } from "../../state/feedback";
 import type { LibraryStore } from "../../state/libraryStore";
 import { useResource } from "../../state/useResource";
+import { useUiPref } from "../../state/uiPrefs";
 import { LibraryToolbar, sortLabels, type LibraryView } from "./LibraryToolbar";
 
 const initialQuery: LibraryQuery = {
@@ -163,15 +164,25 @@ export function LibraryPage({
   const result = useResource(queryLibrary, refresh, store.scheduleQuery);
   const ids = result.value?.data.ids ?? emptyIds;
   const grid = view === "grid";
+  const [density] = useUiPref("gridDensity");
   const window = useVirtualWindow(
     ids.length,
     grid ? TILE_HEIGHT : LIST_ROW_HEIGHT,
     grid ? TILE_WIDTH : undefined,
     TILE_GAP,
+    grid && density !== "auto" ? Number(density) : undefined,
   );
-  const { start, end, visibleStart, visibleEnd, top, columns, setTop } = window;
+  const {
+    start,
+    end,
+    visibleStart,
+    visibleEnd,
+    top,
+    columns,
+    setTop,
+    rowHeight,
+  } = window;
   const previous = useRef(result.value);
-  const rowHeight = grid ? TILE_HEIGHT : LIST_ROW_HEIGHT;
 
   useLayoutEffect(() => {
     const old = previous.current;

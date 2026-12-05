@@ -6,7 +6,9 @@ const paths = {
   folder: "M3 7V5h6l3 3h9v12H3z",
   file: "M6 3h8l4 4v14H6z M14 3v5h4 M12 10v3m0 2v2",
   meaning: "M4 4h6v6H4z M14 14h6v6h-6z M7 10v7h7 M10 7h7v7",
-  settings: "M4 6h16 M4 12h16 M4 18h16 M8 4v4 M15 10v4 M10 16v4",
+  settings:
+    "M10 3h4l.7 2.5 1.6.9 2.5-.7 2 3.5-1.8 1.8v2l1.8 1.8-2 3.5-2.5-.7-1.6.9L14 21h-4l-.7-2.5-1.6-.9-2.5.7-2-3.5L5 13v-2L3.2 9.2l2-3.5 2.5.7 1.6-.9z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+  display: "M3 4h18v13H3z M8 21h8 M12 17v4 M7 8h3v5H7z M14 8h3v5h-3z",
   search: "M15 15l5 5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z",
   offline:
     "M3 3l18 18 M8 8l-3 3a4 4 0 0 0 6 6l2-2 M11 7l2-2a4 4 0 0 1 6 6l-3 3",
