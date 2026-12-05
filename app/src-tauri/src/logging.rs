@@ -449,13 +449,30 @@ mod tests {
     #[test]
     fn app_open_logs_creates_directory_and_passes_it_to_injected_launcher() {
         let dir = tempfile::tempdir().unwrap();
+        let data = (0..10).fold(dir.path().to_path_buf(), |path, _| {
+            path.join("合成データ".repeat(6))
+        });
+        fs::create_dir_all(&data).unwrap();
+        let data = data.canonicalize().unwrap();
+        let directory = data.join("logs");
+        assert!(!directory.exists());
         let mut opened = None;
-        open_with(dir.path(), |path| {
+        open_with(&data, |path| {
             assert!(path.is_dir());
             opened = Some(path.to_owned());
             Ok(())
         })
         .unwrap();
-        assert_eq!(opened, Some(dir.path().join("logs")));
+        assert_eq!(opened.as_deref(), Some(directory.as_path()));
+
+        let logger = FileLogger::new(
+            directory.clone(),
+            || clock("20261205", "12:00:00.000"),
+            LevelFilter::Info,
+            MAX_FILE_BYTES,
+        );
+        emit(&logger, Level::Info, "长路径日志");
+        let log = fs::read_to_string(directory.join("benzi-20261205.log")).unwrap();
+        assert!(log.contains("长路径日志"));
     }
 }
