@@ -178,7 +178,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        1
+        2
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -256,7 +256,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        1
+        2
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -385,6 +385,7 @@ fn synthetic_bmp() -> Vec<u8> {
 fn query_body() -> Value {
     json!({ "args": {
         "text": null, "rootId": null, "includeTags": [], "excludeTags": [], "ratingMin": null,
+        "ratingMax": null, "unrated": false, "formats": [], "seriesId": null,
         "status": "ok", "sort": "added", "descending": true, "randomSeed": null
     }})
 }
@@ -688,7 +689,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        1
+        2
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -1565,4 +1566,215 @@ fn synthetic_scan_and_fingerprints(fail_enqueue: bool) {
     {
         println!("{line}");
     }
+}
+
+#[test]
+fn batch_commands_share_manual_rules_and_emit_one_library_change() {
+    use crate::events::Event;
+    use benzi_core::db::repo::{tags, TagId as DbTagId, WorkId as DbWorkId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (send, changes) = mpsc::channel();
+    let state = AppState::open(app_config(dir.path()), move |e| {
+        if let Event::Library(change) = e {
+            let _ = send.send(change);
+        }
+    })
+    .unwrap();
+    let (app, window) = mock_app(state);
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    let tag_id = service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1001)
+             INSERT INTO works(id,title,title_norm,search_key,created_at,updated_at)
+             SELECT i,'Synthetic','synthetic','synthetic',0,0 FROM n;",
+            )?;
+            let tag_id = tags::get_or_create(tx, tags::TagNamespace::Personal, "Synthetic tag", 0)?;
+            for id in [1, 2, 4] {
+                tags::add(
+                    tx,
+                    tags::WorkTag {
+                        work_id: DbWorkId(id),
+                        tag_id,
+                        source: tags::TagSource::Filename,
+                        confidence: 0.8,
+                        confirmed: false,
+                        created_at: 0,
+                    },
+                )?;
+            }
+            tags::add_manual(tx, DbWorkId(3), tag_id, 0)?;
+            Ok(tag_id.0)
+        })
+        .unwrap();
+    let assert_event = |ids: &[i64], reset| {
+        let change = changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(change.reset, reset);
+        assert!(change.added.is_empty() && change.removed.is_empty());
+        assert_eq!(
+            change
+                .updated
+                .into_iter()
+                .map(|id| id.0)
+                .collect::<Vec<_>>(),
+            ids
+        );
+        assert!(matches!(
+            changes.recv_timeout(Duration::from_millis(325)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+    };
+    let selected = json!([1, 2, 2, 3, 999_999]);
+    let bulk_counts = || {
+        call::<Vec<TagCount>>(
+            &window,
+            "works_tag_counts",
+            json!({"args":{"workIds":selected}}),
+        )
+    };
+    let counts = bulk_counts();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].count, 3);
+    assert_eq!(counts[0].tag.work_count, 4);
+
+    call::<()>(
+        &window,
+        "work_remove_tag",
+        json!({"args":{"workId":4,"tagId":tag_id}}),
+    );
+    assert_event(&[4], false);
+    call::<()>(
+        &window,
+        "works_remove_tag",
+        json!({"args":{"workIds":selected,"tagId":tag_id}}),
+    );
+    assert_event(&[1, 2, 3], false);
+    assert!(bulk_counts().is_empty());
+    service
+        .db
+        .read(|conn| {
+            let veto = |id| tags::is_vetoed(conn, DbWorkId(id), DbTagId(tag_id));
+            assert!(veto(1)? && veto(2)? && !veto(3)? && veto(4)?);
+            Ok(())
+        })
+        .unwrap();
+
+    let added: TagDto = call(
+        &window,
+        "works_add_tag",
+        json!({"args":{
+            "workIds":selected,"namespace":"personal","name":"SYNTHETIC TAG"
+        }}),
+    );
+    assert_eq!(added.id, TagId(tag_id));
+    assert_eq!(added.work_count, 3);
+    assert_event(&[1, 2, 3], false);
+    assert_eq!(bulk_counts()[0].count, 3);
+    service
+        .db
+        .read(|conn| {
+            for id in 1..=3 {
+                assert!(!tags::is_vetoed(conn, DbWorkId(id), DbTagId(tag_id))?);
+                let rows = benzi_core::query::work_tags(conn, DbWorkId(id))?;
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].source, tags::TagSource::Manual);
+                assert!(rows[0].confirmed);
+                assert_eq!(rows[0].confidence, 1.0);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    for (rating, stored, source) in [
+        (json!(8.5), Some(17), Some("manual")),
+        (Value::Null, None, None),
+    ] {
+        call::<()>(
+            &window,
+            "works_set_rating",
+            json!({"args":{"workIds":selected,"rating":rating}}),
+        );
+        assert_event(&[1, 2, 3], false);
+        service
+            .db
+            .read(|conn| {
+                for id in 1..=4 {
+                    let values: (Option<i64>, Option<String>) = conn.query_row(
+                        "SELECT rating,rating_source FROM works WHERE id=?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    assert_eq!(
+                        (values.0, values.1.as_deref()),
+                        if id == 4 {
+                            (None, None)
+                        } else {
+                            (stored, source)
+                        }
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    for ids in [vec![], vec![1; 50_001]] {
+        for (name, body) in [
+            (
+                "works_add_tag",
+                json!({"workIds":ids,"namespace":"personal","name":"Synthetic"}),
+            ),
+            ("works_remove_tag", json!({"workIds":ids,"tagId":tag_id})),
+            ("works_set_rating", json!({"workIds":ids,"rating":4})),
+            ("works_tag_counts", json!({"workIds":ids})),
+        ] {
+            assert_eq!(
+                fail(&window, name, json!({"args":body})),
+                benzi_ipc::ErrorCode::InvalidArgument
+            );
+        }
+    }
+
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER reject_synthetic_batch BEFORE INSERT ON work_tags
+             WHEN NEW.work_id=2 BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        fail(
+            &window,
+            "works_add_tag",
+            json!({"args":{
+                "workIds":[1,2,3],"namespace":"personal","name":"Synthetic rollback"
+            }})
+        ),
+        benzi_ipc::ErrorCode::Database,
+    );
+    assert_eq!(bulk_counts().len(), 1);
+    service
+        .db
+        .read(|conn| {
+            assert!(tags::list(conn, None, Some("Synthetic rollback"), 1)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(changes.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+    call::<()>(
+        &window,
+        "works_set_rating",
+        json!({"args":{
+            "workIds":(1..=1001).collect::<Vec<_>>(),"rating":5
+        }}),
+    );
+    assert_event(&[], true);
+    state.shutdown();
 }

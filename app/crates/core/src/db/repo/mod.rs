@@ -9,6 +9,7 @@ pub mod scans;
 pub mod settings;
 pub mod tags;
 pub mod thumbs;
+pub mod works;
 
 use crate::error::{DbError, ErrorCode};
 use rusqlite::{
@@ -67,14 +68,18 @@ macro_rules! text_enum {
                     $(Self::$variant => $wire),+
                 }
             }
+
+            pub(crate) fn parse(value: &str) -> Option<Self> {
+                match value {
+                    $($wire => Some(Self::$variant)),+,
+                    _ => None,
+                }
+            }
         }
 
         impl rusqlite::types::FromSql for $name {
             fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-                match value.as_str()? {
-                    $($wire => Ok(Self::$variant)),+,
-                    _ => Err(rusqlite::types::FromSqlError::InvalidType),
-                }
+                Self::parse(value.as_str()?).ok_or(rusqlite::types::FromSqlError::InvalidType)
             }
         }
 

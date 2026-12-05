@@ -19,13 +19,13 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("volumes", "id:INTEGER serial:INTEGER guid_path:TEXT label:TEXT fs_name:TEXT bus_type:TEXT seek_penalty:INTEGER last_mount:TEXT last_seen_at:INTEGER"),
     ("roots", "id:INTEGER volume_id:INTEGER rel_path:TEXT display_name:TEXT enabled:INTEGER added_at:INTEGER last_full_scan_at:INTEGER last_check_at:INTEGER"),
     ("dirs", "id:INTEGER root_id:INTEGER parent_id:INTEGER rel_path:TEXT mtime_ns:INTEGER kind:TEXT image_count:INTEGER subdir_count:INTEGER seen_scan_id:INTEGER"),
-    ("works", "id:INTEGER kind:TEXT title:TEXT title_norm:TEXT rating:INTEGER rating_source:TEXT acquired_at:INTEGER created_at:INTEGER updated_at:INTEGER"),
+    ("works", "id:INTEGER kind:TEXT title:TEXT title_norm:TEXT rating:INTEGER rating_source:TEXT acquired_at:INTEGER created_at:INTEGER updated_at:INTEGER search_key:TEXT"),
     ("editions", "id:INTEGER work_id:INTEGER root_id:INTEGER dir_id:INTEGER rel_path:TEXT name:TEXT format:TEXT size_bytes:INTEGER mtime_ns:INTEGER page_count:INTEGER fp:BLOB fp_algo:INTEGER fp_at:INTEGER status:TEXT missing_since:INTEGER error_code:TEXT added_at:INTEGER updated_at:INTEGER seen_scan_id:INTEGER"),
     ("progress", "edition_id:INTEGER page:INTEGER page_count:INTEGER updated_at:INTEGER"),
-    ("tags", "id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT created_at:INTEGER"),
+    ("tags", "id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT created_at:INTEGER search_key:TEXT"),
     ("work_tags", "work_id:INTEGER tag_id:INTEGER source:TEXT confidence:REAL confirmed:INTEGER created_at:INTEGER"),
     ("tag_vetoes", "work_id:INTEGER tag_id:INTEGER created_at:INTEGER"),
-    ("series", "id:INTEGER name:TEXT name_norm:TEXT source:TEXT created_at:INTEGER"),
+    ("series", "id:INTEGER name:TEXT name_norm:TEXT source:TEXT created_at:INTEGER search_key:TEXT"),
     ("work_series", "work_id:INTEGER series_id:INTEGER ordinal:REAL source:TEXT"),
     ("folder_rules", "id:INTEGER root_id:INTEGER rel_path:TEXT meaning:TEXT value:TEXT source:TEXT updated_at:INTEGER"),
     ("jobs", "id:INTEGER kind:TEXT priority:INTEGER state:TEXT resource:TEXT target_kind:TEXT target_id:INTEGER dedupe_key:TEXT payload:TEXT checkpoint:TEXT attempts:INTEGER max_attempts:INTEGER not_before:INTEGER last_error:TEXT created_at:INTEGER updated_at:INTEGER started_at:INTEGER finished_at:INTEGER"),
@@ -232,7 +232,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 1);
+        assert_eq!(integer_pragma(conn, "user_version"), 2);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
         assert_eq!(integer_pragma(conn, "synchronous"), 1);
@@ -268,14 +268,129 @@ fn current_schemas_match_tables_and_indexes() {
     assert!(!dir.path().join("backups").exists());
 }
 
+fn open_v1(data: &Path) -> Connection {
+    let mut conn = Connection::open(data.join("library.db")).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+    apply_library(&mut conn, data, &library_migrations()[..1]).unwrap();
+    conn
+}
+
 fn v2(sql: &'static str) -> Vec<Migration<'static>> {
-    let mut migrations = library_migrations().to_vec();
+    let mut migrations = library_migrations()[..1].to_vec();
     migrations.push(Migration {
         version: 2,
         name: "synthetic_v2",
         sql,
     });
     migrations
+}
+
+#[test]
+fn search_migration_backs_up_and_backfills_without_changing_identity() {
+    let dir = tempdir().unwrap();
+    let v1 = open_v1(dir.path());
+    v1.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1002)
+         INSERT INTO works(id,title,title_norm,created_at,updated_at)
+         SELECT i,'ＡＢＣ　カタカナ','abc カタカナ',0,0 FROM n;
+         INSERT INTO tags(id,namespace,name,name_norm,created_at) VALUES
+         (1,'personal','カナ','カナ',0),(2,'personal','かな','かな',0);
+         INSERT INTO series(id,name,name_norm,source,created_at)
+         VALUES (1,'ＡＢＣ　シリーズ','abc シリーズ','folder',0);",
+    )
+    .unwrap();
+    drop(v1);
+
+    let db = LibraryDb::open(dir.path()).unwrap();
+    let files = backup_files(dir.path());
+    assert_eq!(files.len(), 1);
+    let backup = Connection::open(&files[0]).unwrap();
+    assert_eq!(integer_pragma(&backup, "user_version"), 1);
+    assert!(backup.prepare("SELECT search_key FROM works").is_err());
+    db.read(|conn| {
+        assert_eq!(integer_pragma(conn, "user_version"), 2);
+        for sql in [
+            "SELECT count(*) FROM works",
+            "SELECT count(*) FROM tags",
+            "SELECT count(*) FROM series",
+        ] {
+            let count = |c: &Connection| c.query_row(sql, [], |row| row.get::<_, i64>(0));
+            assert_eq!(count(conn)?, count(&backup)?);
+        }
+        let history: (String, String) = conn.query_row(
+            "SELECT name,checksum FROM schema_migrations WHERE version=2",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let sql = include_str!("../migrations/library/0002_search.sql");
+        assert_eq!(
+            history,
+            (
+                "search".into(),
+                format!(
+                    "{:016x}",
+                    twox_hash::xxhash3_64::Hasher::oneshot(sql.as_bytes())
+                )
+            )
+        );
+        let version: String = conn.query_row(
+            "SELECT value FROM meta WHERE key='search_fold_version'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(version, "1");
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM works WHERE search_key='abc かたかな'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            1002
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM tags WHERE search_key='かな'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            2
+        );
+        assert_eq!(
+            conn.query_row("SELECT name_norm FROM tags WHERE id=1", [], |row| row
+                .get::<_, String>(0))?,
+            "カナ"
+        );
+        assert_eq!(
+            conn.query_row("SELECT search_key FROM series WHERE id=1", [], |row| row
+                .get::<_, String>(
+                0
+            ))?,
+            "abc しりーず"
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    db.write(|tx| {
+        tx.execute_batch(
+            "UPDATE meta SET value='0' WHERE key='search_fold_version';
+                          UPDATE works SET search_key=NULL WHERE id=1002;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let db = LibraryDb::open(dir.path()).unwrap();
+    db.read(|conn| {
+        let last: String =
+            conn.query_row("SELECT search_key FROM works WHERE id=1002", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(last, "abc かたかな");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(backup_files(dir.path()), files);
 }
 
 fn backup_files(dir: &Path) -> Vec<PathBuf> {
@@ -291,17 +406,12 @@ fn backup_files(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn injected_upgrade_keeps_a_pre_migration_snapshot_including_wal() {
     let dir = tempdir().unwrap();
-    let library = LibraryDb::open(dir.path()).unwrap();
-    library
-        .write(|tx| {
-            tx.execute(
-                "INSERT INTO meta(key,value) VALUES ('synthetic','committed')",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    let mut conn = open_v1(dir.path());
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES ('synthetic','committed')",
+        [],
+    )
+    .unwrap();
     let uuid = settings::get_meta(&conn).unwrap().db_uuid;
     let migrations = v2("CREATE TABLE synthetic_upgrade(id INTEGER PRIMARY KEY) STRICT;");
     apply_library(&mut conn, dir.path(), &migrations).unwrap();
@@ -349,7 +459,7 @@ fn injected_upgrade_keeps_a_pre_migration_snapshot_including_wal() {
 #[test]
 fn broken_migration_rolls_back_ddl_and_version() {
     let dir = tempdir().unwrap();
-    drop(LibraryDb::open(dir.path()).unwrap());
+    drop(open_v1(dir.path()));
     let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
     let migrations =
         v2("CREATE TABLE synthetic_upgrade(id INTEGER); INSERT INTO nonexistent VALUES (1);");
@@ -374,7 +484,7 @@ fn broken_migration_rolls_back_ddl_and_version() {
 #[test]
 fn backup_failure_stops_upgrade() {
     let dir = tempdir().unwrap();
-    drop(LibraryDb::open(dir.path()).unwrap());
+    drop(open_v1(dir.path()));
     fs::write(dir.path().join("backups"), b"synthetic").unwrap();
     let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
     let error = apply_library(
@@ -393,7 +503,8 @@ fn redirected_backup_directory_stops_upgrade() {
     let dir = tempdir().unwrap();
     let data = dir.path().join("data");
     let target = dir.path().join("target");
-    drop(LibraryDb::open(&data).unwrap());
+    fs::create_dir(&data).unwrap();
+    drop(open_v1(&data));
     fs::create_dir(&target).unwrap();
     #[cfg(windows)]
     {
@@ -456,7 +567,7 @@ fn altered_history_newer_version_and_invalid_identity_are_rejected() {
 #[test]
 fn backups_keep_the_five_latest_across_versions() {
     let dir = tempdir().unwrap();
-    drop(LibraryDb::open(dir.path()).unwrap());
+    drop(open_v1(dir.path()));
     let backups = dir.path().join("backups");
     fs::create_dir(&backups).unwrap();
     for (version, year) in [
@@ -495,7 +606,7 @@ fn backups_keep_the_five_latest_across_versions() {
 #[test]
 fn clock_rollback_preserves_the_current_pre_migration_backup() {
     let dir = tempdir().unwrap();
-    drop(LibraryDb::open(dir.path()).unwrap());
+    drop(open_v1(dir.path()));
     let backups = dir.path().join("backups");
     fs::create_dir(&backups).unwrap();
     for day in 1..=5 {
@@ -531,7 +642,6 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let dir = tempdir().unwrap();
     let component = "合成テスト".repeat(14);
     let data_dir = (0..6).fold(dir.path().to_path_buf(), |path, _| path.join(&component));
-    drop(LibraryDb::open(&data_dir).unwrap());
     drop(ThumbsDb::open(&data_dir).unwrap());
 
     let data_dir = fs::canonicalize(data_dir).unwrap();
@@ -545,12 +655,8 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     .unwrap();
     #[cfg(not(windows))]
     let mut conn = Connection::open(&library).unwrap();
-    apply_library(
-        &mut conn,
-        &data_dir,
-        &v2("CREATE TABLE synthetic_upgrade(id INTEGER);"),
-    )
-    .unwrap();
+    apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
+    drop(LibraryDb::open(&data_dir).unwrap());
     assert_eq!(integer_pragma(&conn, "user_version"), 2);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }

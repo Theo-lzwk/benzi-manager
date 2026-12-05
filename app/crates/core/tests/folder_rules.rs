@@ -171,7 +171,8 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
             (1,'source','C199','c199',1),(2,'personal','保留标签','保留标签',1);
           INSERT INTO tag_vetoes VALUES (1,1,1);
           INSERT INTO work_tags(work_id,tag_id,source,created_at) VALUES (1,2,'manual',1);
-          INSERT INTO series VALUES (1,'人工系列','人工系列','manual',1);
+          INSERT INTO series(id,name,name_norm,source,created_at)
+            VALUES (1,'人工系列','人工系列','manual',1);
           INSERT INTO work_series VALUES (1,1,9,'manual');
         ")?;
         for (dir, meaning, value) in [
