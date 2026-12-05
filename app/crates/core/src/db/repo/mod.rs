@@ -3,6 +3,7 @@
 
 pub mod editions;
 pub mod folders;
+pub mod history;
 pub mod jobs;
 pub mod roots;
 pub mod scans;

@@ -72,6 +72,12 @@ fn dto_json_round_trips_match_wire_fixtures() {
         FolderRuleArgs,
         EditionArgs,
         ProgressArgs,
+        HistoryArgs,
+        HistoryCursor,
+        HistoryEntry,
+        HistoryPage,
+        HistoryDeleteArgs,
+        PageProbeArgs,
         ViewportArgs,
         PauseArgs,
         WindowCloseArgs,
@@ -90,6 +96,9 @@ fn dto_json_round_trips_match_wire_fixtures() {
     round_trip::<VolumeId>("VolumeId", &json!(1));
     round_trip::<TagId>("TagId", &json!(5));
     round_trip::<JobId>("JobId", &json!(7));
+    for name in ["PageProbeSuccess", "PageProbeFailure"] {
+        round_trip::<Option<ErrorCode>>(name, &fixtures[name]);
+    }
 }
 
 #[test]
@@ -97,6 +106,8 @@ fn nullable_command_fields_must_be_present() {
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3})).is_err());
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3, "rating": null})).is_ok());
     assert!(serde_json::from_value::<WorksRatingArgs>(json!({"workIds": [3]})).is_err());
+    assert!(serde_json::from_value::<HistoryArgs>(json!({"limit": 50})).is_err());
+    assert!(serde_json::from_value::<HistoryArgs>(json!({"limit": 50, "before": null})).is_ok());
     let fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
     for field in ["ratingMax", "unrated", "formats", "seriesId"] {
         let mut query = fixtures["LibraryQuery"].clone();
@@ -148,7 +159,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 33);
+    assert_eq!(COMMANDS.len(), 37);
     assert_eq!(EVENTS.len(), 8);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -172,6 +183,10 @@ fn command_and_event_names_are_unique() {
         "app_window_close",
         "window_set_fullscreen",
         "window_is_fullscreen",
+        "history_list",
+        "history_delete",
+        "history_clear",
+        "page_probe",
     ] {
         assert!(names.contains(name), "命令缺失：{name}");
     }

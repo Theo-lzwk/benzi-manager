@@ -9,6 +9,33 @@ use std::{
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nraw";
 const WEBP: &[u8] = b"RIFF\0\0\0\0WEBP";
 
+#[test]
+fn page_probe_uses_the_protocol_deadline() {
+    let (_dir, mut ctx) = Fake::new();
+    let blocked = Arc::new(Mutex::new(()));
+    let release = blocked.lock().unwrap();
+    let (entered, started) = mpsc::channel();
+    ctx.page_hook = Some(Arc::new({
+        let blocked = Arc::clone(&blocked);
+        move || {
+            let _ = entered.send(());
+            drop(blocked.lock().unwrap());
+        }
+    }));
+    let handler = ProtocolHandler::new(2).unwrap();
+    assert_eq!(
+        handler.probe_until(
+            &ctx,
+            EditionId(1),
+            0,
+            Instant::now() + Duration::from_millis(500)
+        ),
+        Err(ErrorCode::Timeout)
+    );
+    started.try_recv().unwrap();
+    drop(release);
+}
+
 #[derive(Clone)]
 struct Fake {
     mount: PathBuf,

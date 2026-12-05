@@ -155,6 +155,19 @@
   "FolderRuleArgs": { "rootId": 2, "relPath": "", "meaning": "none", "value": null },
   "EditionArgs": { "editionId": 4 },
   "ProgressArgs": { "editionId": 4, "page": 0 },
+  "HistoryArgs": { "before": { "endedAt": 1700000030000, "id": 18 }, "limit": 50 },
+  "HistoryCursor": { "endedAt": 1700000030000, "id": 18 },
+  "HistoryEntry": {
+    "sessionId": 18, "editionId": 4, "workId": 3, "title": "Synthetic atlas",
+    "coverRev": "0123456789abcdef", "startedAt": 1700000000000, "endedAt": 1700000030000,
+    "startPage": 0, "endPage": 1, "maxPage": 2, "pageCount": 12, "pagesTurned": 3,
+    "available": true
+  },
+  "HistoryPage": { "entries": [], "next": null },
+  "HistoryDeleteArgs": { "sessionIds": [18, 21] },
+  "PageProbeArgs": { "editionId": 4, "index": 2 },
+  "PageProbeSuccess": null,
+  "PageProbeFailure": "corrupt_file",
   "ViewportArgs": { "editionIds": [4] },
   "PauseArgs": { "paused": true },
   "ScanProgress": {
