@@ -172,6 +172,18 @@ fn query_filters_by_rating_format_series_and_tags() {
         ..query()
     };
     assert_eq!(ids(&db, combined), [1]);
+    assert_eq!(
+        ids(
+            &db,
+            LibraryQuery {
+                unrated: true,
+                formats: &[EditionFormat::Cbz, EditionFormat::Folder],
+                series_id: Some(SeriesId(2)),
+                ..query()
+            }
+        ),
+        [3]
+    );
     for q in [
         LibraryQuery {
             unrated: true,
@@ -211,6 +223,7 @@ fn search_matches_scopes_intersection_exclusions_and_legacy_keys() {
         ("AUTHOR：\"かな maker\"", &[1, 5]),
         ("content:かな", &[1, 3]),
         ("circle:かな", &[]),
+        ("シリーズ", &[1, 4, 5, 6, 8, 9, 10]),
         ("series:\"シリーズ a\"", &[1, 4, 5, 6, 8, 9, 10]),
         ("かたかな tag:maker series:しりーず -title:missing", &[1]),
         ("author:かな -content:maker", &[5]),

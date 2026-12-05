@@ -16,7 +16,15 @@ const BOOKS: i64 = 25_000;
 const TAGS_PER_BOOK: i64 = 8;
 
 fn seed(data: &Path) -> Result<()> {
-    let mut conn = Connection::open(data.join("library.db"))?;
+    let path = data.join("library.db");
+    #[cfg(windows)]
+    let mut conn = Connection::open_with_flags_and_vfs(
+        &path,
+        rusqlite::OpenFlags::default(),
+        "win32-longpath",
+    )?;
+    #[cfg(not(windows))]
+    let mut conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
     apply_library(&mut conn, data, &library_migrations()[..1])?;
     let tx = conn.transaction()?;
@@ -141,8 +149,8 @@ pub(super) fn run(mut opts: Args) -> Result<()> {
         let counted = timed(&mut facets, count)?;
         ensure!(counted.total > 0, "筛选基准必须命中作品");
 
-        let selection = works::WorkSelection::new((1..=BOOKS).map(WorkId).collect())?;
         let (tag, changed) = timed(&mut add_tag, || {
+            let selection = works::WorkSelection::new((1..=BOOKS).map(WorkId).collect())?;
             Ok(db.write(move |tx| {
                 works::add_tag(
                     tx,
