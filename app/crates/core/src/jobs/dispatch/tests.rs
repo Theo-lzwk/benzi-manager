@@ -26,9 +26,9 @@ fn jobs_batch_rollback_commits_healthy_neighbors() {
     assert_eq!(
         results,
         [
-            (JobId(1), Ok(Some(WaitResult::Done))),
-            (JobId(2), Err(ErrorCode::Database)),
-            (JobId(3), Ok(Some(WaitResult::Done))),
+            (JobId(1), Completion::Done, Ok(Some(WaitResult::Done))),
+            (JobId(2), Completion::Done, Err(ErrorCode::Database)),
+            (JobId(3), Completion::Done, Ok(Some(WaitResult::Done))),
         ]
     );
     for (id, state) in [

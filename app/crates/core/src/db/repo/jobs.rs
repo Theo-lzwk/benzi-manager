@@ -325,34 +325,158 @@ pub fn prune(tx: &Transaction<'_>, now: i64) -> Result<usize, DbError> {
     )?)
 }
 
-/// 队列统计，暂停状态由调度器提供。
+text_enum! {
+    /// 摘要中合并后的任务阶段，声明顺序与 IPC 一致。
+    JobPhase {
+        Scan => "scan", Cover => "cover", Fingerprint => "fingerprint", Verify => "verify",
+        FolderRules => "folder_rules", ThumbsGc => "thumbs_gc",
+    }
+}
+
+impl JobPhase {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Scan,
+        Self::Cover,
+        Self::Fingerprint,
+        Self::Verify,
+        Self::FolderRules,
+        Self::ThumbsGc,
+    ];
+}
+
+/// 阶段当前队列和本批结果。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhaseProgress {
+    pub phase: JobPhase,
+    pub queued: i64,
+    pub running: i64,
+    pub done: i64,
+    pub failed: i64,
+}
+
+impl PhaseProgress {
+    pub(crate) fn busy(self) -> bool {
+        self.queued + self.running > 0
+    }
+}
+
+pub(crate) struct PhaseStats {
+    pub(crate) progress: PhaseProgress,
+    pub(crate) first_job_at: Option<i64>,
+    pub(crate) last_finish_at: Option<i64>,
+}
+
+impl PhaseStats {
+    pub(crate) fn elapsed(&self) -> Option<f64> {
+        let start = self.first_job_at?;
+        let finish = self.last_finish_at?;
+        Some(finish.saturating_sub(start).max(0) as f64 / 1000.0)
+    }
+}
+
+/// 队列统计，暂停状态由调度器提供。
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JobsSummary {
     pub queued: [i64; 4],
     pub running: i64,
     pub failed: i64,
     pub paused: bool,
+    pub phases: Vec<PhaseProgress>,
 }
 
-/// 在读连接上统计各优先级排队数量，以及运行和失败数量。
+/// 在读连接上统计当前队列。未启动调度器时没有本批结束记录。
 pub fn summary(conn: &Connection, paused: bool) -> Result<JobsSummary, DbError> {
-    Ok(conn.query_row(
-        "SELECT count(*) FILTER(WHERE state='queued' AND priority=0),
+    phase_snapshot(conn, paused, &[i64::MAX; 6]).map(|(summary, _)| summary)
+}
+
+pub(crate) fn phase_snapshot(
+    conn: &Connection,
+    paused: bool,
+    last_idle: &[i64; 6],
+) -> Result<(JobsSummary, [PhaseStats; 6]), DbError> {
+    let mut stmt = conn.prepare_cached(
+        "WITH phase_jobs AS (
+            SELECT kind, state, priority, created_at, finished_at,
+                   CASE kind
+                       WHEN 'cover' THEN ?2 WHEN 'fingerprint' THEN ?3 WHEN 'verify' THEN ?4
+                       WHEN 'apply_folder_rules' THEN ?5 WHEN 'thumbs_gc' THEN ?6 ELSE ?1
+                   END AS last_idle
+            FROM jobs WHERE state IN ('queued','running','failed')
+                OR (state='done' AND finished_at>min(?1,?2,?3,?4,?5,?6))
+         )
+         SELECT CASE kind
+                    WHEN 'scan_full' THEN 'scan' WHEN 'scan_incremental' THEN 'scan'
+                    WHEN 'apply_folder_rules' THEN 'folder_rules'
+                    WHEN 'cover' THEN kind WHEN 'fingerprint' THEN kind
+                    WHEN 'verify' THEN kind WHEN 'thumbs_gc' THEN kind
+                END,
+                count(*) FILTER(WHERE state='queued' AND priority=0),
                 count(*) FILTER(WHERE state='queued' AND priority=1),
                 count(*) FILTER(WHERE state='queued' AND priority=2),
                 count(*) FILTER(WHERE state='queued' AND priority=3),
-                count(*) FILTER(WHERE state='running'),count(*) FILTER(WHERE state='failed')
-         FROM jobs WHERE state IN ('queued','running','failed')",
-        [],
-        |r| {
-            Ok(JobsSummary {
-                queued: [r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?],
-                running: r.get(4)?,
-                failed: r.get(5)?,
-                paused,
-            })
+                count(*) FILTER(WHERE state='running'),
+                count(*) FILTER(WHERE state='failed'),
+                count(*) FILTER(WHERE state='done' AND finished_at>last_idle),
+                count(*) FILTER(WHERE state='failed' AND finished_at>last_idle),
+                min(max(created_at,last_idle)) FILTER(WHERE state IN ('queued','running') OR finished_at>last_idle),
+                max(finished_at) FILTER(WHERE state IN ('done','failed') AND finished_at>last_idle)
+         FROM phase_jobs GROUP BY kind",
+    )?;
+    let mut rows = stmt.query(*last_idle)?;
+    let mut summary = JobsSummary {
+        queued: [0; 4],
+        running: 0,
+        failed: 0,
+        paused,
+        phases: Vec::new(),
+    };
+    let mut phases = JobPhase::ALL.map(|phase| PhaseStats {
+        progress: PhaseProgress {
+            phase,
+            queued: 0,
+            running: 0,
+            done: 0,
+            failed: 0,
         },
-    )?)
+        first_job_at: None,
+        last_finish_at: None,
+    });
+    while let Some(row) = rows.next()? {
+        let mut queued = 0;
+        for (index, total) in summary.queued.iter_mut().enumerate() {
+            let count = row.get::<_, i64>(index + 1)?;
+            *total += count;
+            queued += count;
+        }
+        let running = row.get::<_, i64>(5)?;
+        summary.running += running;
+        summary.failed += row.get::<_, i64>(6)?;
+
+        // 类型已废弃或损坏的行仍计入原有全局计数。
+        let Some(phase) = row.get::<_, Option<JobPhase>>(0)? else {
+            continue;
+        };
+        let stats = &mut phases[phase as usize];
+        stats.progress.queued += queued;
+        stats.progress.running += running;
+        stats.progress.done += row.get::<_, i64>(7)?;
+        stats.progress.failed += row.get::<_, i64>(8)?;
+        for (index, timestamp, select) in [
+            (9, &mut stats.first_job_at, i64::min as fn(i64, i64) -> i64),
+            (10, &mut stats.last_finish_at, i64::max),
+        ] {
+            if let Some(value) = row.get::<_, Option<i64>>(index)? {
+                *timestamp = Some(timestamp.map_or(value, |previous| select(previous, value)));
+            }
+        }
+    }
+    summary.phases.extend(
+        phases
+            .iter()
+            .map(|stats| stats.progress)
+            .filter(|phase| phase.busy()),
+    );
+    Ok((summary, phases))
 }
 
 /// 枚举持久队列实际用到的资源，包括尚未登记入卷表的任务。
@@ -433,7 +557,7 @@ pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, 
     )? != 0)
 }
 
-/// 在一个事务里把当前可见的封面提级，把已离开视口的优先级 1 封面降级。
+/// 在一个事务里把当前可见的封面提级，把已离开视口的优先级 1 封面降回 2。
 pub fn set_visible(
     tx: &Transaction<'_>,
     kind: &str,
@@ -444,7 +568,7 @@ pub fn set_visible(
     tx.execute(
         "WITH visible AS (SELECT value FROM json_each(?2)),
               leaving AS (SELECT value FROM json_each(?3))
-        UPDATE jobs SET priority=CASE WHEN target_id IN visible THEN 1 ELSE 3 END,updated_at=?4
+        UPDATE jobs SET priority=CASE WHEN target_id IN visible THEN 1 WHEN kind='cover' THEN 2 ELSE 3 END,updated_at=?4
         WHERE state IN ('queued','running') AND kind=?1 AND priority>=1 AND
         ((priority<>1 AND target_id IN visible) OR (priority=1 AND target_id IN leaving))",
         params![
@@ -492,10 +616,13 @@ pub fn recover_cancellations(tx: &Transaction<'_>, now: i64) -> Result<(), DbErr
     Ok(())
 }
 
-/// 重启后视口由界面重新上报。调用前先恢复 running 行。
-pub fn reset_cover_priorities(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
+/// 重启后重置视口优先级，并把旧队列升级到当前的封面和指纹优先级。
+/// 调用前先恢复 running 行。
+pub fn reset_priorities(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
     tx.execute(
-        "UPDATE jobs SET priority=3,updated_at=?1 WHERE kind='cover' AND state='queued' AND priority=1",
+        "UPDATE jobs SET priority=CASE kind WHEN 'cover' THEN 2 ELSE 3 END,updated_at=?1
+         WHERE state='queued' AND ((kind='cover' AND priority IN (1,3))
+             OR (kind='fingerprint' AND priority=2))",
         [now],
     )?;
     Ok(())

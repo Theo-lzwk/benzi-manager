@@ -254,7 +254,7 @@ fn persist(
             tx,
             &jobs::NewJob {
                 kind: jobs::JobKind::Fingerprint,
-                priority: 2,
+                priority: 3,
                 resource: jobs::JobResource::Io(volume),
                 target: Some(jobs::JobTarget::Edition(id)),
                 dedupe_key: Some(format!("fingerprint:{}", id.0)),

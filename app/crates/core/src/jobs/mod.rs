@@ -1,8 +1,12 @@
 //! 持久后台任务调度。每个主库由一个调度器负责，卷监视器在状态改变后调用 wake。
 
 mod dispatch;
+mod phases;
 pub use crate::db::repo::{
-    jobs::{Job, JobKind, JobResource, JobTarget, JobsSummary, NewJob as JobSpec},
+    jobs::{
+        Job, JobKind, JobPhase, JobResource, JobTarget, JobsSummary, NewJob as JobSpec,
+        PhaseProgress,
+    },
     JobId, VolumeId,
 };
 use crate::{
@@ -13,7 +17,7 @@ use dispatch::{Dispatcher, Event};
 use serde_json::Value;
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread,
@@ -96,6 +100,7 @@ pub struct JobContext {
     id: JobId,
     cancelled: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
+    cover_relabels: Arc<AtomicU64>,
 }
 
 impl JobContext {
@@ -106,6 +111,11 @@ impl JobContext {
     /// 供接受原子取消标记的扫描器观察。停止调度时也会设置该标记。
     pub fn cancel_flag(&self) -> &AtomicBool {
         &self.cancelled
+    }
+
+    /// 记录一次已经提交的封面或封面失败标记更新。
+    pub fn record_cover_relabel(&self) {
+        self.cover_relabels.fetch_add(1, Ordering::Relaxed);
     }
 
     /// 提交 JSON 检查点；停止后禁止旧处理器覆盖新一轮执行的断点。

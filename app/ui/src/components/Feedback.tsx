@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import type { IpcError } from "../ipc";
+import { commands, isIpcError, toIpcError, type IpcError } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { Icon } from "./Icon";
 
@@ -21,6 +21,35 @@ export function EmptyState({
 
 export function errorMessage(error: IpcError) {
   return error.code === "not_implemented" ? "此功能尚未实现" : error.message;
+}
+
+const standardErrorNames = new Set([
+  "AggregateError",
+  "Error",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+]);
+
+function logErrorName(failure: unknown) {
+  // Error.name 可由调用方改写，日志只保留标准异常名称。
+  const name = failure instanceof Error ? failure.name : "Error";
+  return standardErrorNames.has(name) ? name : "Error";
+}
+
+export function reportFailure(
+  failure: unknown,
+  addNotice: (message: string, error: IpcError) => void,
+) {
+  const error = toIpcError(failure);
+  addNotice(errorMessage(error), error);
+  const message = isIpcError(failure)
+    ? `ui 错误 code=${failure.code} retryable=${failure.retryable}`
+    : `ui 异常 ${logErrorName(failure)}`;
+  void commands.appLog({ level: "warn", message }).catch(() => {});
 }
 
 export interface Notice {

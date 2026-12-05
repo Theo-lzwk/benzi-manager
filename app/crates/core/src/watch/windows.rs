@@ -217,12 +217,13 @@ impl Debouncer {
                 last_attempt = Instant::now();
                 match result {
                     Ok(replacement) => {
+                        log::info!("监控重挂 root={} 原因=定期重挂", root_id.0);
                         events = Some(replacement);
                         rearm_delay = intervals.periodic;
                         deliver(WatchScope::Overflow);
                     }
-                    Err(error) => {
-                        log::warn!("无法重建根目录监控订阅：{error}");
+                    Err(_) => {
+                        log::warn!("无法重建根目录监控订阅 root={} code=io", root_id.0);
                         if check_root(&self.root).is_err() {
                             deliver(WatchScope::Terminated);
                             return;
@@ -340,7 +341,11 @@ impl Debouncer {
                     .collect();
             }
             Err(error) => {
-                log::warn!("无法读取监控目录快照：{error}");
+                log::warn!(
+                    "无法读取监控目录快照 root={} code={}",
+                    self.root_id.0,
+                    error.code().as_str()
+                );
                 self.schedule_rescan();
             }
         }

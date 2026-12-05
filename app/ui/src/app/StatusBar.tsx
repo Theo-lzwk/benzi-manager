@@ -1,9 +1,39 @@
 import type {
+  JobPhase,
   JobsSummary,
   RootDto,
   ScanProgress,
   ServicesStatus,
 } from "../ipc";
+
+const phaseLabels: Record<Exclude<JobPhase, "scan" | "thumbs_gc">, string> = {
+  cover: "封面",
+  fingerprint: "指纹",
+  verify: "校验",
+  folder_rules: "应用规则",
+};
+
+function PhaseBar({
+  label,
+  total,
+  done,
+  failed = 0,
+}: {
+  label: string;
+  total?: number;
+  done?: number;
+  failed?: number;
+}) {
+  return (
+    <div className="status-phase">
+      <span>
+        {label}
+        {failed > 0 && " · 失败 " + failed}
+      </span>
+      <progress aria-label={label} max={total || 1} value={done} />
+    </div>
+  );
+}
 
 export function StatusBar({
   scans,
@@ -16,31 +46,61 @@ export function StatusBar({
   roots?: RootDto[];
   services?: ServicesStatus;
 }) {
-  const remaining = scans.reduce(
-    (total, scan) => total + Math.max(0, (scan.dirsTotal ?? 0) - scan.dirsDone),
-    0,
+  const phases = jobs?.phases ?? [];
+  const scanPhase = phases.find((phase) => phase.phase === "scan");
+  const directoryScans = scans.filter((scan) => scan.mode !== "verify");
+  const active =
+    scanPhase ||
+    directoryScans.length > 0 ||
+    (scans.length === 0 &&
+      !phases.some((phase) => phase.phase === "verify") &&
+      roots?.some((root) => root.scanning));
+  const unknown =
+    directoryScans.length === 0 ||
+    directoryScans.some(
+      (scan) => scan.dirsTotal === null || scan.phase === "listing",
+    );
+  const progress = directoryScans.reduce(
+    (counts, scan) => ({
+      total: counts.total + (scan.dirsTotal ?? 0),
+      done: counts.done + scan.dirsDone,
+      found: counts.found + scan.editionsFound,
+    }),
+    { total: 0, done: 0, found: 0 },
   );
-  const unknown = scans.some((scan) => scan.dirsTotal === null);
-  const active = scans.length > 0 || roots?.some((root) => root.scanning);
-  const background = jobs && jobs.queued[0] + jobs.queued[2] + jobs.queued[3];
+
   return (
     <footer className="status-bar" aria-label="后台状态">
-      <span>
-        <i className={active ? "active" : undefined} />
-        {active
-          ? scans.length && !unknown
-            ? "扫描中 " + remaining + " 个目录"
-            : "扫描中"
-          : "扫描空闲"}
-      </span>
-      <span>
-        {jobs ? "可见封面排队 " + jobs.queued[1] + " 个" : "封面队列 —"}
-      </span>
-      {jobs && (
-        <span>
-          后台排队 {background} 项{jobs.paused ? " · 已暂停" : ""}
-        </span>
+      {jobs?.paused ? (
+        <span role="status">后台已暂停</span>
+      ) : (
+        !active && phases.length === 0 && jobs && <span>后台空闲</span>
       )}
+      {active && (
+        <PhaseBar
+          label={
+            unknown
+              ? "扫描：已发现 " + progress.found + " 本"
+              : "扫描 " + progress.done + " / " + progress.total
+          }
+          total={unknown ? undefined : progress.total}
+          done={unknown ? undefined : progress.done}
+          failed={scanPhase?.failed}
+        />
+      )}
+      {phases.map(({ phase, queued, running, done, failed }) => {
+        if (phase === "scan" || phase === "thumbs_gc") return null;
+        const total = done + failed + queued + running;
+        return (
+          <PhaseBar
+            key={phase}
+            label={phaseLabels[phase] + " " + done + " / " + total}
+            total={total}
+            done={done + failed}
+            failed={failed}
+          />
+        );
+      })}
       {jobs?.applyingFolderRules && (
         <span role="status">正在应用文件夹规则</span>
       )}

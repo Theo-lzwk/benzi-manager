@@ -251,7 +251,7 @@ button.icon-button {
   display: flex;
   align-items: center;
   gap: 18px;
-  overflow: hidden;
+  overflow-x: auto;
   border-top: 1px solid var(--border);
   padding: 0 22px;
   background: var(--panel);
@@ -259,19 +259,15 @@ button.icon-button {
   font: 11px var(--font-mono);
   white-space: nowrap;
 }
-.status-bar > span:first-child {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.status-phase {
+  display: grid;
+  gap: 3px;
 }
-.status-bar i {
-  width: 7px;
-  height: 7px;
-  background: var(--good);
-  border-radius: 50%;
-}
-.status-bar i.active {
-  background: var(--accent);
+.status-phase progress {
+  width: 100%;
+  min-width: 58px;
+  height: 4px;
+  accent-color: var(--accent);
 }
 .status-roots {
   margin-inline-start: auto;
@@ -634,6 +630,15 @@ button.icon-button {
 }
 .root-form-controls input {
   flex: 1 1 200px;
+}
+.root-registration {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
 .root-title {
   display: flex;

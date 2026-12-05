@@ -130,6 +130,8 @@ fn invokes_every_command_through_the_registered_handler() {
     drop(db);
     let fixtures: Value =
         serde_json::from_str(include_str!("../../../crates/ipc/tests/wire-fixtures.json")).unwrap();
+    // 模拟运行时照样注册打开日志命令，文件占用目标目录可阻止打开实际窗口。
+    fs::write(data.path().join("logs"), []).unwrap();
     let (app, window) = open_app(data.path());
     for command in COMMANDS {
         let body = match command.args_type() {
@@ -142,6 +144,15 @@ fn invokes_every_command_through_the_registered_handler() {
             let info = call::<AppInfo>(&window, command.name, body);
             assert_eq!(info.schema_version, 99);
             assert_eq!(info.version, "0.1.6-test");
+        } else if command.name == "app_log" {
+            call::<()>(&window, command.name, body);
+        } else if command.name == "app_open_logs" {
+            let expected = if cfg!(windows) {
+                benzi_ipc::ErrorCode::PathNotAllowed
+            } else {
+                benzi_ipc::ErrorCode::NotImplemented
+            };
+            assert_eq!(fail(&window, command.name, body), expected);
         } else {
             assert_eq!(
                 fail(&window, command.name, body),
@@ -1173,5 +1184,385 @@ fn removing_root_reprojects_shared_work_from_surviving_editions() {
             assert_eq!(after.tags.len(), 1);
         }
         state.shutdown();
+    }
+}
+
+fn in_log_test_child(test: &str) -> bool {
+    // 独立子进程安装全局日志门面，避免影响并行测试。
+    const CHILD: &str = "BENZI_TEST_FILE_LOG_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .env("BENZI_LOG", "info")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    print!("{stdout}");
+    false
+}
+
+fn read_logs(data: &Path) -> String {
+    fs::read_dir(data.join("logs"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn logging_survives_an_unavailable_database_after_path_verification() {
+    if !in_log_test_child(
+        "ipc::tests::logging_survives_an_unavailable_database_after_path_verification",
+    ) {
+        return;
+    }
+
+    let (_temp, unverified) = uncheckpointed_db();
+    let before = file_metadata(&unverified);
+    let state =
+        AppState::open_logged(app_config(&unverified), std::time::Instant::now(), |_| {}).unwrap();
+    let (app, window) = mock_app(state);
+    assert!(app.state::<AppState>().verified_data_dir().is_none());
+    assert_eq!(
+        fail(&window, "app_open_logs", json!({})),
+        benzi_ipc::ErrorCode::PathNotAllowed
+    );
+    assert_eq!(file_metadata(&unverified), before);
+
+    let data = tempfile::tempdir().unwrap();
+    crate::paths::write_roots_file(data.path(), &[]).unwrap();
+    fs::write(
+        data.path().join("library.db"),
+        b"synthetic invalid database",
+    )
+    .unwrap();
+    let mut state =
+        AppState::open_logged(app_config(data.path()), std::time::Instant::now(), |_| {}).unwrap();
+    let status = state.services_status();
+    assert_eq!(status.state, ServicesState::Failed);
+    let code = status.error.unwrap().code;
+    let log = read_logs(data.path());
+    assert!(
+        log.lines().any(|line| {
+            line.contains(" ERROR ")
+                && line.contains(&format!(
+                    "后台服务启动失败 code={}",
+                    crate::error::core_code(code).as_str()
+                ))
+        }),
+        "{log}"
+    );
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LAUNCHED: AtomicBool = AtomicBool::new(false);
+    assert_eq!(
+        state.verified_data_dir(),
+        Some(data.path().canonicalize().unwrap().as_path())
+    );
+    state.logs_opener = |data| {
+        crate::logging::open_with(data, |path| {
+            assert_eq!(path, data.join("logs"));
+            assert!(path.is_dir());
+            LAUNCHED.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+    };
+    let (_app, window) = mock_app(state);
+    call::<()>(&window, "app_open_logs", json!({}));
+    assert!(LAUNCHED.load(Ordering::Relaxed));
+}
+
+#[cfg(windows)]
+#[test]
+fn scan_logs_are_private_and_relabels_belong_to_the_fingerprint_batch() {
+    if in_log_test_child(
+        "ipc::tests::scan_logs_are_private_and_relabels_belong_to_the_fingerprint_batch",
+    ) {
+        synthetic_scan_and_fingerprints(false);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn fingerprint_retry_enqueues_cover_after_a_failed_transaction() {
+    if in_log_test_child("ipc::tests::fingerprint_retry_enqueues_cover_after_a_failed_transaction")
+    {
+        synthetic_scan_and_fingerprints(true);
+    }
+}
+
+#[cfg(windows)]
+fn synthetic_scan_and_fingerprints(fail_enqueue: bool) {
+    use crate::events::Event;
+    use benzi_core::{
+        db::repo::{editions, settings, thumbs as cache, EditionId as DbEditionId},
+        jobs::JobPhase,
+        thumbs::cover_rev,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let library = temp.path().join("synthetic-private-root");
+    let names = [
+        "synthetic-a-valid",
+        "synthetic-b-miss",
+        "synthetic-c-failure",
+    ];
+    let pages = [
+        "synthetic-one.bmp",
+        "synthetic-two.bmp",
+        "synthetic-three.bmp",
+    ];
+    for (index, (book, page)) in names.iter().zip(pages).enumerate() {
+        let dir = library.join(book);
+        fs::create_dir_all(&dir).unwrap();
+        let bytes = if index == 2 {
+            b"invalid image".to_vec()
+        } else {
+            synthetic_bmp()
+        };
+        fs::write(dir.join(page), bytes).unwrap();
+    }
+    crate::logging::install(&data);
+    let (send, received) = mpsc::channel();
+    let state = AppState::open(app_config(&data), move |event| {
+        let _ = send.send(event);
+    })
+    .unwrap();
+    let (app, window) = mock_app(state);
+    let state = app.state::<AppState>();
+    state.start();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let scheduler = service.scheduler().unwrap();
+    scheduler.set_reader_active(true);
+    let _: RootDto = call(&window, "roots_add", json!({"args": {"path": library}}));
+
+    let count_jobs = |condition: &str| {
+        service
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    &format!("SELECT count(*) FROM jobs WHERE {condition}"),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .unwrap()
+    };
+    wait_for(|| count_jobs("kind='cover' AND state='done' AND priority=2") == 3);
+    assert_eq!(
+        count_jobs("kind='fingerprint' AND state='queued' AND priority=3"),
+        3
+    );
+    let ids = service
+        .db
+        .read(|conn| {
+            let mut stmt = conn.prepare("SELECT id FROM editions ORDER BY rel_path")?;
+            let ids = stmt.query_map([], |r| r.get::<_, DbEditionId>(0))?;
+            Ok(ids.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap();
+    let [good, missing, broken]: [DbEditionId; 3] = ids.try_into().unwrap();
+    let revisions = |id| {
+        service
+            .db
+            .read(|conn| {
+                let edition = editions::get(conn, id)?.unwrap();
+                let opts = settings::get(conn)?;
+                let rev = |fp| {
+                    cover_rev(
+                        fp,
+                        edition.file.size_bytes,
+                        edition.file.mtime_ns,
+                        opts.thumb_size,
+                        opts.thumb_quality as u8,
+                    )
+                };
+                Ok((rev(None), edition.fingerprint.map(|fp| rev(Some(fp)))))
+            })
+            .unwrap()
+    };
+    let temporary = revisions(good).0;
+    let previous = service
+        .thumbs
+        .read(|conn| cache::get(conn, good))
+        .unwrap()
+        .unwrap();
+    assert_eq!(previous.rev, temporary);
+    let failed_rev = revisions(broken).0;
+    let failed = service
+        .thumbs
+        .read(|conn| cache::get_failure(conn, broken, &failed_rev))
+        .unwrap()
+        .unwrap();
+    let summary = scheduler.summary().unwrap();
+    assert!(summary
+        .phases
+        .iter()
+        .any(|p| p.phase == JobPhase::Fingerprint));
+    assert!(summary.phases.iter().all(|p| p.phase != JobPhase::Cover));
+    assert_eq!(read_logs(&data).matches("批次结束 阶段=cover").count(), 1);
+
+    if fail_enqueue {
+        service
+            .thumbs
+            .write(move |tx| cache::delete(tx, missing))
+            .unwrap();
+        service
+            .db
+            .write(move |tx| {
+                tx.execute_batch(&format!(
+                    "CREATE TRIGGER reject_cover_enqueue BEFORE INSERT ON jobs
+                 WHEN NEW.kind='cover' AND NEW.target_id={}
+                 BEGIN SELECT RAISE(ABORT, 'synthetic enqueue failure'); END;",
+                    missing.0
+                ))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+    scheduler.set_reader_active(false);
+    if fail_enqueue {
+        wait_for(|| {
+            count_jobs(&format!(
+                "kind='fingerprint' AND target_id={} AND state='queued' AND attempts=1",
+                missing.0
+            )) == 1
+        });
+        assert!(revisions(missing).1.is_some());
+        assert_eq!(count_jobs("kind='cover'"), 3);
+        service
+            .db
+            .write(move |tx| {
+                tx.execute_batch("DROP TRIGGER reject_cover_enqueue")?;
+                tx.execute(
+                    "UPDATE jobs SET not_before=0 WHERE kind='fingerprint' AND target_id=?1",
+                    [missing],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        scheduler.wake();
+    }
+    let cover_count = if fail_enqueue { 4 } else { 3 };
+    wait_for(|| {
+        count_jobs("kind='fingerprint' AND state='done'") == 3
+            && count_jobs("kind='cover' AND state='done'") == cover_count
+    });
+
+    let current = revisions(good).1.unwrap();
+    assert_ne!(current, temporary);
+    let cover = service
+        .thumbs
+        .read(|conn| cache::get(conn, good))
+        .unwrap()
+        .unwrap();
+    assert_eq!(cover.rev, current);
+    assert_eq!(cover.bytes, previous.bytes);
+    let final_failure_rev = revisions(broken).1.unwrap();
+    let updated = service
+        .thumbs
+        .read(|conn| {
+            assert!(cache::get_failure(conn, broken, &failed_rev)?.is_none());
+            cache::get_failure(conn, broken, &final_failure_rev)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (updated.code, updated.failed_at),
+        (failed.code, failed.failed_at)
+    );
+    assert_eq!(
+        count_jobs(&format!(
+            "kind='cover' AND target_id={} AND priority=2",
+            missing.0
+        )),
+        if fail_enqueue { 2 } else { 1 }
+    );
+    for id in [good, broken] {
+        assert_eq!(
+            count_jobs(&format!("kind='cover' AND target_id={}", id.0)),
+            1
+        );
+    }
+    wait_for(|| {
+        received.try_iter().any(|event| {
+            matches!(event, Event::Thumbs(ready) if ready.items.iter()
+            .any(|item| item.edition_id.0 == good.0 && item.rev == current))
+        })
+    });
+
+    let message = "字".repeat(2_001);
+    call::<()>(
+        &window,
+        "app_log",
+        json!({"args": {"level": "warn", "message": message}}),
+    );
+    assert!(scheduler
+        .summary()
+        .unwrap()
+        .phases
+        .iter()
+        .all(|p| { !matches!(p.phase, JobPhase::Cover | JobPhase::Fingerprint) }));
+    if !fail_enqueue {
+        // 模拟指纹已写且缓存已是正式标签时，任务因重启再次运行。
+        service
+            .db
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE jobs SET state='queued', finished_at=NULL
+                 WHERE kind='fingerprint' AND target_id IN (?1, ?2)",
+                    [good, broken],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        scheduler.wake();
+        wait_for(|| count_jobs("kind='fingerprint' AND state='done'") == 3);
+        assert_eq!(count_jobs("kind='cover'"), 3);
+        scheduler.summary().unwrap();
+    }
+    state.shutdown();
+    let text = read_logs(&data);
+    assert!(text.contains("扫描结束"));
+    assert!(text.contains("批次结束 阶段=scan"));
+    let cover_batches: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("批次结束 阶段=cover"))
+        .collect();
+    assert_eq!(cover_batches.len(), if fail_enqueue { 2 } else { 1 });
+    assert!(cover_batches.iter().all(|line| !line.contains("改标签=")));
+    let fingerprint_batches: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("批次结束 阶段=fingerprint"))
+        .collect();
+    let relabel_count = if fail_enqueue { 2 } else { 3 };
+    assert_eq!(fingerprint_batches.len(), if fail_enqueue { 1 } else { 2 });
+    assert!(fingerprint_batches[0].ends_with(&format!("改标签={relabel_count}")));
+    if !fail_enqueue {
+        assert!(fingerprint_batches[1].ends_with("改标签=0"));
+    }
+    assert!(text.find(cover_batches[0]).unwrap() < text.find(fingerprint_batches[0]).unwrap());
+    assert!(text.contains(&format!("ui: {}\n", "字".repeat(2_000))));
+    assert!(!text.contains(&message));
+    assert!(!text.contains(library.to_str().unwrap()));
+    assert!(!text.contains("synthetic-private-root"));
+    for name in names.into_iter().chain(pages) {
+        assert!(!text.contains(name));
+    }
+    for line in text
+        .lines()
+        .filter(|line| line.contains("扫描结束") || line.contains("批次结束"))
+    {
+        println!("{line}");
     }
 }
