@@ -469,16 +469,17 @@ fn editions_relink_latest_missing_and_keep_work_rating_tags_and_progress() {
     assert_eq!(cards[0].rating, Some(17));
     assert_eq!(cards[0].tags[0].id, tag);
     assert_eq!(cards[0].progress, Some(proc));
-    let title_norm: String = db
+    let (title_norm, search_key): (String, String) = db
         .read(|c| {
-            Ok(
-                c.query_row("SELECT title_norm FROM works WHERE id=?1", [work], |r| {
-                    r.get(0)
-                })?,
-            )
+            Ok(c.query_row(
+                "SELECT title_norm,search_key FROM works WHERE id=?1",
+                [work],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
         })
         .unwrap();
     assert_eq!(title_norm, "abc测试テスト🎨");
+    assert_eq!(search_key, "abc测试てすと🎨");
     let cards = db
         .read(|c| editions::cards_by_edition_ids(c, &[ids[2], ids[0], ids[1]]))
         .unwrap();
