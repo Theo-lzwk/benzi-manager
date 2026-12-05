@@ -7,6 +7,7 @@ export function useVirtualWindow(
   rowHeight: number,
   itemWidth?: number,
   gap = 0,
+  fixedColumns?: number,
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const [node, setNode] = useState<HTMLDivElement | null>(null);
@@ -60,23 +61,38 @@ export function useVirtualWindow(
     });
   }
 
-  const screen = Math.ceil(viewport.height / rowHeight);
+  const columnGap = fixedColumns
+    ? Math.min(gap, viewport.width / (fixedColumns * 2))
+    : gap;
+  const columnWidth = fixedColumns
+    ? (viewport.width - columnGap * (fixedColumns - 1)) / fixedColumns
+    : (itemWidth ?? 0);
+  // 只缩放封面，沿用原有文字区和边框高度。
+  const lineHeight = fixedColumns
+    ? rowHeight + (columnWidth - (itemWidth ?? 0)) * (256 / 180)
+    : rowHeight;
+  const screen = Math.ceil(viewport.height / lineHeight);
   // 首尾可能各占一部分，超宽窗口也要为所有可见行留足节点。
   const columnLimit = Math.max(1, Math.floor(MAX_GRID_TILES / (screen + 1)));
-  const columns = itemWidth
-    ? Math.max(
-        1,
-        Math.min(
-          columnLimit,
-          Math.floor((viewport.width + gap) / (itemWidth + gap)),
-        ),
-      )
-    : 1;
+  const columns =
+    fixedColumns ??
+    (itemWidth
+      ? Math.max(
+          1,
+          Math.min(
+            columnLimit,
+            Math.floor((viewport.width + gap) / (itemWidth + gap)),
+          ),
+        )
+      : 1);
   const rows = Math.ceil(count / columns);
-  const height = rows * rowHeight;
+  const height = rows * lineHeight;
   const top = Math.min(viewport.top, Math.max(0, height - viewport.height));
-  const firstRow = Math.floor(top / rowHeight);
-  const endRow = Math.min(rows, Math.ceil((top + viewport.height) / rowHeight));
+  const firstRow = Math.floor(top / lineHeight);
+  const endRow = Math.min(
+    rows,
+    Math.ceil((top + viewport.height) / lineHeight),
+  );
   const onscreenRows = endRow - firstRow;
   // 极宽窗口优先保留可见行，再分配剩余缓冲行。
   const room = itemWidth
@@ -88,13 +104,15 @@ export function useVirtualWindow(
   const end = Math.min(count, (endRow + after) * columns);
 
   function reveal(index: number) {
-    const rowTop = Math.floor(index / columns) * rowHeight;
+    const rowTop = Math.floor(index / columns) * lineHeight;
     const node = ref.current;
     if (!node) return;
-    if (rowTop < node.scrollTop) node.scrollTop = rowTop;
-    else if (rowTop + rowHeight > node.scrollTop + viewport.height) {
-      node.scrollTop = rowTop + rowHeight - viewport.height;
-    }
+    const bottomAligned = rowTop + lineHeight - viewport.height;
+    // 行比视口高时，首尾对齐之间的滚动位置都能铺满视口。
+    const minTop = Math.min(rowTop, bottomAligned);
+    const maxTop = Math.max(rowTop, bottomAligned);
+    const top = Math.max(minTop, Math.min(node.scrollTop, maxTop));
+    if (top !== node.scrollTop) node.scrollTop = top;
     measure();
   }
 
@@ -103,6 +121,9 @@ export function useVirtualWindow(
     attach,
     onScroll,
     columns,
+    columnWidth,
+    columnGap,
+    rowHeight: lineHeight,
     height,
     top: viewport.top,
     start,
