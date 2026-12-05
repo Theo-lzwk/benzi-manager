@@ -6,6 +6,7 @@ const values = {
   coverFit: ["crop", "contain"],
   gridDensity: ["auto", "5", "6", "8"],
   filterBarOpen: ["false", "true"],
+  closeAction: ["ask", "tray", "exit"],
 } as const;
 
 export const defaultLibraryQuery: LibraryQuery = {
@@ -152,6 +153,12 @@ export function writeLibraryQuery(query: LibraryQuery, tags: TagDto[]) {
 
 type PrefName = keyof typeof values;
 type PrefValue<K extends PrefName> = (typeof values)[K][number];
+
+export const closeActionLabels: Record<PrefValue<"closeAction">, string> = {
+  ask: "每次询问",
+  tray: "最小化到托盘",
+  exit: "退出",
+};
 const listeners = new Set<() => void>();
 const unsaved = new Map<PrefName, string>();
 

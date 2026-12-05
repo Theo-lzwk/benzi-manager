@@ -30,7 +30,7 @@ pub(crate) fn collect_signature<T: TS + 'static>(declarations: &mut Declarations
 }
 
 fn wrapper_name(wire_name: &str) -> String {
-    let mut parts = wire_name.split(['_', ':']);
+    let mut parts = wire_name.split(['_', ':', '-']);
     let mut name = parts.next().unwrap_or_default().to_owned();
     for part in parts {
         let mut chars = part.chars();

@@ -9,6 +9,9 @@ macro_rules! ipc_commands {
             state app_info() -> AppInfo;
             log_command app_log(AppLogArgs) -> ();
             open_logs_command app_open_logs() -> ();
+            window_command app_window_close(WindowCloseArgs) -> ();
+            window_command window_set_fullscreen(SetFullscreenArgs) -> ();
+            window_command window_is_fullscreen() -> bool;
             async roots_list() -> Vec<RootDto>;
             async roots_add(AddRootArgs) -> RootDto;
             async roots_remove(RemoveRootArgs) -> ();
@@ -124,4 +127,5 @@ event_table! {
     "jobs:summary" => JobsSummary,
     "volume:changed" => VolumeDto,
     "app:services" => ServicesStatus,
+    "app:close-requested" => (),
 }
