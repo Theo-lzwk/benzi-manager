@@ -14,6 +14,7 @@ pub(crate) const LAUNCHER: Option<Launcher> = Some(launch);
 #[cfg(not(windows))]
 pub(crate) const LAUNCHER: Option<Launcher> = None;
 
+/// 通过数据库中的版本定位信息启动资源管理器。
 pub(crate) fn edition(
     service: &Service,
     args: EditionArgs,
@@ -79,6 +80,17 @@ mod tests {
         assert_eq!(
             explorer_argument(Path::new(r"\\?\UNC\server\share\合成.zip")).unwrap(),
             r#"/select,"\\server\share\合成.zip""#
+        );
+    }
+
+    #[test]
+    fn explorer_argument_preserves_long_unicode_path() {
+        let target = format!(r"C:\{}合成.cbz", r"测试目录\".repeat(60));
+        let extended = format!(r"\\?\{target}");
+        assert!(target.encode_utf16().count() > 260);
+        assert_eq!(
+            explorer_argument(Path::new(&extended)).unwrap(),
+            format!("/select,\"{target}\"")
         );
     }
 
