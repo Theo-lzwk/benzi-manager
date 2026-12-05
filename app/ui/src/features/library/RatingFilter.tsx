@@ -1,5 +1,5 @@
 import { useState, type MouseEvent } from "react";
-import { Icon } from "../../components/Icon";
+import { Heart } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
 
 export function RatingFilter({
@@ -39,17 +39,16 @@ function RatingOptions({
   const [hover, setHover] = useState<number | null>(null);
   const shown = hover ?? draft;
 
-  function halfStar(event: MouseEvent<HTMLElement>, index: number) {
+  function scoreAtPointer(event: MouseEvent<HTMLElement>, index: number) {
     const bounds = event.currentTarget.getBoundingClientRect();
-    const whole = (index + 1) * 2;
-    // 筛选的半星比整星下限低 0.5 分。
-    return event.clientX < bounds.left + bounds.width / 2 ? whole - 0.5 : whole;
+    const left = event.clientX < bounds.left + bounds.width / 2;
+    return index * 2 + (left ? 1 : 2);
   }
 
   return (
     <>
       <div
-        className="rating-filter-stars"
+        className="rating-filter-hearts"
         role="slider"
         tabIndex={0}
         data-popover-focus
@@ -92,15 +91,10 @@ function RatingOptions({
           return (
             <span
               key={index}
-              onMouseMove={(event) => setHover(halfStar(event, index))}
-              onClick={(event) => confirm(halfStar(event, index))}
+              onMouseMove={(event) => setHover(scoreAtPointer(event, index))}
+              onClick={(event) => confirm(scoreAtPointer(event, index))}
             >
-              <Icon name="star" />
-              <Icon
-                name="star"
-                className="rating-filter-fill"
-                style={{ clipPath: "inset(0 " + (1 - fill) * 100 + "% 0 0)" }}
-              />
+              <Heart fill={fill} />
             </span>
           );
         })}

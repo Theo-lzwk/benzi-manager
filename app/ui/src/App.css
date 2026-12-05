@@ -375,31 +375,16 @@ button.icon-button {
 .rating-filter-trigger {
   max-width: 120px;
 }
-.rating-filter-stars,
+.rating-filter-hearts,
 .rating-filter-shortcuts {
   display: flex;
 }
-.rating-filter-stars span {
-  position: relative;
+.rating-filter-hearts span {
   display: grid;
   flex: 1;
   place-items: center;
   cursor: pointer;
   height: 36px;
-  color: var(--text-dim);
-}
-.rating-filter-stars svg {
-  width: 24px;
-  height: 24px;
-  grid-area: 1 / 1;
-  pointer-events: none;
-}
-.rating-filter-stars .rating-filter-fill {
-  fill: currentColor;
-  color: var(--accent-ink);
-}
-[data-theme="dark"] .rating-filter-stars .rating-filter-fill {
-  color: var(--accent);
 }
 .rating-filter-shortcuts {
   gap: 4px;
