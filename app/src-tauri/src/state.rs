@@ -2,7 +2,7 @@ use crate::{
     dto,
     error::{database, error, io as io_error, job, with_cause},
     events::{Event, Events},
-    jobs, paths,
+    jobs, logging, paths,
     watch::{self, Check, Watchers},
 };
 use benzi_core::{
@@ -49,6 +49,21 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn open_logged(
+        info: AppInfo,
+        started: Instant,
+        sink: impl Fn(Event) + Send + 'static,
+    ) -> Result<Self, IpcError> {
+        Self::open_inner(
+            info,
+            sink,
+            Arc::new(PlatformVolumeProbe),
+            started,
+            logging::install,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn open(
         info: AppInfo,
         sink: impl Fn(Event) + Send + 'static,
@@ -56,10 +71,21 @@ impl AppState {
         Self::open_with_probe(info, sink, Arc::new(PlatformVolumeProbe))
     }
 
+    #[cfg(test)]
     pub(crate) fn open_with_probe(
+        info: AppInfo,
+        sink: impl Fn(Event) + Send + 'static,
+        probe: Arc<dyn VolumeProbe>,
+    ) -> Result<Self, IpcError> {
+        Self::open_inner(info, sink, probe, Instant::now(), |_| {})
+    }
+
+    fn open_inner(
         mut info: AppInfo,
         sink: impl Fn(Event) + Send + 'static,
         probe: Arc<dyn VolumeProbe>,
+        started: Instant,
+        data_ready: impl FnOnce(&Path),
     ) -> Result<Self, IpcError> {
         info.data_dir = paths::resolve(&info.data_dir).map_err(io_error)?;
         let entries =
@@ -80,6 +106,7 @@ impl AppState {
             };
         fs::create_dir_all(&info.data_dir).map_err(io_error)?;
         let lock = paths::lock(&info.data_dir)?;
+        data_ready(&info.data_dir);
         let library = LibraryDb::open(&info.data_dir)
             .map(Arc::new)
             .map_err(database);
@@ -107,9 +134,11 @@ impl AppState {
                 events,
                 probe,
                 manifest,
+                started,
             ))
         });
         if let Err(error) = &service {
+            logging::service_error(error);
             eprintln!("应用数据库不可用：{}", error.message);
         }
         Ok(Self {
@@ -168,6 +197,7 @@ pub(crate) struct Service {
     pub(crate) probe: Arc<dyn VolumeProbe>,
     pub(crate) roots_gate: Mutex<paths::RootsManifest>,
     pub(crate) removing_roots: Arc<Mutex<HashSet<RootId>>>,
+    started: Instant,
     services: OnceLock<ServicesStatus>,
     monitor: OnceLock<Result<Arc<VolumeMonitor>, IpcError>>,
     scheduler: OnceLock<Result<Arc<Scheduler>, IpcError>>,
@@ -233,7 +263,12 @@ impl watch::Factory for RealWatchFactory {
         ) {
             Ok(watcher) => Some(watcher),
             Err(e) => {
-                log::warn!("根监控启动失败（根 ID {}）：{e}", root.0);
+                let code = match e {
+                    benzi_core::watch::WatchError::Database(e) => e.code(),
+                    benzi_core::watch::WatchError::Unsupported => ErrorCode::NotImplemented,
+                    _ => ErrorCode::Io,
+                };
+                log::warn!("根监控启动失败 root={} code={}", root.0, code.as_str());
                 None
             }
         }
@@ -248,6 +283,7 @@ impl Service {
         events: Events,
         probe: Arc<dyn VolumeProbe>,
         manifest: paths::RootsManifest,
+        started: Instant,
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
@@ -263,6 +299,7 @@ impl Service {
             roots_gate: Mutex::new(manifest),
             removing_roots: Arc::new(Mutex::new(HashSet::new())),
             services: OnceLock::new(),
+            started,
             monitor: OnceLock::new(),
             scheduler: OnceLock::new(),
             notes,
@@ -289,12 +326,18 @@ impl Service {
 
     fn publish_services(&self, result: Result<(), IpcError>) {
         let status = match result {
-            Ok(()) => ServicesStatus {
-                state: ServicesState::Ready,
-                error: None,
-            },
+            Ok(()) => {
+                log::info!(
+                    "后台服务就绪 用时={:.3}s",
+                    self.started.elapsed().as_secs_f64()
+                );
+                ServicesStatus {
+                    state: ServicesState::Ready,
+                    error: None,
+                }
+            }
             Err(e) => {
-                log::warn!("后台服务不可用：{}", e.message);
+                logging::service_error(&e);
                 failed_services(e)
             }
         };
@@ -330,6 +373,7 @@ impl Service {
             }
             self.db.write(prepare_jobs).map_err(database)?;
             let opts = self.db.read(settings::get).map_err(database)?;
+            let events = self.events.clone();
             Scheduler::start(
                 self.db.clone(),
                 jobs::handlers(&self),
@@ -337,7 +381,7 @@ impl Service {
                 SchedulerConfig {
                     cpu_limit: cpu_limit(&opts),
                 },
-                Box::new(|_| {}),
+                Box::new(move |summary| events.send(Event::Jobs(dto::jobs(summary)))),
             )
             .map(Arc::new)
             .map_err(job)
@@ -345,18 +389,8 @@ impl Service {
         let _ = self.scheduler.set(scheduler.clone());
         drop(gate);
         self.publish_services(scheduler.map(drop));
-        // 核心调度器按旧计数去重，不能用它的回调来检测只改变任务类型的变化。
-        let mut jobs_at = self.scheduler().ok().map(|_| Instant::now());
         while !self.stopping.load(Ordering::Acquire) {
-            if jobs_at.is_some_and(|at| at <= Instant::now()) {
-                match self.jobs_summary() {
-                    Ok(summary) => self.events.send(Event::Jobs(summary)),
-                    Err(e) => log::warn!("无法读取任务摘要：{}", e.message),
-                }
-                jobs_at = Some(Instant::now() + Duration::from_secs(1));
-            }
-            let watch_at = self.watchers.lock().ok().and_then(|w| w.deadline());
-            let deadline = watch_at.into_iter().chain(jobs_at).min();
+            let deadline = self.watchers.lock().ok().and_then(|w| w.deadline());
             let result = match deadline {
                 Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -375,7 +409,10 @@ impl Service {
             };
             let retry = self.watch_update(|w| w.retry_due(Instant::now()));
             if let Err(e) = response.and(retry) {
-                log::warn!("后台状态更新失败：{}", e.message);
+                log::warn!(
+                    "后台状态更新失败 code={}",
+                    crate::error::core_code(e.code).as_str()
+                );
             }
         }
         self.stop_workers();
@@ -398,7 +435,7 @@ impl Service {
         }
         if let Ok(scheduler) = self.scheduler() {
             if let Err(e) = scheduler.shutdown(Duration::from_secs(2)) {
-                log::warn!("调度器关闭：{e}");
+                log::warn!("调度器关闭 code={}", e.code().as_str());
             }
         }
     }
@@ -420,7 +457,7 @@ impl Service {
     pub(crate) fn refresh_volume_status(&self) {
         if let Ok(monitor) = self.monitor() {
             if let Err(e) = monitor.check_now() {
-                log::warn!("无法刷新卷状态：{e}");
+                log::warn!("无法刷新卷状态 code={}", e.code());
             }
         }
     }
@@ -488,8 +525,10 @@ impl Service {
         if checks.is_empty() {
             return Ok(());
         }
-        self.db
+        let checks = self
+            .db
             .write(move |tx| {
+                let mut queued = Vec::with_capacity(checks.len());
                 for check in checks {
                     let mut spec = jobs::scan_job(
                         check.root,
@@ -509,10 +548,14 @@ impl Service {
                         }
                     }
                     repo_jobs::enqueue(tx, &spec, now_ms())?;
+                    queued.push((check.root, check.reason));
                 }
-                Ok(())
+                Ok(queued)
             })
             .map_err(database)?;
+        for (root, reason) in checks {
+            log::info!("监控补查 root={} 原因={reason}", root.0);
+        }
         self.wake();
         Ok(())
     }
@@ -587,6 +630,7 @@ impl Service {
                             root: change.root_id,
                             volume,
                             subtree: None,
+                            reason: "卷重新可用或挂载点变化",
                         }])?;
                         watchers.online(change.root_id, volume, path, Instant::now(), false);
                     }

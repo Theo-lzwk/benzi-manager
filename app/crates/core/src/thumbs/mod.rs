@@ -3,7 +3,7 @@ mod jobs;
 mod render;
 
 pub use jobs::{
-    cover_job, cover_rev, enqueue_covers, has_current_cover_failure, CoverJobHandler,
-    ThumbsGcHandler,
+    cover_job, cover_rev, enqueue_covers, has_current_cover_failure, relabel_cover,
+    CoverJobHandler, ThumbsGcHandler,
 };
 pub use render::{render_cover, RenderedCover, ThumbError};

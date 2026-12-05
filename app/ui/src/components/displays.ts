@@ -1,5 +1,11 @@
 import type { EditionFormat, EditionStatus } from "../ipc";
 
+export function displayPath(path: string) {
+  if (/^\\\\\?\\UNC\\/i.test(path)) return "\\\\" + path.slice(8);
+  if (/^\\\\\?\\[a-z]:\\/i.test(path)) return path.slice(4);
+  return path;
+}
+
 export const formatLabels: Record<EditionFormat, string> = {
   folder: "文件夹",
   zip: "ZIP",

@@ -41,7 +41,7 @@ pub fn cover_rev(
     format!("{:016x}", hash.finish())
 }
 
-/// 构造封面任务。协议层请求优先级 1，后台预生成使用优先级 3。
+/// 构造封面任务。协议层请求优先级 1，后台预生成使用优先级 2。
 pub fn cover_job(id: EditionId, volume: VolumeId, priority: u8) -> JobSpec {
     JobSpec {
         kind: JobKind::Cover,
@@ -62,7 +62,7 @@ pub fn enqueue_covers(
     volume: VolumeId,
 ) -> Result<(), DbError> {
     for &id in ids {
-        crate::db::repo::jobs::enqueue(tx, &cover_job(id, volume, 3), now_ms())?;
+        crate::db::repo::jobs::enqueue(tx, &cover_job(id, volume, 2), now_ms())?;
     }
     Ok(())
 }
@@ -114,6 +114,23 @@ fn cover_source(library: &LibraryDb, id: EditionId) -> Result<Option<CoverSource
             size: opts.thumb_size,
             quality,
         }))
+    })
+}
+
+/// 在缩略图库的写线程上复查正式 rev，再改标记。返回是否更新封面及失败记录。
+pub fn relabel_cover(
+    library: Arc<LibraryDb>,
+    thumbs: &ThumbsDb,
+    id: EditionId,
+    previous: String,
+    current: String,
+) -> Result<(bool, bool), DbError> {
+    thumbs.write(move |tx| {
+        // 与封面写入共用同一写线程，避免在设置或版本变化后替换更新的结果。
+        if !cover_source(&library, id)?.is_some_and(|source| source.rev == current) {
+            return Ok((false, false));
+        }
+        thumbs::relabel(tx, id, &previous, &current)
     })
 }
 

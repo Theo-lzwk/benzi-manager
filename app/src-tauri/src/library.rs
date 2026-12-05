@@ -355,18 +355,14 @@ impl Service {
     pub(crate) fn jobs_summary(&self) -> Result<wire::JobsSummary, IpcError> {
         use benzi_core::db::repo::jobs as repo_jobs;
 
-        let paused = match self.scheduler() {
-            Ok(scheduler) => scheduler.summary().map_err(job)?.paused,
-            Err(_) => false,
-        };
-        self.db
-            .read(|conn| {
-                let snapshot = conn.unchecked_transaction()?;
-                let summary = repo_jobs::summary(&snapshot, paused)?;
-                let applying_folder_rules = repo_jobs::folder_rules_active(&snapshot)?;
-                Ok(dto::jobs(summary, applying_folder_rules))
-            })
-            .map_err(database)
+        match self.scheduler() {
+            Ok(scheduler) => scheduler.summary().map(dto::jobs).map_err(job),
+            Err(_) => self
+                .db
+                .read(|conn| repo_jobs::summary(conn, false))
+                .map(dto::jobs)
+                .map_err(database),
+        }
     }
 
     pub(crate) fn jobs_set_paused(&self, args: wire::PauseArgs) -> Result<(), IpcError> {

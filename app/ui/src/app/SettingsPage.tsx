@@ -1,9 +1,18 @@
+import { displayPath } from "../components/displays";
 import { errorMessage } from "../components/Feedback";
 import { commands, type AppInfo } from "../ipc";
+import { useFeedback } from "../state/feedback";
 import { useResource } from "../state/useResource";
 
 export function SettingsPage({ info }: { info?: AppInfo }) {
   const settings = useResource(commands.settingsGet);
+  const { report } = useFeedback();
+  const logsDirectory =
+    info &&
+    displayPath(
+      info.dataDir.replace(/[\\/]+$/, "") +
+        (info.dataDir.includes("\\") ? "\\logs" : "/logs"),
+    );
   return (
     <section className="content-page">
       <div className="page-heading">
@@ -12,9 +21,19 @@ export function SettingsPage({ info }: { info?: AppInfo }) {
       {info && (
         <dl className="settings-list">
           <dt>数据目录</dt>
-          <dd className="path">{info.dataDir}</dd>
+          <dd className="path">{displayPath(info.dataDir)}</dd>
           <dt>数据库版本</dt>
           <dd>{info.schemaVersion}</dd>
+          <dt>日志目录</dt>
+          <dd>
+            <div className="path">{logsDirectory}</div>
+            <button
+              type="button"
+              onClick={() => void commands.appOpenLogs().catch(report)}
+            >
+              打开日志文件夹
+            </button>
+          </dd>
         </dl>
       )}
       {settings.value ? (

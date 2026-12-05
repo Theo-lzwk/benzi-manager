@@ -101,6 +101,7 @@ export function LibraryPage({
   store,
   refresh,
   hasRoots,
+  scanningFound,
   goToRoots,
   open,
   openViewer,
@@ -109,6 +110,7 @@ export function LibraryPage({
   store: LibraryStore;
   refresh: number;
   hasRoots: boolean | undefined;
+  scanningFound?: number;
   goToRoots: () => void;
   open: (id: WorkId) => void;
   openViewer: (id: EditionId) => void;
@@ -363,6 +365,10 @@ export function LibraryPage({
               </button>
             )}
           </EmptyState>
+        ) : hasRoots && scanningFound !== undefined ? (
+          <EmptyState
+            title={"正在扫描资料库…已发现 " + scanningFound + " 本"}
+          />
         ) : result.value ? (
           <EmptyState title="没有符合条件的作品" />
         ) : (
