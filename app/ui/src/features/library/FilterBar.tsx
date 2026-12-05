@@ -77,19 +77,29 @@ function SearchableOptions({
   const filtered = options.filter(({ name }) =>
     normalizeTag(name).includes(normalizeTag(text)),
   );
-  const selectedIndex =
-    value === null ? 0 : filtered.findIndex(({ id }) => id === value) + 1;
+  const selectedIndex = filtered.findIndex(({ id }) => id === value);
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const container = list.current;
-    const selected = container?.children[selectedIndex];
-    if (!container || !selected) return;
-    const row = selected.getBoundingClientRect();
-    const bounds = container.getBoundingClientRect();
-    if (row.top < bounds.top) container.scrollTop += row.top - bounds.top;
-    else if (row.bottom > bounds.bottom)
-      container.scrollTop += row.bottom - bounds.bottom;
-  }, [selectedIndex]);
+    const selected =
+      container?.children[value === null ? 0 : selectedIndex + 1];
+    if (!container || !selected || (value !== null && selectedIndex < 0))
+      return;
+    const keepSelectedVisible = () => {
+      const row = selected.getBoundingClientRect();
+      const bounds = container.getBoundingClientRect();
+      if (row.top < bounds.top) container.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom)
+        container.scrollTop += row.bottom - bounds.bottom;
+    };
+    keepSelectedVisible();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(keepSelectedVisible);
+    observer?.observe(container);
+    return () => observer?.disconnect();
+  }, [selectedIndex, value]);
   function move(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     if (event.nativeEvent.isComposing) return;

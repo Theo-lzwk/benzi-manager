@@ -68,14 +68,19 @@ export function ToolbarPopover({
       const popup = panel.current;
       if (!anchor || !popup) return;
       const width = popup.getBoundingClientRect().width;
+      const viewport = document.documentElement;
+      const main = popup.closest("main")?.getBoundingClientRect();
       const left = Math.max(
         16,
-        Math.min(
-          anchor.left,
-          document.documentElement.clientWidth - 16 - width,
-        ),
+        Math.min(anchor.left, viewport.clientWidth - 16 - width),
       );
       popup.style.left = left - anchor.left + "px";
+      const bottom = Math.min(
+        main?.bottom ?? viewport.clientHeight,
+        viewport.clientHeight,
+      );
+      const top = popup.getBoundingClientRect().top;
+      popup.style.maxHeight = Math.max(0, bottom - top - 8) + "px";
     }
     position();
     window.addEventListener("resize", position);

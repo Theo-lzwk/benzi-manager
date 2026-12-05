@@ -31,6 +31,7 @@ afterEach(() => {
   cleanup();
   clearMocks();
   localStorage.clear();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -374,6 +375,46 @@ test("系列和根目录长名称显示完整提示并使用单行省略样式",
       key: "Escape",
     });
   }
+});
+
+test("矮窗口中的系列浮层限制高度并滚动到第十行以后的选中项", async () => {
+  const names = Array.from({ length: 12 }, (_, index) => ({
+    seriesId: index + 1,
+    name: "示例系列 " + (index + 1),
+    count: 8,
+  }));
+  setup({
+    invoke: (name) =>
+      name === "library_facets" ? { ...counts(8), series: names } : undefined,
+  });
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(
+    600,
+  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this.tagName === "MAIN") return new DOMRect(176, 60, 784, 500);
+      if (this.classList.contains("viewport-popover-panel"))
+        return new DOMRect(200, 260, 480, 300);
+      if (this.classList.contains("facet-picker-options"))
+        return new DOMRect(212, 300, 456, 240);
+      if (this.parentElement?.classList.contains("facet-picker-options")) {
+        const row = Array.from(this.parentElement.children).indexOf(this);
+        return new DOMRect(212, 300 + 32 * row, 456, 32);
+      }
+      return new DOMRect();
+    },
+  );
+  fireEvent.click(button("筛选"));
+  fireEvent.click(button("系列：不限"));
+  const last = await screen.findByRole("button", { name: "示例系列 12 8 本" });
+  fireEvent.click(last);
+  fireEvent.click(button("系列：示例系列 12"));
+  await waitFor(() => {
+    const list = screen.getByRole("group", { name: "系列选项" });
+    expect(list.scrollTop).toBe(176);
+  });
+  const panel = screen.getByRole("dialog", { name: "系列" });
+  expect(panel.style.maxHeight).toBe("292px");
 });
 
 test("搜索和补全防抖，支持命名空间前缀且保留已有词与排除符", async () => {
