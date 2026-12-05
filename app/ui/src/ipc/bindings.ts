@@ -49,6 +49,16 @@ export type FoldersArgs = { rootId: RootId, parent: string | null, };
 
 export type FormatCount = { format: EditionFormat, count: number, };
 
+export type HistoryArgs = { before: HistoryCursor | null, limit: number, };
+
+export type HistoryCursor = { endedAt: number, id: number, };
+
+export type HistoryDeleteArgs = { sessionIds: number[], };
+
+export type HistoryEntry = { sessionId: number, editionId: EditionId, workId: WorkId, title: string, coverRev: string | null, startedAt: number, endedAt: number, startPage: number, endPage: number, maxPage: number, pageCount: number, pagesTurned: number, available: boolean, };
+
+export type HistoryPage = { entries: Array<HistoryEntry>, next: HistoryCursor | null, };
+
 export type IpcError = { code: ErrorCode, message: string, detail: string | null, retryable: boolean, };
 
 export type JobId = number;
@@ -66,6 +76,8 @@ export type LibraryQuery = { text: string | null, rootId: RootId | null, include
 export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 
 export type OpenEditionResult = { editionId: EditionId, pageCount: number, startPage: number, rev: string, };
+
+export type PageProbeArgs = { editionId: EditionId, index: number, };
 
 export type PauseArgs = { paused: boolean, };
 
@@ -196,6 +208,10 @@ export const commands = {
   editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),
   editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
   progressSet: (args: ProgressArgs): Promise<null> => call("progress_set", { args }),
+  historyList: (args: HistoryArgs): Promise<HistoryPage> => call("history_list", { args }),
+  historyDelete: (args: HistoryDeleteArgs): Promise<null> => call("history_delete", { args }),
+  historyClear: (): Promise<null> => call("history_clear"),
+  pageProbe: (args: PageProbeArgs): Promise<ErrorCode | null> => call("page_probe", { args }),
   coversSetViewport: (args: ViewportArgs): Promise<null> => call("covers_set_viewport", { args }),
   jobsSummary: (): Promise<JobsSummary> => call("jobs_summary"),
   jobsSetPaused: (args: PauseArgs): Promise<null> => call("jobs_set_paused", { args }),

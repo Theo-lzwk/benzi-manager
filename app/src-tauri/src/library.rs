@@ -4,7 +4,9 @@ use crate::{
     state::{cpu_limit, now_ms, Service},
 };
 use benzi_core::{
-    db::repo::{editions, settings, tags, works, EditionId, RootId, SeriesId, TagId, WorkId},
+    db::repo::{
+        editions, history, settings, tags, works, EditionId, RootId, SeriesId, TagId, WorkId,
+    },
     error::{DbError, ErrorCode},
     pages::{self, EditionLocation, EditionSource},
     query,
@@ -387,18 +389,22 @@ impl Service {
             }
             Err(e) => return Err(e),
         };
-        let (progress, opts) = self
+        let scheduler = self.scheduler()?;
+        let (start_page, rev) = self
             .db
-            .read(|conn| Ok((editions::get_progress(conn, id)?, settings::get(conn)?)))
+            .write(move |tx| {
+                let current = check_reader_edition(tx, &edition, &source)?;
+                let start_page = history::open(tx, id, count, now_ms())?;
+                let rev = dto::rev(&current.file, current.fingerprint, &settings::get(tx)?);
+                Ok((start_page, rev))
+            })
             .map_err(database)?;
-        self.scheduler()?.set_reader_active(true);
+        scheduler.set_reader_active(true);
         Ok(wire::OpenEditionResult {
             edition_id: args.edition_id,
             page_count: count,
-            start_page: progress
-                .map_or(0, |p| p.page as u32)
-                .min(count.saturating_sub(1)),
-            rev: dto::rev(&edition.file, edition.fingerprint, &opts),
+            start_page,
+            rev,
         })
     }
 
@@ -446,12 +452,11 @@ impl Service {
             return Err(error(ErrorCode::InvalidArgument).with_detail("页码超出版本页数"));
         }
         let scheduler = self.scheduler()?;
-        self.db
+        let work = self
+            .db
             .write(move |tx| {
-                if query::edition_source(tx, id)?.as_ref() != Some(&source) {
-                    return Err(DbError::NotFound);
-                }
-                editions::set_progress(
+                let current = check_reader_edition(tx, &edition, &source)?;
+                history::set_progress(
                     tx,
                     editions::Progress {
                         edition_id: id,
@@ -459,12 +464,62 @@ impl Service {
                         page_count: count,
                         updated_at: now_ms(),
                     },
-                )
+                )?;
+                Ok(current.work_id)
             })
             .map_err(database)?;
         scheduler.set_reader_active(true);
-        self.events.updated(wire::WorkId(edition.work_id.0));
+        self.events.updated(wire::WorkId(work.0));
         Ok(())
+    }
+
+    pub(crate) fn history_list(
+        &self,
+        args: wire::HistoryArgs,
+    ) -> Result<wire::HistoryPage, IpcError> {
+        let before = args.before.map(|cursor| history::HistoryCursor {
+            ended_at: cursor.ended_at,
+            id: cursor.id,
+        });
+        let page = self
+            .db
+            .read(|conn| history::list(conn, before, args.limit, |volume| self.is_online(volume)))
+            .map_err(database)?;
+        Ok(wire::HistoryPage {
+            entries: page
+                .entries
+                .into_iter()
+                .map(|row| wire::HistoryEntry {
+                    session_id: row.session_id,
+                    edition_id: wire::EditionId(row.edition_id.0),
+                    work_id: wire::WorkId(row.work_id.0),
+                    title: row.title,
+                    cover_rev: Some(row.cover_rev),
+                    started_at: row.started_at,
+                    ended_at: row.ended_at,
+                    start_page: row.start_page,
+                    end_page: row.end_page,
+                    max_page: row.max_page,
+                    page_count: row.page_count,
+                    pages_turned: row.pages_turned,
+                    available: row.available,
+                })
+                .collect(),
+            next: page.next.map(|cursor| wire::HistoryCursor {
+                ended_at: cursor.ended_at,
+                id: cursor.id,
+            }),
+        })
+    }
+
+    pub(crate) fn history_delete(&self, args: wire::HistoryDeleteArgs) -> Result<(), IpcError> {
+        self.db
+            .write(move |tx| history::delete(tx, &args.session_ids))
+            .map_err(database)
+    }
+
+    pub(crate) fn history_clear(&self) -> Result<(), IpcError> {
+        self.db.write(history::clear).map_err(database)
     }
 
     pub(crate) fn covers_set_viewport(&self, args: wire::ViewportArgs) -> Result<(), IpcError> {
@@ -532,6 +587,25 @@ impl Service {
         }
         Ok(dto::settings(opts))
     }
+}
+
+fn check_reader_edition(
+    tx: &Transaction<'_>,
+    observed: &editions::Edition,
+    source: &EditionSource,
+) -> Result<editions::Edition, DbError> {
+    if query::edition_source(tx, observed.id)?.as_ref() != Some(source) {
+        return Err(DbError::NotFound);
+    }
+    let current = editions::get(tx, observed.id)?.ok_or(DbError::NotFound)?;
+    // 已在事务外读页。同一路径被扫描更新后，旧页数不能用于新会话或进度。
+    if current.file.size_bytes != observed.file.size_bytes
+        || current.file.mtime_ns != observed.file.mtime_ns
+        || current.file.page_count != observed.file.page_count
+    {
+        return Err(DbError::Conflict("阅读期间版本文件信息已更新"));
+    }
+    Ok(current)
 }
 
 fn page_count(location: &EditionLocation) -> Result<u32, IpcError> {

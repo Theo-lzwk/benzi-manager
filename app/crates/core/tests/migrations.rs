@@ -22,6 +22,7 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("works", "id:INTEGER kind:TEXT title:TEXT title_norm:TEXT rating:INTEGER rating_source:TEXT acquired_at:INTEGER created_at:INTEGER updated_at:INTEGER search_key:TEXT"),
     ("editions", "id:INTEGER work_id:INTEGER root_id:INTEGER dir_id:INTEGER rel_path:TEXT name:TEXT format:TEXT size_bytes:INTEGER mtime_ns:INTEGER page_count:INTEGER fp:BLOB fp_algo:INTEGER fp_at:INTEGER status:TEXT missing_since:INTEGER error_code:TEXT added_at:INTEGER updated_at:INTEGER seen_scan_id:INTEGER"),
     ("progress", "edition_id:INTEGER page:INTEGER page_count:INTEGER updated_at:INTEGER"),
+    ("reading_sessions", "id:INTEGER edition_id:INTEGER started_at:INTEGER ended_at:INTEGER start_page:INTEGER end_page:INTEGER max_page:INTEGER page_count:INTEGER pages_turned:INTEGER"),
     ("tags", "id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT created_at:INTEGER search_key:TEXT"),
     ("work_tags", "work_id:INTEGER tag_id:INTEGER source:TEXT confidence:REAL confirmed:INTEGER created_at:INTEGER"),
     ("tag_vetoes", "work_id:INTEGER tag_id:INTEGER created_at:INTEGER"),
@@ -75,6 +76,20 @@ const INDEXES: &[(&str, &str, &str, bool, bool)] = &[
     ("editions", "editions_dir", "dir_id", false, false),
     ("editions", "editions_fp", "fp", false, true),
     ("editions", "editions_added", "added_at", false, false),
+    (
+        "reading_sessions",
+        "reading_sessions_ended",
+        "ended_at id",
+        false,
+        false,
+    ),
+    (
+        "reading_sessions",
+        "reading_sessions_edition",
+        "edition_id ended_at",
+        false,
+        false,
+    ),
     (
         "tags",
         "sqlite_autoindex_tags_1",
@@ -232,7 +247,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 2);
+        assert_eq!(integer_pragma(conn, "user_version"), 3);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
         assert_eq!(integer_pragma(conn, "synchronous"), 1);
@@ -308,7 +323,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 2);
+        assert_eq!(integer_pragma(conn, "user_version"), 3);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -391,6 +406,62 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     })
     .unwrap();
     assert_eq!(backup_files(dir.path()), files);
+}
+
+#[test]
+fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
+    let dir = tempdir().unwrap();
+    let mut v2 = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(&mut v2, dir.path(), &library_migrations()[..2]).unwrap();
+    // 复现 v2 正常打开后已完成的搜索回填。
+    v2.execute_batch(
+        "INSERT INTO meta(key,value) VALUES ('search_fold_version','1');
+         INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,17,0);
+         INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+         VALUES (1,1,'synthetic','Synthetic',0);
+         INSERT INTO works(id,title,title_norm,created_at,updated_at,search_key)
+         VALUES (1,'Synthetic','synthetic',0,0,'synthetic');
+         INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
+                              page_count,added_at,updated_at,seen_scan_id)
+         VALUES (1,1,1,'synthetic-book','Synthetic','folder',100,20,10,0,0,1);
+         INSERT INTO progress VALUES (1,7,10,23);",
+    )
+    .unwrap();
+    drop(v2);
+
+    let db = LibraryDb::open(dir.path()).unwrap();
+    let backups = backup_files(dir.path());
+    assert_eq!(backups.len(), 1);
+    let snapshot = Connection::open(&backups[0]).unwrap();
+    assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
+    assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
+    db.read(|conn| {
+        assert_eq!(integer_pragma(conn, "user_version"), 3);
+        for &(table, _) in LIBRARY_TABLES {
+            let sql = format!("SELECT count(*) FROM {table}");
+            let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
+            match table {
+                "reading_sessions" => assert_eq!(count(conn)?, 0),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 1),
+                _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
+            }
+        }
+        assert_eq!(settings::get_meta(conn)?, settings::get_meta(&snapshot)?);
+        let progress = conn.query_row(
+            "SELECT page,page_count,updated_at FROM progress",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        assert_eq!(progress, (7, 10, 23));
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn backup_files(dir: &Path) -> Vec<PathBuf> {
@@ -657,7 +728,7 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 2);
+    assert_eq!(integer_pragma(&conn, "user_version"), 3);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 
