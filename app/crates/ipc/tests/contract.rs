@@ -40,6 +40,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
         RootDto,
         LibraryQuery,
         LibraryQueryResult,
+        LibraryFacets,
         TagChip,
         WorkCard,
         EditionDto,
@@ -62,6 +63,10 @@ fn dto_json_round_trips_match_wire_fixtures() {
         SetRatingArgs,
         AddTagArgs,
         RemoveTagArgs,
+        WorksArgs,
+        WorksTagArgs,
+        WorksUntagArgs,
+        WorksRatingArgs,
         TagsListArgs,
         FoldersArgs,
         FolderRuleArgs,
@@ -89,6 +94,16 @@ fn dto_json_round_trips_match_wire_fixtures() {
 fn nullable_command_fields_must_be_present() {
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3})).is_err());
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3, "rating": null})).is_ok());
+    assert!(serde_json::from_value::<WorksRatingArgs>(json!({"workIds": [3]})).is_err());
+    let fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
+    for field in ["ratingMax", "unrated", "formats", "seriesId"] {
+        let mut query = fixtures["LibraryQuery"].clone();
+        query.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<LibraryQuery>(query).is_err(),
+            "{field}"
+        );
+    }
 }
 
 #[test]
@@ -131,7 +146,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 24);
+    assert_eq!(COMMANDS.len(), 29);
     assert_eq!(EVENTS.len(), 7);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -146,6 +161,15 @@ fn command_and_event_names_are_unique() {
     }
     assert!(names.contains("app_log"));
     assert!(names.contains("app_open_logs"));
+    for name in [
+        "library_facets",
+        "works_add_tag",
+        "works_remove_tag",
+        "works_set_rating",
+        "works_tag_counts",
+    ] {
+        assert!(names.contains(name), "命令缺失：{name}");
+    }
     names.clear();
     for event in EVENTS {
         assert!(names.insert(event.name), "事件重名：{}", event.name);

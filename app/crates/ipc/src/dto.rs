@@ -27,6 +27,7 @@ wire_enums! {
     ScanMode { Incremental, Full, Verify }
     SortKey { Added, Title, Rating, LastRead, PageCount, Random }
     StatusFilter { Ok, Missing, All }
+    FacetStatus { Ok, Missing }
     EditionStatus { Ok, Missing, Unreadable, Offline }
     EditionFormat { Folder, Zip, Cbz }
     TagNamespace { Author, Circle, Ip, Character, Content, Language, Group, Attribute, Source, Type, Personal }
@@ -105,6 +106,13 @@ wire_structs! {
         exclude_tags: Vec<TagId>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         rating_min: Option<f64>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        rating_max: Option<f64>,
+        unrated: bool,
+        formats: Vec<EditionFormat>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[ts(type = "number | null")]
+        series_id: Option<i64>,
         status: StatusFilter,
         sort: SortKey,
         descending: bool,
@@ -116,6 +124,48 @@ wire_structs! {
         ids: Vec<WorkId>,
         #[ts(type = "number")]
         total: u64,
+    }
+    LibraryFacets {
+        #[ts(type = "number")]
+        total: u64,
+        formats: Vec<FormatCount>,
+        statuses: Vec<StatusCount>,
+        roots: Vec<RootCount>,
+        ratings: Vec<RatingCount>,
+        series: Vec<SeriesCount>,
+        tags: Vec<TagCount>,
+    }
+    FormatCount {
+        format: EditionFormat,
+        #[ts(type = "number")]
+        count: u64,
+    }
+    StatusCount {
+        status: FacetStatus,
+        #[ts(type = "number")]
+        count: u64,
+    }
+    RootCount {
+        root_id: RootId,
+        #[ts(type = "number")]
+        count: u64,
+    }
+    RatingCount {
+        bucket: Option<u8>,
+        #[ts(type = "number")]
+        count: u64,
+    }
+    SeriesCount {
+        #[ts(type = "number")]
+        series_id: i64,
+        name: String,
+        #[ts(type = "number")]
+        count: u64,
+    }
+    TagCount {
+        tag: TagDto,
+        #[ts(type = "number")]
+        count: u64,
     }
     TagChip {
         id: TagId,
@@ -252,6 +302,14 @@ wire_structs! {
     }
     AddTagArgs { work_id: WorkId, namespace: TagNamespace, name: String }
     RemoveTagArgs { work_id: WorkId, tag_id: TagId }
+    WorksArgs { work_ids: Vec<WorkId> }
+    WorksTagArgs { work_ids: Vec<WorkId>, namespace: TagNamespace, name: String }
+    WorksUntagArgs { work_ids: Vec<WorkId>, tag_id: TagId }
+    WorksRatingArgs {
+        work_ids: Vec<WorkId>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        rating: Option<f64>,
+    }
     TagsListArgs {
         #[serde(deserialize_with = "Deserialize::deserialize")]
         namespace: Option<TagNamespace>,

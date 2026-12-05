@@ -2,6 +2,7 @@
 
 pub mod migrate;
 pub mod repo;
+mod search;
 
 use crate::error::DbError;
 use migrate::{timestamp, Kind};
@@ -109,6 +110,19 @@ impl Database {
         &self,
         f: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
     ) -> Result<R, DbError> {
+        self.run_on_writer(move |connection| {
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        })
+    }
+
+    fn run_on_writer<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<R, DbError> + Send + 'static,
+    ) -> Result<R, DbError> {
         if self
             .writer
             .as_ref()
@@ -118,14 +132,7 @@ impl Database {
         }
         let (result, receiver) = mpsc::channel();
         let request = Box::new(move |connection: &mut Connection| {
-            let outcome = (|| {
-                let tx = connection
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let value = f(&tx)?;
-                tx.commit()?;
-                Ok(value)
-            })();
-            let _ = result.send(outcome);
+            let _ = result.send(f(connection));
         });
         self.writes
             .as_ref()
@@ -304,7 +311,9 @@ impl LibraryDb {
         check_database_files(&data_dir, Kind::Library)?;
         let writer = Database::prepare(&data_dir, Kind::Library)?;
         let path = fs::canonicalize(data_dir.join(Kind::Library.file_name()))?;
-        Ok(Self(Database::start(&path, writer, "benzi-library")?, path))
+        let db = Database::start(&path, writer, "benzi-library")?;
+        db.run_on_writer(search::backfill)?;
+        Ok(Self(db, path))
     }
 
     /// 返回此主库文件的规范化路径。

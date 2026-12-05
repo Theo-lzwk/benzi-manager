@@ -9,11 +9,18 @@ use std::{fs, path::Path, time::Duration};
 use time::OffsetDateTime;
 use twox_hash::xxhash3_64;
 
-const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("../../migrations/library/0001_init.sql"),
-}];
+const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("../../migrations/library/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "search",
+        sql: include_str!("../../migrations/library/0002_search.sql"),
+    },
+];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[Migration {
     version: 1,

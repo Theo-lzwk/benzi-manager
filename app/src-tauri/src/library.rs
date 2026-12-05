@@ -4,14 +4,14 @@ use crate::{
     state::{cpu_limit, now_ms, Service},
 };
 use benzi_core::{
-    db::repo::{editions, settings, tags, EditionId, TagId, WorkId},
+    db::repo::{editions, settings, tags, works, EditionId, RootId, SeriesId, TagId, WorkId},
     error::{DbError, ErrorCode},
     pages::{self, EditionLocation, EditionSource},
     query,
 };
 use benzi_ipc as wire;
 use benzi_ipc::IpcError;
-use rusqlite::{params, Transaction};
+use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
 impl Service {
@@ -19,6 +19,76 @@ impl Service {
         &self,
         args: wire::LibraryQuery,
     ) -> Result<wire::LibraryQueryResult, IpcError> {
+        let ids = self.read_library(args, query::library_query)?;
+        Ok(wire::LibraryQueryResult {
+            total: ids.len() as u64,
+            ids: ids.into_iter().map(|id| wire::WorkId(id.0)).collect(),
+        })
+    }
+
+    pub(crate) fn library_facets(
+        &self,
+        args: wire::LibraryQuery,
+    ) -> Result<wire::LibraryFacets, IpcError> {
+        let facets = self.read_library(args, query::library_facets)?;
+        Ok(wire::LibraryFacets {
+            total: facets.total,
+            formats: facets
+                .formats
+                .into_iter()
+                .map(|(format, count)| {
+                    Ok(wire::FormatCount {
+                        format: dto::enum_value(format.as_str())?,
+                        count,
+                    })
+                })
+                .collect::<Result<_, IpcError>>()?,
+            statuses: facets
+                .statuses
+                .into_iter()
+                .map(|(status, count)| wire::StatusCount {
+                    status: match status {
+                        query::FacetStatus::Ok => wire::FacetStatus::Ok,
+                        query::FacetStatus::Missing => wire::FacetStatus::Missing,
+                    },
+                    count,
+                })
+                .collect(),
+            roots: facets
+                .roots
+                .into_iter()
+                .map(|(id, count)| wire::RootCount {
+                    root_id: wire::RootId(id.0),
+                    count,
+                })
+                .collect(),
+            ratings: facets
+                .ratings
+                .into_iter()
+                .map(|(bucket, count)| wire::RatingCount { bucket, count })
+                .collect(),
+            series: facets
+                .series
+                .into_iter()
+                .map(|row| wire::SeriesCount {
+                    series_id: row.series_id.0,
+                    name: row.name,
+                    count: row.count,
+                })
+                .collect(),
+            tags: facets
+                .tags
+                .into_iter()
+                .map(tag_count)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn read_library<T>(
+        &self,
+        args: wire::LibraryQuery,
+        read: impl FnOnce(&Connection, &query::LibraryQuery<'_>) -> Result<T, DbError>,
+    ) -> Result<T, IpcError> {
         let include = args
             .include_tags
             .into_iter()
@@ -29,12 +99,25 @@ impl Service {
             .into_iter()
             .map(|id| TagId(id.0))
             .collect::<Vec<_>>();
+        let formats = args
+            .formats
+            .into_iter()
+            .map(|format| match format {
+                wire::EditionFormat::Folder => editions::EditionFormat::Folder,
+                wire::EditionFormat::Zip => editions::EditionFormat::Zip,
+                wire::EditionFormat::Cbz => editions::EditionFormat::Cbz,
+            })
+            .collect::<Vec<_>>();
         let query = query::LibraryQuery {
             text: args.text.as_deref(),
-            root: args.root_id.map(|id| benzi_core::db::repo::RootId(id.0)),
+            root: args.root_id.map(|id| RootId(id.0)),
             include: &include,
             exclude: &exclude,
             rating_min: dto::rating(args.rating_min)?,
+            rating_max: dto::rating(args.rating_max)?,
+            unrated: args.unrated,
+            formats: &formats,
+            series_id: args.series_id.map(SeriesId),
             status: match args.status {
                 wire::StatusFilter::Ok => query::StatusFilter::Ok,
                 wire::StatusFilter::Missing => query::StatusFilter::Missing,
@@ -51,14 +134,7 @@ impl Service {
             descending: args.descending,
             seed: args.random_seed.unwrap_or(0),
         };
-        let ids = self
-            .db
-            .read(|conn| query::library_query(conn, &query))
-            .map_err(database)?;
-        Ok(wire::LibraryQueryResult {
-            total: ids.len() as u64,
-            ids: ids.into_iter().map(|id| wire::WorkId(id.0)).collect(),
-        })
+        self.db.read(|conn| read(conn, &query)).map_err(database)
     }
 
     pub(crate) fn library_cards(
@@ -154,16 +230,15 @@ impl Service {
 
     pub(crate) fn work_set_rating(&self, args: wire::SetRatingArgs) -> Result<(), IpcError> {
         let rating = dto::rating(args.rating)?;
-        self.db.write(move |tx| {
-            let changed = tx.execute(
-                "UPDATE works SET rating=?2,rating_source=CASE WHEN ?2 IS NULL THEN NULL ELSE 'manual' END,
-                 updated_at=?3 WHERE id=?1", params![args.work_id.0, rating, now_ms()],
-            )?;
-            if changed == 0 {
-                return Err(DbError::NotFound);
-            }
-            Ok(())
-        }).map_err(database)?;
+        let selected = work_selection(vec![args.work_id])?;
+        self.db
+            .write(move |tx| {
+                if works::set_rating(tx, &selected, rating, now_ms())?.is_empty() {
+                    return Err(DbError::NotFound);
+                }
+                Ok(())
+            })
+            .map_err(database)?;
         self.events.updated(args.work_id);
         Ok(())
     }
@@ -180,17 +255,7 @@ impl Service {
                 require_work(tx, id)?;
                 let now = now_ms();
                 let tag_id = tags::get_or_create(tx, namespace, &args.name, now)?;
-                tags::add(
-                    tx,
-                    tags::WorkTag {
-                        work_id: id,
-                        tag_id,
-                        source: tags::TagSource::Manual,
-                        confidence: 1.0,
-                        confirmed: true,
-                        created_at: now,
-                    },
-                )?;
+                tags::add_manual(tx, id, tag_id, now)?;
                 query::work_tags(tx, id)?
                     .into_iter()
                     .find(|t| t.tag.id == tag_id)
@@ -214,6 +279,61 @@ impl Service {
             self.events.updated(args.work_id);
         }
         Ok(())
+    }
+
+    pub(crate) fn works_add_tag(&self, args: wire::WorksTagArgs) -> Result<wire::TagDto, IpcError> {
+        let selected = work_selection(args.work_ids)?;
+        let namespace = core_namespace(args.namespace);
+        let (tag, ids) = self
+            .db
+            .write(move |tx| works::add_tag(tx, &selected, namespace, &args.name, now_ms()))
+            .map_err(database)?;
+        self.works_updated(ids);
+        dto::tag(tag)
+    }
+
+    pub(crate) fn works_remove_tag(&self, args: wire::WorksUntagArgs) -> Result<(), IpcError> {
+        let selected = work_selection(args.work_ids)?;
+        let ids = self
+            .db
+            .write(move |tx| works::remove_tag(tx, &selected, TagId(args.tag_id.0), now_ms()))
+            .map_err(database)?;
+        self.works_updated(ids);
+        Ok(())
+    }
+
+    pub(crate) fn works_set_rating(&self, args: wire::WorksRatingArgs) -> Result<(), IpcError> {
+        let selected = work_selection(args.work_ids)?;
+        let rating = dto::rating(args.rating)?;
+        let ids = self
+            .db
+            .write(move |tx| works::set_rating(tx, &selected, rating, now_ms()))
+            .map_err(database)?;
+        self.works_updated(ids);
+        Ok(())
+    }
+
+    pub(crate) fn works_tag_counts(
+        &self,
+        args: wire::WorksArgs,
+    ) -> Result<Vec<wire::TagCount>, IpcError> {
+        let selected = work_selection(args.work_ids)?;
+        self.db
+            .read(|conn| works::tag_counts(conn, &selected))
+            .map_err(database)?
+            .into_iter()
+            .map(tag_count)
+            .collect()
+    }
+
+    fn works_updated(&self, ids: Vec<WorkId>) {
+        if !ids.is_empty() {
+            self.events.changes(
+                vec![],
+                ids.into_iter().map(|id| wire::WorkId(id.0)).collect(),
+                vec![],
+            );
+        }
     }
 
     pub(crate) fn tags_list(
@@ -434,6 +554,17 @@ fn require_work(tx: &Transaction<'_>, id: WorkId) -> Result<(), DbError> {
     } else {
         Err(DbError::NotFound)
     }
+}
+
+fn work_selection(ids: Vec<wire::WorkId>) -> Result<works::WorkSelection, IpcError> {
+    works::WorkSelection::new(ids.into_iter().map(|id| WorkId(id.0)).collect()).map_err(database)
+}
+
+fn tag_count(row: tags::TagCount) -> Result<wire::TagCount, IpcError> {
+    Ok(wire::TagCount {
+        tag: dto::tag(row.tag)?,
+        count: row.count,
+    })
 }
 
 fn core_namespace(namespace: wire::TagNamespace) -> tags::TagNamespace {
