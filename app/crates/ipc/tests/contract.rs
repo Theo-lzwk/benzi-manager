@@ -146,7 +146,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 29);
+    assert_eq!(COMMANDS.len(), 30);
     assert_eq!(EVENTS.len(), 7);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -170,6 +170,7 @@ fn command_and_event_names_are_unique() {
     ] {
         assert!(names.contains(name), "命令缺失：{name}");
     }
+    assert!(names.contains("edition_reveal"));
     names.clear();
     for event in EVENTS {
         assert!(names.insert(event.name), "事件重名：{}", event.name);
