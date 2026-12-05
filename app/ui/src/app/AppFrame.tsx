@@ -128,14 +128,19 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       );
     },
   );
-  function scanJobsActive(summary?: JobsSummary) {
-    return summary?.phases.some(
-      ({ phase }) => phase === "scan" || phase === "verify",
+  const currentJobs = jobs ?? initialJobs.value;
+  function runningScans(summary?: JobsSummary) {
+    return (
+      summary?.phases.reduce(
+        (count, { phase, running }) =>
+          phase === "scan" || phase === "verify" ? count + running : count,
+        0,
+      ) ?? 0
     );
   }
 
   useIpcEvent(EVENTS.jobsSummary, (summary) => {
-    if (scanJobsActive(jobs) && !scanJobsActive(summary)) roots.reload();
+    if (runningScans(currentJobs) !== runningScans(summary)) roots.reload();
     setJobs(summary);
   });
   useIpcEvent(EVENTS.thumbReady, (payload) => store.ready(payload));
@@ -159,7 +164,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
 
   const scanProgress = [...scans.values()];
   const directoryScans = scanProgress.filter((scan) => scan.mode !== "verify");
-  const currentJobs = jobs ?? initialJobs.value;
   const scanningLibrary =
     directoryScans.length > 0 ||
     currentJobs?.phases.some(({ phase }) => phase === "scan");

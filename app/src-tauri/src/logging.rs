@@ -26,14 +26,14 @@ static LOGGER: OnceLock<FileLogger> = OnceLock::new();
 struct LogTime {
     date: String,
     timestamp: String,
-    retain_from: String,
+    retain_from: Option<String>,
 }
 
 impl LogTime {
     fn now() -> Self {
         let time = LocalTime::now();
         Self {
-            date: time.date_days_ago(0),
+            date: time.date(),
             timestamp: time.timestamp(),
             retain_from: time.date_days_ago(RETENTION_DAYS),
         }
@@ -80,7 +80,9 @@ impl FileLogger {
 
     fn cleanup(&self) -> Result<(), IpcError> {
         prepare_directory(&self.directory)?;
-        let cutoff = (self.clock)().retain_from;
+        let Some(cutoff) = (self.clock)().retain_from else {
+            return Ok(());
+        };
         for entry in fs::read_dir(&self.directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             let name = entry.file_name();
@@ -309,7 +311,7 @@ mod tests {
         LogTime {
             date: day.to_owned(),
             timestamp: format!("2026-12-{} {time} +10:30", &day[6..]),
-            retain_from: "20261121".to_owned(),
+            retain_from: Some("20261121".to_owned()),
         }
     }
 
@@ -368,7 +370,7 @@ mod tests {
 
         let now = LogTime::now();
         assert!(valid_compact_date(&now.date));
-        assert!(now.retain_from < now.date);
+        assert!(now.retain_from.is_some_and(|date| date < now.date));
     }
 
     #[test]
