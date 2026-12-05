@@ -12,6 +12,7 @@ mod library;
 mod logging;
 mod paths;
 mod protocol;
+mod reveal;
 mod roots;
 mod state;
 mod watch;

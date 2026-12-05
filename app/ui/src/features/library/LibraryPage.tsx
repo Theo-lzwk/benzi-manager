@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
 import { Cover, type PreviewCover } from "../../components/Cover";
 import {
   displayDate,
@@ -122,6 +123,8 @@ export function LibraryPage({
   const [query, setQuery] = useState(initialQuery);
   const [search, setSearch] = useState("");
   const [active, setActive] = useState(0);
+  const [menu, setMenu] = useState<{ id: WorkId; anchor: MenuAnchor }>();
+  const closeMenu = useCallback(() => setMenu(undefined), []);
   const pendingOpen = useRef<ReturnType<typeof commands.workGet>>(undefined);
   useLayoutEffect(
     () => () => {
@@ -154,6 +157,19 @@ export function LibraryPage({
       if (pendingOpen.current === request) report(error);
     } finally {
       if (pendingOpen.current === request) pendingOpen.current = undefined;
+    }
+  }
+
+  function openMenu(id: WorkId, anchor: MenuAnchor) {
+    pendingOpen.current = undefined;
+    setMenu({ id, anchor });
+  }
+
+  async function reveal(editionId: EditionId) {
+    try {
+      await commands.editionReveal({ editionId });
+    } catch (error) {
+      report(error);
     }
   }
 
@@ -208,6 +224,7 @@ export function LibraryPage({
 
   function update(fields: Partial<LibraryQuery>) {
     pendingOpen.current = undefined;
+    closeMenu();
     window.reset();
     setActive(0);
     setQuery((current) => ({ ...current, ...fields }));
@@ -285,6 +302,17 @@ export function LibraryPage({
     </div>
   ));
 
+  const menuCard = menu && store.getCard(menu.id);
+  const revealDisabledReason = !menuCard
+    ? menuCard === null
+      ? "作品已移除"
+      : "正在读取…"
+    : menuCard.status === "offline"
+      ? "资料库离线"
+      : menuCard.status === "missing"
+        ? "文件已失效"
+        : undefined;
+
   return (
     <section className="library-page">
       <div className="page-heading">
@@ -304,6 +332,7 @@ export function LibraryPage({
         setView={(nextView) => {
           if (nextView !== view) {
             pendingOpen.current = undefined;
+            closeMenu();
             window.reset();
             setActive(0);
             setView(nextView);
@@ -322,6 +351,7 @@ export function LibraryPage({
             }}
             open={openDetail}
             read={(id) => void read(id)}
+            onMenu={openMenu}
             renderTile={(id) => (
               <Tile card={store.getCard(id)} store={store} preview={preview} />
             )}
@@ -330,6 +360,9 @@ export function LibraryPage({
           <VirtualList
             window={window}
             ids={ids}
+            active={active}
+            setActive={setActive}
+            onMenu={openMenu}
             header={header}
             renderRow={(id) => {
               const card = store.getCard(id);
@@ -361,6 +394,24 @@ export function LibraryPage({
             }}
           />
         ))}
+      {menu && (
+        <ContextMenu
+          anchor={menu.anchor}
+          label="作品操作"
+          onClose={closeMenu}
+          items={[
+            { label: "打开详情", run: () => openDetail(menu.id) },
+            { label: "阅读", run: () => void read(menu.id) },
+            {
+              label: "在资源管理器中显示",
+              disabledReason: revealDisabledReason,
+              run: () => {
+                if (menuCard) void reveal(menuCard.primaryEditionId);
+              },
+            },
+          ]}
+        />
+      )}
       {ids.length === 0 &&
         (hasRoots === false ? (
           <EmptyState title="添加你的第一个资料库文件夹">

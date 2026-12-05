@@ -498,6 +498,128 @@ test("卡片批量请求尚未返回时双击仍可直接打开查看器", async
   expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
 });
 
+test.each(["封面墙", "文字列表"] as const)(
+  "%s 右键设为当前项，快捷键可重新打开菜单并执行三个操作",
+  async (view) => {
+    const mock = createLibraryMock(3, lifetime.signal);
+    const invoke = vi.fn(mock);
+    mockIPC(invoke, { shouldMockEvents: true });
+    render(<App />);
+    if (view === "文字列表")
+      fireEvent.click(screen.getByRole("button", { name: view }));
+
+    const title = await screen.findByText("サンプル作品 00002");
+    const item = title.closest<HTMLElement>(
+      view === "封面墙" ? '[role="option"]' : '[role="row"]',
+    )!;
+    const viewport = item.closest<HTMLElement>(".virtual-scroll")!;
+    const menu = () => within(screen.getByRole("menu", { name: "作品操作" }));
+    const action = (name: string) => menu().getByRole("menuitem", { name });
+
+    fireEvent.contextMenu(item, { clientX: 120, clientY: 140 });
+    expect(
+      item.getAttribute(view === "封面墙" ? "aria-selected" : "aria-current"),
+    ).toBe("true");
+    expect(document.activeElement).toBe(action("打开详情"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(action("在资源管理器中显示"));
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("edition_reveal", {
+        args: { editionId: 2 },
+      }),
+    );
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(viewport);
+
+    fireEvent.keyDown(viewport, { key: "F10", shiftKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(action("阅读"));
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    const viewer = await screen.findByRole("dialog", { name: "查看器" });
+    await within(viewer).findByRole("slider");
+    expect(invoke).toHaveBeenCalledWith("edition_open", {
+      args: { editionId: 2 },
+    });
+    fireEvent.click(within(viewer).getByRole("button", { name: "关闭" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "查看器" })).toBeNull(),
+    );
+
+    fireEvent.keyDown(viewport, { key: "ContextMenu" });
+    fireEvent.click(action("打开详情"));
+    const detail = await screen.findByRole("dialog", { name: "作品详情" });
+    expect(await within(detail).findByText("サンプル作品 00002")).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith("work_get", { args: { workId: 2 } });
+  },
+);
+
+test("离线和失效的主版本禁用定位并显示原因", async () => {
+  const mock = createLibraryMock(20, lifetime.signal);
+  const invoke = vi.fn(mock);
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+
+  for (const [title, reason] of [
+    ["サンプル作品 00013", "资料库离线"],
+    ["サンプル作品 00019", "文件已失效"],
+  ]) {
+    const tile = (await screen.findByText(title)).closest('[role="option"]')!;
+    fireEvent.contextMenu(tile);
+    const menu = within(screen.getByRole("menu"));
+    const reveal = menu.getByRole("menuitem", {
+      name: "在资源管理器中显示",
+      description: reason,
+    });
+    expect(reveal.getAttribute("aria-disabled")).toBe("true");
+    expect(within(reveal).getByText(reason)).toBeTruthy();
+    fireEvent.click(reveal);
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    fireEvent.keyDown(reveal, { key: "Enter" });
+    expect(screen.getByRole("menu")).toBeTruthy();
+    fireEvent.keyDown(reveal, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+  }
+  expect(
+    invoke.mock.calls.some(([command]) => command === "edition_reveal"),
+  ).toBe(false);
+});
+
+test("菜单贴齐窗口边缘并在点击外部、滚动或窗口失焦时关闭", async () => {
+  const measure = HTMLElement.prototype.getBoundingClientRect;
+  const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  spy.mockImplementation(function (this: HTMLElement) {
+    return this.getAttribute("role") === "menu"
+      ? new DOMRect(0, 0, 240, 110)
+      : measure.call(this);
+  });
+  try {
+    mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
+    render(<App />);
+    const grid = await screen.findByRole("listbox");
+    const tile = (await within(grid).findAllByRole("option"))[0];
+    const open = () =>
+      fireEvent.contextMenu(tile, {
+        clientX: window.innerWidth - 1,
+        clientY: window.innerHeight - 1,
+      });
+    open();
+    const menu = screen.getByRole("menu");
+    expect(menu.style.left).toBe(window.innerWidth - 240 + "px");
+    expect(menu.style.top).toBe(window.innerHeight - 110 + "px");
+    fireEvent.click(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    open();
+    fireEvent.scroll(grid);
+    expect(screen.queryByRole("menu")).toBeNull();
+    open();
+    fireEvent.blur(window);
+    expect(screen.queryByRole("menu")).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test("封面双击直接打开，原地重开时等待关闭进度写完", async () => {
   const mock = createLibraryMock(100, lifetime.signal);
   let opens = 0;
