@@ -3,7 +3,7 @@ import { useId, type KeyboardEvent, type MouseEvent } from "react";
 const heartPath =
   "M12 20.5 4.2 13C-1 8 5.7 1.6 10 5.9l2 2 2-2C18.3 1.6 25 8 19.8 13Z";
 
-function Heart({ fill }: { fill: number }) {
+export function Heart({ fill }: { fill: number }) {
   const mask = useId();
   return (
     <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24">

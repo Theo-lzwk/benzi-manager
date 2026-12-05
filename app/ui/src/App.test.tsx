@@ -38,6 +38,7 @@ afterEach(() => {
   lifetime.abort();
   cleanup();
   clearMocks();
+  localStorage.clear();
 });
 
 test("显示版本和只读设置，深浅主题可切换", async () => {
@@ -55,21 +56,46 @@ test("显示版本和只读设置，深浅主题可切换", async () => {
       command === "app_info" ? info : mock(command, payload),
     { shouldMockEvents: true },
   );
-  render(<App />);
+  const { unmount } = render(<App />);
   expect(
     await screen.findByRole("heading", { name: "本子管理器 v9.9.9-test" }),
   ).toBeTruthy();
   expect(
     await screen.findByRole("heading", { name: "添加你的第一个资料库文件夹" }),
   ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  const settings = screen.getByRole("button", { name: "设置" });
+  expect(settings.title).toBe("设置");
+  expect(settings.textContent).toBe("");
+  expect(
+    within(screen.getByRole("navigation", { name: "主导航" })).queryByRole(
+      "button",
+      { name: "设置" },
+    ),
+  ).toBeNull();
+  expect(settings.getAttribute("aria-current")).toBeNull();
+  fireEvent.click(settings);
+  expect(settings.getAttribute("aria-current")).toBe("page");
   expect(screen.getByText(info.dataDir)).toBeTruthy();
   expect(await screen.findByText("扫描线程数")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "切换到浅色" }));
+  expect(
+    within(screen.getByRole("banner")).queryByRole("button", {
+      name: /切换到/,
+    }),
+  ).toBeNull();
+  const theme = screen.getByRole("button", { name: "切换到浅色" });
+  expect(theme.title).toBe("切换到浅色");
+  expect(theme.textContent).toBe("");
+  fireEvent.click(theme);
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(localStorage.getItem("benzi.ui.theme")).toBe("light");
+  unmount();
+  render(<App />);
   expect(document.documentElement.dataset.theme).toBe("light");
   fireEvent.click(screen.getByRole("button", { name: "切换到深色" }));
   expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(localStorage.getItem("benzi.ui.theme")).toBe("dark");
+  await screen.findByRole("heading", { name: "本子管理器 v9.9.9-test" });
 });
 
 test("占位命令显示功能未实现，app_info 的数据库错误有顶部横幅和可展开详情", async () => {
