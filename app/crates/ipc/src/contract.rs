@@ -1,4 +1,4 @@
-use crate::dto::*;
+use crate::{dto::*, ErrorCode};
 use ts_rs::TS;
 
 /// 命令签名的唯一来源。回调可据此生成元数据和 Tauri 命令。
@@ -31,6 +31,10 @@ macro_rules! ipc_commands {
             async edition_open(EditionArgs) -> OpenEditionResult;
             reveal_command edition_reveal(EditionArgs) -> ();
             async progress_set(ProgressArgs) -> ();
+            async history_list(HistoryArgs) -> HistoryPage;
+            async history_delete(HistoryDeleteArgs) -> ();
+            async history_clear() -> ();
+            page_probe_command page_probe(PageProbeArgs) -> Option<ErrorCode>;
             sync covers_set_viewport(ViewportArgs) -> ();
             sync jobs_summary() -> JobsSummary;
             sync jobs_set_paused(PauseArgs) -> ();

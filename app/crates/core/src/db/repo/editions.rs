@@ -201,7 +201,7 @@ macro_rules! select_editions {
     };
 }
 
-fn fingerprint(
+pub(super) fn fingerprint(
     r: &Row<'_>,
     blob: usize,
     algorithm: usize,
