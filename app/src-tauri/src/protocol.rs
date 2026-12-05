@@ -6,7 +6,7 @@ use benzi_core::{
     db::repo::{thumbs, EditionId, VolumeId},
     error::ErrorCode,
     jobs::{JobSpec, WaitResult},
-    pages::{self, EditionLocation, EditionSource, PageBytes},
+    pages::{self, EditionLocation, EditionSource, PageBytes, PageError},
     protocol::{self, ProtocolContext, Response},
     query,
 };
@@ -37,13 +37,7 @@ impl ProtocolContext for Context {
     }
 
     fn root_mount(&self, source: &EditionSource, _: Instant) -> Result<Option<PathBuf>, ErrorCode> {
-        self.0.root_mount(source).map_err(|code| {
-            if code == ErrorCode::PathNotAllowed {
-                ErrorCode::NotFound
-            } else {
-                code
-            }
-        })
+        self.0.root_mount(source)
     }
 
     fn cover(&self, id: EditionId, _: Instant) -> Result<Option<thumbs::Cover>, ErrorCode> {
@@ -72,7 +66,10 @@ impl ProtocolContext for Context {
         index: u32,
         _: Instant,
     ) -> Result<PageBytes, ErrorCode> {
-        pages::read_page(location, index).map_err(|e| e.code())
+        pages::read_page(location, index).map_err(|e| match e {
+            PageError::OutOfRange => ErrorCode::InvalidArgument,
+            other => other.code(),
+        })
     }
 }
 

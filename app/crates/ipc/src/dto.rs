@@ -331,6 +331,47 @@ wire_structs! {
     }
     EditionArgs { edition_id: EditionId }
     ProgressArgs { edition_id: EditionId, page: u32 }
+    HistoryCursor {
+        #[ts(type = "number")]
+        ended_at: i64,
+        #[ts(type = "number")]
+        id: i64,
+    }
+    HistoryArgs {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        before: Option<HistoryCursor>,
+        #[ts(type = "number")]
+        limit: i64,
+    }
+    HistoryEntry {
+        #[ts(type = "number")]
+        session_id: i64,
+        edition_id: EditionId,
+        work_id: WorkId,
+        title: String,
+        cover_rev: Option<String>,
+        #[ts(type = "number")]
+        started_at: i64,
+        #[ts(type = "number")]
+        ended_at: i64,
+        start_page: u32,
+        end_page: u32,
+        max_page: u32,
+        page_count: u32,
+        #[ts(type = "number")]
+        pages_turned: i64,
+        available: bool,
+    }
+    HistoryPage { entries: Vec<HistoryEntry>, next: Option<HistoryCursor> }
+    HistoryDeleteArgs {
+        #[ts(type = "number[]")]
+        session_ids: Vec<i64>,
+    }
+    PageProbeArgs {
+        edition_id: EditionId,
+        #[ts(type = "number")]
+        index: i64,
+    }
     ViewportArgs { edition_ids: Vec<EditionId> }
     PauseArgs { paused: bool }
 
