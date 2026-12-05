@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
-import { CountedOption } from "../../components/WorkCount";
+import { CountedOption, WorkCountWidth } from "../../components/WorkCount";
 import {
   EVENTS,
   type IpcError,
@@ -215,18 +215,16 @@ test("分面计数等待 200 ms，丢弃后到的旧响应", async () => {
   expect(screen.queryByRole("checkbox", { name: "ZIP 99 本" })).toBeNull();
 });
 
-test("后台分面每两秒合并刷新，刷新期间保留计数并丢弃旧响应", async () => {
+test("后台事件频繁且分面请求耗时超过两秒时，仍按两秒节奏更新计数", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  let finishOld: (value: LibraryFacets) => void = () => undefined;
-  const old = new Promise<LibraryFacets>((resolve) => {
-    finishOld = resolve;
-  });
-  let calls = 0;
+  let count = 8;
   const { sent } = setup({
-    invoke: (name) =>
-      name === "library_facets"
-        ? [counts(9), old, counts(10)][calls++]
-        : undefined,
+    invoke: (name) => {
+      if (name !== "library_facets") return;
+      const value = counts(++count);
+      const delay = count === 11 ? 5000 : 2600;
+      return new Promise((resolve) => setTimeout(() => resolve(value), delay));
+    },
   });
   const changed = () =>
     act(() =>
@@ -239,23 +237,40 @@ test("后台分面每两秒合并刷新，刷新期间保留计数并丢弃旧�
     );
   fireEvent.click(button("筛选"));
   await advance(200);
-  expect(screen.getByRole("checkbox", { name: "ZIP 9 本" })).toBeTruthy();
+  let elapsed = 0;
+  for (const [at, requests, visible] of [
+    [500, 1],
+    [1000, 1],
+    [1500, 1],
+    [1999, 1],
+    [2000, 2],
+    [2500, 2],
+    [2600, 2, 9],
+    [3000, 2, 9],
+    [3500, 2, 9],
+    [3999, 2, 9],
+    [4000, 3, 9],
+    [4500, 3, 9],
+    [4600, 3, 10],
+  ]) {
+    await changed();
+    await advance(at - elapsed);
+    elapsed = at;
+    expect(sent("library_facets")).toHaveLength(requests);
+    expect(
+      screen.getByRole("checkbox", {
+        name: visible ? `ZIP ${visible} 本` : "ZIP",
+      }),
+    ).toBeTruthy();
+  }
   await changed();
-  await advance(1500);
-  await changed();
-  await advance(499);
-  expect(sent("library_facets")).toHaveLength(1);
-  expect(screen.getByRole("checkbox", { name: "ZIP 9 本" })).toBeTruthy();
-  await advance(1);
-  expect(sent("library_facets")).toHaveLength(2);
-  await changed();
-  await advance(1999);
-  expect(sent("library_facets")).toHaveLength(2);
-  await advance(1);
-  expect(sent("library_facets")).toHaveLength(3);
-  await act(async () => finishOld(counts(99)));
-  expect(screen.getByRole("checkbox", { name: "ZIP 10 本" })).toBeTruthy();
-  expect(screen.queryByRole("checkbox", { name: "ZIP 99 本" })).toBeNull();
+  await advance(1400);
+  expect(sent("library_facets")).toHaveLength(4);
+  await advance(2600);
+  expect(screen.getByRole("checkbox", { name: "ZIP 12 本" })).toBeTruthy();
+  await advance(400);
+  expect(screen.getByRole("checkbox", { name: "ZIP 12 本" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "ZIP 11 本" })).toBeNull();
 });
 
 test("排序菜单支持方向键、Enter 选中并查询、Esc 关闭后还原焦点", async () => {
@@ -295,20 +310,37 @@ test("排序菜单支持方向键、Enter 选中并查询、Esc 关闭后还原�
   expect(document.activeElement).toBe(outside);
 });
 
-test("数量按总数位数占位，零值隐藏并仅弱化未选中的名称", () => {
-  const { container, rerender } = render(
-    <CountedOption label="示例" count={9} total={1234} />,
-  );
+test("数量从 4ch 起只增不减，零值隐藏并仅弱化未选中的名称", () => {
+  function options(count: number, selected = false) {
+    return (
+      <WorkCountWidth>
+        <CountedOption label="示例" count={count} selected={selected} />
+        <CountedOption label="另一项" count={2} />
+      </WorkCountWidth>
+    );
+  }
+  const { container, rerender, unmount } = render(options(9));
   const number = screen.getByRole("img", { name: "9 本" });
   expect(number.textContent).toBe("9");
-  expect(number.style.minWidth).toBe("4ch");
-  rerender(<CountedOption label="示例" count={0} total={1234} />);
+  const other = screen.getByRole("img", { name: "2 本" });
+  for (const count of [9, 10, 999, 1000]) {
+    rerender(options(count));
+    expect(number.style.minWidth).toBe("4ch");
+    expect(other.style.minWidth).toBe("4ch");
+  }
+  for (const count of [10000, 9, 0]) {
+    rerender(options(count));
+    expect(number.style.minWidth).toBe("5ch");
+    expect(other.style.minWidth).toBe("5ch");
+  }
   expect(screen.queryByLabelText("0 本")).toBeNull();
-  expect(container.textContent).toBe("示例");
-  expect(number.style.minWidth).toBe("4ch");
+  expect(number.textContent).toBe("");
   expect(container.firstElementChild?.getAttribute("data-empty")).toBe("true");
-  rerender(<CountedOption label="示例" count={0} total={1234} selected />);
+  rerender(options(0, true));
   expect(container.firstElementChild?.getAttribute("data-empty")).toBe("false");
+  unmount();
+  render(options(9));
+  expect(screen.getByRole("img", { name: "9 本" }).style.minWidth).toBe("4ch");
 });
 
 test("系列和根目录长名称显示完整提示并使用单行省略样式", async () => {

@@ -8,6 +8,7 @@ use ts_rs::TS;
 pub enum CloseAction {
     Tray,
     Exit,
+    Cancel,
 }
 
 /// 处理主窗口关闭请求。

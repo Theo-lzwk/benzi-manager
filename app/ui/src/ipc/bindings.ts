@@ -17,7 +17,7 @@ export type BusType = "usb" | "sata" | "nvme" | "sas" | "scsi" | "virtual" | "un
 
 export type CardsArgs = { ids: Array<WorkId>, };
 
-export type CloseAction = "tray" | "exit";
+export type CloseAction = "tray" | "exit" | "cancel";
 
 export type DirKind = "book" | "category" | "multivolume" | "other";
 

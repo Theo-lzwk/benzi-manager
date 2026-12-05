@@ -1,15 +1,42 @@
-export function WorkCount({
-  count,
-  total,
-}: {
-  count?: number;
-  total?: number;
-}) {
-  const digits = String(Math.max(total ?? 0, count ?? 0)).length;
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
+
+const minimumDigits = 4;
+const CountWidthContext = createContext<{
+  digits: number;
+  grow?: (digits: number) => void;
+}>({ digits: minimumDigits });
+
+export function WorkCountWidth({ children }: { children: ReactNode }) {
+  const [digits, setDigits] = useState(minimumDigits);
+  const grow = useCallback(
+    (visibleDigits: number) =>
+      setDigits((current) => Math.max(current, visibleDigits)),
+    [],
+  );
+  return (
+    <CountWidthContext.Provider value={{ digits, grow }}>
+      {children}
+    </CountWidthContext.Provider>
+  );
+}
+
+export function WorkCount({ count }: { count?: number }) {
+  const { digits, grow } = useContext(CountWidthContext);
+  const visibleDigits = String(count ?? 0).length;
+  useLayoutEffect(() => {
+    if (visibleDigits > digits) grow?.(visibleDigits);
+  }, [digits, grow, visibleDigits]);
   return (
     <span
       className="work-count"
-      style={{ minWidth: digits + "ch" }}
+      style={{ minWidth: Math.max(digits, visibleDigits) + "ch" }}
       role={count ? "img" : undefined}
       aria-label={count ? count + " 本" : undefined}
       aria-hidden={count ? undefined : true}
@@ -22,13 +49,11 @@ export function WorkCount({
 export function CountedOption({
   label,
   count,
-  total,
   selected,
   truncate,
 }: {
   label: string;
   count?: number;
-  total?: number;
   selected?: boolean;
   truncate?: boolean;
 }) {
@@ -49,7 +74,7 @@ export function CountedOption({
       >
         {label}
       </span>
-      <WorkCount count={count} total={total} />
+      <WorkCount count={count} />
     </span>
   );
 }

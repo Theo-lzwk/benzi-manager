@@ -24,7 +24,6 @@ export function TagCombobox({
   onResetBackspace,
   disabled,
   countFor = (tag) => tag.workCount,
-  countTotal,
   hint,
   search,
 }: {
@@ -39,7 +38,6 @@ export function TagCombobox({
   onResetBackspace?: () => void;
   disabled?: boolean;
   countFor?: (tag: TagDto) => number | undefined;
-  countTotal?: number;
   hint?: ReactNode;
   search?: boolean;
 }) {
@@ -199,7 +197,6 @@ export function TagCombobox({
                         <CountedOption
                           label={tag.name}
                           count={countFor(tag)}
-                          total={countTotal}
                           selected={index === active}
                         />
                       </div>

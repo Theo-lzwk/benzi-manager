@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { PreviewCover } from "../components/Cover";
 import { reportFailure, Toasts, type Notice } from "../components/Feedback";
 import { Icon } from "../components/Icon";
+import { WorkCountWidth } from "../components/WorkCount";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
 import { LibraryPage } from "../features/library/LibraryPage";
@@ -244,17 +245,19 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         </aside>
         <main className="main-area">
           {page === "library" && (
-            <LibraryPage
-              store={store}
-              refresh={libraryRefresh}
-              roots={roots.value}
-              filters={filters}
-              scanningFound={scanningFound}
-              goToRoots={() => setPage("roots")}
-              open={setDetail}
-              openViewer={setReading}
-              preview={preview}
-            />
+            <WorkCountWidth>
+              <LibraryPage
+                store={store}
+                refresh={libraryRefresh}
+                roots={roots.value}
+                filters={filters}
+                scanningFound={scanningFound}
+                goToRoots={() => setPage("roots")}
+                open={setDetail}
+                openViewer={setReading}
+                preview={preview}
+              />
+            </WorkCountWidth>
           )}
           {page === "roots" && (
             <RootsPage

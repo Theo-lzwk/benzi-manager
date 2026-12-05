@@ -8,12 +8,10 @@ export function RatingFilter({
   value,
   onChange,
   counts,
-  total,
 }: {
   value: number | null;
   onChange: (value: number | null) => void;
   counts?: LibraryFacets["ratings"];
-  total: number;
 }) {
   return (
     <ToolbarPopover
@@ -25,7 +23,6 @@ export function RatingFilter({
         <RatingOptions
           value={value}
           counts={counts}
-          total={total}
           confirm={(next) => {
             onChange(next);
             close();
@@ -40,12 +37,10 @@ function RatingOptions({
   value,
   confirm,
   counts,
-  total,
 }: {
   value: number | null;
   confirm: (value: number | null) => void;
   counts?: LibraryFacets["ratings"];
-  total: number;
 }) {
   const [draft, setDraft] = useState(value);
   const [hover, setHover] = useState<number | null>(null);
@@ -132,7 +127,6 @@ function RatingOptions({
             <CountedOption
               label={next === null ? "不限" : "≥ " + next}
               count={countAt(next)}
-              total={total}
               selected={next === value}
             />
           </button>

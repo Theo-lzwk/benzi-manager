@@ -195,11 +195,6 @@ export function LibraryPage({
     ready ? store.scheduleQuery : skipQuery,
   );
   const ids = result.value?.data.ids ?? emptyIds;
-  const workTotal = Math.max(
-    result.value?.data.total ?? 0,
-    counts?.allStatuses ?? 0,
-    facets?.total ?? 0,
-  );
   const currentResults = result.value?.query === query;
   const [selection, setSelection] = useState({
     resultIds: ids,
@@ -491,7 +486,6 @@ export function LibraryPage({
           seriesName={seriesName}
           facets={facets}
           allStatuses={counts?.allStatuses}
-          total={workTotal}
           conditions={conditions}
           update={update}
           setTag={setTag}
@@ -558,7 +552,6 @@ export function LibraryPage({
         ))}
       <BatchActions
         workIds={currentResults ? workIds : emptyIds}
-        total={workTotal}
         refresh={refresh}
         clear={() => {
           clearSelection();
