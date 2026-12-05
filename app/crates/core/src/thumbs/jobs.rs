@@ -41,7 +41,7 @@ pub fn cover_rev(
     format!("{:016x}", hash.finish())
 }
 
-/// 构造封面任务。协议层请求优先级 1，后台预生成使用优先级 3。
+/// 构造封面任务。协议层请求优先级 1，后台预生成使用优先级 2。
 pub fn cover_job(id: EditionId, volume: VolumeId, priority: u8) -> JobSpec {
     JobSpec {
         kind: JobKind::Cover,
@@ -62,7 +62,7 @@ pub fn enqueue_covers(
     volume: VolumeId,
 ) -> Result<(), DbError> {
     for &id in ids {
-        crate::db::repo::jobs::enqueue(tx, &cover_job(id, volume, 3), now_ms())?;
+        crate::db::repo::jobs::enqueue(tx, &cover_job(id, volume, 2), now_ms())?;
     }
     Ok(())
 }
@@ -114,6 +114,43 @@ fn cover_source(library: &LibraryDb, id: EditionId) -> Result<Option<CoverSource
             size: opts.thumb_size,
             quality,
         }))
+    })
+}
+
+/// 指纹写入后，尝试使已缓存的封面或失败记录匹配正式 rev。
+pub enum CoverRelabel {
+    /// 没有可复用的缓存，需要补排封面。
+    Missing,
+    /// 封面或失败标记已是正式 rev。
+    Current,
+    /// 改了至少一个标签。封面更新时需要发出就绪事件。
+    Updated { cover: bool },
+}
+
+/// 在缩略图库的写线程上复查正式 rev，再检查或更新缓存标签。
+pub fn relabel_cover(
+    library: Arc<LibraryDb>,
+    thumbs: &ThumbsDb,
+    id: EditionId,
+    previous: String,
+    current: String,
+) -> Result<CoverRelabel, DbError> {
+    thumbs.write(move |tx| {
+        // 与封面写入共用同一写线程，避免在设置或版本变化后替换更新的结果。
+        if !cover_source(&library, id)?.is_some_and(|source| source.rev == current) {
+            return Ok(CoverRelabel::Missing);
+        }
+        if thumbs::get_rev(tx, id)?.as_deref() == Some(current.as_str())
+            || thumbs::get_failure(tx, id, &current)?.is_some()
+        {
+            return Ok(CoverRelabel::Current);
+        }
+        let (cover, failure) = thumbs::relabel(tx, id, &previous, &current)?;
+        Ok(if cover || failure {
+            CoverRelabel::Updated { cover }
+        } else {
+            CoverRelabel::Missing
+        })
     })
 }
 

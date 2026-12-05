@@ -9,6 +9,10 @@ export type AddTagArgs = { workId: WorkId, namespace: TagNamespace, name: string
 
 export type AppInfo = { version: string, dataDir: string, library: string | null, libraryReadable: boolean, schemaVersion: number, services: ServicesStatus, };
 
+export type AppLogArgs = { level: AppLogLevel, message: string, };
+
+export type AppLogLevel = "error" | "warn" | "info";
+
 export type BusType = "usb" | "sata" | "nvme" | "sas" | "scsi" | "virtual" | "unknown";
 
 export type CardsArgs = { ids: Array<WorkId>, };
@@ -43,7 +47,9 @@ export type IpcError = { code: ErrorCode, message: string, detail: string | null
 
 export type JobId = number;
 
-export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, applyingFolderRules: boolean, };
+export type JobPhase = "scan" | "cover" | "fingerprint" | "verify" | "folder_rules" | "thumbs_gc";
+
+export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, applyingFolderRules: boolean, phases: Array<PhaseProgress>, };
 
 export type LibraryChanged = { added: Array<WorkId>, updated: Array<WorkId>, removed: Array<WorkId>, reset: boolean, };
 
@@ -54,6 +60,8 @@ export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 export type OpenEditionResult = { editionId: EditionId, pageCount: number, startPage: number, rev: string, };
 
 export type PauseArgs = { paused: boolean, };
+
+export type PhaseProgress = { phase: JobPhase, queued: number, running: number, done: number, failed: number, };
 
 export type ProgressArgs = { editionId: EditionId, page: number, };
 
@@ -131,6 +139,8 @@ export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found"
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
+  appLog: (args: AppLogArgs): Promise<null> => call("app_log", { args }),
+  appOpenLogs: (): Promise<null> => call("app_open_logs"),
   rootsList: (): Promise<Array<RootDto>> => call("roots_list"),
   rootsAdd: (args: AddRootArgs): Promise<RootDto> => call("roots_add", { args }),
   rootsRemove: (args: RemoveRootArgs): Promise<null> => call("roots_remove", { args }),

@@ -152,6 +152,7 @@ impl Service {
             )?;
             roots::get(tx, id)?.ok_or(DbError::NotFound)
         })?;
+        log::info!("添加根目录 root={} serial={serial:08x}", root.id.0);
         manifest.remember(paths::RegisteredRoot {
             path: path.clone(),
             volume_serial: serial,
@@ -178,15 +179,15 @@ impl Service {
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
         let removal = RootRemoval::mark(self, root)?;
-        let (volume, running) = self.db.read(|conn| {
-            let volume = conn.query_row("SELECT volume_id FROM roots WHERE id=?1", [root], |r| r.get::<_, VolumeId>(0))
+        let (volume, serial, running) = self.db.read(|conn| {
+            let (volume, serial) = conn.query_row("SELECT r.volume_id,v.serial FROM roots r JOIN volumes v ON v.id=r.volume_id WHERE r.id=?1", [root], |r| Ok((r.get::<_, VolumeId>(0)?, r.get::<_, u32>(1)?)))
                 .optional()?.ok_or(DbError::NotFound)?;
             let mut stmt = conn.prepare_cached(
                 "SELECT id FROM jobs WHERE state='running' AND ((target_kind='root' AND target_id=?1)
                  OR (target_kind='edition' AND target_id IN (SELECT id FROM editions WHERE root_id=?1)))",
             )?;
             let running = stmt.query_map([root], |r| r.get::<_, JobId>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok((volume, running))
+            Ok((volume, serial, running))
         }).map_err(database)?;
         after_running_query();
         self.stop_watching(root)?;
@@ -229,6 +230,7 @@ impl Service {
         drop(removal);
         match changes {
             Ok((updated, removed)) => {
+                log::info!("删除根目录 root={} serial={serial:08x}", root.0);
                 manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
                 self.events.changes(vec![], updated, removed);
                 self.refresh_volume_status();

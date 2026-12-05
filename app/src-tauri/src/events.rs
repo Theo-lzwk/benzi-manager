@@ -332,6 +332,7 @@ mod tests {
                 failed: 0,
                 paused: false,
                 applying_folder_rules: false,
+                phases: vec![],
             })
         };
         assert!(pending.push(jobs(1), now).is_some());
@@ -350,6 +351,37 @@ mod tests {
     }
 
     #[test]
+    fn jobs_event_deduplication_includes_phase_counts() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        let jobs = |done| {
+            Event::Jobs(JobsSummary {
+                queued: (0, 0, 1, 0),
+                running: 0,
+                failed: 0,
+                paused: false,
+                applying_folder_rules: false,
+                phases: vec![PhaseProgress {
+                    phase: JobPhase::Cover,
+                    queued: 1,
+                    running: 0,
+                    done,
+                    failed: 0,
+                }],
+            })
+        };
+
+        assert!(pending.push(jobs(0), now).is_some());
+        assert!(pending
+            .push(jobs(1), now + Duration::from_millis(10))
+            .is_none());
+        assert!(matches!(
+            &pending.flush(now + Duration::from_secs(1))[..],
+            [Event::Jobs(summary)] if summary.phases[0].done == 1
+        ));
+    }
+
+    #[test]
     fn emits_one_job_summary_for_each_folder_activity_change_with_equal_counts() {
         let now = Instant::now();
         let mut pending = Pending::default();
@@ -360,6 +392,7 @@ mod tests {
                 failed: 0,
                 paused: true,
                 applying_folder_rules,
+                phases: vec![],
             })
         };
         assert!(pending.push(jobs(false), now).is_some());

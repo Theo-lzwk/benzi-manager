@@ -36,6 +36,7 @@ pub(crate) struct Check {
     pub(crate) root: RootId,
     pub(crate) volume: VolumeId,
     pub(crate) subtree: Option<String>,
+    pub(crate) reason: &'static str,
 }
 
 impl<F: Factory> Watchers<F> {
@@ -70,7 +71,7 @@ impl<F: Factory> Watchers<F> {
                 scan_on_attach: scan,
             },
         );
-        self.attach(root, now)
+        self.attach(root, now, "根目录上线")
     }
 
     pub(crate) fn is_attached(&self, root: RootId, path: &Path) -> bool {
@@ -112,7 +113,7 @@ impl<F: Factory> Watchers<F> {
             .collect();
         active
             .into_iter()
-            .filter_map(|root| self.attach(root, now))
+            .filter_map(|root| self.attach(root, now, "设置变更"))
             .collect()
     }
 
@@ -131,7 +132,7 @@ impl<F: Factory> Watchers<F> {
             .map(|(&root, _)| root)
             .collect();
         due.into_iter()
-            .filter_map(|root| self.attach(root, now))
+            .filter_map(|root| self.attach(root, now, "重试订阅"))
             .collect()
     }
 
@@ -152,22 +153,24 @@ impl<F: Factory> Watchers<F> {
                     root,
                     volume,
                     subtree: Some(path),
+                    reason: "目录有变动",
                 })
                 .collect(),
             WatchScope::Overflow => vec![Check {
                 root,
                 volume,
                 subtree: None,
+                reason: "通知缺失或定期重挂",
             }],
             WatchScope::Terminated => {
                 entry.watch = None;
                 entry.scan_on_attach = true;
-                self.attach(root, now).into_iter().collect()
+                self.attach(root, now, "订阅中断").into_iter().collect()
             }
         }
     }
 
-    fn attach(&mut self, root: RootId, now: Instant) -> Option<Check> {
+    fn attach(&mut self, root: RootId, now: Instant, reason: &'static str) -> Option<Check> {
         let entry = self.entries.get_mut(&root)?;
         self.generation += 1;
         let generation = self.generation;
@@ -182,10 +185,12 @@ impl<F: Factory> Watchers<F> {
             return None;
         }
         entry.retry_at = None;
+        log::info!("监控挂载 root={} 原因={reason}", root.0);
         std::mem::take(&mut entry.scan_on_attach).then_some(Check {
             root,
             volume: entry.volume,
             subtree: None,
+            reason,
         })
     }
 }

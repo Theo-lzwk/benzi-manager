@@ -7,6 +7,8 @@ macro_rules! ipc_commands {
     ($callback:ident) => {
         $callback! {
             state app_info() -> AppInfo;
+            log_command app_log(AppLogArgs) -> ();
+            open_logs_command app_open_logs() -> ();
             async roots_list() -> Vec<RootDto>;
             async roots_add(AddRootArgs) -> RootDto;
             async roots_remove(RemoveRootArgs) -> ();

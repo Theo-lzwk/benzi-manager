@@ -133,7 +133,7 @@ fn classifications_archives_metadata_and_parallel_equivalence() {
         6
     );
     assert_eq!(f.num("SELECT count(*) FROM editions WHERE format<>'folder' AND page_count=2 AND length(fp)=16"),4);
-    assert_eq!(f.num("SELECT count(*) FROM jobs WHERE priority=2 AND resource='io:1' AND dedupe_key='fingerprint:'||target_id"),6);
+    assert_eq!(f.num("SELECT count(*) FROM jobs WHERE priority=3 AND resource='io:1' AND dedupe_key='fingerprint:'||target_id"),6);
     assert_eq!(
         f.num("SELECT count(*) FROM work_series WHERE ordinal=2 AND source='folder'"),
         1
