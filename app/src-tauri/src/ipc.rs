@@ -1,6 +1,6 @@
 use crate::{
     error::{error, path_string, with_cause},
-    logging,
+    logging, reveal,
     state::{AppState, Service},
 };
 use benzi_core::error::ErrorCode;
@@ -28,6 +28,18 @@ macro_rules! tauri_command {
             tauri::async_runtime::spawn_blocking(move || open_logs(&data))
                 .await
                 .map_err(|e| with_cause(ErrorCode::Internal, &e))?
+        }
+    };
+    (reveal_command $name:ident($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name(state: State<'_, AppState>, args: $args) -> Result<$returns, IpcError> {
+            let launch = state
+                .explorer_launcher
+                .ok_or_else(|| error(ErrorCode::NotImplemented))?;
+            background(state.service()?, move |service| {
+                reveal::edition(service, args, launch)
+            })
+            .await
         }
     };
     (state $name:ident() -> $returns:ty) => {

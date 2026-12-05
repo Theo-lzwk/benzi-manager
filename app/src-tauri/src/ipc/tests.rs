@@ -153,6 +153,11 @@ fn invokes_every_command_through_the_registered_handler() {
                 benzi_ipc::ErrorCode::NotImplemented
             };
             assert_eq!(fail(&window, command.name, body), expected);
+        } else if command.name == "edition_reveal" && !cfg!(windows) {
+            assert_eq!(
+                fail(&window, command.name, body),
+                benzi_ipc::ErrorCode::NotImplemented
+            );
         } else {
             assert_eq!(
                 fail(&window, command.name, body),
@@ -662,6 +667,124 @@ fn startup_upgrades_legacy_roots_manifest() {
         registered,
         json!([{"path": root, "volumeSerial": serial, "relPath": rel_path}])
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn edition_reveal_passes_verified_folder_and_archive_to_explorer() {
+    use benzi_platform::MountedVolume;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+
+    struct Probe {
+        mount: PathBuf,
+        online: AtomicBool,
+    }
+
+    impl VolumeProbe for Probe {
+        fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+            let volumes = self.online.load(Ordering::Relaxed).then(|| MountedVolume {
+                mount: self.mount.clone(),
+                serial: 42,
+            });
+            Ok(MountedVolumes {
+                volumes: volumes.into_iter().collect(),
+                skipped: vec![],
+            })
+        }
+
+        fn volume_of(&self, _: &Path) -> Result<VolumeInfo, PlatformError> {
+            panic!("显示版本只应按序列号查询挂载点");
+        }
+    }
+
+    static ARGUMENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic-library");
+    let folder = library.join("合成, 文件夹");
+    let archive = library.join("合成 压缩包.cbz");
+    fs::create_dir_all(&folder).unwrap();
+    // 空 ZIP 的中央目录结束记录，命令无需打开或解压它。
+    let mut zip = [0; 22];
+    zip[..4].copy_from_slice(b"PK\x05\x06");
+    fs::write(&archive, zip).unwrap();
+    let (mount, root_rel) =
+        benzi_platform::split_volume_path(&library.canonicalize().unwrap()).unwrap();
+    let probe = Arc::new(Probe {
+        mount,
+        online: AtomicBool::new(true),
+    });
+    let mut state =
+        AppState::open_with_probe(app_config(&temp.path().join("data")), |_| {}, probe.clone())
+            .unwrap();
+    state.explorer_launcher = Some(|arg| {
+        ARGUMENTS.lock().unwrap().push(arg.to_owned());
+        Ok(())
+    });
+    let service = state.service().unwrap();
+    service
+        .db
+        .write(move |tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,42,0);
+                 INSERT INTO works(id,title,title_norm,created_at,updated_at)
+                 VALUES (1,'合成作品','合成作品',0,0);",
+            )?;
+            tx.execute(
+                "INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+                 VALUES (1,1,?1,'合成根',0)",
+                [root_rel],
+            )?;
+            tx.execute_batch(
+                "INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,
+                                      mtime_ns,page_count,added_at,updated_at,seen_scan_id)
+                 VALUES (1,1,1,'合成, 文件夹','合成文件夹','folder',0,0,0,0,0,0),
+                        (2,1,1,'合成 压缩包.cbz','合成压缩包','cbz',22,0,0,0,0,0);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (_app, window) = mock_app(state);
+    let body = |id| json!({"args": {"editionId": id}});
+    for (id, target) in [(1, &folder), (2, &archive)] {
+        let canonical = target.canonicalize().unwrap();
+        let expected = canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        call::<()>(&window, "edition_reveal", body(id));
+        assert_eq!(
+            ARGUMENTS.lock().unwrap().pop().unwrap(),
+            format!("/select,\"{expected}\"")
+        );
+    }
+
+    probe.online.store(false, Ordering::Relaxed);
+    assert_eq!(
+        fail(&window, "edition_reveal", body(1)),
+        benzi_ipc::ErrorCode::LibraryOffline
+    );
+    probe.online.store(true, Ordering::Relaxed);
+    fs::remove_file(&archive).unwrap();
+    assert_eq!(
+        fail(&window, "edition_reveal", body(2)),
+        benzi_ipc::ErrorCode::NotFound
+    );
+    service
+        .db
+        .write(|tx| {
+            tx.execute("UPDATE editions SET rel_path='../data' WHERE id=1", [])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        fail(&window, "edition_reveal", body(1)),
+        benzi_ipc::ErrorCode::PathNotAllowed
+    );
+    assert_eq!(
+        fail(&window, "edition_reveal", body(3)),
+        benzi_ipc::ErrorCode::NotFound
+    );
+    assert!(ARGUMENTS.lock().unwrap().is_empty());
 }
 
 #[cfg(windows)]

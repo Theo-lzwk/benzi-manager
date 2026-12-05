@@ -29,6 +29,7 @@ macro_rules! ipc_commands {
             async folders_list(FoldersArgs) -> Vec<FolderNodeDto>;
             async folder_rule_set(FolderRuleArgs) -> JobId;
             async edition_open(EditionArgs) -> OpenEditionResult;
+            reveal_command edition_reveal(EditionArgs) -> ();
             async progress_set(ProgressArgs) -> ();
             sync covers_set_viewport(ViewportArgs) -> ();
             sync jobs_summary() -> JobsSummary;
