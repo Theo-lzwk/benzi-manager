@@ -18,6 +18,7 @@ import { HistoryPage } from "../features/history/HistoryPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
+import { StatsPage } from "../features/stats/StatsPage";
 import { Viewer, type ViewerHandle } from "../features/viewer/Viewer";
 import {
   commands,
@@ -94,7 +95,7 @@ export function AppFrame({ preview }: { preview?: PreviewCover }) {
   );
 }
 
-type Page = "library" | "roots" | "folders" | "history" | "settings";
+type Page = "library" | "roots" | "folders" | "history" | "stats" | "settings";
 
 function Workspace({ preview }: { preview?: PreviewCover }) {
   const { report } = useFeedback();
@@ -210,6 +211,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     { id: "roots", label: "根目录", icon: "folder" },
     { id: "folders", label: "文件夹含义", icon: "meaning" },
     { id: "history", label: "阅读历史", icon: "history" },
+    { id: "stats", label: "数据统计", icon: "stats" },
   ] as const;
 
   return (
@@ -330,7 +332,18 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   preview={preview}
                 />
               )}
-              {page === "settings" && <SettingsPage info={info.value} />}
+              {page === "stats" && (
+                <StatsPage
+                  filterTag={(tag) => {
+                    filters.setTag(tag, "include");
+                    setPage("library");
+                  }}
+                  openViewer={openViewer}
+                />
+              )}
+              {page === "settings" && (
+                <SettingsPage info={info.value} onReset={filters.reset} />
+              )}
             </>
           )}
         </main>
