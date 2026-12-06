@@ -21,7 +21,7 @@ mod window;
 use benzi_core::config;
 use events::Event;
 use state::AppState;
-use std::{io, time::Instant};
+use std::time::Instant;
 use tauri::{Emitter, Manager, RunEvent, WebviewWindowBuilder};
 
 fn main() -> anyhow::Result<()> {
@@ -38,7 +38,7 @@ fn main() -> anyhow::Result<()> {
     let app = ipc::register(protocol::register(builder))
         .setup(move |app| {
             let handle = app.handle().clone();
-            let state = AppState::open_logged(config::app_info()?, started, move |event| {
+            let state = AppState::open_logged(config::app_info(), started, move |event| {
                 let result = match event {
                     Event::Progress(event) => handle.emit("scan:progress", event),
                     Event::Finished(event) => handle.emit("scan:finished", event),
@@ -51,24 +51,49 @@ fn main() -> anyhow::Result<()> {
                 if result.is_err() {
                     log::warn!("无法发出应用事件 code=internal");
                 }
-            })?;
-            let window = app
-                .config()
-                .app
-                .windows
-                .first()
-                .ok_or_else(|| io::Error::other("缺少主窗口配置"))?;
+            });
             let directory = state.webview_data_dir();
             app.manage(state);
-            let builder = WebviewWindowBuilder::from_config(app, window)?;
-            let main_window = match directory {
-                Some(directory) => builder.data_directory(directory),
-                // 预检故障时，WebView 使用系统配置位置，不触碰尚未确认安全的数据目录。
-                None => builder.incognito(true),
-            }
-            .build()?;
-            window::install(&main_window)?;
             let state = app.state::<AppState>();
+            let create_window = |directory| {
+                let window = app.config().app.windows.first().ok_or_else(|| {
+                    crate::error::error(benzi_core::error::ErrorCode::Internal)
+                        .with_detail("缺少主窗口配置")
+                })?;
+                let builder =
+                    WebviewWindowBuilder::from_config(app, window).map_err(window::ipc_error)?;
+                match directory {
+                    Some(directory) => builder.data_directory(directory),
+                    // 错误页不触碰未通过预检或无法使用的数据目录。
+                    None => builder.incognito(true),
+                }
+                .build()
+                .map_err(window::ipc_error)
+            };
+            let main_window = match create_window(directory.clone()) {
+                Err(error) if directory.is_some() => {
+                    logging::startup_error("打开 WebView 数据目录", &error);
+                    state.set_window_fault(error);
+                    create_window(None)
+                }
+                result => result,
+            };
+            let main_window = match main_window {
+                Ok(window) => window,
+                Err(error) => {
+                    logging::startup_error("创建主窗口", &error);
+                    app.handle().exit(1);
+                    return Ok(());
+                }
+            };
+            if let Err(cause) = window::install(&main_window) {
+                let error = crate::error::with_cause(
+                    benzi_core::error::ErrorCode::Internal,
+                    cause.as_ref(),
+                );
+                logging::startup_error("初始化主窗口", &error);
+                state.set_window_fault(error);
+            }
             log::info!(
                 "应用启动 版本={} 数据目录={} 主库版本={} 窗口出现={:.3}s",
                 state.info.version,
@@ -79,7 +104,13 @@ fn main() -> anyhow::Result<()> {
             state.start();
             Ok(())
         })
-        .build(tauri::generate_context!())?;
+        .build(tauri::generate_context!())
+        .inspect_err(|cause| {
+            logging::startup_error(
+                "初始化应用运行时",
+                &crate::error::with_cause(benzi_core::error::ErrorCode::Internal, cause),
+            )
+        })?;
     app.run(move |app, event| {
         if matches!(event, RunEvent::Exit) {
             app.state::<AppState>().shutdown();

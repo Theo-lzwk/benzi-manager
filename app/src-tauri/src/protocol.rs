@@ -37,7 +37,7 @@ impl ProtocolContext for Context {
     }
 
     fn root_mount(&self, source: &EditionSource, _: Instant) -> Result<Option<PathBuf>, ErrorCode> {
-        self.0.root_mount(source)
+        self.0.root_mount(source).map(Some)
     }
 
     fn cover(&self, id: EditionId, _: Instant) -> Result<Option<thumbs::Cover>, ErrorCode> {

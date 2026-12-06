@@ -111,7 +111,7 @@ pub trait ProtocolContext: Send + Sync + 'static {
         -> Result<Option<EditionSource>, ErrorCode>;
     /// 获取当前挂载点，离线卷返回 None。
     fn volume_mount(&self, id: VolumeId, deadline: Instant) -> Result<Option<PathBuf>, ErrorCode>;
-    /// 获取根目录可访问时的挂载点。卷在线但目录不可列出时也可返回 None。
+    /// 获取根目录可访问时的挂载点。卷在线但根目录不存在时返回 RootMissing。
     fn root_mount(
         &self,
         source: &EditionSource,
@@ -203,7 +203,7 @@ fn locate(
     ctx: &dyn ProtocolContext,
     id: EditionId,
     deadline: Instant,
-) -> Result<(EditionSource, Option<EditionLocation>), ErrorCode> {
+) -> Result<(EditionSource, Result<EditionLocation, ErrorCode>), ErrorCode> {
     check_time(deadline)?;
     let source = ctx.edition(id, deadline)?.ok_or(ErrorCode::NotFound)?;
     if source.validate().is_err() {
@@ -211,30 +211,32 @@ fn locate(
         return Err(ErrorCode::PathNotAllowed);
     }
     check_time(deadline)?;
-    let mount = ctx.root_mount(&source, deadline)?;
+    let mount = match ctx.root_mount(&source, deadline) {
+        Ok(Some(mount)) => mount,
+        Ok(None) | Err(ErrorCode::LibraryOffline) => {
+            return Ok((source, Err(ErrorCode::LibraryOffline)))
+        }
+        Err(ErrorCode::RootMissing) => return Ok((source, Err(ErrorCode::RootMissing))),
+        Err(code) => return Err(code),
+    };
     check_time(deadline)?;
-    let location = mount
-        .as_deref()
-        .map(|mount| {
-            source.resolve(mount).map_err(|e| {
-                if e.code() == ErrorCode::PathNotAllowed {
-                    log::warn!("拒绝访问根目录之外的版本 id={}", id.0);
-                }
-                e.code()
-            })
-        })
-        .transpose()?;
+    let location = source.resolve(&mount).map_err(|e| {
+        if e.code() == ErrorCode::PathNotAllowed {
+            log::warn!("拒绝访问根目录之外的版本 id={}", id.0);
+        }
+        e.code()
+    })?;
     check_time(deadline)?;
-    Ok((source, location))
+    Ok((source, Ok(location)))
 }
 
 fn read_page(
     ctx: &dyn ProtocolContext,
-    location: Option<EditionLocation>,
+    location: Result<EditionLocation, ErrorCode>,
     index: u32,
     deadline: Instant,
 ) -> Result<PageBytes, ErrorCode> {
-    ctx.page(&location.ok_or(ErrorCode::LibraryOffline)?, index, deadline)
+    ctx.page(&location?, index, deadline)
 }
 
 fn serve(
@@ -260,14 +262,12 @@ fn serve(
         },
         Route::Cover { rev, .. } => {
             let cached = match ctx.cover(id, deadline)? {
-                Some(cover) if cover.rev == rev || location.is_none() => {
+                Some(cover) if cover.rev == rev || location.is_err() => {
                     return Ok(cover_response(cover, &rev));
                 }
                 cached => cached,
             };
-            if location.is_none() {
-                return Err(ErrorCode::LibraryOffline);
-            }
+            location?;
             check_time(deadline)?;
             let wait_until = deadline.min(Instant::now() + cover_timeout);
             events

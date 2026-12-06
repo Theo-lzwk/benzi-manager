@@ -108,3 +108,19 @@ mod tests {
         }
     }
 }
+
+pub(crate) fn data_dir(path: &Path) -> Result<(), IpcError> {
+    if path.as_os_str().is_empty() || !path.metadata().map_err(io_error)?.is_dir() {
+        return Err(error(ErrorCode::NotFound));
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(crate::paths::display_path(path))
+            .spawn()
+            .map(drop)
+            .map_err(io_error)
+    }
+    #[cfg(not(windows))]
+    Err(error(ErrorCode::NotImplemented))
+}

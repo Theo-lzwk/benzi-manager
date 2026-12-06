@@ -136,9 +136,10 @@ impl JobContext {
     }
 }
 
-/// CPU 池大小；数据库池固定为一个工作线程。
+/// CPU 池大小和跨资源的封面任务上限；数据库池固定为一个工作线程。
 pub struct SchedulerConfig {
     pub cpu_limit: usize,
+    pub cover_limit: usize,
 }
 
 impl Default for SchedulerConfig {
@@ -146,6 +147,7 @@ impl Default for SchedulerConfig {
         let cpus = thread::available_parallelism().map_or(1, usize::from);
         Self {
             cpu_limit: cpus.saturating_sub(2).max(1),
+            cover_limit: cpus.saturating_sub(2).max(1),
         }
     }
 }
@@ -265,6 +267,14 @@ impl Scheduler {
     pub fn set_cpu_limit(&self, limit: usize) -> Result<(), JobError> {
         self.call(move |a| {
             a.set_cpu_limit(limit);
+            Ok(())
+        })
+    }
+
+    /// 调整所有卷合计的封面任务并发；已经运行的任务继续执行。
+    pub fn set_cover_limit(&self, limit: usize) -> Result<(), JobError> {
+        self.call(move |a| {
+            a.set_cover_limit(limit);
             Ok(())
         })
     }

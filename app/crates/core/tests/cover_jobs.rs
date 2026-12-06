@@ -159,7 +159,10 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
         Arc::clone(&db),
         vec![handler, gc],
         volumes.clone(),
-        SchedulerConfig { cpu_limit: 2 },
+        SchedulerConfig {
+            cpu_limit: 2,
+            ..SchedulerConfig::default()
+        },
         Box::new(|_| {}),
     )
     .unwrap();
@@ -375,7 +378,10 @@ fn protocol_rejects_stale_cover_after_real_generation_failure() {
         Arc::clone(&db),
         vec![handler],
         Arc::new(Volumes(AtomicBool::new(true))),
-        SchedulerConfig { cpu_limit: 1 },
+        SchedulerConfig {
+            cpu_limit: 1,
+            ..SchedulerConfig::default()
+        },
         Box::new(|_| {}),
     )
     .unwrap();

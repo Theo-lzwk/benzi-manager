@@ -172,6 +172,21 @@ pub fn enqueue(tx: &Transaction<'_>, job: &NewJob, now: i64) -> Result<JobId, Db
     if job.max_attempts < 1 {
         return Err(DbError::InvalidArgument("最大尝试次数至少为 1"));
     }
+    if matches!(job.kind, JobKind::ScanFull | JobKind::ScanIncremental) {
+        if let Some(JobTarget::Root(root)) = job.target {
+            let existing = tx
+                .query_row(
+                    "SELECT id FROM jobs WHERE kind='scan_full' AND state='queued'
+                 AND target_kind='root' AND target_id=?1 ORDER BY id LIMIT 1",
+                    [root],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                return Ok(id);
+            }
+        }
+    }
     let target = job.target.map(JobTarget::columns);
     Ok(tx.query_row(
         "INSERT INTO jobs(kind,priority,state,resource,target_kind,target_id,dedupe_key,payload,
@@ -236,8 +251,8 @@ pub fn fail(
     error: ErrorCode,
     now: i64,
 ) -> Result<Option<JobState>, DbError> {
-    if error == ErrorCode::LibraryOffline {
-        return Ok(return_offline(tx, id, now)?.then_some(JobState::Queued));
+    if matches!(error, ErrorCode::LibraryOffline | ErrorCode::RootMissing) {
+        return Ok(return_unavailable(tx, id, now, error)?.then_some(JobState::Queued));
     }
     let counters: Option<(i64, i64)> = tx
         .query_row(
@@ -267,10 +282,19 @@ pub fn fail(
 
 /// 在写事务中将离线卷的运行任务退回队列，保留次数和检查点。
 pub fn return_offline(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
+    return_unavailable(tx, id, now, ErrorCode::LibraryOffline)
+}
+
+pub(crate) fn return_unavailable(
+    tx: &Transaction<'_>,
+    id: JobId,
+    now: i64,
+    code: ErrorCode,
+) -> Result<bool, DbError> {
     Ok(tx.execute(
         "UPDATE jobs SET state='queued',not_before=NULL,started_at=NULL,updated_at=?2,last_error=?3
          WHERE id=?1 AND state='running'",
-        params![id, now, ErrorCode::LibraryOffline],
+        params![id, now, code],
     )? != 0)
 }
 
@@ -527,12 +551,19 @@ pub fn next_due(
     resources: &[JobResource],
     max_priority: u8,
     now: i64,
+    include_covers: bool,
 ) -> Result<Option<i64>, DbError> {
     let keys: Vec<_> = resources.iter().map(|r| r.key()).collect();
     Ok(conn.query_row(
         "SELECT min(not_before) FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
-        AND not_before>?2 AND resource IN (SELECT value FROM json_each(?3))",
-        params![max_priority, now, serde_json::json!(keys).to_string()],
+        AND not_before>?2 AND resource IN (SELECT value FROM json_each(?3))
+        AND (?4 OR kind<>'cover')",
+        params![
+            max_priority,
+            now,
+            serde_json::json!(keys).to_string(),
+            include_covers
+        ],
         |r| r.get(0),
     )?)
 }
@@ -594,7 +625,7 @@ pub fn defer_requeue(tx: &Transaction<'_>, id: JobId, until: i64) -> Result<(), 
 pub fn wake_requeued(tx: &Transaction<'_>) -> Result<(), DbError> {
     tx.execute(
         "UPDATE jobs SET not_before=NULL WHERE state='queued'
-        AND last_error='library_offline' AND not_before IS NOT NULL",
+        AND last_error IN ('library_offline','root_missing') AND not_before IS NOT NULL",
         [],
     )?;
     Ok(())
@@ -676,12 +707,25 @@ pub fn claim_available(
     slots: &[(JobResource, usize)],
     max_priority: u8,
     now: i64,
+    mut cover_slots: usize,
 ) -> Result<(Vec<Job>, Vec<JobId>), DbError> {
     let mut claim = tx.prepare_cached(job_columns!(
-        "UPDATE jobs SET state='running',started_at=?3,updated_at=?3 WHERE id IN (
-            SELECT id FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
-            AND resource=?2 AND (not_before IS NULL OR not_before<=?3) ORDER BY priority,id LIMIT ?4)
-         RETURNING ", ""
+        "WITH ordinary AS (
+            SELECT id,priority FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
+            AND resource=?2 AND (not_before IS NULL OR not_before<=?3) AND kind<>'cover'
+            ORDER BY priority,id LIMIT ?4
+         ), covers AS (
+            SELECT id,priority FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
+            AND resource=?2 AND (not_before IS NULL OR not_before<=?3) AND kind='cover'
+            ORDER BY priority,id LIMIT ?5
+         )
+         UPDATE jobs SET state='running',started_at=?3,updated_at=?3 WHERE id IN (
+            SELECT id FROM (
+                SELECT * FROM ordinary UNION ALL SELECT * FROM covers
+                ORDER BY priority,id LIMIT ?4
+            )
+         ) RETURNING ",
+        ""
     ))?;
     let mut jobs = Vec::new();
     let mut failed = Vec::new();
@@ -690,11 +734,17 @@ pub fn claim_available(
             max_priority,
             resource.key(),
             now,
-            i64::try_from(limit).unwrap_or(i64::MAX)
+            i64::try_from(limit).unwrap_or(i64::MAX),
+            i64::try_from(cover_slots.min(limit)).unwrap_or(i64::MAX),
         ])?;
         while let Some(row) = rows.next()? {
             match as_job(row) {
-                Ok(job) => jobs.push(job),
+                Ok(job) => {
+                    if job.task.kind == JobKind::Cover {
+                        cover_slots -= 1;
+                    }
+                    jobs.push(job);
+                }
                 Err(_) => failed.push(row.get(0)?),
             }
         }

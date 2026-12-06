@@ -41,12 +41,22 @@ impl Service {
                 let volume = volumes
                     .get(&root.volume_id)
                     .ok_or_else(|| error(ErrorCode::Database))?;
-                let path = monitor.as_ref().and_then(|m| m.resolve_root_path(root.id));
+                let availability = monitor
+                    .as_ref()
+                    .map_or(Err(ErrorCode::LibraryOffline), |m| {
+                        m.root_availability(root.id, root.volume_id)
+                    });
+                let path = availability.as_ref().ok().map(PathBuf::as_path);
+                let reason = availability.as_ref().err().map(|code| match *code {
+                    ErrorCode::RootMissing => wire::RootOfflineReason::RootMissing,
+                    _ => wire::RootOfflineReason::VolumeOffline,
+                });
                 let scanning = running.contains(&root.id);
                 root_dto(
                     root,
                     volume.info.last_mount.as_deref(),
-                    path.as_deref(),
+                    path,
+                    reason,
                     scanning,
                 )
             })
@@ -162,7 +172,7 @@ impl Service {
         self.watch_online(root.id, root.volume_id, path.clone());
         self.refresh_volume_status();
         self.wake();
-        root_dto(root, Some(&last_mount), Some(&path), false)
+        root_dto(root, Some(&last_mount), Some(&path), None, false)
     }
 
     pub(crate) fn roots_remove(&self, args: wire::RemoveRootArgs) -> Result<(), wire::IpcError> {
@@ -312,6 +322,7 @@ fn root_dto(
     root: roots::Root,
     last_mount: Option<&str>,
     path: Option<&Path>,
+    offline_reason: Option<wire::RootOfflineReason>,
     scanning: bool,
 ) -> Result<wire::RootDto, wire::IpcError> {
     let last_known_path = last_mount
@@ -329,6 +340,7 @@ fn root_dto(
         path: path.map(path_string).transpose()?,
         last_known_path,
         online: path.is_some(),
+        offline_reason,
         enabled: root.enabled,
         edition_count: root.edition_count as u64,
         missing_count: root.missing_count as u64,
