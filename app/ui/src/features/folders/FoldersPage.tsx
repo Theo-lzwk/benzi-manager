@@ -338,7 +338,10 @@ function FolderRow({
         </div>
         {suggested && (
           <div className="folder-suggestion">
-            <span>建议：{describe(suggested)}</span>
+            <span>
+              建议：
+              {[describe(suggested), ...(node.suggestedTags ?? [])].join(" · ")}
+            </span>
             <button
               type="button"
               disabled={disabled}

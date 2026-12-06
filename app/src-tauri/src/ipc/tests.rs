@@ -1286,6 +1286,89 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
 
 #[cfg(windows)]
 #[test]
+fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
+    const SERIES_DIR: &str = "[模拟社团 (模拟画师)] 星轨札记 (01-08)";
+
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    for (directory, book) in [
+        (SERIES_DIR, "星轨 Vol.2"),
+        (SERIES_DIR, "星轨 第3巻"),
+        ("合成分类", "单独读本"),
+    ] {
+        let book = library.join(directory).join(book);
+        fs::create_dir_all(&book).unwrap();
+        fs::write(book.join("synthetic.bmp"), synthetic_bmp()).unwrap();
+    }
+    let (app, window) = open_app(&temp.path().join("data"));
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let root: RootDto = call(&window, "roots_add", json!({"args": {"path": library}}));
+    wait_for(|| {
+        call::<Vec<RootDto>>(&window, "roots_list", json!({}))[0]
+            .last_full_scan_at
+            .is_some()
+    });
+
+    let nodes: Vec<FolderNodeDto> = call(
+        &window,
+        "folders_list",
+        json!({"args": {"rootId": root.id, "parent": null}}),
+    );
+    let node = nodes
+        .into_iter()
+        .find(|node| node.name == SERIES_DIR)
+        .unwrap();
+    let suggestion = node.suggested.unwrap();
+    assert!(node.rule.is_none());
+    assert_eq!(suggestion.meaning, FolderMeaning::Series);
+    assert_eq!(suggestion.value.as_deref(), Some("星轨札记"));
+    assert_eq!(
+        node.suggested_tags.unwrap(),
+        ["circle:模拟社团", "author:模拟画师"]
+    );
+
+    call::<JobId>(
+        &window,
+        "folder_rule_set",
+        json!({"args": {
+            "rootId": root.id, "relPath": node.rel_path,
+            "meaning": suggestion.meaning, "value": suggestion.value,
+        }}),
+    );
+    let facets = || call::<LibraryFacets>(&window, "library_facets", query_body());
+    wait_for(|| {
+        facets()
+            .series
+            .iter()
+            .any(|series| series.name == "星轨札记")
+    });
+    let result = facets();
+    assert_eq!(result.total, 3);
+    let series = result
+        .series
+        .iter()
+        .find(|series| series.name == "星轨札记")
+        .unwrap();
+    let mut only_series = query_body();
+    only_series["args"]["seriesId"] = json!(series.series_id);
+    let result: LibraryQueryResult = call(&window, "library_query", only_series);
+    assert_eq!(result.total, 2);
+    let mut ordinals: Vec<_> = result
+        .ids
+        .into_iter()
+        .map(|work| {
+            let detail: WorkDetail = call(&window, "work_get", json!({"args": {"workId": work}}));
+            detail.series[0].ordinal.unwrap() as i64
+        })
+        .collect();
+    ordinals.sort_unstable();
+    assert_eq!(ordinals, [2, 3]);
+    app.state::<AppState>().shutdown();
+}
+
+#[cfg(windows)]
+#[test]
 fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
     use std::os::windows::ffi::OsStrExt;
 

@@ -106,7 +106,7 @@ impl ToSql for ErrorCode {
     }
 }
 
-fn normalize(value: &str) -> String {
+pub(crate) fn normalize(value: &str) -> String {
     value.nfkc().collect::<String>().to_lowercase()
 }
 
