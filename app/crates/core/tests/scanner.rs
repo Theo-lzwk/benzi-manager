@@ -118,6 +118,123 @@ fn populate(f: &Fixture) {
         f.write(p, &zip);
     }
 }
+
+#[test]
+fn scanned_series_suggestion_applies_and_removes_folder_effects() {
+    use benzi_core::{
+        db::repo::folders::{self, FolderMeaning, FolderRuleInput, RuleSource},
+        folders::{apply_rules, inside_single, suggest, SuggestionContents},
+    };
+
+    const NAME: &str = "［模拟社团 （模拟画师）］ 星轨札记 （１－８）";
+    const ARCHIVES: &str = "[模拟画师] 月潮札记";
+    const NESTED: &str = "[模拟画师] 雾桥札记";
+    const NOW: i64 = 1_735_776_000_000;
+    let f = Fixture::new();
+    for (folder, book) in [
+        (NAME, "星轨 10附录"),
+        (NAME, "星轨 2附录"),
+        (NAME, "星轨 Vol.4"),
+        (NAME, "星轨 第5巻"),
+        (NESTED, "星轨 合集/一期"),
+        (NESTED, "星轨 合集/二期"),
+        ("散本/中间/[模拟画师] 单本测试", "星轨 附录甲"),
+        ("散本/中间/[模拟画师] 单本测试", "星轨 附录乙"),
+    ] {
+        f.write(&format!("{folder}/{book}/1.jpg"), book.as_bytes());
+    }
+    for (folder, book) in [
+        (NAME, "星轨 第4話"),
+        (ARCHIVES, "月潮甲"),
+        (ARCHIVES, "月潮乙"),
+    ] {
+        f.write(
+            &format!("{folder}/{book}.cbz"),
+            &scan_support::archive(&[(b"1.jpg", book.as_bytes())], false),
+        );
+    }
+    f.run(Full);
+    assert_eq!(f.num("SELECT count(*) FROM work_series"), 0);
+    assert_eq!(
+        f.num("SELECT count(*) FROM work_tags WHERE source='folder'"),
+        0
+    );
+
+    let proposal = |parent: &str, path: &str, direct_books| {
+        f.db.read(|conn| {
+            let child = folders::list_children(conn, RootId(1), parent)?
+                .into_iter()
+                .find(|child| child.dir.snapshot.rel_path == path)
+                .unwrap();
+            assert_eq!(child.direct_books, direct_books);
+            let in_single = inside_single(conn, RootId(1), parent, "示例")?;
+            Ok(suggest(
+                child.dir.snapshot.kind,
+                path,
+                "示例",
+                None,
+                child.scan_time,
+                [12, 16, 20],
+                SuggestionContents {
+                    direct_books,
+                    in_single,
+                },
+            ))
+        })
+        .unwrap()
+    };
+    let series = proposal("", NAME, 5).unwrap();
+    assert_eq!(series.meaning, FolderMeaning::Series);
+    assert_eq!(series.value.as_deref(), Some("星轨札记"));
+    assert_eq!(
+        proposal("", ARCHIVES, 2).unwrap().value.as_deref(),
+        Some("月潮札记")
+    );
+    assert!(proposal("", NESTED, 0).is_none());
+    let single = "散本/中间";
+    assert!(proposal(single, "散本/中间/[模拟画师] 单本测试", 2).is_none());
+
+    let id = f.db.write(move |tx| {
+        tx.execute_batch("
+            INSERT INTO tags(id,namespace,name,name_norm,created_at) VALUES (1,'personal','手动书签','手动书签',1);
+            INSERT INTO work_tags(work_id,tag_id,source,created_at)
+              SELECT work_id,1,'manual',1 FROM editions WHERE name='星轨 2附录';
+            INSERT INTO series(id,name,name_norm,source,created_at) VALUES (1,'手动合集','手动合集','manual',1);
+            INSERT INTO work_series(work_id,series_id,ordinal,source)
+              SELECT work_id,1,9,'manual' FROM editions WHERE name='星轨 2附录';
+        ")?;
+        folders::upsert_rule(tx, &FolderRuleInput {
+            root_id: RootId(1), rel_path: NAME.into(), meaning: series.meaning,
+            value: series.value, source: RuleSource::Manual, updated_at: NOW,
+        })
+    }).unwrap();
+
+    for _ in 0..2 {
+        assert!(apply_rules(&f.db, RootId(1), NOW, || false).unwrap());
+        assert_eq!(f.strings(
+            "SELECT e.name||'='||CAST(ws.ordinal AS INTEGER) FROM work_series ws
+             JOIN series s ON s.id=ws.series_id JOIN editions e ON e.work_id=ws.work_id
+             WHERE s.name='星轨札记' AND s.source='folder' AND ws.source='folder' ORDER BY ws.ordinal"
+        ), ["星轨 2附录=1", "星轨 10附录=2", "星轨 Vol.4=4", "星轨 第5巻=5", "星轨 第4話=6"]);
+        assert_eq!(f.strings(
+            "SELECT t.namespace||':'||t.name||'='||count(*) FROM work_tags wt JOIN tags t ON t.id=wt.tag_id
+             WHERE wt.source='folder' GROUP BY t.id ORDER BY t.namespace"
+        ), ["author:模拟画师=5", "circle:模拟社团=5"]);
+    }
+
+    assert!(f.db.write(move |tx| folders::delete_rule(tx, id)).unwrap());
+    assert!(apply_rules(&f.db, RootId(1), NOW, || false).unwrap());
+    assert_eq!(
+        f.num("SELECT count(*) FROM work_tags WHERE source='folder'"),
+        0
+    );
+    assert_eq!(
+        f.num("SELECT count(*) FROM work_series WHERE source='folder'"),
+        0
+    );
+    assert_eq!(f.strings("SELECT name FROM work_tags JOIN tags ON tags.id=tag_id WHERE work_tags.source='manual'"), ["手动书签"]);
+    assert_eq!(f.strings("SELECT name||'='||CAST(ordinal AS INTEGER) FROM work_series JOIN series ON series.id=series_id WHERE work_series.source='manual'"), ["手动合集=9"]);
+}
 #[test]
 fn classifications_archives_metadata_and_parallel_equivalence() {
     let f = Fixture::new();

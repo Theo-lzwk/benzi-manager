@@ -6,7 +6,7 @@ use benzi_core::{
         },
         LibraryDb,
     },
-    folders::{apply_rules, suggest, validate_value},
+    folders::{apply_rules, suggest, validate_value, SuggestionContents},
 };
 use chrono::{Local, NaiveDate, TimeZone};
 use rusqlite::params;
@@ -46,8 +46,19 @@ fn suggestion_table() {
         ),
     ];
     for (path, parent, meaning, value) in cases {
-        let suggestion =
-            suggest(DirKind::Category, path, "合成根", parent, NOW, [2, 5, 19]).unwrap();
+        let suggestion = suggest(
+            DirKind::Category,
+            path,
+            "合成根",
+            parent,
+            NOW,
+            [2, 5, 19],
+            SuggestionContents {
+                direct_books: 2,
+                in_single: false,
+            },
+        )
+        .unwrap();
         assert_eq!(suggestion.meaning, meaning, "{path}");
         assert_eq!(suggestion.value.as_deref(), value, "{path}");
         assert_eq!(suggestion.source, RuleSource::Suggested);
@@ -72,7 +83,16 @@ fn suggestion_table() {
         "未知分类",
     ] {
         assert!(
-            suggest(DirKind::Category, name, "合成根", None, NOW, [12, 16, 20]).is_none(),
+            suggest(
+                DirKind::Category,
+                name,
+                "合成根",
+                None,
+                NOW,
+                [12, 16, 20],
+                SuggestionContents::default()
+            )
+            .is_none(),
             "{name}"
         );
     }
@@ -82,11 +102,21 @@ fn suggestion_table() {
         "合成根",
         Some(Meaning::None),
         NOW,
-        [12, 16, 20]
+        [12, 16, 20],
+        SuggestionContents::default(),
     )
     .is_none());
     for kind in [DirKind::Book, DirKind::Other] {
-        assert!(suggest(kind, "C199", "合成根", None, NOW, [12, 16, 20]).is_none());
+        assert!(suggest(
+            kind,
+            "C199",
+            "合成根",
+            None,
+            NOW,
+            [12, 16, 20],
+            SuggestionContents::default()
+        )
+        .is_none());
     }
     assert!(suggest(
         DirKind::Multivolume,
@@ -94,9 +124,53 @@ fn suggestion_table() {
         "合成根",
         None,
         NOW,
-        [12, 16, 20]
+        [12, 16, 20],
+        SuggestionContents::default(),
     )
     .is_some());
+}
+
+#[test]
+fn series_suggestion_requires_direct_books_and_respects_existing_meanings() {
+    use benzi_core::db::repo::tags::TagNamespace::{Author, Circle};
+    let propose = |path, parent, direct_books, in_single| {
+        suggest(
+            DirKind::Category,
+            path,
+            "合成根",
+            parent,
+            NOW,
+            [12, 16, 20],
+            SuggestionContents {
+                direct_books,
+                in_single,
+            },
+        )
+    };
+    for (path, tags) in [
+        ("[模拟画师] 星轨札记", vec![(Author, "模拟画师".to_owned())]),
+        (
+            "［模拟社团 （模拟画师）］ 星轨札记",
+            vec![
+                (Circle, "模拟社团".to_owned()),
+                (Author, "模拟画师".to_owned()),
+            ],
+        ),
+    ] {
+        let suggestion = propose(path, None, 2, false).unwrap();
+        assert_eq!(suggestion.meaning, Meaning::Series);
+        assert_eq!(suggestion.value.as_deref(), Some("星轨札记"));
+        assert_eq!(suggestion.tags, tags);
+        assert!(propose(path, None, 1, false).is_none());
+        assert!(propose(path, None, 2, true).is_none());
+    }
+    assert!(propose("[模拟画师] （１－８）", None, 2, false).is_none());
+    assert_eq!(
+        propose("作者/[模拟画师] 星轨札记", None, 2, false)
+            .unwrap()
+            .meaning,
+        Meaning::Author
+    );
 }
 
 #[test]
