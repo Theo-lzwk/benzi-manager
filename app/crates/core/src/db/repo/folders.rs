@@ -204,36 +204,81 @@ pub fn delete_rule(tx: &Transaction<'_>, id: FolderRuleId) -> Result<bool, DbErr
     Ok(tx.execute("DELETE FROM folder_rules WHERE id=?1", [id])? != 0)
 }
 
-/// 查询下一层分类目录、可展开状态、子树入库本数及扫描时间。
+/// 文件夹设置页使用的目录、入库数量和扫描时间。
+pub struct FolderChild {
+    pub dir: Dir,
+    pub has_children: bool,
+    pub book_count: u64,
+    pub direct_books: u64,
+    pub scan_time: i64,
+}
+
+/// 查询下一层分类目录和可能作为系列的压缩包容器。
 pub fn list_children(
     conn: &Connection,
     root: RootId,
     parent: &str,
-) -> Result<Vec<(Dir, bool, u64, i64)>, DbError> {
+) -> Result<Vec<FolderChild>, DbError> {
     check_path(parent)?;
     let mut stmt = conn.prepare_cached(
-        "WITH RECURSIVE children AS (
-            SELECT d.* FROM dirs p JOIN dirs d ON d.parent_id=p.id
-            WHERE p.root_id=?1 AND p.rel_path=?2 AND d.kind IN ('category','multivolume')
+        "WITH RECURSIVE levels AS (
+            SELECT d.id,d.parent_id,d.kind,d.rel_path,1 AS depth,
+                   substr(d.rel_path,length(p.rel_path)+iif(p.rel_path='',1,2),1) AS initial
+            FROM dirs p JOIN dirs d ON d.parent_id=p.id
+            WHERE p.root_id=?1 AND p.rel_path=?2
+            UNION ALL
+            SELECT d.id,d.parent_id,d.kind,d.rel_path,2,
+                   substr(d.rel_path,length(l.rel_path)+2,1) FROM levels l
+            JOIN dirs d ON d.parent_id=l.id WHERE l.depth=1
+         ), visible AS (
+            SELECT l.* FROM levels l WHERE l.kind IN ('category','multivolume')
+            OR (l.initial IN ('[','［','﹇') AND EXISTS(
+                SELECT 1 FROM editions e WHERE e.dir_id=l.id
+                AND e.format IN ('zip','cbz') AND e.status<>'missing' LIMIT 1 OFFSET 1))
+            OR EXISTS(SELECT 1 FROM folder_rules r WHERE r.root_id=?1 AND r.rel_path=l.rel_path
+                      AND r.source='manual' AND (r.meaning='series' OR l.initial IN ('[','［','﹇')))
+         ), children AS (
+            SELECT d.* FROM visible v JOIN dirs d ON d.id=v.id WHERE v.depth=1
          ), subtree(child,id) AS (
             SELECT id,id FROM children
             UNION ALL
             SELECT s.child,d.id FROM subtree s JOIN dirs d ON d.parent_id=s.id
          ), counts AS (
-            SELECT s.child,count(e.id) AS books FROM subtree s
+            SELECT s.child,count(e.id) AS books,
+                   count(e.id) FILTER (WHERE (s.id=s.child AND e.format IN ('zip','cbz'))
+                       OR (d.parent_id=s.child AND e.format='folder')) AS direct_books
+            FROM subtree s JOIN dirs d ON d.id=s.id
             JOIN editions e ON e.dir_id=s.id AND e.status<>'missing' GROUP BY s.child
          )
          SELECT c.id,c.root_id,c.parent_id,c.rel_path,c.mtime_ns,c.kind,c.image_count,
                 c.subdir_count,c.seen_scan_id,
-                EXISTS(SELECT 1 FROM dirs d WHERE d.parent_id=c.id AND d.kind IN ('category','multivolume')),
-                coalesce(counts.books,0),coalesce(s.started_at,0)
+                EXISTS(SELECT 1 FROM visible v WHERE v.parent_id=c.id AND v.depth=2),
+                coalesce(counts.books,0),coalesce(counts.direct_books,0),coalesce(s.started_at,0)
          FROM children c LEFT JOIN counts ON counts.child=c.id
          LEFT JOIN scan_runs s ON s.id=c.seen_scan_id ORDER BY c.rel_path",
     )?;
     let rows = stmt.query_map(params![root, parent], |r| {
-        Ok((as_dir(r)?, r.get(9)?, r.get(10)?, r.get(11)?))
+        Ok(FolderChild {
+            dir: as_dir(r)?,
+            has_children: r.get(9)?,
+            book_count: r.get(10)?,
+            direct_books: r.get(11)?,
+            scan_time: r.get(12)?,
+        })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 检查指定目录是否直接包含至少两个未缺失的入库压缩包。
+pub fn has_archive_pair(conn: &Connection, root: RootId, path: &str) -> Result<bool, DbError> {
+    check_path(path)?;
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM dirs d JOIN editions e ON e.dir_id=d.id
+          WHERE d.root_id=?1 AND d.rel_path=?2 AND e.format IN ('zip','cbz')
+            AND e.status<>'missing' LIMIT 1 OFFSET 1)",
+        )?
+        .query_row(params![root, path], |r| r.get(0))?)
 }
 
 /// 查找指定根下的目录，并校验相对路径。

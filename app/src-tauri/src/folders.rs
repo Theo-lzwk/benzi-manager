@@ -5,7 +5,7 @@ use crate::{
 };
 use benzi_core::{
     db::repo::{
-        folders::{self, DirKind, FolderMeaning, FolderRuleInput, RuleSource},
+        folders::{self, DirKind, FolderChild, FolderMeaning, FolderRuleInput, RuleSource},
         jobs as repo, roots, settings, RootId,
     },
     error::DbError,
@@ -71,24 +71,59 @@ impl Service {
                 let parent_meaning = folders::get_rule(&view, root, parent)?
                     .filter(|(_, _, source)| *source == RuleSource::Manual)
                     .map(|(meaning, _, _)| meaning);
+                let in_single = rules::inside_single(&view, root, parent, &info.display_name)?;
                 let mut nodes = Vec::new();
-                for (dir, has_children, book_count, scan_time) in
-                    folders::list_children(&view, root, parent)?
+                for FolderChild {
+                    dir,
+                    has_children,
+                    book_count,
+                    direct_books,
+                    scan_time,
+                } in folders::list_children(&view, root, parent)?
                 {
                     let snapshot = dir.snapshot;
                     let rule = folders::get_rule(&view, root, &snapshot.rel_path)?
                         .map(|(meaning, value, source)| rule_dto(meaning, value, source));
-                    let suggested = rules::suggest(
+                    let suggestion = rules::suggest(
                         snapshot.kind,
                         &snapshot.rel_path,
                         &info.display_name,
                         parent_meaning,
                         scan_time,
                         ratings,
-                    )
-                    .map(|suggestion| {
-                        rule_dto(suggestion.meaning, suggestion.value, suggestion.source)
-                    });
+                        rules::SuggestionContents {
+                            direct_books,
+                            in_single,
+                        },
+                    );
+                    if !matches!(snapshot.kind, DirKind::Category | DirKind::Multivolume)
+                        && rule.is_none()
+                        && suggestion.is_none()
+                    {
+                        continue;
+                    }
+                    let (suggested, suggested_tags) = match suggestion {
+                        Some(suggestion) => {
+                            let tags = (!suggestion.tags.is_empty()).then(|| {
+                                suggestion
+                                    .tags
+                                    .into_iter()
+                                    .map(|(namespace, name)| {
+                                        format!("{}:{name}", namespace.as_str())
+                                    })
+                                    .collect()
+                            });
+                            (
+                                Some(rule_dto(
+                                    suggestion.meaning,
+                                    suggestion.value,
+                                    suggestion.source,
+                                )),
+                                tags,
+                            )
+                        }
+                        None => (None, None),
+                    };
                     let name = snapshot
                         .rel_path
                         .rsplit('/')
@@ -112,6 +147,7 @@ impl Service {
                         book_count,
                         rule,
                         suggested,
+                        suggested_tags,
                     });
                 }
                 Ok(nodes)
@@ -153,7 +189,11 @@ impl Service {
                 }
                 let existing = folders::get_rule(tx, root, &args.rel_path)?;
                 let kind = folders::dir_kind(tx, root, &args.rel_path)?.ok_or(DbError::NotFound)?;
-                if !matches!(kind, DirKind::Category | DirKind::Multivolume) && existing.is_none() {
+                if !matches!(kind, DirKind::Category | DirKind::Multivolume)
+                    && existing.is_none()
+                    && !(rules::has_series_heading(&args.rel_path)
+                        && folders::has_archive_pair(tx, root, &args.rel_path)?)
+                {
                     return Err(DbError::InvalidArgument("规则仅适用于分类或多卷目录"));
                 }
                 let now = now_ms();
