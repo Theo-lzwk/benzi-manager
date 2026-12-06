@@ -50,7 +50,7 @@ function RatingOptions({
   useEffect(() => () => clearTimeout(closeTimer.current), []);
 
   function confirm(next: number | null, heart?: number) {
-    clearTimeout(closeTimer.current);
+    if (closeTimer.current !== undefined) return;
     onChange(next);
     if (
       heart === undefined ||
@@ -91,6 +91,7 @@ function RatingOptions({
         onMouseDown={(event) => event.preventDefault()}
         onMouseLeave={() => setHover(null)}
         onKeyDown={(event) => {
+          if (confirmed !== undefined) return;
           const current = draft ?? 0;
           switch (event.key) {
             case "ArrowLeft":
@@ -122,7 +123,11 @@ function RatingOptions({
           return (
             <span
               key={index}
-              onMouseMove={(event) => setHover(heartScore(event, index))}
+              onMouseMove={
+                confirmed === undefined
+                  ? (event) => setHover(heartScore(event, index))
+                  : undefined
+              }
               onMouseLeave={() => setHover(null)}
               onClick={(event) => confirm(heartScore(event, index), index)}
             >
