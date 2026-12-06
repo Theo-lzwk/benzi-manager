@@ -88,7 +88,7 @@ test("固定本地时区下按今天、昨天、本年日期和跨年日期分�
         endedAt: Date.parse("2026-12-03T12:40:00Z"),
       }),
     ),
-  ).toBe("21:05–21:40");
+  ).toBe("21:05");
 });
 
 test.each([
@@ -104,7 +104,12 @@ test.each([
 });
 
 test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与确认清除全部", async () => {
-  const first = entry(5);
+  const startedAt = new Date();
+  startedAt.setHours(9, 17, 0, 0);
+  const first = entry(5, {
+    startedAt: startedAt.getTime(),
+    endedAt: startedAt.getTime() + 25 * 60_000,
+  });
   const unavailable = entry(4, { available: false });
   const next = { endedAt: unavailable.endedAt, id: unavailable.sessionId };
   const openViewer = vi.fn();
@@ -113,7 +118,7 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
     if (name === "history_list") {
       const { before } = (payload as { args: HistoryArgs }).args;
       return before
-        ? { entries: [entry(3)], next: null }
+        ? { entries: [entry(3), entry(2)], next: null }
         : ({ entries: [first, unavailable], next } satisfies HistoryPageData);
     }
     if (name === "history_delete" || name === "history_clear") return null;
@@ -131,9 +136,16 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
     args: { before: null, limit: 50 },
   });
   expect(blocked.getAttribute("aria-disabled")).toBe("true");
-  expect(within(blocked).getByText("磁盘离线或版本已失效")).toBeTruthy();
-  expect(within(read).getByText("读到第 6 / 20 页")).toBeTruthy();
-  expect(within(read).getByText("不到 1 分钟")).toBeTruthy();
+  const row = within(read.closest("li")!);
+  expect(row.getByText("09:17").getAttribute("datetime")).toBe(
+    startedAt.toISOString(),
+  );
+  expect(row.getByText("阅读 25 分钟")).toBeTruthy();
+  expect(row.queryByText(/读到|6 \/ 20|09:42/u)).toBeNull();
+  expect(row.queryByRole("button", { name: /记录操作/u })).toBeNull();
+  expect(
+    within(blocked.closest("li")!).getByText("阅读 不到 1 分钟"),
+  ).toBeTruthy();
   expect(read.querySelector("img")?.getAttribute("src")).toBe(
     coverUrl(first.editionId, first.coverRev!),
   );
@@ -147,25 +159,39 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
   expect(invoke).toHaveBeenCalledWith("history_list", {
     args: { before: next, limit: 50 },
   });
-  expect(
-    screen.getByRole("button", { name: "继续阅读 示例阅读 3" }),
-  ).toBeTruthy();
+  const later = screen.getByRole("button", { name: "继续阅读 示例阅读 3" });
   expect(screen.getAllByRole("heading", { name: "今天" })).toHaveLength(1);
 
   fireEvent.contextMenu(blocked, { clientX: 20, clientY: 20 });
   fireEvent.click(screen.getByRole("menuitem", { name: "打开详情" }));
   expect(openDetail).toHaveBeenCalledWith(unavailable.workId);
-  fireEvent.click(
-    screen.getByRole("button", { name: `${first.title}的记录操作` }),
-  );
+  fireEvent.contextMenu(later, { clientX: 20, clientY: 20 });
   await act(async () =>
     fireEvent.click(screen.getByRole("menuitem", { name: "删除这条记录" })),
+  );
+  expect(invoke).toHaveBeenCalledWith("history_delete", {
+    args: { sessionIds: [3] },
+  });
+  await act(async () =>
+    fireEvent.click(row.getByRole("button", { name: "删除" })),
   );
   expect(invoke).toHaveBeenCalledWith("history_delete", {
     args: { sessionIds: [first.sessionId] },
   });
   expect(
     screen.queryByRole("button", { name: `继续阅读 ${first.title}` }),
+  ).toBeNull();
+  expect(openViewer).toHaveBeenCalledTimes(1);
+  expect(
+    within(blocked.closest("li")!).getByRole("button", { name: "删除" }),
+  ).toHaveProperty("disabled", false);
+  act(() => blocked.focus());
+  await act(async () => fireEvent.keyDown(blocked, { key: "Delete" }));
+  expect(invoke).toHaveBeenCalledWith("history_delete", {
+    args: { sessionIds: [unavailable.sessionId] },
+  });
+  expect(
+    screen.queryByRole("button", { name: `继续阅读 ${unavailable.title}` }),
   ).toBeNull();
 
   const clear = screen.getByRole("button", { name: "清除全部" });

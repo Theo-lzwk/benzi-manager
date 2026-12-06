@@ -434,6 +434,9 @@ test("搜索和补全防抖，支持命名空间前缀且保留已有词与排�
   expect(search().getAttribute("placeholder")).toBe(
     "搜索标题、标签… 例如 author:名字",
   );
+  const searchBox = search().closest(".search-box");
+  expect(searchBox?.querySelector(":scope > svg")).toBeTruthy();
+  expect(searchBox?.querySelector("input")).toBe(search());
   fireEvent.change(search(), { target: { value: "候" } });
   await advance(200);
   expect(sent("tags_list")).toEqual([

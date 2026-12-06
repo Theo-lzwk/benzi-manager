@@ -52,6 +52,14 @@ const emptyIds: WorkId[] = [];
 const noSelection = new Set<WorkId>();
 const skipQuery = () => undefined;
 
+function RatingCaption({ value }: { value: number }) {
+  return (
+    <span className="rating-caption">
+      <span aria-hidden="true">♥</span> {value}
+    </span>
+  );
+}
+
 const Tile = memo(function Tile({
   card,
   store,
@@ -80,9 +88,7 @@ const Tile = memo(function Tile({
             {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
             {card.pageCount} 页
           </span>
-          {card.rating !== null && (
-            <span className="rating-caption">♥ {card.rating}</span>
-          )}
+          {card.rating !== null && <RatingCaption value={card.rating} />}
         </span>
       </div>
     </>
@@ -533,7 +539,13 @@ export function LibraryPage({
                       {card.title}
                     </button>
                   </div>
-                  <div role="gridcell">{card.rating ?? "—"}</div>
+                  <div role="gridcell">
+                    {card.rating === null ? (
+                      "—"
+                    ) : (
+                      <RatingCaption value={card.rating} />
+                    )}
+                  </div>
                   <div role="gridcell">{card.pageCount}</div>
                   <div role="gridcell">{formatLabels[card.format]}</div>
                   <div role="gridcell">{displayDate(card.addedAt)}</div>
