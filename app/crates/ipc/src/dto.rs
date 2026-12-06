@@ -68,6 +68,9 @@ wire_enums! {
     ServicesState { Starting, Ready, Failed }
     JobPhase { Scan, Cover, Fingerprint, Verify, FolderRules, ThumbsGc }
     AppLogLevel { Error, Warn, Info }
+    LogLevel { Info, Debug }
+    RootOfflineReason { VolumeOffline, RootMissing }
+    HistoryUnavailable { VolumeOffline, RootMissing, Missing }
 }
 
 macro_rules! wire_structs {
@@ -109,6 +112,9 @@ wire_structs! {
         path: Option<String>,
         last_known_path: String,
         online: bool,
+        // 旧前端夹具可省略；线上始终序列化为值或 null。
+        #[ts(optional = nullable)]
+        offline_reason: Option<RootOfflineReason>,
         enabled: bool,
         #[ts(type = "number")]
         edition_count: u64,
@@ -311,6 +317,76 @@ wire_structs! {
         thumb_size: u32,
         thumb_quality: u8,
         heart_ratings: (u8, u8, u8),
+        log_level: LogLevel,
+    }
+
+    StatsArgs { utc_offset_minutes: i32 }
+    StatsOverview {
+        #[ts(type = "number")]
+        works: u64,
+        #[ts(type = "number")]
+        editions: u64,
+        #[ts(type = "number")]
+        pages: u64,
+        #[ts(type = "number")]
+        bytes: u64,
+        #[ts(type = "number")]
+        missing_editions: u64,
+        formats: Vec<StatsFormat>,
+        ratings: Vec<StatsRating>,
+        tags: Vec<StatsNamespace>,
+        added_by_month: Vec<StatsMonth>,
+        reading: StatsReading,
+    }
+    StatsFormat {
+        format: EditionFormat,
+        #[ts(type = "number")]
+        editions: u64,
+        #[ts(type = "number")]
+        bytes: u64,
+    }
+    StatsRating {
+        rating: Option<f64>,
+        #[ts(type = "number")]
+        works: u64,
+    }
+    StatsNamespace {
+        namespace: TagNamespace,
+        #[ts(type = "number")]
+        total: u64,
+        top: Vec<TagCount>,
+    }
+    StatsMonth {
+        month: String,
+        #[ts(type = "number")]
+        works: u64,
+    }
+    StatsReading {
+        #[ts(type = "number")]
+        total_ms: u64,
+        #[ts(type = "number")]
+        sessions: u64,
+        #[ts(type = "number")]
+        pages_turned: u64,
+        days: Vec<StatsDay>,
+        top_works: Vec<StatsWork>,
+    }
+    StatsDay {
+        date: String,
+        #[ts(type = "number")]
+        ms: u64,
+        #[ts(type = "number")]
+        pages_turned: u64,
+    }
+    StatsWork {
+        work_id: WorkId,
+        edition_id: EditionId,
+        title: String,
+        cover_rev: Option<String>,
+        #[ts(type = "number")]
+        ms: u64,
+        #[ts(type = "number")]
+        sessions: u64,
     }
 
     AddRootArgs { path: String }
@@ -384,6 +460,9 @@ wire_structs! {
         #[ts(type = "number")]
         pages_turned: i64,
         available: bool,
+        // 允许仍未增加该字段的前端测试夹具；线上始终序列化为值或 null。
+        #[ts(optional = nullable)]
+        unavailable: Option<HistoryUnavailable>,
     }
     HistoryPage { entries: Vec<HistoryEntry>, next: Option<HistoryCursor> }
     HistoryDeleteArgs {

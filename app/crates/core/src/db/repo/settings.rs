@@ -52,6 +52,15 @@ pub fn get_meta(conn: &Connection) -> Result<DbMeta, DbError> {
     .map_err(Into::into)
 }
 
+/// 数据库设置支持的日志级别。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    #[default]
+    Info,
+    Debug,
+}
+
 /// S002 定义的整组应用设置。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
@@ -61,6 +70,7 @@ pub struct Settings {
     pub thumb_size: u32,
     pub thumb_quality: u32,
     pub heart_ratings: [u32; 3],
+    pub log_level: LogLevel,
 }
 
 impl Default for Settings {
@@ -72,6 +82,7 @@ impl Default for Settings {
             thumb_size: 400,
             thumb_quality: 80,
             heart_ratings: [12, 16, 20],
+            log_level: LogLevel::Info,
         }
     }
 }
@@ -82,6 +93,7 @@ const THUMB_THREADS: &str = "thumbs.threads";
 const THUMB_SIZE: &str = "thumbs.size";
 const THUMB_QUALITY: &str = "thumbs.quality";
 const HEART_RATINGS: &str = "folders.heart_ratings";
+const LOG_LEVEL: &str = "log.level";
 
 fn read_value<T: DeserializeOwned>(
     rows: &std::collections::HashMap<String, Vec<u8>>,
@@ -121,7 +133,7 @@ fn valid_ratings(ratings: &[u32; 3]) -> bool {
 /// 在读连接上读取同一快照中的设置；缺省或非法的键单独回退到默认值。
 pub fn get(conn: &Connection) -> Result<Settings, DbError> {
     let mut stmt =
-        conn.prepare("SELECT key,value FROM settings WHERE key IN (?1,?2,?3,?4,?5,?6)")?;
+        conn.prepare("SELECT key,value FROM settings WHERE key IN (?1,?2,?3,?4,?5,?6,?7)")?;
     let rows = stmt
         .query_map(
             params![
@@ -130,7 +142,8 @@ pub fn get(conn: &Connection) -> Result<Settings, DbError> {
                 THUMB_THREADS,
                 THUMB_SIZE,
                 THUMB_QUALITY,
-                HEART_RATINGS
+                HEART_RATINGS,
+                LOG_LEVEL,
             ],
             // 保留原始文本字节，使非法 UTF-8 和其他 JSON 错误都只影响当前键。
             |r| Ok((r.get(0)?, r.get_ref(1)?.as_bytes()?.to_vec())),
@@ -149,19 +162,35 @@ pub fn get(conn: &Connection) -> Result<Settings, DbError> {
         thumb_size: read_value(&rows, THUMB_SIZE, default.thumb_size, valid_size),
         thumb_quality: read_value(&rows, THUMB_QUALITY, default.thumb_quality, valid_quality),
         heart_ratings: read_value(&rows, HEART_RATINGS, default.heart_ratings, valid_ratings),
+        log_level: read_value(&rows, LOG_LEVEL, default.log_level, |_| true),
     })
+}
+
+/// 判断日志级别是否已保存，以区分数据库缺省值和显式设置。
+pub fn log_level_configured(conn: &Connection) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+        [LOG_LEVEL],
+        |row| row.get(0),
+    )?)
 }
 
 /// 写入前校验整组设置；超出范围返回 `invalid_argument`，无需数据库连接。
 pub fn validate(settings: &Settings) -> Result<(), DbError> {
-    if !valid_threads(&settings.scan_threads)
-        || !valid_quiet_secs(&settings.watch_quiet_secs)
-        || !valid_threads(&settings.thumb_threads)
-        || !valid_size(&settings.thumb_size)
-        || !valid_quality(&settings.thumb_quality)
-        || !valid_ratings(&settings.heart_ratings)
-    {
-        return Err(DbError::InvalidArgument("设置的值超出允许范围"));
+    for (key, valid) in [
+        (SCAN_THREADS, valid_threads(&settings.scan_threads)),
+        (
+            WATCH_QUIET_SECS,
+            valid_quiet_secs(&settings.watch_quiet_secs),
+        ),
+        (THUMB_THREADS, valid_threads(&settings.thumb_threads)),
+        (THUMB_SIZE, valid_size(&settings.thumb_size)),
+        (THUMB_QUALITY, valid_quality(&settings.thumb_quality)),
+        (HEART_RATINGS, valid_ratings(&settings.heart_ratings)),
+    ] {
+        if !valid {
+            return Err(DbError::InvalidArgument(key));
+        }
     }
     Ok(())
 }
@@ -169,13 +198,14 @@ pub fn validate(settings: &Settings) -> Result<(), DbError> {
 /// 在写事务中校验并保存整组设置，保留其他版本所用的键。
 pub fn set(tx: &Transaction<'_>, settings: &Settings, updated_at: i64) -> Result<(), DbError> {
     validate(settings)?;
-    let values: [(&str, Value); 6] = [
+    let values: [(&str, Value); 7] = [
         (SCAN_THREADS, json!(settings.scan_threads)),
         (WATCH_QUIET_SECS, json!(settings.watch_quiet_secs)),
         (THUMB_THREADS, json!(settings.thumb_threads)),
         (THUMB_SIZE, json!(settings.thumb_size)),
         (THUMB_QUALITY, json!(settings.thumb_quality)),
         (HEART_RATINGS, json!(settings.heart_ratings)),
+        (LOG_LEVEL, json!(settings.log_level)),
     ];
     let mut stmt = tx.prepare_cached(
         "INSERT INTO settings(key,value,updated_at) VALUES (?1,?2,?3)

@@ -45,6 +45,16 @@ macro_rules! tauri_command {
                 .map_err(|e| with_cause(CoreCode::Internal, &e))?
         }
     };
+    (open_data_dir_command $name:ident() -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name(state: State<'_, AppState>) -> Result<$returns, IpcError> {
+            let path = state.info.data_dir.clone();
+            let open = state.data_dir_opener;
+            tauri::async_runtime::spawn_blocking(move || open(&path))
+                .await
+                .map_err(|e| with_cause(CoreCode::Internal, &e))?
+        }
+    };
     (reveal_command $name:ident($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn $name(state: State<'_, AppState>, args: $args) -> Result<$returns, IpcError> {
@@ -79,6 +89,33 @@ macro_rules! tauri_command {
                 Ok(probe) => probe.err().map(wire_code),
                 Err(_) => Some(ErrorCode::Internal),
             })
+        }
+    };
+    (settings_command $name:ident($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name(
+            state: State<'_, AppState>,
+            args: serde_json::Value,
+        ) -> Result<$returns, IpcError> {
+            fn field<T: serde::de::DeserializeOwned>(
+                args: &serde_json::Value,
+                field: &str,
+                key: &str,
+            ) -> Result<T, IpcError> {
+                args.get(field)
+                    .and_then(|value| serde_json::from_value(value.clone()).ok())
+                    .ok_or_else(|| error(CoreCode::InvalidArgument).with_detail(key))
+            }
+            let settings = Settings {
+                scan_threads: field(&args, "scanThreads", "scan.threads")?,
+                watch_quiet_secs: field(&args, "watchQuietSecs", "scan.watch_quiet_secs")?,
+                thumb_threads: field(&args, "thumbThreads", "thumbs.threads")?,
+                thumb_size: field(&args, "thumbSize", "thumbs.size")?,
+                thumb_quality: field(&args, "thumbQuality", "thumbs.quality")?,
+                heart_ratings: field(&args, "heartRatings", "folders.heart_ratings")?,
+                log_level: field(&args, "logLevel", "log.level")?,
+            };
+            background(state.service()?, move |service| service.$name(settings)).await
         }
     };
     (state $name:ident() -> $returns:ty) => {

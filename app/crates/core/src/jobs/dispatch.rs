@@ -56,11 +56,15 @@ impl Worker {
                     if work.context.stopping.load(Ordering::Acquire) {
                         break;
                     }
+                    let kind = work.job.task.kind.as_str();
+                    let id = work.job.id.0;
+                    log::debug!("任务开始 kind={kind} job={id}");
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let handler = work.handler.ok_or(ErrorCode::NotImplemented)?;
                         handler.run(&work.job, &work.context).map_err(|e| e.code())
                     }))
                     .map_or(Outcome::Panicked, Outcome::Returned);
+                    log::debug!("任务结束 kind={kind} job={id}");
                     if events.send(Event::Finished(work.job.id, result)).is_err() {
                         break;
                     }
@@ -149,7 +153,7 @@ struct Running {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Completion {
     Cancel,
-    Requeue { defer: bool },
+    Requeue { defer: bool, code: ErrorCode },
     Done,
     Fail(ErrorCode),
 }
@@ -164,8 +168,8 @@ impl Completion {
         match self {
             Self::Cancel => Ok(repo::cancel_active(tx, id, now)?.then_some(WaitResult::Cancelled)),
             Self::Done => Ok(repo::complete(tx, id, now)?.then_some(WaitResult::Done)),
-            Self::Requeue { defer } => {
-                if repo::return_offline(tx, id, now)? && defer {
+            Self::Requeue { defer, code } => {
+                if repo::return_unavailable(tx, id, now, code)? && defer {
                     repo::defer_requeue(tx, id, now + 1000)?;
                 }
                 Ok(None)
@@ -268,7 +272,7 @@ impl Dispatcher {
                 return Err(JobError::Code(ErrorCode::InvalidArgument));
             }
         }
-        if config.cpu_limit == 0 {
+        if config.cpu_limit == 0 || config.cover_limit == 0 {
             return Err(JobError::Code(ErrorCode::InvalidArgument));
         }
         let resources = db.write(|tx| {
@@ -431,6 +435,10 @@ impl Dispatcher {
         self.config.cpu_limit = limit.max(1);
     }
 
+    pub(super) fn set_cover_limit(&mut self, limit: usize) {
+        self.config.cover_limit = limit.max(1);
+    }
+
     pub(super) fn set_visible(&mut self, kind: String, ids: Vec<i64>) -> Result<(), JobError> {
         let visible = ids.iter().copied().collect();
         let leaving: Vec<_> = self
@@ -500,12 +508,19 @@ impl Dispatcher {
             _ => false,
         };
         if run.saw_offline || interrupted_io {
-            return Completion::Requeue { defer: false };
+            return Completion::Requeue {
+                defer: false,
+                code: ErrorCode::LibraryOffline,
+            };
         }
         match outcome {
             Ok(JobOutcome::Done) => Completion::Done,
-            Ok(JobOutcome::Requeue) | Err(ErrorCode::LibraryOffline) => {
-                Completion::Requeue { defer: true }
+            Ok(JobOutcome::Requeue) => Completion::Requeue {
+                defer: true,
+                code: ErrorCode::LibraryOffline,
+            },
+            Err(code @ (ErrorCode::LibraryOffline | ErrorCode::RootMissing)) => {
+                Completion::Requeue { defer: true, code }
             }
             Err(code) => Completion::Fail(code),
         }
@@ -601,13 +616,19 @@ impl Dispatcher {
             return Ok(None);
         }
         let max_priority = if self.reader_until.is_some() { 2 } else { 3 };
+        let running_covers = self
+            .running
+            .values()
+            .filter(|job| job.kind == JobKind::Cover)
+            .count();
+        let cover_slots = self.config.cover_limit.saturating_sub(running_covers);
         let stopping = self.stopping.clone();
         let (jobs, failed, due) = self.db.write(move |tx| {
             if stopping.load(Ordering::Acquire) {
                 return Ok((Vec::new(), Vec::new(), None));
             }
             let now = now_ms();
-            let (jobs, failed) = repo::claim_available(tx, &slots, max_priority, now)?;
+            let (jobs, failed) = repo::claim_available(tx, &slots, max_priority, now, cover_slots)?;
             // 若有工作交出，完成通知会重新调度；未填满的池仍需按时领取延迟任务。
             let remaining: Vec<_> = slots
                 .iter()
@@ -621,7 +642,17 @@ impl Dispatcher {
             } else if remaining.is_empty() {
                 None
             } else {
-                repo::next_due(tx, &remaining, max_priority, now)?
+                let claimed_covers = jobs
+                    .iter()
+                    .filter(|job| job.task.kind == JobKind::Cover)
+                    .count();
+                repo::next_due(
+                    tx,
+                    &remaining,
+                    max_priority,
+                    now,
+                    claimed_covers < cover_slots,
+                )?
             };
             Ok((jobs, failed, due))
         })?;

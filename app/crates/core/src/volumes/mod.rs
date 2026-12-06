@@ -192,6 +192,27 @@ impl VolumeMonitor {
             .clone()
     }
 
+    /// 由同一份快照区分根目录在线、卷离线和根目录不可用。
+    pub fn root_availability(&self, root: RootId, volume: VolumeId) -> Result<PathBuf, ErrorCode> {
+        let snapshot = self
+            .monitor
+            .snapshot
+            .read()
+            .map_err(|_| ErrorCode::Internal)?;
+        if !snapshot
+            .volumes
+            .get(&volume)
+            .is_some_and(|entry| entry.mount.is_some())
+        {
+            return Err(ErrorCode::LibraryOffline);
+        }
+        snapshot
+            .roots
+            .get(&root)
+            .and_then(|(_, path)| path.clone())
+            .ok_or(ErrorCode::RootMissing)
+    }
+
     /// 返回最近一次轮询确认在线的卷挂载点。
     pub fn mount(&self, id: VolumeId) -> Option<PathBuf> {
         self.monitor

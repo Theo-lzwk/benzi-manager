@@ -274,6 +274,7 @@ pub(crate) fn check_data_dir(
             check_file_destination(&data.join(format!("{name}{suffix}")))?;
         }
     }
+    let db = data.join("library.db");
     let manifest = data.join(ROOTS_FILE);
     check_file_destination(&manifest)?;
     match fs::read(&manifest) {
@@ -289,6 +290,8 @@ pub(crate) fn check_data_dir(
             match manifest {
                 RootPaths::Registered(roots) => {
                     check_registered_roots(data, &roots, probe)?;
+                    // 清单用于写入前的路径防护。新库没有可继承的根目录登记。
+                    let roots = if db.is_file() { roots } else { Vec::new() };
                     return Ok(DataPreflight::Verified(roots));
                 }
                 RootPaths::Legacy(paths) => {
@@ -302,7 +305,6 @@ pub(crate) fn check_data_dir(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Ok(database_fault(0, io_error(e))),
     }
-    let db = data.join("library.db");
     match fs::symlink_metadata(&db) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(DataPreflight::Verified(Vec::new()));

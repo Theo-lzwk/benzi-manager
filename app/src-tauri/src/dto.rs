@@ -124,6 +124,10 @@ pub(crate) fn settings(s: settings::Settings) -> Settings {
         thumb_threads: s.thumb_threads,
         thumb_size: s.thumb_size,
         thumb_quality: s.thumb_quality as u8,
+        log_level: match s.log_level {
+            settings::LogLevel::Info => benzi_ipc::LogLevel::Info,
+            settings::LogLevel::Debug => benzi_ipc::LogLevel::Debug,
+        },
         heart_ratings: (
             s.heart_ratings[0] as u8,
             s.heart_ratings[1] as u8,
@@ -139,12 +143,104 @@ pub(crate) fn core_settings(s: Settings) -> settings::Settings {
         thumb_threads: s.thumb_threads,
         thumb_size: s.thumb_size,
         thumb_quality: s.thumb_quality.into(),
+        log_level: match s.log_level {
+            benzi_ipc::LogLevel::Info => settings::LogLevel::Info,
+            benzi_ipc::LogLevel::Debug => settings::LogLevel::Debug,
+        },
         heart_ratings: [
             s.heart_ratings.0.into(),
             s.heart_ratings.1.into(),
             s.heart_ratings.2.into(),
         ],
     }
+}
+
+pub(crate) fn stats_overview(
+    s: benzi_core::db::repo::stats::Overview,
+) -> Result<benzi_ipc::StatsOverview, IpcError> {
+    use benzi_ipc::*;
+    Ok(StatsOverview {
+        works: s.works,
+        editions: s.editions,
+        pages: s.pages,
+        bytes: s.bytes,
+        missing_editions: s.missing_editions,
+        formats: s
+            .formats
+            .into_iter()
+            .map(|row| {
+                Ok(StatsFormat {
+                    format: enum_value(row.format.as_str())?,
+                    editions: row.editions,
+                    bytes: row.bytes,
+                })
+            })
+            .collect::<Result<_, IpcError>>()?,
+        ratings: s
+            .ratings
+            .into_iter()
+            .map(|row| StatsRating {
+                rating: row.half_points.map(|rating| f64::from(rating) / 2.0),
+                works: row.works,
+            })
+            .collect(),
+        tags: s
+            .tags
+            .into_iter()
+            .map(|group| {
+                Ok(StatsNamespace {
+                    namespace: enum_value(group.namespace.as_str())?,
+                    total: group.total,
+                    top: group
+                        .top
+                        .into_iter()
+                        .map(|row| {
+                            Ok(TagCount {
+                                tag: tag(row.tag)?,
+                                count: row.count,
+                            })
+                        })
+                        .collect::<Result<_, IpcError>>()?,
+                })
+            })
+            .collect::<Result<_, IpcError>>()?,
+        added_by_month: s
+            .added_by_month
+            .into_iter()
+            .map(|row| StatsMonth {
+                month: row.month,
+                works: row.works,
+            })
+            .collect(),
+        reading: StatsReading {
+            total_ms: s.reading.total_ms,
+            sessions: s.reading.sessions,
+            pages_turned: s.reading.pages_turned,
+            days: s
+                .reading
+                .days
+                .into_iter()
+                .map(|row| StatsDay {
+                    date: row.date,
+                    ms: row.ms,
+                    pages_turned: row.pages_turned,
+                })
+                .collect(),
+            top_works: s
+                .reading
+                .top_works
+                .into_iter()
+                .map(|row| StatsWork {
+                    work_id: WorkId(row.work_id.0),
+                    edition_id: EditionId(row.edition_id.0),
+                    title: row.title,
+                    cover_rev: Some(row.cover_rev),
+                    ms: row.ms,
+                    sessions: row.sessions,
+                })
+                .collect(),
+        },
+    })
 }
 
 pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary) -> JobsSummary {
