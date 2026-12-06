@@ -13,7 +13,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Mutex, OnceLock,
     },
 };
@@ -49,7 +49,7 @@ struct DailyFile {
 struct FileLogger {
     directory: PathBuf,
     clock: Box<dyn Fn() -> LogTime + Send + Sync>,
-    level: LevelFilter,
+    level: AtomicU8,
     max_file_bytes: u64,
     daily: Mutex<Option<DailyFile>>,
     reported_io_failure: AtomicBool,
@@ -65,7 +65,7 @@ impl FileLogger {
         Self {
             directory,
             clock: Box::new(clock),
-            level,
+            level: AtomicU8::new(level as u8),
             max_file_bytes,
             daily: Mutex::new(None),
             reported_io_failure: AtomicBool::new(false),
@@ -150,7 +150,7 @@ impl FileLogger {
 impl Log for FileLogger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         let target = metadata.target();
-        metadata.level() <= self.level
+        metadata.level() as u8 <= self.level.load(Ordering::Relaxed)
             && (target.starts_with("benzi_") || matches!(target, "ui" | "panic" | "scan"))
     }
 
@@ -200,10 +200,59 @@ pub(crate) fn install(data: &Path) {
     let logger = LOGGER
         .get_or_init(|| FileLogger::new(data.join("logs"), LogTime::now, level, MAX_FILE_BYTES));
     if log::set_logger(logger).is_ok() {
-        log::set_max_level(logger.level);
+        log::set_max_level(level);
         if logger.cleanup().is_err() {
             logger.warn_once();
         }
+    }
+}
+
+pub(crate) fn set_level(level: benzi_core::db::repo::settings::LogLevel) {
+    use benzi_core::db::repo::settings::LogLevel;
+    if let Some(logger) = LOGGER.get() {
+        let level = match level {
+            LogLevel::Info => LevelFilter::Info,
+            LogLevel::Debug => LevelFilter::Debug,
+        };
+        logger.level.store(level as u8, Ordering::Relaxed);
+        log::set_max_level(level);
+    }
+}
+
+// 预检之前无法确认数据目录可写。只在独立且确认不与配置目录重叠的位置记日志。
+fn fallback_error(target: &str, message: &str) {
+    let _ = writeln!(io::stderr().lock(), "ERROR {target} {message}");
+    let Ok(temp) = std::env::temp_dir().canonicalize() else {
+        return;
+    };
+    let directory = temp.join("benzi-manager-startup");
+    for variable in ["BENZI_LIBRARY", "BENZI_DATA_DIR"] {
+        if let Some(path) = std::env::var_os(variable).filter(|path| !path.is_empty()) {
+            let path = PathBuf::from(path);
+            let resolved = paths::resolve(&path).or_else(|_| std::path::absolute(&path));
+            if !resolved.is_ok_and(|path| !paths::overlaps(&directory, &path)) {
+                return;
+            }
+        }
+    }
+    if prepare_directory(&directory).is_ok() {
+        let logger = FileLogger::new(
+            directory.join("logs"),
+            LogTime::now,
+            LevelFilter::Error,
+            MAX_FILE_BYTES,
+        );
+        let _ = logger.write_record(Level::Error, target, message);
+    }
+}
+
+fn error_record(target: &str, message: &str) {
+    let message = message.replace(['\r', '\n'], " ");
+    if LOGGER
+        .get()
+        .is_none_or(|logger| logger.write_record(Level::Error, target, &message).is_err())
+    {
+        fallback_error(target, &message);
     }
 }
 
@@ -219,7 +268,9 @@ pub(crate) fn install_panic_hook() {
             .copied()
             .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
             .unwrap_or("未知异常");
-        log::error!(target: "panic", "位置={} 消息={}", position.as_deref().unwrap_or("?"), private_text(message));
+        let position = position.as_deref().unwrap_or("?");
+        let message = private_text(message);
+        error_record("panic", &format!("位置={position} 消息={message}"));
     }));
 }
 
@@ -286,11 +337,11 @@ pub(crate) fn open_logs(_data: &Path) -> Result<(), IpcError> {
     Err(error(ErrorCode::NotImplemented))
 }
 
-pub(crate) fn service_error(error: &IpcError) {
-    log::error!(
-        "后台服务启动失败 code={} {}",
-        core_code(error.code).as_str(),
-        error.message
+pub(crate) fn startup_error(step: &str, error: &IpcError) {
+    let code = core_code(error.code).as_str();
+    error_record(
+        "startup",
+        &format!("启动失败 步骤={step} code={code} {}", error.message),
     );
 }
 

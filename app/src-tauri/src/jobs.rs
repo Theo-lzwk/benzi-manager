@@ -227,13 +227,7 @@ fn cover(service: &Arc<Service>, job: &Job, ctx: &JobContext) -> Result<JobOutco
         .edition_now(id)?
         .ok_or(JobError::Code(ErrorCode::Cancelled))?;
     let root = edition.location.root_id;
-    if service
-        .root_mount(&source)
-        .map_err(JobError::Code)?
-        .is_none()
-    {
-        return Ok(JobOutcome::Requeue);
-    }
+    service.root_mount(&source).map_err(JobError::Code)?;
     let mount_service = Arc::downgrade(service);
     let ready_guard = service.removing_roots.clone();
     let events = service.events.clone();
@@ -261,7 +255,11 @@ fn cover(service: &Arc<Service>, job: &Job, ctx: &JobContext) -> Result<JobOutco
             }
         },
     );
-    handler.run(job, ctx)
+    let outcome = handler.run(job, ctx);
+    if !matches!(outcome, Ok(JobOutcome::Done)) {
+        service.root_mount(&source).map_err(JobError::Code)?;
+    }
+    outcome
 }
 
 #[derive(PartialEq, Eq)]
@@ -390,9 +388,9 @@ fn scan_root(
     if !enabled || ctx.is_cancelled() {
         return Err(JobError::Code(ErrorCode::Cancelled));
     }
-    let Some(mount) = service.fresh_mount(volume).map_err(JobError::Code)? else {
-        return Ok(JobOutcome::Requeue);
-    };
+    let mount = service
+        .available_mount(volume, &rel)
+        .map_err(JobError::Code)?;
     let path = benzi_platform::volume_path(&mount, &rel)
         .map_err(|e| JobError::Code(ErrorCode::parse(e.code()).unwrap_or(ErrorCode::Io)))?;
     let settings = service.db.read(settings::get)?;
@@ -517,6 +515,11 @@ fn scan_root(
     if status == ScanStatus::Cancelled {
         return Err(JobError::Code(ErrorCode::Cancelled));
     }
+    if result.is_err() {
+        service
+            .available_mount(volume, &rel)
+            .map_err(JobError::Code)?;
+    }
     match result {
         Ok(_) => Ok(JobOutcome::Done),
         Err(e) if matches!(e.code(), ErrorCode::Busy | ErrorCode::LibraryOffline) => {
@@ -540,25 +543,17 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
     let fingerprint = if let Some(fingerprint) = edition.fingerprint {
         fingerprint
     } else {
-        let Some(mount) = service.root_mount(&source).map_err(JobError::Code)? else {
-            return Ok(JobOutcome::Requeue);
-        };
-        let location = source
-            .resolve(&mount)
-            .map_err(|e| JobError::Code(e.code()))?;
+        let mount = service.root_mount(&source).map_err(JobError::Code)?;
+        let recheck = |code| JobError::Code(service.root_mount(&source).err().unwrap_or(code));
+        let location = source.resolve(&mount).map_err(|e| recheck(e.code()))?;
         let bytes = match source.format {
             editions::EditionFormat::Folder => folder_fp(&location.path),
             editions::EditionFormat::Zip | editions::EditionFormat::Cbz => {
                 benzi_core::fingerprint::zip_fp(&location.path)
             }
         }
-        .map_err(|e| JobError::Code(e.code()))?;
-        if service
-            .root_mount(&source)
-            .map_err(JobError::Code)?
-            .as_ref()
-            != Some(&mount)
-        {
+        .map_err(|e| recheck(e.code()))?;
+        if service.root_mount(&source).map_err(JobError::Code)? != mount {
             return Ok(JobOutcome::Requeue);
         }
         editions::Fingerprint {

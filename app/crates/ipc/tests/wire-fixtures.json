@@ -26,6 +26,7 @@
     "path": null,
     "lastKnownPath": "示例",
     "online": false,
+    "offlineReason": "volume_offline",
     "enabled": true,
     "editionCount": 3,
     "missingCount": 0,
@@ -140,7 +141,14 @@
     "thumbThreads": null,
     "thumbSize": 400,
     "thumbQuality": 80,
-    "heartRatings": [12, 16, 20]
+    "heartRatings": [12, 16, 20],
+    "logLevel": "info"
+  },
+  "StatsArgs": { "utcOffsetMinutes": 120 },
+  "StatsOverview": {
+    "works": 0, "editions": 0, "pages": 0, "bytes": 0, "missingEditions": 0,
+    "formats": [], "ratings": [], "tags": [], "addedByMonth": [],
+    "reading": { "totalMs": 0, "sessions": 0, "pagesTurned": 0, "days": [], "topWorks": [] }
   },
   "AddRootArgs": { "path": "C:/ipc-example" },
   "RemoveRootArgs": { "rootId": 2 },
@@ -161,7 +169,8 @@
     "sessionId": 18, "editionId": 4, "workId": 3, "title": "Synthetic atlas",
     "coverRev": "0123456789abcdef", "startedAt": 1700000000000, "endedAt": 1700000030000,
     "startPage": 0, "endPage": 1, "maxPage": 2, "pageCount": 12, "pagesTurned": 3,
-    "available": true
+    "available": true,
+    "unavailable": null
   },
   "HistoryPage": { "entries": [], "next": null },
   "HistoryDeleteArgs": { "sessionIds": [18, 21] },
