@@ -1,5 +1,9 @@
 import { useState } from "react";
-import { displayDate, displayPath } from "../../components/displays";
+import {
+  displayDate,
+  displayPath,
+  unavailableLabels,
+} from "../../components/displays";
 import {
   ConfirmDialog,
   EmptyState,
@@ -155,13 +159,21 @@ export function RootsPage({
       )}
       {roots?.map((root) => {
         const isScanning = root.scanning || scanning.has(root.id);
+        const reason = root.offlineReason ?? null;
+        const status = root.online
+          ? "在线"
+          : reason === "root_missing"
+            ? "找不到根目录"
+            : reason === "volume_offline"
+              ? unavailableLabels.volume_offline
+              : "离线";
         return (
           <article className="root-card" key={root.id}>
             <div className="root-title">
               <Icon name={root.online ? "folder" : "offline"} />
               <h3>{root.displayName}</h3>
               <span className={root.online ? "status-ok" : "status-offline"}>
-                {root.online ? "在线" : "离线"}
+                {status}
               </span>
               {isScanning && <span className="scan-label">正在扫描</span>}
             </div>
@@ -175,7 +187,15 @@ export function RootsPage({
               </div>
               <div>
                 <dt>失效数</dt>
-                <dd>{root.missingCount.toLocaleString("zh-CN")}</dd>
+                <dd>
+                  {root.missingCount.toLocaleString("zh-CN")}
+                  {root.missingCount > 0 && (
+                    <span className="muted">
+                      {" "}
+                      · {unavailableLabels.missing}
+                    </span>
+                  )}
+                </dd>
               </div>
               <div>
                 <dt>上次全量扫描</dt>

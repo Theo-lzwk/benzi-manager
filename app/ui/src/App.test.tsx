@@ -59,7 +59,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test("显示版本和只读设置，深浅主题可切换", async () => {
+test("显示版本、数据与日志目录，深浅主题可切换", async () => {
   const mock = createLibraryMock(0, lifetime.signal);
   const openLogs = vi.fn(() => null);
   const info: AppInfo = {
@@ -99,7 +99,7 @@ test("显示版本和只读设置，深浅主题可切换", async () => {
   fireEvent.click(settings);
   expect(settings.getAttribute("aria-current")).toBe("page");
   expect(screen.getByText(String.raw`X:\示例数据`)).toBeTruthy();
-  expect(screen.getByText(String.raw`X:\示例数据\logs`)).toBeTruthy();
+  expect(await screen.findByText(String.raw`X:\示例数据\logs`)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "打开日志文件夹" }));
   expect(openLogs).toHaveBeenCalledOnce();
   expect(await screen.findByText("扫描线程数")).toBeTruthy();
@@ -122,6 +122,63 @@ test("显示版本和只读设置，深浅主题可切换", async () => {
   expect(document.documentElement.dataset.theme).toBe("dark");
   expect(localStorage.getItem("benzi.ui.theme")).toBe("dark");
   await screen.findByRole("heading", { name: "本子管理器 v9.9.9-test" });
+});
+
+test("根目录区分磁盘未连接、根目录找不到和目录内的失效版本", async () => {
+  const mock = createLibraryMock(2, lifetime.signal);
+  const root: RootDto = {
+    id: 1,
+    volumeId: 1,
+    displayName: "示例目录",
+    path: null,
+    lastKnownPath: "X:/示例目录",
+    online: false,
+    enabled: true,
+    editionCount: 2,
+    missingCount: 0,
+    lastFullScanAt: null,
+    lastCheckAt: null,
+    scanning: false,
+  };
+  mockIPC(
+    (command, payload) =>
+      command === "roots_list"
+        ? ([
+            {
+              ...root,
+              displayName: "示例磁盘",
+              offlineReason: "volume_offline",
+            },
+            {
+              ...root,
+              id: 2,
+              displayName: "示例根目录",
+              offlineReason: "root_missing",
+            },
+            {
+              ...root,
+              id: 3,
+              displayName: "示例失效版本",
+              online: true,
+              missingCount: 1,
+              offlineReason: null,
+            },
+            { ...root, id: 4, displayName: "示例旧记录" },
+          ] satisfies RootDto[])
+        : mock(command, payload),
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
+  for (const [name, reason] of [
+    ["示例磁盘", "磁盘未连接"],
+    ["示例根目录", "找不到根目录"],
+    ["示例失效版本", "文件已不在原位置"],
+    ["示例旧记录", "离线"],
+  ]) {
+    const heading = await screen.findByRole("heading", { name });
+    expect(heading.closest("article")?.textContent).toContain(reason);
+  }
 });
 
 test("占位命令显示功能未实现，app_info 的数据库错误有顶部横幅和可展开详情", async () => {
@@ -255,7 +312,7 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
   const offline = (
     await screen.findByRole("heading", { name: "示例归档" })
   ).closest("article")!;
-  expect(within(offline).getByText("离线")).toBeTruthy();
+  expect(within(offline).getByText("磁盘未连接")).toBeTruthy();
   expect(within(offline).getByText("Y:/示例归档")).toBeTruthy();
 
   const path = screen.getByRole("textbox", { name: "添加资料库文件夹" });

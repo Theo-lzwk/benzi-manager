@@ -1,0 +1,177 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { App } from "../../App";
+import type { StatsOverview } from "../../ipc";
+import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
+
+let lifetime: AbortController;
+const empty: StatsOverview = {
+  works: 0,
+  editions: 0,
+  pages: 0,
+  bytes: 0,
+  missingEditions: 0,
+  formats: [],
+  ratings: [],
+  tags: [],
+  addedByMonth: [],
+  reading: { totalMs: 0, sessions: 0, pagesTurned: 0, days: [], topWorks: [] },
+};
+
+function mount(data: StatsOverview) {
+  lifetime = new AbortController();
+  const mock = createLibraryMock(data.works ? 2 : 0, lifetime.signal);
+  const invoke = vi.fn((name: string, payload?: Parameters<typeof mock>[1]) => {
+    if (name === "stats_overview") return data;
+    return mock(name, payload);
+  });
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App preview={previewCover} />);
+  const nav = within(screen.getByRole("navigation", { name: "主导航" }));
+  const buttons = nav.getAllByRole("button");
+  const entry = nav.getByRole("button", { name: "数据统计" });
+  expect(buttons[buttons.indexOf(entry) - 1]).toBe(
+    nav.getByRole("button", { name: "阅读历史" }),
+  );
+  fireEvent.click(entry);
+  return invoke;
+}
+
+afterEach(() => {
+  lifetime?.abort();
+  cleanup();
+  clearMocks();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  localStorage.clear();
+});
+
+test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最常读作品", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 6, 12));
+  vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-570);
+  const invoke = mount({
+    ...empty,
+    works: 1234,
+    editions: 5,
+    pages: 321,
+    bytes: 2048,
+    missingEditions: 2,
+    formats: [{ format: "cbz", editions: 5, bytes: 2048 }],
+    ratings: [
+      { rating: null, works: 1230 },
+      { rating: 8.5, works: 4 },
+    ],
+    addedByMonth: [{ month: "2026-12", works: 1234 }],
+    reading: {
+      totalMs: 65_000,
+      sessions: 3,
+      pagesTurned: 9,
+      days: [{ date: "2026-12-06", ms: 65_000, pagesTurned: 9 }],
+      topWorks: [
+        {
+          workId: 1,
+          editionId: 1,
+          title: "示例常读作品",
+          coverRev: null,
+          ms: 65_000,
+          sessions: 3,
+        },
+      ],
+    },
+  });
+  for (const [label, value] of [
+    ["作品", "1,234"],
+    ["版本", "5"],
+    ["页数", "321"],
+    ["占用空间", "2.0 KB"],
+    ["失效版本", "2"],
+    ["会话数", "3"],
+    ["翻页数", "9"],
+  ]) {
+    const term = await screen.findByText(label, { selector: "dt" });
+    expect(term.nextElementSibling?.textContent).toBe(value);
+  }
+  for (const name of [
+    "格式分布，合计 5，最高 CBZ 5",
+    "评分分布，合计 1,234，最高 未评分 1,230",
+    "按月入库，合计 1,234，最高 2026-12 1,234",
+    "最近 90 天阅读时长，合计 1 分 5 秒，最高 2026-12-06 1 分 5 秒",
+  ])
+    expect(screen.getByRole("img", { name })).toBeTruthy();
+  expect(screen.getByTitle("CBZ · 5 个版本 · 2.0 KB")).toBeTruthy();
+  expect(screen.getByTitle("2026-12-06 · 1 分 5 秒 · 翻页 9 次")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("img", { name: /^最近 90 天/ })
+      .querySelectorAll("[title]"),
+  ).toHaveLength(90);
+  expect(invoke).toHaveBeenCalledWith("stats_overview", {
+    args: { utcOffsetMinutes: 570 },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  await waitFor(() =>
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "stats_overview"),
+    ).toHaveLength(2),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "示例常读作品" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("edition_open", {
+      args: { editionId: 1 },
+    }),
+  );
+});
+
+test("标签跳回资料库并传入包含条件，重置后清除正在使用的条件", async () => {
+  const tag = {
+    id: 1,
+    namespace: "personal",
+    name: "示例标签",
+    workCount: 2,
+  } as const;
+  const invoke = mount({
+    ...empty,
+    works: 2,
+    tags: [{ namespace: tag.namespace, total: 1, top: [{ tag, count: 2 }] }],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "示例标签 2" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("library_query", {
+      args: expect.objectContaining({ includeTags: [tag.id], excludeTags: [] }),
+    }),
+  );
+  expect(
+    screen.getByRole("button", { name: "资料库" }).getAttribute("aria-current"),
+  ).toBe("page");
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  await screen.findByRole("heading", { name: "日志" });
+  fireEvent.click(screen.getByRole("button", { name: "恢复界面偏好默认值" }));
+  fireEvent.click(screen.getByRole("button", { name: "恢复默认值" }));
+  expect(localStorage.getItem("benzi.ui.libraryQuery")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  await waitFor(() => {
+    const last = invoke.mock.calls
+      .filter(([name]) => name === "library_query")
+      .at(-1);
+    expect(last?.[1]).toMatchObject({
+      args: { includeTags: [], excludeTags: [] },
+    });
+  });
+});
+
+test("空库显示空状态并保留刷新入口", async () => {
+  mount(empty);
+  expect(
+    await screen.findByRole("heading", { name: "资料库暂无统计数据" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "刷新" })).toBeTruthy();
+});
