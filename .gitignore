@@ -1,10 +1,27 @@
+# 私密：个人笔记与样本（永不公开）
 /本子管理器/
-/data/
 /review/samples/
+
+# 运行期数据、测试数据与基准输出
+/data/
+
+# 构建产物
 /app/target/
 /app/ui/node_modules/
 /app/ui/dist/
 /app/src-tauri/target/
-*.log
+target/
+
+# 本机配置与凭据
 .env
 .env.*
+.claude/
+.vscode/
+.idea/
+*.local
+
+# 日志与系统文件
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
