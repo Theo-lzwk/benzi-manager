@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -136,6 +137,10 @@ function inputValue(name: string) {
   return screen.getByLabelText<HTMLInputElement>(name).value;
 }
 
+async function saveSettled() {
+  await waitFor(() => expect(screen.queryByText("正在保存…")).toBeNull());
+}
+
 test("读取设置失败时仍可打开日志文件夹", async () => {
   const invoke = vi.fn((name: string) => {
     if (name === "settings_get")
@@ -185,7 +190,9 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
   });
   change("封面线程数", "7");
   click("保存");
-  await screen.findByDisplayValue("6");
+  await saveSettled();
+  expect(inputValue("封面线程数")).toBe("7");
+  expect(inputValue("扫描线程数")).toBe("8");
   expect(
     screen.getByLabelText("封面线程数").getAttribute("aria-describedby"),
   ).toBe("thumbThreads-error");
@@ -207,7 +214,7 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
   expect(set).toHaveBeenCalledTimes(2);
 });
 
-test("保存写入后返回错误时，重读实际值并保留对应项错误", async () => {
+test("保存写入后返回错误时，保留用户输入和对应项错误，还原到重读的实际值", async () => {
   let effective = initial;
   const invoke = vi.fn((name: string) => {
     if (name === "settings_get") return effective;
@@ -226,13 +233,14 @@ test("保存写入后返回错误时，重读实际值并保留对应项错误",
   await screen.findByLabelText("监控静默秒数");
   change("监控静默秒数", "5");
   click("保存");
-  await screen.findByDisplayValue("7");
+  await saveSettled();
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "settings_get",
     "settings_set",
     "settings_get",
   ]);
-  expect(inputValue("扫描线程数")).toBe("8");
+  expect(inputValue("监控静默秒数")).toBe("5");
+  expect(inputValue("扫描线程数")).toBe("");
   expect(
     screen.getByLabelText("监控静默秒数").getAttribute("aria-describedby"),
   ).toBe("watchQuietSecs-error");
@@ -243,6 +251,8 @@ test("保存写入后返回错误时，重读实际值并保留对应项错误",
   change("监控静默秒数", "9");
   click("还原");
   expect(inputValue("监控静默秒数")).toBe("7");
+  expect(inputValue("扫描线程数")).toBe("8");
+  expect(document.getElementById("watchQuietSecs-error")).toBeNull();
 });
 
 test.each([
