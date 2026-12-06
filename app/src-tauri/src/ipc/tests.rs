@@ -134,7 +134,12 @@ fn invokes_every_command_through_the_registered_handler() {
         serde_json::from_str(include_str!("../../../crates/ipc/tests/wire-fixtures.json")).unwrap();
     // 模拟运行时照样注册打开日志命令，文件占用目标目录可阻止打开实际窗口。
     fs::write(data.path().join("logs"), []).unwrap();
-    let (app, window) = open_app(data.path());
+    let mut state = AppState::open(app_config(data.path()), |_| {}).unwrap();
+    state.data_dir_opener = |path| {
+        assert!(path.is_dir());
+        Ok(())
+    };
+    let (app, window) = mock_app(state);
     for command in COMMANDS {
         let body = match command.args_type() {
             Some(args) => {
@@ -148,7 +153,7 @@ fn invokes_every_command_through_the_registered_handler() {
             assert_eq!(info.version, "0.1.6-test");
         } else if matches!(
             command.name,
-            "app_log" | "app_window_close" | "window_set_fullscreen"
+            "app_log" | "app_open_data_dir" | "app_window_close" | "window_set_fullscreen"
         ) {
             call::<()>(&window, command.name, body);
         } else if command.name == "window_is_fullscreen" {
@@ -822,8 +827,17 @@ fn page_probe_reports_image_and_resolution_errors_through_ipc() {
             })
         }
 
-        fn volume_of(&self, _: &Path) -> Result<VolumeInfo, PlatformError> {
-            panic!("读页只应按序列号查询挂载点");
+        fn volume_of(&self, path: &Path) -> Result<VolumeInfo, PlatformError> {
+            assert_eq!(path, self.mount);
+            Ok(VolumeInfo {
+                mount: self.mount.clone(),
+                serial: 42,
+                guid_path: None,
+                label: None,
+                fs_name: None,
+                bus_type: benzi_platform::BusType::Unknown,
+                seek_penalty: None,
+            })
         }
     }
 
@@ -869,7 +883,13 @@ fn page_probe_reports_image_and_resolution_errors_through_ipc() {
             Ok(())
         })
         .unwrap();
-    let (_app, window) = mock_app(state);
+    service.db.write(|tx| {
+        tx.execute_batch("INSERT INTO reading_sessions(edition_id,started_at,ended_at,start_page,end_page,max_page,page_count,pages_turned) VALUES (1,0,10000,0,1,1,2,1);")?;
+        Ok(())
+    }).unwrap();
+    let (app, window) = mock_app(state);
+    app.state::<AppState>().start();
+    wait_for(|| service.scheduler().is_ok());
     let page_probe = |id, index| {
         call::<Option<ErrorCode>>(
             &window,
@@ -887,8 +907,84 @@ fn page_probe_reports_image_and_resolution_errors_through_ipc() {
     );
     assert_eq!(page_probe(2, 0), Some(ErrorCode::PathNotAllowed));
     assert_eq!(page_probe(3, 0), Some(ErrorCode::NotFound));
+    let root_reason = || call::<Vec<RootDto>>(&window, "roots_list", json!({}))[0].offline_reason;
+    let history = || {
+        call::<HistoryPage>(
+            &window,
+            "history_list",
+            json!({"args": {"before": null, "limit": 10}}),
+        )
+        .entries
+        .remove(0)
+    };
+    let assert_history = |expected| {
+        let entry = history();
+        assert_eq!(entry.unavailable, expected);
+        assert_eq!(entry.available, expected.is_none());
+    };
+    assert_eq!(root_reason(), None);
+    assert_history(None);
+
+    let reader = json!({"args": {"editionId": 1}});
+    service
+        .stop_watching(benzi_core::db::repo::RootId(1))
+        .unwrap();
+    fs::rename(&library, temp.path().join("synthetic-renamed")).unwrap();
+    service.monitor().unwrap().check_now().unwrap();
+    assert_eq!(
+        fail(&window, "edition_open", reader.clone()),
+        ErrorCode::RootMissing
+    );
+    assert_eq!(page_probe(1, 0), Some(ErrorCode::RootMissing));
+    assert_eq!(root_reason(), Some(RootOfflineReason::RootMissing));
+    assert_history(Some(HistoryUnavailable::RootMissing));
+    fs::write(&library, b"synthetic non-directory").unwrap();
+    assert_eq!(page_probe(1, 0), Some(ErrorCode::RootMissing));
+    let context = crate::protocol::Context(service.clone());
+    for route in ["page/1/0", "cover/1"] {
+        let url = format!("http://benzi.localhost/{route}?v=0123456789abcdef");
+        let response = protocol::handle(protocol::parse("GET", &url).unwrap(), &context);
+        assert_eq!(response.status, 404);
+        assert!(response
+            .headers
+            .contains(&("X-Benzi-Error".into(), "root_missing".into())));
+    }
+    let full: JobId = call(
+        &window,
+        "roots_rescan",
+        json!({"args":{"rootId":1,"mode":"full"}}),
+    );
+    wait_for(|| {
+        service
+            .db
+            .read(|conn| {
+                Ok(jobs::get(conn, DbJobId(full.0))?.is_some_and(|job| {
+                    job.state == jobs::JobState::Queued
+                        && job.last_error == Some(CoreCode::RootMissing)
+                        && job.attempts == 0
+                }))
+            })
+            .unwrap()
+    });
+
     probe.online.store(false, Ordering::Relaxed);
+    service.monitor().unwrap().check_now().unwrap();
+    assert_eq!(
+        fail(&window, "edition_open", reader),
+        ErrorCode::LibraryOffline
+    );
     assert_eq!(page_probe(1, 0), Some(ErrorCode::LibraryOffline));
+    assert_eq!(root_reason(), Some(RootOfflineReason::VolumeOffline));
+    assert_history(Some(HistoryUnavailable::VolumeOffline));
+    service
+        .db
+        .write(|tx| {
+            tx.execute("UPDATE editions SET status='missing' WHERE id=1", [])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_history(Some(HistoryUnavailable::Missing));
+    app.state::<AppState>().shutdown();
 }
 
 #[cfg(windows)]
@@ -1165,7 +1261,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     fs::remove_dir(&library).unwrap();
     assert_eq!(
         fail(&window, "edition_open", open_body),
-        benzi_ipc::ErrorCode::LibraryOffline
+        benzi_ipc::ErrorCode::RootMissing
     );
     let cached = protocol::handle(protocol::parse("GET", &cover_url).unwrap(), &context);
     assert_eq!(cached.status, 200);
@@ -1521,8 +1617,11 @@ fn logging_survives_an_unavailable_database_after_path_verification() {
 
     let (_temp, unverified) = uncheckpointed_db();
     let before = file_metadata(&unverified);
-    let state =
-        AppState::open_logged(app_config(&unverified), std::time::Instant::now(), |_| {}).unwrap();
+    let state = AppState::open_logged(
+        Ok(app_config(&unverified)),
+        std::time::Instant::now(),
+        |_| {},
+    );
     let (app, window) = mock_app(state);
     assert!(app.state::<AppState>().verified_data_dir().is_none());
     assert_eq!(
@@ -1538,8 +1637,11 @@ fn logging_survives_an_unavailable_database_after_path_verification() {
         b"synthetic invalid database",
     )
     .unwrap();
-    let mut state =
-        AppState::open_logged(app_config(data.path()), std::time::Instant::now(), |_| {}).unwrap();
+    let mut state = AppState::open_logged(
+        Ok(app_config(data.path())),
+        std::time::Instant::now(),
+        |_| {},
+    );
     let status = state.services_status();
     assert_eq!(status.state, ServicesState::Failed);
     let code = status.error.unwrap().code;
@@ -1548,7 +1650,7 @@ fn logging_survives_an_unavailable_database_after_path_verification() {
         log.lines().any(|line| {
             line.contains(" ERROR ")
                 && line.contains(&format!(
-                    "后台服务启动失败 code={}",
+                    "启动失败 步骤=打开或迁移主库 code={}",
                     crate::error::core_code(code).as_str()
                 ))
         }),
@@ -2074,4 +2176,249 @@ fn batch_commands_share_manual_rules_and_emit_one_library_change() {
     );
     assert_event(&[], true);
     state.shutdown();
+}
+
+#[test]
+fn copied_roots_manifest_boots_an_empty_library() {
+    struct EmptyProbe;
+    impl VolumeProbe for EmptyProbe {
+        fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+            Ok(MountedVolumes {
+                volumes: Vec::new(),
+                skipped: Vec::new(),
+            })
+        }
+
+        fn volume_of(&self, _: &Path) -> Result<VolumeInfo, PlatformError> {
+            Err(PlatformError::PermissionDenied)
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source-data");
+    let data = temp.path().join("fresh-data");
+    let root = temp.path().join("synthetic-root");
+    for dir in [&source, &data, &root] {
+        fs::create_dir(dir).unwrap();
+    }
+    let library = LibraryDb::open(&source).unwrap();
+    library
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,42,0);
+             INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+             VALUES (1,1,'synthetic-root','Synthetic',0);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    crate::paths::write_roots_file(
+        &source,
+        &[crate::paths::RegisteredRoot {
+            path: root.canonicalize().unwrap(),
+            volume_serial: 42,
+            rel_path: "synthetic-root".into(),
+        }],
+    )
+    .unwrap();
+    fs::copy(source.join("roots.json"), data.join("roots.json")).unwrap();
+    assert!(!data.join("library.db").exists());
+    let (tx, rx) = mpsc::channel();
+    let state = AppState::open_for_window(
+        app_config(&data),
+        move |event| {
+            if let crate::events::Event::Services(status) = event {
+                let _ = tx.send(status);
+            }
+        },
+        Arc::new(EmptyProbe),
+        std::time::Instant::now(),
+        |_| {},
+        |step, error| panic!("{step}: {error}"),
+    );
+    let (app, window) = mock_app(state);
+    let state = app.state::<AppState>();
+    state.start();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().state,
+        ServicesState::Ready
+    );
+    assert!(data.join("library.db").is_file());
+    assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
+    assert_eq!(fs::read_to_string(data.join("roots.json")).unwrap(), "[]\n");
+    let stats: StatsOverview = call(
+        &window,
+        "stats_overview",
+        json!({"args":{"utcOffsetMinutes":840}}),
+    );
+    assert_eq!(stats.works, 0);
+    assert_eq!(
+        fail(
+            &window,
+            "stats_overview",
+            json!({"args":{"utcOffsetMinutes":841}})
+        ),
+        ErrorCode::InvalidArgument
+    );
+    state.shutdown();
+}
+
+#[test]
+fn startup_preflight_failure_reaches_app_info_with_log_step() {
+    let data = tempfile::tempdir().unwrap();
+    fs::create_dir(data.path().join("library.db")).unwrap();
+    let reports = std::cell::RefCell::new(Vec::new());
+    let state = AppState::open_for_window(
+        app_config(data.path()),
+        |_| {},
+        Arc::new(benzi_core::volumes::PlatformVolumeProbe),
+        std::time::Instant::now(),
+        |_| panic!("预检失败的数据目录须保持只读"),
+        |step, error| reports.borrow_mut().push((step.to_owned(), error.code)),
+    );
+    assert!(state.webview_data_dir().is_none());
+    assert_eq!(
+        reports.into_inner(),
+        [("主库与根目录清单预检".into(), ErrorCode::PathNotAllowed)]
+    );
+    let (_app, window) = mock_app(state);
+    let info: AppInfo = call(&window, "app_info", json!({}));
+    assert_eq!(info.services.state, ServicesState::Failed);
+    assert_eq!(info.services.error.unwrap().code, ErrorCode::PathNotAllowed);
+    assert!(!data.path().join("benzi.lock").exists());
+}
+
+#[test]
+fn startup_manifest_sync_failure_reaches_app_info_with_log_step() {
+    let data = tempfile::tempdir().unwrap();
+    let reports = std::cell::RefCell::new(Vec::new());
+    let state = AppState::open_for_window(
+        app_config(data.path()),
+        |_| {},
+        Arc::new(benzi_core::volumes::PlatformVolumeProbe),
+        std::time::Instant::now(),
+        |path| fs::create_dir(path.join("roots.json")).unwrap(),
+        |step, error| reports.borrow_mut().push((step.to_owned(), error.code)),
+    );
+    assert_eq!(
+        reports.into_inner(),
+        [("同步根目录清单".into(), ErrorCode::PathNotAllowed)]
+    );
+    let (_app, window) = mock_app(state);
+    let info: AppInfo = call(&window, "app_info", json!({}));
+    assert_eq!(info.services.state, ServicesState::Failed);
+    assert_eq!(info.services.error.unwrap().code, ErrorCode::PathNotAllowed);
+}
+
+#[test]
+fn settings_set_validates_each_key_and_returns_effective_values() {
+    if !in_log_test_child(
+        "ipc::tests::settings_set_validates_each_key_and_returns_effective_values",
+    ) {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let state = AppState::open_logged(
+        Ok(app_config(data.path())),
+        std::time::Instant::now(),
+        |_| {},
+    );
+    let (_app, window) = mock_app(state);
+    let default: Settings = call(&window, "settings_get", json!({}));
+    let valid = json!({
+        "scanThreads": 64, "watchQuietSecs": 1, "thumbThreads": 1,
+        "thumbSize": 1024, "thumbQuality": 100, "heartRatings": [0, 10, 20],
+        "logLevel": "debug"
+    });
+    for (field, key, invalid) in [
+        ("scanThreads", "scan.threads", json!(65)),
+        ("watchQuietSecs", "scan.watch_quiet_secs", json!(0)),
+        ("thumbThreads", "thumbs.threads", json!(-1)),
+        ("thumbSize", "thumbs.size", json!(127)),
+        ("thumbQuality", "thumbs.quality", json!(256)),
+        ("heartRatings", "folders.heart_ratings", json!([0, 10, 21])),
+        ("logLevel", "log.level", json!("warn")),
+    ] {
+        let mut args = valid.clone();
+        args[field] = invalid;
+        let response =
+            get_ipc_response(&window, request("settings_set", json!({"args": args}))).unwrap_err();
+        let error: IpcError = serde_json::from_value(response).unwrap();
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{field}");
+        assert!(error.detail.unwrap().contains(key), "{field}");
+        assert_eq!(
+            call::<Settings>(&window, "settings_get", json!({})),
+            default
+        );
+    }
+    let effective: Settings = call(&window, "settings_set", json!({"args": valid}));
+    assert_eq!(serde_json::to_value(&effective).unwrap(), valid);
+    assert_eq!(
+        call::<Settings>(&window, "settings_get", json!({})),
+        effective
+    );
+    assert_eq!(log::max_level(), log::LevelFilter::Debug);
+    log::debug!("测试调试日志");
+    assert!(read_logs(data.path()).contains("测试调试日志"));
+    call::<Settings>(&window, "settings_set", json!({"args": default}));
+    assert_eq!(log::max_level(), log::LevelFilter::Info);
+}
+
+#[test]
+fn queued_full_scan_subsumes_full_and_incremental_requests_for_its_root() {
+    let data = tempfile::tempdir().unwrap();
+    let state = AppState::open(app_config(data.path()), |_| {}).unwrap();
+    let service = state.service().unwrap();
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,1,0);
+             INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES
+             (1,1,'a','Synthetic A',0),(2,1,'b','Synthetic B',0);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (_app, window) = mock_app(state);
+    let rescan = |root, mode| {
+        call::<JobId>(
+            &window,
+            "roots_rescan",
+            json!({"args":{"rootId":root,"mode":mode}}),
+        )
+    };
+    let full = rescan(1, "full");
+    assert_eq!(rescan(1, "full"), full);
+    assert_eq!(rescan(1, "incremental"), full);
+    assert_ne!(rescan(2, "incremental"), full);
+    let queued = service
+        .db
+        .read(|conn| {
+            Ok(conn.query_row(
+        "SELECT count(*) FROM jobs WHERE target_kind='root' AND target_id=1 AND state='queued'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )?)
+        })
+        .unwrap();
+    assert_eq!(queued, 1);
+}
+
+#[test]
+fn panic_hook_records_location_and_message_in_the_daily_log() {
+    if !in_log_test_child("ipc::tests::panic_hook_records_location_and_message_in_the_daily_log") {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    crate::logging::install(data.path());
+    crate::logging::install_panic_hook();
+    assert!(std::panic::catch_unwind(|| panic!("合成启动测试异常")).is_err());
+    let log = read_logs(data.path());
+    assert!(
+        log.lines()
+            .any(|line| line.contains(" ERROR panic: 位置=tests.rs:")
+                && line.contains("消息=合成启动测试异常")),
+        "{log}"
+    );
 }

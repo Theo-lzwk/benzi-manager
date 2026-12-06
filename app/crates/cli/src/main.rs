@@ -3,6 +3,7 @@ mod bench;
 mod history_bench;
 mod mutate;
 mod query_bench;
+mod stats_bench;
 mod thumbs_bench;
 mod watch_bench;
 
@@ -149,6 +150,7 @@ benzi watch-bench --dir <合成库下的空目录> [--books 100] [--quiet-ms 300
         println!("benzi thumbs-bench --library <目录> [--books 500] [--threads 1,10] [--seed 42]");
         println!("benzi query-bench [--rounds 5]");
         println!("benzi history-bench");
+        println!("benzi stats-bench");
         return Ok(());
     }
     let mut opts = Args::parse(args)?;
@@ -163,6 +165,7 @@ benzi watch-bench --dir <合成库下的空目录> [--books 100] [--quiet-ms 300
         Some("watch-bench") => watch_bench::run(opts),
         Some("query-bench") => query_bench::run(opts),
         Some("history-bench") => history_bench::run(opts),
+        Some("stats-bench") => stats_bench::run(opts),
         _ => bail!("未知命令"),
     }
 }

@@ -1,6 +1,6 @@
 //! 阅读会话维护和历史分页。
 
-use super::{editions, settings, EditionId, VolumeId, WorkId};
+use super::{editions, settings, EditionId, RootId, VolumeId, WorkId};
 use crate::{error::DbError, thumbs};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -81,6 +81,14 @@ pub struct HistoryCursor {
     pub id: i64,
 }
 
+/// 阅读历史中版本不可用的原因。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unavailable {
+    VolumeOffline,
+    RootMissing,
+    Missing,
+}
+
 /// 会话及其版本当前的展示信息。
 #[derive(Debug)]
 pub struct HistoryEntry {
@@ -97,6 +105,7 @@ pub struct HistoryEntry {
     pub page_count: u32,
     pub pages_turned: i64,
     pub available: bool,
+    pub unavailable: Option<Unavailable>,
 }
 
 /// 一页历史及下一页游标。
@@ -114,7 +123,7 @@ macro_rules! list_sql {
             "  ORDER BY ended_at DESC, id DESC LIMIT ?1
              )
              SELECT p.id,p.edition_id,w.id,w.title,p.started_at,p.ended_at,p.start_page,p.end_page,
-                    p.max_page,p.page_count,p.pages_turned,e.status,r.volume_id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo
+                    p.max_page,p.page_count,p.pages_turned,e.status,r.volume_id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,r.id
              FROM page p JOIN editions e ON e.id=p.edition_id
              JOIN works w ON w.id=e.work_id JOIN roots r ON r.id=e.root_id
              ORDER BY p.ended_at DESC, p.id DESC"
@@ -128,6 +137,18 @@ pub fn list(
     before: Option<HistoryCursor>,
     limit: i64,
     is_online: impl Fn(VolumeId) -> bool,
+) -> Result<HistoryPage, DbError> {
+    list_with_availability(conn, before, limit, |_, volume| {
+        (!is_online(volume)).then_some(Unavailable::VolumeOffline)
+    })
+}
+
+/// 读取历史，并根据根目录与卷状态为每条有效版本标注可用性。
+pub fn list_with_availability(
+    conn: &Connection,
+    before: Option<HistoryCursor>,
+    limit: i64,
+    unavailable: impl Fn(RootId, VolumeId) -> Option<Unavailable>,
 ) -> Result<HistoryPage, DbError> {
     if !(1..=200).contains(&limit) {
         return Err(DbError::InvalidArgument("每页历史记录须为 1 至 200 条"));
@@ -146,6 +167,12 @@ pub fn list(
     let mut entries = Vec::with_capacity(limit as usize);
     while entries.len() < limit as usize {
         let Some(row) = rows.next()? else { break };
+        let unavailable =
+            if row.get::<_, editions::EditionStatus>(11)? == editions::EditionStatus::Ok {
+                unavailable(row.get(17)?, row.get(12)?)
+            } else {
+                Some(Unavailable::Missing)
+            };
         entries.push(HistoryEntry {
             session_id: row.get(0)?,
             edition_id: row.get(1)?,
@@ -158,8 +185,8 @@ pub fn list(
             max_page: row.get(8)?,
             page_count: row.get(9)?,
             pages_turned: row.get(10)?,
-            available: row.get::<_, editions::EditionStatus>(11)? == editions::EditionStatus::Ok
-                && is_online(row.get(12)?),
+            available: unavailable.is_none(),
+            unavailable,
             cover_rev: thumbs::cover_rev(
                 editions::fingerprint(row, 15, 16)?,
                 row.get(13)?,

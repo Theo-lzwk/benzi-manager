@@ -274,6 +274,7 @@ pub(crate) fn check_data_dir(
             check_file_destination(&data.join(format!("{name}{suffix}")))?;
         }
     }
+    let db = data.join("library.db");
     let manifest = data.join(ROOTS_FILE);
     check_file_destination(&manifest)?;
     match fs::read(&manifest) {
@@ -289,6 +290,8 @@ pub(crate) fn check_data_dir(
             match manifest {
                 RootPaths::Registered(roots) => {
                     check_registered_roots(data, &roots, probe)?;
+                    // 清单用于写入前的路径防护。新库没有可继承的根目录登记。
+                    let roots = if db.is_file() { roots } else { Vec::new() };
                     return Ok(DataPreflight::Verified(roots));
                 }
                 RootPaths::Legacy(paths) => {
@@ -302,7 +305,6 @@ pub(crate) fn check_data_dir(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Ok(database_fault(0, io_error(e))),
     }
-    let db = data.join("library.db");
     match fs::symlink_metadata(&db) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(DataPreflight::Verified(Vec::new()));
@@ -501,24 +503,29 @@ impl RootsManifest {
     }
 
     pub(crate) fn sync(&mut self, db: &LibraryDb, data: &Path, probe: &dyn VolumeProbe) {
-        if !self.pending {
-            return;
-        }
-        let result = db
-            .read(|conn| Ok(registered_roots(conn, probe, &self.entries)))
-            .map_err(database)
-            .and_then(|result| result)
-            .and_then(|entries| {
-                self.entries = entries;
-                self.write(data).or_else(|_| self.write(data))
-            });
-        match result {
-            Ok(()) => self.pending = false,
-            Err(e) => log::warn!(
+        if let Err(e) = self.try_sync(db, data, probe) {
+            log::warn!(
                 "根目录清单待同步 code={}",
                 crate::error::core_code(e.code).as_str()
-            ),
+            );
         }
+    }
+
+    pub(crate) fn try_sync(
+        &mut self,
+        db: &LibraryDb,
+        data: &Path,
+        probe: &dyn VolumeProbe,
+    ) -> Result<(), IpcError> {
+        if !self.pending {
+            return Ok(());
+        }
+        self.entries = db
+            .read(|conn| Ok(registered_roots(conn, probe, &self.entries)))
+            .map_err(database)??;
+        self.write(data).or_else(|_| self.write(data))?;
+        self.pending = false;
+        Ok(())
     }
 
     fn write(&mut self, data: &Path) -> Result<(), IpcError> {
