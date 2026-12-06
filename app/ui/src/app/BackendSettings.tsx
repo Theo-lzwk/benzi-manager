@@ -133,8 +133,17 @@ export function BackendSettings({
         key && Object.hasOwn(settingKeys, key)
           ? settingKeys[key as keyof typeof settingKeys]
           : undefined;
+      const message = field ? undefined : errorMessage(error);
       if (field) setErrors({ [field]: error.message });
-      else setFailure(errorMessage(error));
+      else setFailure(message);
+      try {
+        const applied = await commands.settingsGet();
+        setEffective(applied);
+        setDraft(makeDraft(applied));
+      } catch (refreshError) {
+        const refreshMessage = `重新读取设置失败（${errorMessage(toIpcError(refreshError))}）`;
+        setFailure(message ? `${message}。${refreshMessage}` : refreshMessage);
+      }
     } finally {
       setSaving(false);
     }

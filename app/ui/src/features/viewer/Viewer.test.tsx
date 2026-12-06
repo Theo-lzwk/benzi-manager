@@ -548,7 +548,7 @@ test.each([
   ["root_missing", "找不到资料库根目录"],
   ["unsupported_format", "不支持此页面的格式"],
   ["corrupt_file", "文件已损坏"],
-  ["not_found", "文件已不在原位置"],
+  ["not_found", "找不到这一页（文件可能已被移动或删除）"],
   ["io", "读取页面失败"],
   [null, "图像解码失败"],
 ] as const)("坏页探测 %s，点击重试可恢复", async (code, message) => {

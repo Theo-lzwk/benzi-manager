@@ -131,6 +131,44 @@ test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最�
   );
 });
 
+test("格式和评分图表的每根柱子都显示类别和数值，包括全部评分档位", async () => {
+  const ratings = [
+    { rating: null, works: 5 },
+    ...Array.from({ length: 21 }, (_, index) => ({
+      rating: index / 2,
+      works: index + 1,
+    })),
+  ];
+  mount({
+    ...empty,
+    works: 236,
+    editions: 6,
+    formats: [
+      { format: "folder", editions: 3, bytes: 300 },
+      { format: "zip", editions: 2, bytes: 200 },
+      { format: "cbz", editions: 1, bytes: 100 },
+    ],
+    ratings,
+  });
+  const formats = within(await screen.findByRole("img", { name: /^格式分布/ }));
+  for (const [label, value] of [
+    ["文件夹", 3],
+    ["ZIP", 2],
+    ["CBZ", 1],
+  ]) {
+    const bar = within(formats.getByTitle(new RegExp(`^${label} · `)));
+    expect(bar.getByText(label)).toBeTruthy();
+    expect(bar.getByText(String(value))).toBeTruthy();
+  }
+  const scores = within(screen.getByRole("img", { name: /^评分分布/ }));
+  for (const { rating, works } of ratings) {
+    const label = rating === null ? "未评分" : `${rating} 分`;
+    const bar = within(scores.getByTitle(`${label} · ${works} 部作品`));
+    expect(bar.getByText(label)).toBeTruthy();
+    expect(bar.getByText(String(works))).toBeTruthy();
+  }
+});
+
 test("标签跳回资料库并传入包含条件，重置后清除正在使用的条件", async () => {
   const tag = {
     id: 1,
