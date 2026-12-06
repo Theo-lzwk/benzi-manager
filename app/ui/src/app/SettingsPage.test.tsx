@@ -1,0 +1,307 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { IpcError, Settings } from "../ipc";
+import {
+  defaultListColumns,
+  uiPrefValues,
+  useUiPref,
+  writeUiPref,
+  type PrefName,
+} from "../state/uiPrefs";
+import { SettingsPage } from "./SettingsPage";
+
+const initial: Settings = {
+  scanThreads: null,
+  thumbThreads: 4,
+  watchQuietSecs: 3,
+  thumbSize: 256,
+  thumbQuality: 80,
+  heartRatings: [12, 16, 20],
+  logLevel: "info",
+};
+
+function mount(
+  set: (args: Settings) => Settings = (args) => args,
+  onReset = vi.fn(),
+) {
+  let effective = initial;
+  const invoke = vi.fn((name: string, payload?: unknown) => {
+    if (name === "settings_get") return effective;
+    if (name === "settings_set") {
+      effective = set((payload as { args: Settings }).args);
+      return effective;
+    }
+  });
+  mockIPC(invoke);
+  const result = render(<SettingsPage onReset={onReset} />);
+  return { ...result, invoke, onReset };
+}
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  localStorage.clear();
+});
+
+const fields = [
+  ["theme", "主题", "浅色", "light"],
+  ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
+  ["coverFit", "封面显示方式", "完整", "contain"],
+  ["gridDensity", "封面密度", "8", "8"],
+  ["reader.direction", "阅读方向", "从右到左", "rtl"],
+  ["reader.fit", "适应方式", "适应宽度", "width"],
+  ["reader.spread", "页面布局", "双页", "double"],
+  ["reader.coverAlone", "封面单独", "关闭", "false"],
+  ["reader.animation", "翻页动画", "关闭", "false"],
+  ["reader.pinned", "固定工具栏", "开启", "true"],
+] as const;
+
+function SharedControl({ name }: { name: PrefName }) {
+  const [value, setValue] = useUiPref(name);
+  return (
+    <button
+      type="button"
+      aria-label={name}
+      onClick={() => setValue(uiPrefValues[name][0])}
+    >
+      {value}
+    </button>
+  );
+}
+
+test("遍历界面偏好键，设置控件立即写入并与其他使用同一偏好的控件双向同步", async () => {
+  const { container, invoke } = mount();
+  const keys = Object.keys(uiPrefValues).filter(
+    (key) => key !== "filterBarOpen",
+  );
+  expect(
+    Array.from(container.querySelectorAll("[data-pref]"), (node) =>
+      node.getAttribute("data-pref"),
+    ).sort(),
+  ).toEqual([...keys, "listColumns"].sort());
+  expect(fields.map(([key]) => key).sort()).toEqual(keys.sort());
+  render(
+    <>
+      {fields.map(([key]) => (
+        <SharedControl key={key} name={key} />
+      ))}
+    </>,
+  );
+  for (const [key, label, option, value] of fields) {
+    const group = screen.getByRole("group", { name: label });
+    const radio = within(group).getByRole<HTMLInputElement>("radio", {
+      name: option,
+    });
+    fireEvent.click(radio);
+    expect(localStorage.getItem("benzi.ui." + key)).toBe(value);
+    const shared = screen.getByRole("button", { name: key });
+    expect(shared.textContent).toBe(value);
+    fireEvent.click(shared);
+    expect(radio.checked).toBe(false);
+    expect(localStorage.getItem("benzi.ui." + key)).toBe(uiPrefValues[key][0]);
+  }
+  await screen.findByRole("heading", { name: "日志" });
+  expect(
+    screen
+      .getAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent),
+  ).toEqual([
+    "常规",
+    "资料库显示",
+    "阅读器",
+    "文件夹评分",
+    "扫描与封面",
+    "日志",
+    "关于",
+  ]);
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual(["settings_get"]);
+});
+
+function change(name: string, value: string) {
+  fireEvent.change(screen.getByLabelText(name), { target: { value } });
+}
+
+function click(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
+}
+
+function inputValue(name: string) {
+  return screen.getByLabelText<HTMLInputElement>(name).value;
+}
+
+async function saveSettled() {
+  await waitFor(() => expect(screen.queryByText("正在保存…")).toBeNull());
+}
+
+test("读取设置失败时仍可打开日志文件夹", async () => {
+  const invoke = vi.fn((name: string) => {
+    if (name === "settings_get")
+      throw {
+        code: "database",
+        message: "示例设置读取失败",
+        detail: null,
+        retryable: false,
+      } satisfies IpcError;
+  });
+  mockIPC(invoke);
+  render(<SettingsPage onReset={() => {}} />);
+  await screen.findByRole("alert");
+  click("打开日志文件夹");
+  expect(invoke.mock.calls.map(([name]) => name)).toContain("app_open_logs");
+});
+
+test("保存发送完整设置，显示后端生效值，错误标在对应项且还原到生效值", async () => {
+  const set = vi.fn((args: Settings) => ({ ...args, thumbThreads: 6 }));
+  const { invoke } = mount(set);
+  await screen.findByLabelText("扫描线程数");
+  change("扫描线程数", "8");
+  change("封面线程数", "");
+  change("监控静默秒数", "5");
+  change("1 颗心对应分数", "7.5");
+  change("日志级别", "debug");
+  click("保存");
+  await screen.findByText("设置已保存");
+  expect(invoke).toHaveBeenCalledWith("settings_set", {
+    args: {
+      ...initial,
+      scanThreads: 8,
+      thumbThreads: null,
+      watchQuietSecs: 5,
+      heartRatings: [15, 16, 20],
+      logLevel: "debug",
+    },
+  });
+  expect(inputValue("封面线程数")).toBe("6");
+  set.mockImplementationOnce(() => {
+    throw {
+      code: "invalid_argument",
+      message: "示例设置拒绝",
+      detail: "thumbs.threads",
+      retryable: false,
+    } satisfies IpcError;
+  });
+  change("封面线程数", "7");
+  click("保存");
+  await saveSettled();
+  expect(inputValue("封面线程数")).toBe("7");
+  expect(inputValue("扫描线程数")).toBe("8");
+  expect(
+    screen.getByLabelText("封面线程数").getAttribute("aria-describedby"),
+  ).toBe("thumbThreads-error");
+  expect(document.getElementById("thumbThreads-error")?.textContent).toBe(
+    "示例设置拒绝",
+  );
+  expect(
+    screen.getByLabelText("扫描线程数").getAttribute("aria-invalid"),
+  ).toBeNull();
+  click("还原");
+  expect(inputValue("封面线程数")).toBe("6");
+  expect(inputValue("扫描线程数")).toBe("8");
+  expect(screen.queryByRole("alert")).toBeNull();
+  change("监控静默秒数", "61");
+  click("保存");
+  expect(
+    screen.getByLabelText("监控静默秒数").getAttribute("aria-invalid"),
+  ).toBe("true");
+  expect(set).toHaveBeenCalledTimes(2);
+});
+
+test("保存写入后返回错误时，保留用户输入和对应项错误，还原到重读的实际值", async () => {
+  let effective = initial;
+  const invoke = vi.fn((name: string) => {
+    if (name === "settings_get") return effective;
+    if (name === "settings_set") {
+      effective = { ...initial, scanThreads: 8, watchQuietSecs: 7 };
+      throw {
+        code: "io",
+        message: "示例监控更新失败",
+        detail: "scan.watch_quiet_secs",
+        retryable: false,
+      } satisfies IpcError;
+    }
+  });
+  mockIPC(invoke);
+  render(<SettingsPage onReset={() => {}} />);
+  await screen.findByLabelText("监控静默秒数");
+  change("监控静默秒数", "5");
+  click("保存");
+  await saveSettled();
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "settings_get",
+    "settings_set",
+    "settings_get",
+  ]);
+  expect(inputValue("监控静默秒数")).toBe("5");
+  expect(inputValue("扫描线程数")).toBe("");
+  expect(
+    screen.getByLabelText("监控静默秒数").getAttribute("aria-describedby"),
+  ).toBe("watchQuietSecs-error");
+  expect(document.getElementById("watchQuietSecs-error")?.textContent).toBe(
+    "示例监控更新失败",
+  );
+  expect(screen.queryByText("设置已保存")).toBeNull();
+  change("监控静默秒数", "9");
+  click("还原");
+  expect(inputValue("监控静默秒数")).toBe("7");
+  expect(inputValue("扫描线程数")).toBe("8");
+  expect(document.getElementById("watchQuietSecs-error")).toBeNull();
+});
+
+test.each([
+  ["封面尺寸", "512", { thumbSize: 512 }],
+  ["封面质量", "95", { thumbQuality: 95 }],
+])("修改%s保存前先确认，取消时不调用设置命令", async (field, value, patch) => {
+  const set = vi.fn((args: Settings) => args);
+  mount(set);
+  await screen.findByLabelText(field);
+  change(field, value);
+  click("保存");
+  expect(
+    screen.getByRole("dialog", { name: "重新生成封面" }).textContent,
+  ).toContain("所有封面会重新生成，可能需要几分钟。继续吗？");
+  expect(set).not.toHaveBeenCalled();
+  click("取消");
+  expect(set).not.toHaveBeenCalled();
+  expect(inputValue(field)).toBe(value);
+  click("保存");
+  click("继续");
+  await screen.findByText("设置已保存");
+  expect(set).toHaveBeenCalledExactlyOnceWith({ ...initial, ...patch });
+});
+
+test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.ui.*", async () => {
+  writeUiPref("theme", "light");
+  localStorage.setItem("benzi.ui.listColumns", '["title"]');
+  localStorage.setItem("benzi.ui.libraryQuery", "{}");
+  localStorage.setItem("benzi.ui.other", "old");
+  localStorage.setItem("benzi.ui", "preserved");
+  localStorage.setItem("unrelated", "preserved");
+  const { invoke, onReset } = mount();
+  await screen.findByRole("heading", { name: "日志" });
+  click("恢复默认列");
+  expect(
+    JSON.parse(localStorage.getItem("benzi.ui.listColumns") ?? "null"),
+  ).toEqual(defaultListColumns);
+  expect(localStorage.getItem("benzi.ui.theme")).toBe("light");
+  click("恢复界面偏好默认值");
+  click("取消");
+  expect(localStorage.getItem("benzi.ui.other")).toBe("old");
+  click("恢复界面偏好默认值");
+  click("恢复默认值");
+  expect(onReset).toHaveBeenCalledOnce();
+  expect(Object.keys(localStorage).sort()).toEqual(["benzi.ui", "unrelated"]);
+  expect(
+    within(
+      screen.getByRole("group", { name: "主题" }),
+    ).getByRole<HTMLInputElement>("radio", { name: "深色" }).checked,
+  ).toBe(true);
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual(["settings_get"]);
+});

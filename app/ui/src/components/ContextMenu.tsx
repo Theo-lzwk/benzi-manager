@@ -12,6 +12,7 @@ type MenuItem = {
   label: string;
   run: () => void;
   disabledReason?: string;
+  checked?: boolean;
 };
 
 export type MenuAnchor = { x: number; y: number; trigger: HTMLElement | null };
@@ -135,7 +136,8 @@ export function ContextMenu({
         <button
           key={item.label}
           type="button"
-          role="menuitem"
+          role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+          aria-checked={item.checked}
           tabIndex={index === active ? 0 : -1}
           aria-label={item.label}
           aria-disabled={item.disabledReason ? true : undefined}
@@ -146,6 +148,11 @@ export function ContextMenu({
           onFocus={() => setActive(index)}
           onClick={() => choose(item)}
         >
+          {item.checked !== undefined && (
+            <span className="menu-check" aria-hidden="true">
+              {item.checked ? "✓" : ""}
+            </span>
+          )}
           {item.label}
           {item.disabledReason && (
             <span id={id + index}>{item.disabledReason}</span>

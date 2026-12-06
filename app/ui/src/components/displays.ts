@@ -1,4 +1,4 @@
-import type { EditionFormat, EditionStatus } from "../ipc";
+import type { EditionFormat, EditionStatus, HistoryUnavailable } from "../ipc";
 
 export function displayPath(path: string) {
   if (/^\\\\\?\\UNC\\/i.test(path)) return "\\\\" + path.slice(8);
@@ -16,6 +16,11 @@ export const statusLabels: Record<EditionStatus, string> = {
   missing: "失效",
   unreadable: "无法读取",
   offline: "离线",
+};
+export const unavailableLabels: Record<HistoryUnavailable, string> = {
+  volume_offline: "磁盘未连接",
+  root_missing: "找不到资料库根目录",
+  missing: "文件已不在原位置",
 };
 const date = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",

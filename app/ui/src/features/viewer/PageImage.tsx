@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { unavailableLabels } from "../../components/displays";
 import {
   commands,
   pageUrl,
@@ -78,8 +79,9 @@ export function usePageCache(
 }
 
 const errorLabels: Partial<Record<ErrorCode, string>> = {
-  library_offline: "磁盘离线，请插上磁盘后重试",
-  not_found: "找不到页面或版本",
+  library_offline: unavailableLabels.volume_offline,
+  root_missing: unavailableLabels.root_missing,
+  not_found: "找不到这一页（文件可能已被移动或删除）",
   io: "读取页面失败",
   unsupported_format: "不支持此页面的格式",
   corrupt_file: "文件已损坏",
