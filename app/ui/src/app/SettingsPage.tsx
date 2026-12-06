@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { displayPath } from "../components/displays";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import { commands, type AppInfo } from "../ipc";
+import { useFeedback } from "../state/feedback";
 import {
   closeActionLabels,
   defaultListColumns,
@@ -56,6 +57,7 @@ export function SettingsPage({
   onReset: () => void;
 }) {
   const settings = useResource(commands.settingsGet);
+  const { report } = useFeedback();
   const [confirm, setConfirm] = useState(false);
   const [, setColumns] = useListColumns();
   const logsDirectory =
@@ -64,6 +66,17 @@ export function SettingsPage({
       info.dataDir.replace(/[\\/]+$/, "") +
         (info.dataDir.includes("\\") ? "\\logs" : "/logs"),
     );
+  const logs = (
+    <>
+      {logsDirectory && <p className="path">{logsDirectory}</p>}
+      <button
+        type="button"
+        onClick={() => void commands.appOpenLogs().catch(report)}
+      >
+        打开日志文件夹
+      </button>
+    </>
+  );
 
   return (
     <section className="content-page settings-page">
@@ -140,17 +153,20 @@ export function SettingsPage({
         />
       </section>
       {settings.value ? (
-        <BackendSettings
-          initial={settings.value}
-          logsDirectory={logsDirectory}
-        />
+        <BackendSettings initial={settings.value} logs={logs} />
       ) : settings.error ? (
-        <div role="alert">
-          <p>{errorMessage(settings.error)}</p>
-          <button type="button" onClick={settings.reload}>
-            重试
-          </button>
-        </div>
+        <>
+          <div role="alert">
+            <p>{errorMessage(settings.error)}</p>
+            <button type="button" onClick={settings.reload}>
+              重试
+            </button>
+          </div>
+          <section className="settings-group">
+            <h3>日志</h3>
+            {logs}
+          </section>
+        </>
       ) : (
         <p role="status" className="loading">
           正在读取设置…
