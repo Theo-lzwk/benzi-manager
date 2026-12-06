@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import {
+  commands,
   coverUrl,
   type HistoryArgs,
   type HistoryEntry,
@@ -58,6 +59,23 @@ function entry(
     ...changes,
   };
 }
+
+test("开发 mock 的历史分为三天，离线作品的记录可删除", async () => {
+  mockIPC(createLibraryMock(20, lifetime.signal));
+  const list = () => commands.historyList({ before: null, limit: 50 });
+  const { entries } = await list();
+  expect(entries.map(({ workId }) => workId)).toEqual([1, 2, 13]);
+  expect(historyGroups(entries)).toHaveLength(3);
+  expect(entries.map(({ available }) => available)).toEqual([
+    true,
+    true,
+    false,
+  ]);
+  await commands.historyDelete({ sessionIds: [entries[2].sessionId] });
+  expect((await list()).entries).toEqual(entries.slice(0, 2));
+  await commands.historyClear();
+  expect((await list()).entries).toEqual([]);
+});
 
 test("固定本地时区下按今天、昨天、本年日期和跨年日期分组", () => {
   vi.stubEnv("TZ", "Asia/Tokyo");

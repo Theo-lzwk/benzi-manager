@@ -5,6 +5,7 @@ export function ReaderProgress({
   hidden,
   onFocus,
   onBlur,
+  onDragEnd,
   page,
   count,
   rtl,
@@ -14,6 +15,7 @@ export function ReaderProgress({
   hidden: boolean;
   onFocus: () => void;
   onBlur: () => void;
+  onDragEnd: () => void;
   page: number;
   count: number;
   rtl: boolean;
@@ -27,6 +29,7 @@ export function ReaderProgress({
     drag.current = null;
     setPreview(undefined);
     if (event?.type === "pointerup") go(pending.index);
+    onDragEnd();
   });
 
   useEffect(() => {

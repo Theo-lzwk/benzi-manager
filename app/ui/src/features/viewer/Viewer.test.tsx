@@ -235,7 +235,7 @@ test("系统要求减少动效时不添加翻页动画", async () => {
   expect(viewport().querySelector('[class*="viewer-slide-"]')).toBeNull();
 });
 
-test("阅读器控件与指针一起隐藏并唤醒，任一控件获得焦点时保持显示", async () => {
+test("阅读器控件与指针一起隐藏并唤醒，Tab 聚焦控件时保持显示", async () => {
   vi.useFakeTimers();
   const { container } = await open();
   const toolbar = container.querySelector(".viewer-toolbar");
@@ -252,10 +252,13 @@ test("阅读器控件与指针一起隐藏并唤醒，任一控件获得焦点�
   expectHidden(true);
   fireEvent.mouseMove(viewport());
   expectHidden(false);
-  const button = screen.getByRole("button", { name: "全屏" });
+  // Happy DOM 不执行 Tab 的默认焦点移动，用 focus 模拟浏览器的结果。
+  fireEvent.keyDown(viewport(), { key: "Tab", shiftKey: true });
+  const button = screen.getByRole("button", { name: "关闭" });
   act(() => button.focus());
   await advance(2000);
   expectHidden(false);
+  fireEvent.keyDown(button, { key: "Tab" });
   act(() => screen.getByRole("slider").focus());
   await advance(2000);
   expectHidden(false);
@@ -264,6 +267,36 @@ test("阅读器控件与指针一起隐藏并唤醒，任一控件获得焦点�
   expectHidden(true);
   await act(async () => press("ArrowRight"));
   expectHidden(false);
+});
+
+test("鼠标点击全屏或拖完进度条后，控件在 2 秒后一起隐藏", async () => {
+  vi.useFakeTimers();
+  const { container } = await open();
+  const toolbar = container.querySelector(".viewer-toolbar");
+  const progress = container.querySelector(".viewer-progress");
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const fullscreen = screen.getByRole("button", { name: "全屏" });
+  act(() => fullscreen.focus());
+  await act(async () => fireEvent.click(fullscreen, { detail: 1 }));
+  expect(document.activeElement).toBe(viewport());
+  expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
+  await advance(2000);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
+
+  fireEvent.mouseMove(viewport());
+  const slider = screen.getByRole("slider");
+  fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+  act(() => slider.focus());
+  fireEvent.change(slider, { target: { value: "6" } });
+  await advance(2000);
+  expect(progress?.getAttribute("data-hidden")).toBe("false");
+  fireEvent.pointerUp(window, { pointerId: 1 });
+  expectPage(6);
+  expect(document.activeElement).toBe(viewport());
+  await advance(2000);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
 });
 
 test("固定工具栏后两处控件保持显示，图标按钮均有提示和可访问名称", async () => {
