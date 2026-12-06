@@ -31,10 +31,13 @@ function mount(
   set: (args: Settings) => Settings = (args) => args,
   onReset = vi.fn(),
 ) {
+  let effective = initial;
   const invoke = vi.fn((name: string, payload?: unknown) => {
-    if (name === "settings_get") return initial;
-    if (name === "settings_set")
-      return set((payload as { args: Settings }).args);
+    if (name === "settings_get") return effective;
+    if (name === "settings_set") {
+      effective = set((payload as { args: Settings }).args);
+      return effective;
+    }
   });
   mockIPC(invoke);
   const result = render(<SettingsPage onReset={onReset} />);
@@ -182,7 +185,7 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
   });
   change("封面线程数", "7");
   click("保存");
-  await screen.findByRole("alert");
+  await screen.findByDisplayValue("6");
   expect(
     screen.getByLabelText("封面线程数").getAttribute("aria-describedby"),
   ).toBe("thumbThreads-error");
@@ -202,6 +205,44 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
     screen.getByLabelText("监控静默秒数").getAttribute("aria-invalid"),
   ).toBe("true");
   expect(set).toHaveBeenCalledTimes(2);
+});
+
+test("保存写入后返回错误时，重读实际值并保留对应项错误", async () => {
+  let effective = initial;
+  const invoke = vi.fn((name: string) => {
+    if (name === "settings_get") return effective;
+    if (name === "settings_set") {
+      effective = { ...initial, scanThreads: 8, watchQuietSecs: 7 };
+      throw {
+        code: "io",
+        message: "示例监控更新失败",
+        detail: "scan.watch_quiet_secs",
+        retryable: false,
+      } satisfies IpcError;
+    }
+  });
+  mockIPC(invoke);
+  render(<SettingsPage onReset={() => {}} />);
+  await screen.findByLabelText("监控静默秒数");
+  change("监控静默秒数", "5");
+  click("保存");
+  await screen.findByDisplayValue("7");
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "settings_get",
+    "settings_set",
+    "settings_get",
+  ]);
+  expect(inputValue("扫描线程数")).toBe("8");
+  expect(
+    screen.getByLabelText("监控静默秒数").getAttribute("aria-describedby"),
+  ).toBe("watchQuietSecs-error");
+  expect(document.getElementById("watchQuietSecs-error")?.textContent).toBe(
+    "示例监控更新失败",
+  );
+  expect(screen.queryByText("设置已保存")).toBeNull();
+  change("监控静默秒数", "9");
+  click("还原");
+  expect(inputValue("监控静默秒数")).toBe("7");
 });
 
 test.each([
