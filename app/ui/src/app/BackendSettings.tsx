@@ -137,9 +137,8 @@ export function BackendSettings({
       if (field) setErrors({ [field]: error.message });
       else setFailure(message);
       try {
-        const applied = await commands.settingsGet();
-        setEffective(applied);
-        setDraft(makeDraft(applied));
+        // 只更新「还原」的依据，保留用户输入，错误提示才能对上那一项的值。
+        setEffective(await commands.settingsGet());
       } catch (refreshError) {
         const refreshMessage = `重新读取设置失败（${errorMessage(toIpcError(refreshError))}）`;
         setFailure(message ? `${message}。${refreshMessage}` : refreshMessage);
