@@ -1,11 +1,19 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type Ref } from "react";
 
 export function ReaderProgress({
+  ref,
+  hidden,
+  onFocus,
+  onBlur,
   page,
   count,
   rtl,
   go,
 }: {
+  ref: Ref<HTMLElement>;
+  hidden: boolean;
+  onFocus: () => void;
+  onBlur: () => void;
   page: number;
   count: number;
   rtl: boolean;
@@ -36,7 +44,13 @@ export function ReaderProgress({
 
   const value = preview ?? page;
   return (
-    <footer className="viewer-progress">
+    <footer
+      className="viewer-progress"
+      ref={ref}
+      data-hidden={hidden}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
       <input
         type="range"
         aria-label="阅读进度"

@@ -12,6 +12,7 @@ const values = {
   "reader.spread": ["single", "double"],
   "reader.coverAlone": ["true", "false"],
   "reader.animation": ["true", "false"],
+  "reader.pinned": ["false", "true"],
 } as const;
 
 const prefix = "benzi.ui.";

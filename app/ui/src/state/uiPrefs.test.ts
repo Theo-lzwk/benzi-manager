@@ -37,6 +37,7 @@ test.each([
   ["reader.spread", "single", "double"],
   ["reader.coverAlone", "true", "false"],
   ["reader.animation", "true", "false"],
+  ["reader.pinned", "false", "true"],
 ] as const)("阅读偏好 %s 可读写，非法值回退", (name, fallback, value) => {
   expect(readUiPref(name)).toBe(fallback);
   const key = "benzi.ui." + name;
