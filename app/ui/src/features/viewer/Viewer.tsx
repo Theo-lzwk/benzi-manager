@@ -392,6 +392,16 @@ export function Viewer({
           ref={toolbar}
           data-hidden={controlsHidden}
           onFocus={wakeToolbar}
+          onClickCapture={(event) => {
+            if (
+              event.detail > 0 &&
+              event.target instanceof Element &&
+              event.target.closest("button")
+            ) {
+              focusStage();
+              wakeToolbar();
+            }
+          }}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget))
               scheduleHide();
@@ -558,6 +568,11 @@ export function Viewer({
             hidden={controlsHidden}
             onFocus={wakeToolbar}
             onBlur={scheduleHide}
+            onDragEnd={() => {
+              if (progressBar.current?.contains(document.activeElement))
+                focusStage();
+              wakeToolbar();
+            }}
             page={page}
             count={count}
             rtl={rtl}
