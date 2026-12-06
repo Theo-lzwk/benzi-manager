@@ -13,6 +13,8 @@ export function VirtualList({
   clicks: work,
   selected,
   onMenu,
+  gridTemplateColumns,
+  minWidth,
   header,
   renderRow,
 }: {
@@ -23,6 +25,8 @@ export function VirtualList({
   clicks: WorkClicks;
   selected: ReadonlySet<WorkId>;
   onMenu: (id: WorkId, anchor: MenuAnchor) => void;
+  gridTemplateColumns: string;
+  minWidth: number;
   header: ReactNode;
   renderRow: (id: WorkId) => ReactNode;
 }) {
@@ -79,7 +83,12 @@ export function VirtualList({
       aria-multiselectable
       aria-rowcount={ids.length + 1}
     >
-      <div className="work-row work-head" role="row" aria-rowindex={1}>
+      <div
+        className="work-row work-head"
+        role="row"
+        aria-rowindex={1}
+        style={{ gridTemplateColumns, minWidth }}
+      >
         {header}
       </div>
       <div
@@ -87,6 +96,7 @@ export function VirtualList({
         ref={attach}
         onScroll={onScroll}
         role="rowgroup"
+        style={{ minWidth }}
         tabIndex={0}
         onKeyDown={(event) => onKeyDown(event, current)}
       >
@@ -129,6 +139,7 @@ export function VirtualList({
                 }}
                 onDoubleClick={(event) => work.doubleClick(event, id)}
                 style={{
+                  gridTemplateColumns,
                   transform: "translateY(" + index * LIST_ROW_HEIGHT + "px)",
                 }}
               >

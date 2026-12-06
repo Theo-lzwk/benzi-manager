@@ -7,6 +7,7 @@ import {
 } from "react";
 import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
 import type { PreviewCover } from "../../components/Cover";
+import { unavailableLabels } from "../../components/displays";
 import {
   ConfirmDialog,
   EmptyState,
@@ -197,62 +198,67 @@ function Timeline({
           >
             <h3 id={`history-date-${date}`}>{label}</h3>
             <ul>
-              {entries.map((entry) => (
-                <li
-                  key={entry.sessionId}
-                  className="history-row"
-                  data-unavailable={!entry.available}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Delete" || event.repeat) return;
-                    event.preventDefault();
-                    void remove(entry.sessionId);
-                  }}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    const trigger =
-                      event.currentTarget.querySelector<HTMLButtonElement>(
-                        ".history-read",
-                      );
-                    setMenu({
-                      entry,
-                      anchor: { x: event.clientX, y: event.clientY, trigger },
-                    });
-                  }}
-                >
-                  <time dateTime={new Date(entry.startedAt).toISOString()}>
-                    {readingTime(entry)}
-                  </time>
-                  <div className="history-entry-text">
-                    <button
-                      type="button"
-                      className="history-read"
-                      aria-label={`继续阅读 ${entry.title}`}
-                      aria-describedby={`history-session-${entry.sessionId}`}
-                      aria-disabled={!entry.available || undefined}
-                      onClick={() => {
-                        if (entry.available)
-                          openViewer(entry.editionId, entry.title);
-                      }}
-                    >
-                      <HistoryCover entry={entry} preview={preview} />
-                      <strong>{entry.title}</strong>
-                    </button>
-                    <div className="history-meta">
-                      <span id={`history-session-${entry.sessionId}`}>
-                        阅读{readingDuration(entry).replace(/^([0-9])/u, " $1")}
-                      </span>
+              {entries.map((entry) => {
+                const reason = entry.unavailable ?? null;
+                const canRead = entry.available && reason === null;
+                return (
+                  <li
+                    key={entry.sessionId}
+                    className="history-row"
+                    data-unavailable={!canRead}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Delete" || event.repeat) return;
+                      event.preventDefault();
+                      void remove(entry.sessionId);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      const trigger =
+                        event.currentTarget.querySelector<HTMLButtonElement>(
+                          ".history-read",
+                        );
+                      setMenu({
+                        entry,
+                        anchor: { x: event.clientX, y: event.clientY, trigger },
+                      });
+                    }}
+                  >
+                    <time dateTime={new Date(entry.startedAt).toISOString()}>
+                      {readingTime(entry)}
+                    </time>
+                    <div className="history-entry-text">
                       <button
-                        className="history-delete"
                         type="button"
-                        disabled={editing}
-                        onClick={() => void remove(entry.sessionId)}
+                        className="history-read"
+                        aria-label={`继续阅读 ${entry.title}`}
+                        aria-describedby={`history-session-${entry.sessionId}`}
+                        aria-disabled={!canRead || undefined}
+                        onClick={() => {
+                          if (canRead) openViewer(entry.editionId, entry.title);
+                        }}
                       >
-                        删除
+                        <HistoryCover entry={entry} preview={preview} />
+                        <strong>{entry.title}</strong>
                       </button>
+                      <div className="history-meta">
+                        <span id={`history-session-${entry.sessionId}`}>
+                          阅读
+                          {readingDuration(entry).replace(/^([0-9])/u, " $1")}
+                          {reason && <> · {unavailableLabels[reason]}</>}
+                        </span>
+                        <button
+                          className="history-delete"
+                          type="button"
+                          disabled={editing}
+                          onClick={() => void remove(entry.sessionId)}
+                        >
+                          删除
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         ))}

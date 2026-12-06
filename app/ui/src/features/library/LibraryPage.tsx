@@ -35,17 +35,17 @@ import {
   type EditionId,
   type LibraryQuery,
   type RootDto,
-  type SortKey,
   type WorkCard,
   type WorkId,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import type { LibraryStore } from "../../state/libraryStore";
 import { useResource } from "../../state/useResource";
-import { useUiPref } from "../../state/uiPrefs";
+import { useListColumns, useUiPref } from "../../state/uiPrefs";
 import { BatchActions } from "./BatchActions";
 import { activeConditions, FilterBar, useLibraryFacets } from "./FilterBar";
-import { LibraryToolbar, sortLabels, type LibraryView } from "./LibraryToolbar";
+import { LibraryToolbar, type LibraryView } from "./LibraryToolbar";
+import { ListHeader, listColumnTemplate } from "./ListHeader";
 import type { LibraryFilters } from "./useLibraryFilters";
 
 const emptyIds: WorkId[] = [];
@@ -94,16 +94,6 @@ const Tile = memo(function Tile({
     </>
   );
 });
-
-const listColumns: { label: string; sort?: SortKey }[] = [
-  { label: sortLabels.title, sort: "title" },
-  { label: sortLabels.rating, sort: "rating" },
-  { label: sortLabels.page_count, sort: "page_count" },
-  { label: "格式" },
-  { label: sortLabels.added, sort: "added" },
-  { label: sortLabels.last_read, sort: "last_read" },
-  { label: "状态" },
-];
 
 export function LibraryPage({
   store,
@@ -289,6 +279,7 @@ export function LibraryPage({
   useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);
   const grid = view === "grid";
   const [density] = useUiPref("gridDensity");
+  const [visibleColumns, setColumns] = useListColumns();
   const window = useVirtualWindow(
     ids.length,
     grid ? TILE_HEIGHT : LIST_ROW_HEIGHT,
@@ -404,40 +395,6 @@ export function LibraryPage({
     if (grid) return () => store.setViewport([]);
   }, [grid, store]);
 
-  const header = listColumns.map(({ label, sort }) => (
-    <div
-      role="columnheader"
-      key={label}
-      aria-sort={
-        sort === query.sort
-          ? query.descending
-            ? "descending"
-            : "ascending"
-          : undefined
-      }
-    >
-      {sort ? (
-        <button
-          type="button"
-          onClick={() =>
-            update({
-              sort,
-              descending: query.sort === sort ? !query.descending : false,
-              randomSeed: null,
-            })
-          }
-        >
-          {label}
-          {query.sort === sort && (
-            <span aria-hidden="true"> {query.descending ? "↓" : "↑"}</span>
-          )}
-        </button>
-      ) : (
-        label
-      )}
-    </div>
-  ));
-
   const menuCard = menu && store.getCard(menu.id);
   const revealDisabledReason = !menuCard
     ? menuCard === null
@@ -525,40 +482,61 @@ export function LibraryPage({
             clicks={clicks}
             selected={selection.selected}
             onMenu={openMenu}
-            header={header}
+            gridTemplateColumns={listColumnTemplate(visibleColumns)}
+            minWidth={200 + 80 * (visibleColumns.length - 1)}
+            header={
+              <ListHeader
+                columns={visibleColumns}
+                setColumns={setColumns}
+                query={query}
+                update={update}
+              />
+            }
             renderRow={(id) => {
               const card = store.getCard(id);
-              return card ? (
-                <>
-                  <div role="gridcell">
-                    <button
-                      className="row-title"
-                      type="button"
-                      title={card.title}
-                    >
-                      {card.title}
-                    </button>
+              if (!card)
+                return (
+                  <div
+                    role="gridcell"
+                    className="muted"
+                    style={{ gridColumn: "1 / -1" }}
+                  >
+                    {card === null ? "作品已移除" : "正在读取…"}
                   </div>
-                  <div role="gridcell">
-                    {card.rating === null ? (
-                      "—"
-                    ) : (
-                      <RatingCaption value={card.rating} />
-                    )}
-                  </div>
-                  <div role="gridcell">{card.pageCount}</div>
-                  <div role="gridcell">{formatLabels[card.format]}</div>
-                  <div role="gridcell">{displayDate(card.addedAt)}</div>
-                  <div role="gridcell">{displayDate(card.lastReadAt)}</div>
-                  <div role="gridcell" className={"status-" + card.status}>
-                    {statusLabels[card.status]}
-                  </div>
-                </>
-              ) : (
-                <div role="gridcell" className="muted">
-                  {card === null ? "作品已移除" : "正在读取…"}
+                );
+              const cells = {
+                title: (
+                  <button
+                    className="row-title"
+                    type="button"
+                    title={card.title}
+                  >
+                    {card.title}
+                  </button>
+                ),
+                rating:
+                  card.rating === null ? (
+                    "—"
+                  ) : (
+                    <RatingCaption value={card.rating} />
+                  ),
+                page_count: card.pageCount,
+                format: formatLabels[card.format],
+                added: displayDate(card.addedAt),
+                last_read: displayDate(card.lastReadAt),
+                status: statusLabels[card.status],
+              };
+              return visibleColumns.map((id) => (
+                <div
+                  key={id}
+                  role="gridcell"
+                  className={
+                    id === "status" ? "status-" + card.status : undefined
+                  }
+                >
+                  {cells[id]}
                 </div>
-              );
+              ));
             }}
           />
         ))}

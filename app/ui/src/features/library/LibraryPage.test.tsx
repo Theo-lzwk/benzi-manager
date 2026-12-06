@@ -2,6 +2,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -46,6 +47,84 @@ function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
   element.scrollTop = top;
   fireEvent.scroll(element);
 }
+
+test("列表表头拖动及左右移动会持久化，隐藏和恢复列时表头与作品行同步", async () => {
+  mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  await screen.findByRole("listbox", { name: "封面墙" });
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  const grid = within(screen.getByRole("grid", { name: "作品列表" }));
+  const columns = () => grid.getAllByRole("columnheader");
+  const [title, rating, pages, format] = columns();
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(title, { dataTransfer });
+  const dragOver = createEvent.dragOver(pages, { dataTransfer });
+  Object.defineProperty(dragOver, "clientX", { value: 1 });
+  fireEvent(pages, dragOver);
+  expect(pages.getAttribute("data-list-insert")).toBe("after");
+  const drop = createEvent.drop(pages, { dataTransfer });
+  Object.defineProperty(drop, "clientX", { value: 1 });
+  fireEvent(pages, drop);
+  expect(columns().slice(0, 3)).toEqual([rating, pages, title]);
+  expect(pages.hasAttribute("data-list-insert")).toBe(false);
+  const preference = () =>
+    JSON.parse(localStorage.getItem("benzi.ui.listColumns") ?? "null");
+  expect(preference().slice(0, 3)).toEqual(["rating", "page_count", "title"]);
+
+  fireEvent.keyDown(title.querySelector("button")!, {
+    key: "F10",
+    shiftKey: true,
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "左移" }));
+  expect(preference().slice(0, 3)).toEqual(["rating", "title", "page_count"]);
+  fireEvent.contextMenu(title);
+  fireEvent.click(screen.getByRole("menuitem", { name: "右移" }));
+  expect(columns().slice(0, 3)).toEqual([rating, pages, title]);
+  expect(preference().slice(0, 3)).toEqual(["rating", "page_count", "title"]);
+
+  const work = await grid.findByRole("button", { name: "サンプル作品 00001" });
+  const row = within(work.closest<HTMLElement>('[role="row"]')!);
+  expect(row.getAllByRole("gridcell")[2].contains(work)).toBe(true);
+  fireEvent.contextMenu(format);
+  const titleItem = screen.getByRole("menuitemcheckbox", { name: "标题" });
+  expect(titleItem.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(titleItem);
+  expect(columns()).toContain(title);
+  fireEvent.click(
+    screen.getByRole("menuitemcheckbox", { name: "格式", checked: true }),
+  );
+  expect(columns()).not.toContain(format);
+  expect(preference()).not.toContain("format");
+  expect(row.getAllByRole("gridcell")).toHaveLength(6);
+  fireEvent.contextMenu(title);
+  fireEvent.click(
+    screen.getByRole("menuitemcheckbox", { name: "格式", checked: false }),
+  );
+  expect(preference().at(-1)).toBe("format");
+  expect(columns().at(-1)?.textContent).toBe("格式");
+  expect(row.getAllByRole("gridcell")).toHaveLength(7);
+});
+
+test.each([
+  ["null", ["标题", "评分", "页数", "格式", "加入时间", "上次阅读", "状态"]],
+  ["[4]", ["标题", "评分", "页数", "格式", "加入时间", "上次阅读", "状态"]],
+  [
+    '["title","title"]',
+    ["标题", "评分", "页数", "格式", "加入时间", "上次阅读", "状态"],
+  ],
+  ['["format","unknown","rating"]', ["标题", "格式", "评分"]],
+])("读取列表列偏好 %s 时复原合法可见列", async (raw, expected) => {
+  localStorage.setItem("benzi.ui.listColumns", raw);
+  mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  await screen.findByRole("listbox", { name: "封面墙" });
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  expect(
+    screen
+      .getAllByRole("columnheader")
+      .map((column) => column.textContent?.replace(/\s[↑↓]$/u, "")),
+  ).toEqual(expected);
+});
 
 test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封面随列数更新", async () => {
   let notifyResize: (() => void) | undefined;
