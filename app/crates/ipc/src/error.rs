@@ -19,7 +19,7 @@ macro_rules! error_codes {
 
 error_codes! {
     InvalidArgument, NotFound, AlreadyExists, Conflict, PathNotAllowed,
-    LibraryOffline, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
+    LibraryOffline, RootMissing, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
     PathNotUnicode, Database, DbTooNew, MigrationFailed, Busy, Cancelled,
     Timeout, NotImplemented, Internal,
 }
@@ -29,7 +29,7 @@ impl ErrorCode {
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
-            Self::Io | Self::Busy | Self::Timeout | Self::LibraryOffline
+            Self::Io | Self::Busy | Self::Timeout | Self::LibraryOffline | Self::RootMissing
         )
     }
 }

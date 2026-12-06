@@ -102,7 +102,10 @@ fn jobs_idle_workers_exit_after_volume_limit_drops() {
             exited,
         })],
         volume.clone(),
-        SchedulerConfig { cpu_limit: 1 },
+        SchedulerConfig {
+            cpu_limit: 1,
+            cover_limit: 5,
+        },
         Box::new(|_| {}),
     )
     .unwrap();

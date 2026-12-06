@@ -29,6 +29,8 @@ import {
   type RootDto,
   type ScanSummary,
   type Settings,
+  type StatsArgs,
+  type StatsOverview,
   type SetRatingArgs,
   type TagDto,
   type TagCount,
@@ -55,7 +57,13 @@ function fail(code: IpcError["code"], message: string): never {
     code,
     message,
     detail: null,
-    retryable: ["io", "busy", "timeout", "library_offline"].includes(code),
+    retryable: [
+      "io",
+      "busy",
+      "timeout",
+      "library_offline",
+      "root_missing",
+    ].includes(code),
   } satisfies IpcError;
 }
 
@@ -128,6 +136,7 @@ export function createLibraryMock(
     thumbSize: 360,
     thumbQuality: 80,
     heartRatings: [4, 6, 8],
+    logLevel: "info",
   };
 
   function schedule(task: () => void, delay: number) {
@@ -153,6 +162,7 @@ export function createLibraryMock(
       path: online ? path : null,
       lastKnownPath: path,
       online,
+      offlineReason: online ? null : "volume_offline",
       enabled: true,
       editionCount: 0,
       missingCount: 0,
@@ -649,6 +659,7 @@ export function createLibraryMock(
         return "Z:/示例新增目录";
       case "app_log":
       case "app_open_logs":
+      case "app_open_data_dir":
       case "app_window_close":
       case "window_set_fullscreen":
         return null;
@@ -874,6 +885,37 @@ export function createLibraryMock(
       case "settings_set":
         settings = { ...(args as Settings) };
         return { ...settings };
+      case "stats_overview": {
+        const { utcOffsetMinutes } = args as StatsArgs;
+        if (
+          !Number.isInteger(utcOffsetMinutes) ||
+          Math.abs(utcOffsetMinutes) > 840
+        )
+          fail("invalid_argument", "时区偏移超出范围");
+        const all = [...cards.values()];
+        const valid = all.filter(
+          (card) => card.status === "ok" || card.status === "offline",
+        );
+        return {
+          works: valid.length,
+          editions: valid.length,
+          pages: valid.reduce((sum, card) => sum + card.pageCount, 0),
+          bytes: 0,
+          missingEditions: all.filter((card) => card.status === "missing")
+            .length,
+          formats: [],
+          ratings: [],
+          tags: [],
+          addedByMonth: [],
+          reading: {
+            totalMs: 0,
+            sessions: 0,
+            pagesTurned: 0,
+            days: [],
+            topWorks: [],
+          },
+        } satisfies StatsOverview;
+      }
       default:
         return fail("not_implemented", "此功能尚未实现");
     }

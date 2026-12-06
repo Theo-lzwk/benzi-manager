@@ -79,7 +79,10 @@ impl Fixture {
             self.db.clone(),
             vec![Arc::new(Handler(Box::new(run)))],
             self.volumes.clone(),
-            SchedulerConfig { cpu_limit: cpus },
+            SchedulerConfig {
+                cpu_limit: cpus,
+                cover_limit: usize::MAX,
+            },
             Box::new(|_| {}),
         )
         .unwrap()
@@ -521,7 +524,10 @@ fn jobs_summary_throttles_and_only_reports_changes() {
         f.db.clone(),
         vec![],
         f.volumes.clone(),
-        SchedulerConfig { cpu_limit: 1 },
+        SchedulerConfig {
+            cpu_limit: 1,
+            ..SchedulerConfig::default()
+        },
         Box::new(move |summary| sent.send((Instant::now(), summary)).unwrap()),
     )
     .unwrap();
@@ -842,4 +848,47 @@ fn jobs_explicit_cancel_survives_shutdown() {
     let resumed = f.start(1, |_, _| panic!("已取消的任务被重新执行"));
     assert_eq!(f.job(id).state, JobState::Cancelled);
     resumed.shutdown(LIMIT).unwrap();
+}
+
+#[test]
+fn cover_limit_is_shared_across_volumes_and_can_shrink_while_running() {
+    let fixture = Fixture::new();
+    let (started, running) = mpsc::channel();
+    let gates = Arc::new([
+        Gate::default(),
+        Gate::default(),
+        Gate::default(),
+        Gate::default(),
+    ]);
+    let worker_gates = gates.clone();
+    let scheduler = fixture.start(4, move |job, _| {
+        let Some(JobTarget::Edition(id)) = job.task.target else {
+            panic!("测试任务缺少版本");
+        };
+        started.send(id.0).unwrap();
+        worker_gates[id.0 as usize - 1].wait();
+        Ok(JobOutcome::Done)
+    });
+    scheduler.set_cover_limit(2).unwrap();
+    scheduler.set_paused(true);
+    for id in 1..=4 {
+        scheduler
+            .enqueue(spec(id, 2, JobResource::Io(VolumeId(id))))
+            .unwrap();
+    }
+    scheduler.set_paused(false);
+    let first = running.recv_timeout(LIMIT).unwrap();
+    let second = running.recv_timeout(LIMIT).unwrap();
+    assert!(running.recv_timeout(Duration::from_millis(100)).is_err());
+
+    scheduler.set_cover_limit(1).unwrap();
+    gates[first as usize - 1].open();
+    assert!(running.recv_timeout(Duration::from_millis(100)).is_err());
+    gates[second as usize - 1].open();
+    let third = running.recv_timeout(LIMIT).unwrap();
+    assert!(running.recv_timeout(Duration::from_millis(100)).is_err());
+    gates[third as usize - 1].open();
+    let fourth = running.recv_timeout(LIMIT).unwrap();
+    gates[fourth as usize - 1].open();
+    scheduler.shutdown(LIMIT).unwrap();
 }

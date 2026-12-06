@@ -1,7 +1,7 @@
 use crate::{
     dto,
     error::{database, error, job, with_cause},
-    state::{cpu_limit, now_ms, Service},
+    state::{cover_limit, now_ms, Service},
 };
 use benzi_core::{
     db::repo::{
@@ -17,6 +17,18 @@ use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
 impl Service {
+    pub(crate) fn stats_overview(
+        &self,
+        args: wire::StatsArgs,
+    ) -> Result<wire::StatsOverview, IpcError> {
+        self.db
+            .read(|conn| {
+                benzi_core::db::repo::stats::overview(conn, args.utc_offset_minutes, now_ms())
+            })
+            .map_err(database)
+            .and_then(dto::stats_overview)
+    }
+
     pub(crate) fn library_query(
         &self,
         args: wire::LibraryQuery,
@@ -413,17 +425,14 @@ impl Service {
         &self,
         source: &EditionSource,
     ) -> Result<EditionLocation, IpcError> {
-        let mount = self
-            .root_mount(source)
-            .map_err(error)?
-            .ok_or_else(|| error(ErrorCode::LibraryOffline))?;
-        source.resolve(&mount).map_err(|e| {
-            if self.root_mount(source).ok().flatten().as_ref() == Some(&mount) {
-                with_cause(e.code(), &e)
-            } else {
-                error(ErrorCode::LibraryOffline)
-            }
-        })
+        let mount = self.root_mount(source).map_err(error)?;
+        source
+            .resolve(&mount)
+            .map_err(|e| match self.root_mount(source) {
+                Ok(current) if current == mount => with_cause(e.code(), &e),
+                Ok(_) => error(ErrorCode::LibraryOffline),
+                Err(code) => error(code),
+            })
     }
 
     fn reader_page_count(&self, source: &EditionSource) -> Result<u32, IpcError> {
@@ -481,9 +490,23 @@ impl Service {
             ended_at: cursor.ended_at,
             id: cursor.id,
         });
+        let monitor = self.monitor().ok();
         let page = self
             .db
-            .read(|conn| history::list(conn, before, args.limit, |volume| self.is_online(volume)))
+            .read(|conn| {
+                history::list_with_availability(conn, before, args.limit, |root, volume| {
+                    match monitor
+                        .as_ref()
+                        .map(|monitor| monitor.root_availability(root, volume))
+                    {
+                        Some(Ok(_)) => None,
+                        Some(Err(ErrorCode::RootMissing)) => {
+                            Some(history::Unavailable::RootMissing)
+                        }
+                        _ => Some(history::Unavailable::VolumeOffline),
+                    }
+                })
+            })
             .map_err(database)?;
         Ok(wire::HistoryPage {
             entries: page
@@ -503,6 +526,13 @@ impl Service {
                     page_count: row.page_count,
                     pages_turned: row.pages_turned,
                     available: row.available,
+                    unavailable: row.unavailable.map(|reason| match reason {
+                        history::Unavailable::VolumeOffline => {
+                            wire::HistoryUnavailable::VolumeOffline
+                        }
+                        history::Unavailable::RootMissing => wire::HistoryUnavailable::RootMissing,
+                        history::Unavailable::Missing => wire::HistoryUnavailable::Missing,
+                    }),
                 })
                 .collect(),
             next: page.next.map(|cursor| wire::HistoryCursor {
@@ -571,9 +601,10 @@ impl Service {
                 Ok(previous)
             })
             .map_err(database)?;
+        crate::logging::set_level(opts.log_level);
         if opts.thumb_threads != previous.thumb_threads {
             if let Ok(scheduler) = self.scheduler() {
-                scheduler.set_cpu_limit(cpu_limit(&opts)).map_err(job)?;
+                scheduler.set_cover_limit(cover_limit(&opts)).map_err(job)?;
             }
         }
         if opts.scan_threads != previous.scan_threads {
