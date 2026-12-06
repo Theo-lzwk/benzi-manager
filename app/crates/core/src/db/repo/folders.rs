@@ -236,7 +236,7 @@ pub fn list_children(
                 SELECT 1 FROM editions e WHERE e.dir_id=l.id
                 AND e.format IN ('zip','cbz') AND e.status<>'missing' LIMIT 1 OFFSET 1))
             OR EXISTS(SELECT 1 FROM folder_rules r WHERE r.root_id=?1 AND r.rel_path=l.rel_path
-                      AND r.meaning='series' AND r.source='manual')
+                      AND r.source='manual' AND (r.meaning='series' OR l.initial IN ('[','［','﹇')))
          ), children AS (
             SELECT d.* FROM visible v JOIN dirs d ON d.id=v.id WHERE v.depth=1
          ), subtree(child,id) AS (
