@@ -272,6 +272,9 @@ wire_structs! {
         has_children: bool,
         rule: Option<FolderRuleDto>,
         suggested: Option<FolderRuleDto>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        suggested_tags: Option<Vec<String>>,
     }
     OpenEditionResult {
         edition_id: EditionId,
