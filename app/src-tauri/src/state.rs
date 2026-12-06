@@ -172,7 +172,9 @@ impl AppState {
             .unwrap_or_default();
         let service = library.and_then(|library| {
             let mut manifest = paths::RootsManifest::new(entries);
-            manifest.sync(&library, &info.data_dir, probe.as_ref());
+            manifest
+                .try_sync(&library, &info.data_dir, probe.as_ref())
+                .inspect_err(|e| report_error("同步根目录清单", e))?;
             let thumbs = ThumbsDb::open(&info.data_dir)
                 .map(Arc::new)
                 .map_err(database)
