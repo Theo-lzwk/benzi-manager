@@ -219,40 +219,14 @@ pub(crate) fn set_level(level: benzi_core::db::repo::settings::LogLevel) {
     }
 }
 
-// 预检之前无法确认数据目录可写。只在独立且确认不与配置目录重叠的位置记日志。
-fn fallback_error(target: &str, message: &str) {
-    let _ = writeln!(io::stderr().lock(), "ERROR {target} {message}");
-    let Ok(temp) = std::env::temp_dir().canonicalize() else {
-        return;
-    };
-    let directory = temp.join("benzi-manager-startup");
-    for variable in ["BENZI_LIBRARY", "BENZI_DATA_DIR"] {
-        if let Some(path) = std::env::var_os(variable).filter(|path| !path.is_empty()) {
-            let path = PathBuf::from(path);
-            let resolved = paths::resolve(&path).or_else(|_| std::path::absolute(&path));
-            if !resolved.is_ok_and(|path| !paths::overlaps(&directory, &path)) {
-                return;
-            }
-        }
-    }
-    if prepare_directory(&directory).is_ok() {
-        let logger = FileLogger::new(
-            directory.join("logs"),
-            LogTime::now,
-            LevelFilter::Error,
-            MAX_FILE_BYTES,
-        );
-        let _ = logger.write_record(Level::Error, target, message);
-    }
-}
-
 fn error_record(target: &str, message: &str) {
     let message = message.replace(['\r', '\n'], " ");
     if LOGGER
         .get()
         .is_none_or(|logger| logger.write_record(Level::Error, target, &message).is_err())
     {
-        fallback_error(target, &message);
+        // 预检前无法确认备用目录是否位于其他已登记的资料根目录内。
+        let _ = writeln!(io::stderr().lock(), "ERROR {target} {message}");
     }
 }
 

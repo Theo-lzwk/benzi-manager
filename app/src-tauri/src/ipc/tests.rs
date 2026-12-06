@@ -2289,6 +2289,28 @@ fn startup_preflight_failure_reaches_app_info_with_log_step() {
 }
 
 #[test]
+fn startup_manifest_sync_failure_reaches_app_info_with_log_step() {
+    let data = tempfile::tempdir().unwrap();
+    let reports = std::cell::RefCell::new(Vec::new());
+    let state = AppState::open_for_window(
+        app_config(data.path()),
+        |_| {},
+        Arc::new(benzi_core::volumes::PlatformVolumeProbe),
+        std::time::Instant::now(),
+        |path| fs::create_dir(path.join("roots.json")).unwrap(),
+        |step, error| reports.borrow_mut().push((step.to_owned(), error.code)),
+    );
+    assert_eq!(
+        reports.into_inner(),
+        [("同步根目录清单".into(), ErrorCode::PathNotAllowed)]
+    );
+    let (_app, window) = mock_app(state);
+    let info: AppInfo = call(&window, "app_info", json!({}));
+    assert_eq!(info.services.state, ServicesState::Failed);
+    assert_eq!(info.services.error.unwrap().code, ErrorCode::PathNotAllowed);
+}
+
+#[test]
 fn settings_set_validates_each_key_and_returns_effective_values() {
     if !in_log_test_child(
         "ipc::tests::settings_set_validates_each_key_and_returns_effective_values",
