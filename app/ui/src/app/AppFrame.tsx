@@ -204,6 +204,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const databaseError =
     info.error &&
     ["database", "db_too_new", "migration_failed"].includes(info.error.code);
+  const startup = services ?? info.value?.services;
   const nav = [
     { id: "library", label: "资料库", icon: "library" },
     { id: "roots", label: "根目录", icon: "folder" },
@@ -268,49 +269,77 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           </div>
         </aside>
         <main className="main-area">
-          {page === "library" && (
-            <WorkCountWidth>
-              <LibraryPage
-                store={store}
-                refresh={libraryRefresh}
-                roots={roots.value}
-                filters={filters}
-                scanningFound={scanningFound}
-                goToRoots={() => setPage("roots")}
-                open={setDetail}
-                openViewer={openViewer}
-                preview={preview}
-              />
-            </WorkCountWidth>
+          {startup?.state === "failed" && (
+            <section className="empty-state" aria-label="启动错误">
+              <Icon name="alert" />
+              <h2>无法打开数据目录：{startup.error?.message ?? "未知错误"}</h2>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => void commands.appOpenDataDir().catch(report)}
+                >
+                  打开数据目录
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void commands
+                      .appWindowClose({ action: "exit" })
+                      .catch(report)
+                  }
+                >
+                  退出
+                </button>
+              </div>
+            </section>
           )}
-          {page === "roots" && (
-            <RootsPage
-              roots={roots.value}
-              error={roots.error}
-              scanning={new Set(scanProgress.map((scan) => scan.rootId))}
-              reload={roots.reload}
-              removed={() => changeLibrary(resetLibrary)}
-            />
+          {startup?.state !== "failed" && (
+            <>
+              {page === "library" && (
+                <WorkCountWidth>
+                  <LibraryPage
+                    store={store}
+                    refresh={libraryRefresh}
+                    roots={roots.value}
+                    filters={filters}
+                    scanningFound={scanningFound}
+                    goToRoots={() => setPage("roots")}
+                    open={setDetail}
+                    openViewer={openViewer}
+                    preview={preview}
+                  />
+                </WorkCountWidth>
+              )}
+              {page === "roots" && (
+                <RootsPage
+                  roots={roots.value}
+                  error={roots.error}
+                  scanning={new Set(scanProgress.map((scan) => scan.rootId))}
+                  reload={roots.reload}
+                  removed={() => changeLibrary(resetLibrary)}
+                />
+              )}
+              {page === "folders" && (
+                <FoldersPage roots={roots.value} revision={foldersRevision} />
+              )}
+              {page === "history" && (
+                <HistoryPage
+                  key={historyRefresh}
+                  openViewer={openViewer}
+                  openDetail={setDetail}
+                  preview={preview}
+                />
+              )}
+              {page === "settings" && <SettingsPage info={info.value} />}
+            </>
           )}
-          {page === "folders" && (
-            <FoldersPage roots={roots.value} revision={foldersRevision} />
-          )}
-          {page === "history" && (
-            <HistoryPage
-              key={historyRefresh}
-              openViewer={openViewer}
-              openDetail={setDetail}
-              preview={preview}
-            />
-          )}
-          {page === "settings" && <SettingsPage info={info.value} />}
         </main>
       </div>
       <StatusBar
         scans={scanProgress}
         jobs={currentJobs}
         roots={roots.value}
-        services={services ?? info.value?.services}
+        services={startup}
       />
       {detail !== undefined && (
         <DetailDrawer

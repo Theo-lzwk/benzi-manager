@@ -31,7 +31,7 @@ export type EditionId = number;
 
 export type EditionStatus = "ok" | "missing" | "unreadable" | "offline";
 
-export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "library_offline" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "internal";
+export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "internal";
 
 export type FacetStatus = "ok" | "missing";
 
@@ -55,9 +55,11 @@ export type HistoryCursor = { endedAt: number, id: number, };
 
 export type HistoryDeleteArgs = { sessionIds: number[], };
 
-export type HistoryEntry = { sessionId: number, editionId: EditionId, workId: WorkId, title: string, coverRev: string | null, startedAt: number, endedAt: number, startPage: number, endPage: number, maxPage: number, pageCount: number, pagesTurned: number, available: boolean, };
+export type HistoryEntry = { sessionId: number, editionId: EditionId, workId: WorkId, title: string, coverRev: string | null, startedAt: number, endedAt: number, startPage: number, endPage: number, maxPage: number, pageCount: number, pagesTurned: number, available: boolean, unavailable?: HistoryUnavailable | null, };
 
 export type HistoryPage = { entries: Array<HistoryEntry>, next: HistoryCursor | null, };
+
+export type HistoryUnavailable = "volume_offline" | "root_missing" | "missing";
 
 export type IpcError = { code: ErrorCode, message: string, detail: string | null, retryable: boolean, };
 
@@ -74,6 +76,8 @@ export type LibraryFacets = { total: number, formats: Array<FormatCount>, status
 export type LibraryQuery = { text: string | null, rootId: RootId | null, includeTags: Array<TagId>, excludeTags: Array<TagId>, ratingMin: number | null, ratingMax: number | null, unrated: boolean, formats: Array<EditionFormat>, seriesId: number | null, status: StatusFilter, sort: SortKey, descending: boolean, randomSeed: number | null, };
 
 export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
+
+export type LogLevel = "info" | "debug";
 
 export type OpenEditionResult = { editionId: EditionId, pageCount: number, startPage: number, rev: string, };
 
@@ -97,9 +101,11 @@ export type RescanArgs = { rootId: RootId, mode: ScanMode, };
 
 export type RootCount = { rootId: RootId, count: number, };
 
-export type RootDto = { id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
+export type RootDto = { id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
 
 export type RootId = number;
+
+export type RootOfflineReason = "volume_offline" | "root_missing";
 
 export type ScanMode = "incremental" | "full" | "verify";
 
@@ -123,9 +129,27 @@ export type SetFullscreenArgs = { fullscreen: boolean, };
 
 export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
-export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], };
+export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, };
 
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
+
+export type StatsArgs = { utcOffsetMinutes: number, };
+
+export type StatsDay = { date: string, ms: number, pagesTurned: number, };
+
+export type StatsFormat = { format: EditionFormat, editions: number, bytes: number, };
+
+export type StatsMonth = { month: string, works: number, };
+
+export type StatsNamespace = { namespace: TagNamespace, total: number, top: Array<TagCount>, };
+
+export type StatsOverview = { works: number, editions: number, pages: number, bytes: number, missingEditions: number, formats: Array<StatsFormat>, ratings: Array<StatsRating>, tags: Array<StatsNamespace>, addedByMonth: Array<StatsMonth>, reading: StatsReading, };
+
+export type StatsRating = { rating: number | null, works: number, };
+
+export type StatsReading = { totalMs: number, sessions: number, pagesTurned: number, days: Array<StatsDay>, topWorks: Array<StatsWork>, };
+
+export type StatsWork = { workId: WorkId, editionId: EditionId, title: string, coverRev: string | null, ms: number, sessions: number, };
 
 export type StatusCount = { status: FacetStatus, count: number, };
 
@@ -177,12 +201,13 @@ export type WorksTagArgs = { workIds: Array<WorkId>, namespace: TagNamespace, na
 
 export type WorksUntagArgs = { workIds: Array<WorkId>, tagId: TagId, };
 
-export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","library_offline","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","internal"];
+export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","internal"];
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
   appLog: (args: AppLogArgs): Promise<null> => call("app_log", { args }),
   appOpenLogs: (): Promise<null> => call("app_open_logs"),
+  appOpenDataDir: (): Promise<null> => call("app_open_data_dir"),
   appWindowClose: (args: WindowCloseArgs): Promise<null> => call("app_window_close", { args }),
   windowSetFullscreen: (args: SetFullscreenArgs): Promise<null> => call("window_set_fullscreen", { args }),
   windowIsFullscreen: (): Promise<boolean> => call("window_is_fullscreen"),
@@ -217,6 +242,7 @@ export const commands = {
   jobsSetPaused: (args: PauseArgs): Promise<null> => call("jobs_set_paused", { args }),
   settingsGet: (): Promise<Settings> => call("settings_get"),
   settingsSet: (args: Settings): Promise<Settings> => call("settings_set", { args }),
+  statsOverview: (args: StatsArgs): Promise<StatsOverview> => call("stats_overview", { args }),
 };
 
 export const EVENTS = {

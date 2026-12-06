@@ -8,6 +8,7 @@ pub mod jobs;
 pub mod roots;
 pub mod scans;
 pub mod settings;
+pub mod stats;
 pub mod tags;
 pub mod thumbs;
 pub mod works;

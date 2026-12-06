@@ -36,6 +36,7 @@ error_codes! {
     Conflict => "conflict",
     PathNotAllowed => "path_not_allowed",
     LibraryOffline => "library_offline",
+    RootMissing => "root_missing",
     PermissionDenied => "permission_denied",
     Io => "io",
     UnsupportedFormat => "unsupported_format",
@@ -56,7 +57,7 @@ impl ErrorCode {
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
-            Self::Io | Self::Busy | Self::Timeout | Self::LibraryOffline
+            Self::Io | Self::Busy | Self::Timeout | Self::LibraryOffline | Self::RootMissing
         )
     }
 }

@@ -55,6 +55,8 @@ fn dto_json_round_trips_match_wire_fixtures() {
         PhaseProgress,
         AppLogArgs,
         Settings,
+        StatsArgs,
+        StatsOverview,
         AddRootArgs,
         RemoveRootArgs,
         RescanArgs,
@@ -128,6 +130,7 @@ fn error_shape_and_retryability_match_the_contract() {
         "conflict",
         "path_not_allowed",
         "library_offline",
+        "root_missing",
         "permission_denied",
         "io",
         "unsupported_format",
@@ -143,7 +146,10 @@ fn error_shape_and_retryability_match_the_contract() {
         "internal",
     ] {
         let variant: ErrorCode = serde_json::from_value(json!(code)).unwrap();
-        let retryable = matches!(code, "io" | "busy" | "timeout" | "library_offline");
+        let retryable = matches!(
+            code,
+            "io" | "busy" | "timeout" | "library_offline" | "root_missing"
+        );
         let error = IpcError::new(variant, "操作失败").with_detail("测试详情");
         assert_eq!(
             serde_json::to_value(error).unwrap(),
@@ -159,7 +165,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 37);
+    assert_eq!(COMMANDS.len(), 39);
     assert_eq!(EVENTS.len(), 8);
     let mut names = HashSet::new();
     for command in COMMANDS {

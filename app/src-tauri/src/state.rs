@@ -45,24 +45,69 @@ pub(crate) struct AppState {
     pub(crate) info: AppInfo,
     pub(crate) schema_version: u32,
     pub(crate) logs_opener: logging::LogsOpener,
+    pub(crate) data_dir_opener: fn(&Path) -> Result<(), IpcError>,
     pub(crate) explorer_launcher: Option<crate::reveal::Launcher>,
     service: Result<Arc<Service>, IpcError>,
     lock: Option<File>,
+    window_fault: OnceLock<IpcError>,
 }
 
 impl AppState {
     pub(crate) fn open_logged(
-        info: AppInfo,
+        info: Result<AppInfo, benzi_core::config::ConfigError>,
         started: Instant,
         sink: impl Fn(Event) + Send + 'static,
-    ) -> Result<Self, IpcError> {
-        Self::open_inner(
+    ) -> Self {
+        let info = match info {
+            Ok(info) => info,
+            Err(cause) => {
+                let error = with_cause(ErrorCode::Io, &cause);
+                logging::startup_error("解析运行目录", &error);
+                return Self::fault(
+                    AppInfo {
+                        version: env!("CARGO_PKG_VERSION"),
+                        data_dir: PathBuf::new(),
+                        library: None,
+                        library_readable: false,
+                    },
+                    0,
+                    error,
+                );
+            }
+        };
+        Self::open_for_window(
             info,
             sink,
             Arc::new(PlatformVolumeProbe),
             started,
             logging::install,
+            logging::startup_error,
         )
+    }
+
+    pub(crate) fn open_for_window(
+        info: AppInfo,
+        sink: impl Fn(Event) + Send + 'static,
+        probe: Arc<dyn VolumeProbe>,
+        started: Instant,
+        data_ready: impl FnOnce(&Path),
+        report_error: impl Fn(&str, &IpcError),
+    ) -> Self {
+        Self::open_inner(info.clone(), sink, probe, started, data_ready, report_error)
+            .unwrap_or_else(|error| Self::fault(info, 0, error))
+    }
+
+    fn fault(info: AppInfo, schema_version: u32, error: IpcError) -> Self {
+        Self {
+            info,
+            schema_version,
+            logs_opener: logging::open_logs,
+            data_dir_opener: crate::reveal::data_dir,
+            explorer_launcher: crate::reveal::LAUNCHER,
+            service: Err(error),
+            lock: None,
+            window_fault: OnceLock::new(),
+        }
     }
 
     #[cfg(test)]
@@ -79,7 +124,7 @@ impl AppState {
         sink: impl Fn(Event) + Send + 'static,
         probe: Arc<dyn VolumeProbe>,
     ) -> Result<Self, IpcError> {
-        Self::open_inner(info, sink, probe, Instant::now(), |_| {})
+        Self::open_inner(info, sink, probe, Instant::now(), |_| {}, |_, _| {})
     }
 
     fn open_inner(
@@ -88,37 +133,33 @@ impl AppState {
         probe: Arc<dyn VolumeProbe>,
         started: Instant,
         data_ready: impl FnOnce(&Path),
+        report_error: impl Fn(&str, &IpcError),
     ) -> Result<Self, IpcError> {
-        info.data_dir = paths::resolve(&info.data_dir).map_err(io_error)?;
+        info.data_dir = paths::resolve(&info.data_dir)
+            .map_err(io_error)
+            .inspect_err(|e| report_error("规范化数据目录", e))?;
         let entries =
-            match paths::check_data_dir(&info.data_dir, info.library.as_deref(), probe.as_ref())? {
+            match paths::check_data_dir(&info.data_dir, info.library.as_deref(), probe.as_ref())
+                .inspect_err(|e| report_error("主库与根目录清单预检", e))?
+            {
                 paths::DataPreflight::Verified(entries) => entries,
                 paths::DataPreflight::DatabaseFault {
                     schema_version,
                     error,
                 } => {
-                    // 读取根目录失败时，无法确认数据目录与登记的根目录不重叠。
-                    eprintln!(
-                        "ERROR 主库只读预检失败 code={} {}",
-                        crate::error::core_code(error.code).as_str(),
-                        error.message
-                    );
-                    return Ok(Self {
-                        info,
-                        schema_version,
-                        logs_opener: logging::open_logs,
-                        explorer_launcher: crate::reveal::LAUNCHER,
-                        service: Err(error),
-                        lock: None,
-                    });
+                    report_error("主库与根目录清单预检", &error);
+                    return Ok(Self::fault(info, schema_version, error));
                 }
             };
-        fs::create_dir_all(&info.data_dir).map_err(io_error)?;
+        fs::create_dir_all(&info.data_dir)
+            .map_err(io_error)
+            .inspect_err(|e| report_error("创建数据目录", e))?;
         data_ready(&info.data_dir);
-        let lock = paths::lock(&info.data_dir).inspect_err(logging::service_error)?;
+        let lock = paths::lock(&info.data_dir).inspect_err(|e| report_error("锁定数据目录", e))?;
         let library = LibraryDb::open(&info.data_dir)
             .map(Arc::new)
-            .map_err(database);
+            .map_err(database)
+            .inspect_err(|e| report_error("打开或迁移主库", e));
         let schema_version = library
             .as_ref()
             .ok()
@@ -134,8 +175,11 @@ impl AppState {
             manifest.sync(&library, &info.data_dir, probe.as_ref());
             let thumbs = ThumbsDb::open(&info.data_dir)
                 .map(Arc::new)
-                .map_err(database)?;
-            let events = Events::start(sink).map_err(io_error)?;
+                .map_err(database)
+                .inspect_err(|e| report_error("打开或迁移缩略图库", e))?;
+            let events = Events::start(sink)
+                .map_err(io_error)
+                .inspect_err(|e| report_error("启动事件服务", e))?;
             Ok(Service::new(
                 library,
                 thumbs,
@@ -146,17 +190,15 @@ impl AppState {
                 started,
             ))
         });
-        if let Err(error) = &service {
-            logging::service_error(error);
-            eprintln!("应用数据库不可用：{}", error.message);
-        }
         Ok(Self {
             info,
             schema_version,
             logs_opener: logging::open_logs,
+            data_dir_opener: crate::reveal::data_dir,
             explorer_launcher: crate::reveal::LAUNCHER,
             service,
             lock: Some(lock),
+            window_fault: OnceLock::new(),
         })
     }
 
@@ -168,7 +210,14 @@ impl AppState {
         self.verified_data_dir().map(|data| data.join("webview2"))
     }
 
+    pub(crate) fn set_window_fault(&self, error: IpcError) {
+        let _ = self.window_fault.set(error);
+    }
+
     pub(crate) fn services_status(&self) -> ServicesStatus {
+        if let Some(error) = self.window_fault.get() {
+            return failed_services(error.clone());
+        }
         match &self.service {
             Ok(service) => service.services.get().cloned().unwrap_or(ServicesStatus {
                 state: ServicesState::Starting,
@@ -179,11 +228,14 @@ impl AppState {
     }
 
     pub(crate) fn service(&self) -> Result<Arc<Service>, IpcError> {
+        if let Some(error) = self.window_fault.get() {
+            return Err(error.clone());
+        }
         self.service.clone()
     }
 
     pub(crate) fn start(&self) {
-        if let Ok(service) = &self.service {
+        if let Ok(service) = self.service() {
             service.start();
         }
     }
@@ -350,7 +402,7 @@ impl Service {
                 }
             }
             Err(e) => {
-                logging::service_error(&e);
+                logging::startup_error("初始化卷监控或任务调度", &e);
                 failed_services(e)
             }
         };
@@ -385,14 +437,27 @@ impl Service {
                 return Err(error(ErrorCode::Internal));
             }
             self.db.write(prepare_jobs).map_err(database)?;
-            let opts = self.db.read(settings::get).map_err(database)?;
+            let (opts, log_level_configured) = self
+                .db
+                .read(|conn| {
+                    let view = conn.unchecked_transaction()?;
+                    Ok((
+                        settings::get(&view)?,
+                        settings::log_level_configured(&view)?,
+                    ))
+                })
+                .map_err(database)?;
+            if log_level_configured {
+                logging::set_level(opts.log_level);
+            }
             let events = self.events.clone();
             Scheduler::start(
                 self.db.clone(),
                 jobs::handlers(&self),
                 monitor,
                 SchedulerConfig {
-                    cpu_limit: cpu_limit(&opts),
+                    cover_limit: cover_limit(&opts),
+                    ..SchedulerConfig::default()
                 },
                 Box::new(move |summary| events.send(Event::Jobs(dto::jobs(summary)))),
             )
@@ -700,27 +765,44 @@ impl Service {
             .map(|v| v.mount))
     }
 
-    pub(crate) fn root_mount(&self, source: &EditionSource) -> Result<Option<PathBuf>, ErrorCode> {
+    pub(crate) fn root_mount(&self, source: &EditionSource) -> Result<PathBuf, ErrorCode> {
         source.validate().map_err(|e| e.code())?;
-        let Some(mount) = self.fresh_mount(source.volume_id)? else {
-            return Ok(None);
-        };
-        let root = benzi_platform::volume_path(&mount, &source.root_rel_path)
-            .map_err(|_| ErrorCode::PathNotAllowed)?;
-        let (Ok(resolved_mount), Ok(root)) = (mount.canonicalize(), root.canonicalize()) else {
-            return Ok(None);
-        };
+        self.available_mount(source.volume_id, &source.root_rel_path)
+    }
+
+    pub(crate) fn available_mount(
+        &self,
+        volume: VolumeId,
+        rel: &str,
+    ) -> Result<PathBuf, ErrorCode> {
+        let mount = self.fresh_mount(volume)?.ok_or(ErrorCode::LibraryOffline)?;
+        let root =
+            benzi_platform::volume_path(&mount, rel).map_err(|_| ErrorCode::PathNotAllowed)?;
+        let resolved_mount = mount
+            .canonicalize()
+            .map_err(|_| ErrorCode::LibraryOffline)?;
+        let root = root.canonicalize().map_err(root_access_error)?;
         if !paths::within(&root, &resolved_mount) {
             log::warn!("拒绝访问卷挂载点之外的资料根目录");
             return Err(ErrorCode::PathNotAllowed);
         }
-        Ok(paths::listable(&root).is_ok().then_some(mount))
+        paths::listable(&root).map_err(root_access_error)?;
+        Ok(mount)
     }
 }
 
-pub(crate) fn cpu_limit(settings: &settings::Settings) -> usize {
+fn root_access_error(error: std::io::Error) -> ErrorCode {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => ErrorCode::RootMissing,
+        ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+        _ => ErrorCode::Io,
+    }
+}
+
+pub(crate) fn cover_limit(settings: &settings::Settings) -> usize {
     settings.thumb_threads.map_or_else(
-        || SchedulerConfig::default().cpu_limit,
+        || SchedulerConfig::default().cover_limit,
         |count| count as usize,
     )
 }

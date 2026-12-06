@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../App";
-import { EVENTS } from "../ipc";
+import { EVENTS, type AppInfo } from "../ipc";
 import { emitMockEvent } from "../ipc/mockEvents";
 import { createLibraryMock } from "../mocks/libraryMock";
 
@@ -171,6 +171,37 @@ test("设置页可更改关窗偏好，随后收到关窗事件时使用新值",
   fireEvent.change(select, { target: { value: "exit" } });
   expect(localStorage.getItem(prefKey)).toBe("exit");
   await requestClose();
+  expect(invoke).toHaveBeenCalledWith("app_window_close", {
+    args: { action: "exit" },
+  });
+});
+
+test("启动错误页可以打开数据目录或直接退出", async () => {
+  const info = createLibraryMock(0)("app_info") as AppInfo;
+  const invoke = setup((name) => {
+    if (name !== "app_info") return undefined;
+    return {
+      ...info,
+      services: {
+        state: "failed",
+        error: {
+          code: "database",
+          message: "示例数据库打不开",
+          detail: null,
+          retryable: false,
+        },
+      },
+    } satisfies AppInfo;
+  });
+  const heading = await screen.findByRole("heading", {
+    name: "无法打开数据目录：示例数据库打不开",
+  });
+  const page = within(heading.closest("section")!);
+  fireEvent.click(page.getByRole("button", { name: "打开数据目录" }));
+  fireEvent.click(page.getByRole("button", { name: "退出" }));
+  expect(invoke.mock.calls.some(([name]) => name === "app_open_data_dir")).toBe(
+    true,
+  );
   expect(invoke).toHaveBeenCalledWith("app_window_close", {
     args: { action: "exit" },
   });
