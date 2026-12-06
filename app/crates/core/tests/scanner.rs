@@ -235,6 +235,65 @@ fn scanned_series_suggestion_applies_and_removes_folder_effects() {
     assert_eq!(f.strings("SELECT name FROM work_tags JOIN tags ON tags.id=tag_id WHERE work_tags.source='manual'"), ["手动书签"]);
     assert_eq!(f.strings("SELECT name||'='||CAST(ordinal AS INTEGER) FROM work_series JOIN series ON series.id=series_id WHERE work_series.source='manual'"), ["手动合集=9"]);
 }
+
+#[test]
+fn keeps_archive_folder_with_saved_rule_visible_after_removing_an_archive() {
+    use benzi_core::db::repo::folders::{self, FolderMeaning, FolderRuleInput, RuleSource};
+
+    let f = Fixture::new();
+    let parent = format!("合成分类{}", "x".repeat(225));
+    let folder = format!("{parent}/［模拟画师］ 雪原札记");
+    let removed = format!("{folder}/合成甲.cbz");
+    #[cfg(windows)]
+    assert!(
+        f.root
+            .join(&removed)
+            .to_string_lossy()
+            .encode_utf16()
+            .count()
+            > 260
+    );
+    for file in [removed.clone(), format!("{folder}/合成乙.cbz")] {
+        f.write(
+            &file,
+            &scan_support::archive(&[(b"1.jpg", b"synthetic")], false),
+        );
+    }
+    f.run(Full);
+    let rule_folder = folder.clone();
+    f.db.write(move |tx| {
+        assert!(folders::has_archive_pair(tx, RootId(1), &rule_folder)?);
+        folders::upsert_rule(
+            tx,
+            &FolderRuleInput {
+                root_id: RootId(1),
+                rel_path: rule_folder,
+                meaning: FolderMeaning::PersonalTag,
+                value: Some("合成标签".into()),
+                source: RuleSource::Manual,
+                updated_at: 1,
+            },
+        )
+    })
+    .unwrap();
+
+    fs::remove_file(f.root.join(removed)).unwrap();
+    f.run(Full);
+    f.db.read(|conn| {
+        assert!(!folders::has_archive_pair(conn, RootId(1), &folder)?);
+        let parents = folders::list_children(conn, RootId(1), "")?;
+        assert!(parents
+            .iter()
+            .any(|node| node.dir.snapshot.rel_path == parent && node.has_children));
+        let children = folders::list_children(conn, RootId(1), &parent)?;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].dir.snapshot.rel_path, folder);
+        assert_eq!(children[0].direct_books, 1);
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn classifications_archives_metadata_and_parallel_equivalence() {
     let f = Fixture::new();
