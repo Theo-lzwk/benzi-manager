@@ -144,7 +144,7 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
   expect(row.queryByText(/读到|6 \/ 20|09:42/u)).toBeNull();
   expect(row.queryByRole("button", { name: /记录操作/u })).toBeNull();
   expect(
-    within(blocked.closest("li")!).getByText("阅读 不到 1 分钟"),
+    within(blocked.closest("li")!).getByText("阅读不到 1 分钟"),
   ).toBeTruthy();
   expect(read.querySelector("img")?.getAttribute("src")).toBe(
     coverUrl(first.editionId, first.coverRev!),

@@ -239,7 +239,7 @@ function Timeline({
                     </button>
                     <div className="history-meta">
                       <span id={`history-session-${entry.sessionId}`}>
-                        阅读 {readingDuration(entry)}
+                        阅读{readingDuration(entry).replace(/^([0-9])/u, " $1")}
                       </span>
                       <button
                         className="history-delete"

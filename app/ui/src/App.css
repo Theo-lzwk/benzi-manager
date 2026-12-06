@@ -993,8 +993,7 @@ dialog::backdrop {
   inset-block-end: 0;
   position: relative;
 }
-.viewer-layout[data-hidden="true"] :is(.viewer-toolbar, .viewer-progress),
-.viewer-layout[data-hidden="true"] .viewer-zone:not(:focus-visible) {
+.viewer-layout[data-hidden="true"] :is(.viewer-toolbar, .viewer-progress) {
   opacity: 0;
   pointer-events: none;
 }
@@ -1157,7 +1156,7 @@ dialog::backdrop {
   background: var(--panel);
   opacity: 0;
 }
-.viewer-body:hover .viewer-zone,
+.viewer-layout[data-hidden="false"] .viewer-body:hover .viewer-zone,
 .viewer .viewer-zone:focus-visible {
   opacity: 0.85;
 }
