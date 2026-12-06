@@ -1,15 +1,16 @@
-use super::{author_pair, dates, leaf, parent, rating, type_name};
+use super::{ancestors, attribution, dates, leaf, rating, series, type_name};
 use crate::{
     db::{
         repo::{
             folders::{self, DirKind, FolderMeaning, FolderRuleInput, RuleSource},
-            roots,
+            normalize, roots,
             tags::{self, TagNamespace, TagSource, WorkTag},
             RootId, SeriesId, TagId, WorkId,
         },
         LibraryDb, MAX_BATCH_SIZE,
     },
     error::DbError,
+    pages::natural_cmp,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
@@ -19,6 +20,7 @@ struct RootRules {
     name: String,
     rules: HashMap<String, FolderRuleInput>,
     acquired: HashMap<String, i64>,
+    series_headings: HashMap<String, (String, String)>,
     multivolume: HashSet<String>,
 }
 
@@ -27,6 +29,7 @@ impl RootRules {
         let info = roots::get(conn, root)?.ok_or(DbError::NotFound)?;
         let mut rules = HashMap::new();
         let mut acquired = HashMap::new();
+        let mut series_headings = HashMap::new();
         for row in folders::list_rules(conn, root)? {
             let rule = row.rule;
             if rule.source != RuleSource::Manual {
@@ -45,6 +48,16 @@ impl RootRules {
                     acquired.insert(rule.rel_path.clone(), date);
                 }
             }
+            if rule.meaning == FolderMeaning::Series {
+                let name = if rule.rel_path.is_empty() {
+                    &info.display_name
+                } else {
+                    leaf(&rule.rel_path)
+                };
+                if let Some(heading) = series::heading(name) {
+                    series_headings.insert(rule.rel_path.clone(), heading);
+                }
+            }
             rules.insert(rule.rel_path.clone(), rule);
         }
         let mut stmt =
@@ -56,6 +69,7 @@ impl RootRules {
             name: info.display_name,
             rules,
             acquired,
+            series_headings,
             multivolume,
         })
     }
@@ -68,7 +82,7 @@ type TagGroup = Vec<(TagNamespace, String)>;
 struct Effects {
     rating: Ranked<i64>,
     acquired: Ranked<i64>,
-    series: Ranked<(String, Option<f64>)>,
+    series: Ranked<SeriesEffect>,
     event: Ranked<TagGroup>,
     author: Ranked<TagGroup>,
     circle: Ranked<TagGroup>,
@@ -77,13 +91,19 @@ struct Effects {
     single: Ranked<TagGroup>,
 }
 
+struct SeriesEffect {
+    name: String,
+    ordinal: Option<f64>,
+    book_name: Option<String>,
+}
+
 fn offer<T>(slot: &mut Ranked<T>, distance: usize, value: T) {
     if slot.as_ref().is_none_or(|(current, _)| distance < *current) {
         *slot = Some((distance, value));
     }
 }
 
-fn ordinal(name: &str) -> Option<f64> {
+fn legacy_ordinal(name: &str) -> Option<f64> {
     let normalized: String = name.nfkc().collect();
     let start = normalized.find(|ch: char| ch.is_ascii_digit())?;
     let text = normalized.get(start..)?;
@@ -103,23 +123,15 @@ fn ordinal(name: &str) -> Option<f64> {
         .filter(|n| n.is_finite())
 }
 
-fn ancestors(path: &str) -> impl Iterator<Item = &str> {
-    std::iter::successors(Some(path), |path| (!path.is_empty()).then(|| parent(path)))
-}
-
-fn attribution(meaning: FolderMeaning, name: &str) -> TagGroup {
-    if let Some((circle, author)) = author_pair(name) {
-        return vec![
-            (TagNamespace::Circle, circle.to_owned()),
-            (TagNamespace::Author, author.to_owned()),
-        ];
+fn offer_attribution(result: &mut Effects, depth: usize, meaning: FolderMeaning, name: &str) {
+    for (namespace, name) in attribution(meaning, name) {
+        let slot = if namespace == TagNamespace::Author {
+            &mut result.author
+        } else {
+            &mut result.circle
+        };
+        offer(slot, depth, vec![(namespace, name)]);
     }
-    let namespace = if meaning == FolderMeaning::Author {
-        TagNamespace::Author
-    } else {
-        TagNamespace::Circle
-    };
-    vec![(namespace, name.to_owned())]
 }
 
 fn project(result: &mut Effects, rules: &RootRules, path: &str, work_name: &str) {
@@ -134,6 +146,15 @@ fn project(result: &mut Effects, rules: &RootRules, path: &str, work_name: &str)
     }) {
         return;
     }
+    // 确认的系列规则也覆盖成员子目录被扫描器判为多卷的情况。
+    let explicit_series = ancestors(path)
+        .find(|dir| {
+            rules
+                .rules
+                .get(*dir)
+                .is_some_and(|rule| rule.meaning == Series)
+        })
+        .is_some_and(|dir| rules.series_headings.contains_key(dir));
     let mut child = Option::None;
     for (depth, dir) in ancestors(path).enumerate() {
         let name = if dir.is_empty() {
@@ -156,22 +177,29 @@ fn project(result: &mut Effects, rules: &RootRules, path: &str, work_name: &str)
                         offer(&mut result.rating, depth, value);
                     }
                 }
-                Series => offer(
-                    &mut result.series,
-                    depth,
-                    (chosen.to_owned(), ordinal(work_name)),
-                ),
-                Event => offer(&mut result.event, depth, tag(Tag::Source, name)),
-                Author | Circle => {
-                    for (namespace, name) in attribution(rule.meaning, name) {
-                        let slot = if namespace == Tag::Author {
-                            &mut result.author
-                        } else {
-                            &mut result.circle
-                        };
-                        offer(slot, depth, vec![(namespace, name)]);
-                    }
+                Series => {
+                    let effect = if let Some((credit, title)) = rules.series_headings.get(dir) {
+                        offer_attribution(result, depth, Author, credit);
+                        SeriesEffect {
+                            name: if value.is_empty() {
+                                title.clone()
+                            } else {
+                                value.to_owned()
+                            },
+                            ordinal: series::ordinal(work_name).map(f64::from),
+                            book_name: Some(work_name.to_owned()),
+                        }
+                    } else {
+                        SeriesEffect {
+                            name: chosen.to_owned(),
+                            ordinal: legacy_ordinal(work_name),
+                            book_name: Option::None,
+                        }
+                    };
+                    offer(&mut result.series, depth, effect);
                 }
+                Event => offer(&mut result.event, depth, tag(Tag::Source, name)),
+                Author | Circle => offer_attribution(result, depth, rule.meaning, name),
                 Type => {
                     offer(
                         &mut result.publication,
@@ -189,15 +217,106 @@ fn project(result: &mut Effects, rules: &RootRules, path: &str, work_name: &str)
                 None | Ignore | AuthorContainer => {}
             }
         }
-        if rules.multivolume.contains(dir) {
+        if !explicit_series && rules.multivolume.contains(dir) {
             offer(
                 &mut result.series,
                 depth,
-                (name.to_owned(), child.and_then(ordinal)),
+                SeriesEffect {
+                    name: name.to_owned(),
+                    ordinal: child.and_then(legacy_ordinal),
+                    book_name: Option::None,
+                },
             );
         }
         child = Some(name);
     }
+}
+
+#[derive(Default)]
+struct SeriesGroup<'a> {
+    books: Vec<(WorkId, &'a mut SeriesEffect)>,
+    occupied: HashSet<u64>,
+}
+
+fn integer_ordinal(ordinal: Option<f64>) -> Option<u64> {
+    let ordinal = ordinal?;
+    (ordinal.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&ordinal))
+        .then_some(ordinal as u64)
+}
+
+fn allocate_ordinals(group: &mut SeriesGroup<'_>) {
+    group
+        .books
+        .sort_unstable_by(|(left_id, left), (right_id, right)| {
+            natural_cmp(
+                left.book_name.as_deref().unwrap_or_default(),
+                right.book_name.as_deref().unwrap_or_default(),
+            )
+            .then_with(|| left_id.cmp(right_id))
+        });
+    let mut pending = Vec::new();
+    for (index, (_, book)) in group.books.iter().enumerate() {
+        match integer_ordinal(book.ordinal) {
+            Some(value) if group.occupied.insert(value) => {}
+            value => pending.push((value.unwrap_or(index as u64 + 1), index)),
+        }
+    }
+    // 先保留明确的序号，再按期望序号和自然顺序填入空位。
+    pending.sort_unstable();
+    let mut next = 0;
+    for (desired, index) in pending {
+        next = next.max(desired);
+        while group.occupied.contains(&next) {
+            next += 1;
+        }
+        group.books[index].1.ordinal = Some(next as f64);
+        next += 1;
+    }
+}
+
+fn assign_ordinals(
+    conn: &Connection,
+    works: &mut BTreeMap<WorkId, Effects>,
+) -> Result<(), DbError> {
+    let affected: HashSet<_> = works.keys().copied().collect();
+    let mut groups = HashMap::<String, SeriesGroup<'_>>::new();
+    for (work, effect) in works {
+        if let Some((_, series)) = &mut effect.series {
+            let group = groups
+                .entry(normalize(&series.name).trim().to_owned())
+                .or_default();
+            if series.book_name.is_some() {
+                group.books.push((*work, series));
+            } else if let Some(ordinal) = integer_ordinal(series.ordinal) {
+                group.occupied.insert(ordinal);
+            }
+        }
+    }
+    let mut existing = conn.prepare_cached(
+        "SELECT ws.work_id,ws.ordinal,ws.source FROM series s
+         JOIN work_series ws ON ws.series_id=s.id WHERE s.name_norm=?1",
+    )?;
+    for (name, mut group) in groups {
+        if group.books.is_empty() {
+            continue;
+        }
+        let mut fixed = HashSet::new();
+        let mut rows = existing.query([name])?;
+        while let Some(row) = rows.next()? {
+            let work = row.get::<_, WorkId>(0)?;
+            if row.get::<_, tags::SeriesSource>(2)? != tags::SeriesSource::Folder
+                || !affected.contains(&work)
+            {
+                fixed.insert(work);
+                if let Some(ordinal) = integer_ordinal(row.get(1)?) {
+                    group.occupied.insert(ordinal);
+                }
+            }
+        }
+        group.books.retain(|(work, _)| !fixed.contains(work));
+        allocate_ordinals(&mut group);
+    }
+    Ok(())
 }
 
 fn series_id(tx: &Transaction<'_>, name: &str, now: i64) -> Result<Option<SeriesId>, DbError> {
@@ -273,7 +392,7 @@ fn write_batch(tx: &Transaction<'_>, works: &[(WorkId, Effects)], now: i64) -> R
                 )?;
             }
         }
-        if let Some((_, (name, ordinal))) = &effect.series {
+        if let Some((_, SeriesEffect { name, ordinal, .. })) = &effect.series {
             let id = match series_ids.entry(name) {
                 Entry::Occupied(id) => *id.get(),
                 Entry::Vacant(slot) => *slot.insert(series_id(tx, name, now)?),
@@ -330,6 +449,7 @@ pub fn apply_rules(
                 project(result, rules, &path, &name);
             }
         }
+        assign_ordinals(&view, &mut works)?;
         Ok(Some(works))
     })?;
     let Some(works) = works else {

@@ -1,13 +1,19 @@
 //! 文件夹含义建议和已确认规则的投影。
 mod apply;
 mod dates;
+mod series;
 
 pub use apply::apply_rules;
 
 use crate::{
-    db::repo::folders::{DirKind, FolderMeaning, RuleSource},
+    db::repo::{
+        folders::{self, DirKind, FolderMeaning, RuleSource},
+        tags::TagNamespace,
+        RootId,
+    },
     error::DbError,
 };
+use rusqlite::Connection;
 use unicode_normalization::UnicodeNormalization;
 
 /// 供界面比较的文件夹规则值。
@@ -16,6 +22,14 @@ pub struct Suggestion {
     pub meaning: FolderMeaning,
     pub value: Option<String>,
     pub source: RuleSource,
+    pub tags: Vec<(TagNamespace, String)>,
+}
+
+/// 建议时使用直属入库本数，以及上级路径是否受单本规则影响。
+#[derive(Default)]
+pub struct SuggestionContents {
+    pub direct_books: u64,
+    pub in_single: bool,
 }
 
 fn digits(text: &str) -> bool {
@@ -71,6 +85,51 @@ fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |path| (!path.is_empty()).then(|| parent(path)))
+}
+
+/// 检查包含 parent 在内的各级上级目录；未设置规则时识别标准的散本目录名。
+pub fn inside_single(
+    conn: &Connection,
+    root: RootId,
+    parent: &str,
+    root_name: &str,
+) -> Result<bool, DbError> {
+    for dir in ancestors(parent) {
+        let name = if dir.is_empty() { root_name } else { leaf(dir) };
+        let manual = folders::get_rule(conn, root, dir)?
+            .filter(|(_, _, source)| *source == RuleSource::Manual);
+        if manual.map_or_else(
+            || name.nfkc().eq("散本".chars()),
+            |(meaning, _, _)| meaning == FolderMeaning::Single,
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 检查压缩包容器的目录名能否作为系列规则的标题来源。
+pub fn has_series_heading(path: &str) -> bool {
+    series::heading(leaf(path)).is_some()
+}
+
+fn attribution(meaning: FolderMeaning, name: &str) -> Vec<(TagNamespace, String)> {
+    if let Some((circle, author)) = author_pair(name) {
+        return vec![
+            (TagNamespace::Circle, circle.to_owned()),
+            (TagNamespace::Author, author.to_owned()),
+        ];
+    }
+    let namespace = if meaning == FolderMeaning::Author {
+        TagNamespace::Author
+    } else {
+        TagNamespace::Circle
+    };
+    vec![(namespace, name.to_owned())]
+}
+
 /// 按已知命名模式生成建议。上级含义优先使用已保存的规则。
 pub fn suggest(
     kind: DirKind,
@@ -79,11 +138,9 @@ pub fn suggest(
     parent_meaning: Option<FolderMeaning>,
     scanned_at: i64,
     heart_ratings: [u32; 3],
+    contents: SuggestionContents,
 ) -> Option<Suggestion> {
     use FolderMeaning as Meaning;
-    if !matches!(kind, DirKind::Category | DirKind::Multivolume) {
-        return None;
-    }
     let original_name = leaf(path);
     let name: String = original_name.nfkc().collect();
     let parent_name = if parent(path).is_empty() {
@@ -95,37 +152,50 @@ pub fn suggest(
         || parent_name.nfkc().eq("作者".chars()),
         |meaning| meaning == Meaning::AuthorContainer,
     );
-    let mut value = None;
-    let meaning = match name.as_str() {
-        "作者" => Meaning::AuthorContainer,
-        "主题" => Meaning::TopicContainer,
-        "散本" => Meaning::Single,
-        _ if in_author_container => {
-            if author_pair(original_name).is_some() {
+    if matches!(kind, DirKind::Category | DirKind::Multivolume) {
+        let mut value = None;
+        let meaning = match name.as_str() {
+            "作者" => Some(Meaning::AuthorContainer),
+            "主题" => Some(Meaning::TopicContainer),
+            "散本" => Some(Meaning::Single),
+            _ if in_author_container => Some(if author_pair(original_name).is_some() {
                 Meaning::Circle
             } else {
                 Meaning::Author
+            }),
+            _ => {
+                if let Some(count) = heart_count(&name) {
+                    value = Some(heart_ratings[count.min(3) - 1].to_string());
+                    Some(Meaning::Rating)
+                } else if dates::range(path, root_name, scanned_at).is_some() {
+                    Some(Meaning::Acquired)
+                } else if event(&name) {
+                    Some(Meaning::Event)
+                } else if !dates::looks_like_date(&name) && type_name(original_name).is_some() {
+                    Some(Meaning::Type)
+                } else {
+                    None
+                }
             }
+        };
+        if let Some(meaning) = meaning {
+            return Some(Suggestion {
+                meaning,
+                value,
+                source: RuleSource::Suggested,
+                tags: Vec::new(),
+            });
         }
-        _ => {
-            if let Some(count) = heart_count(&name) {
-                value = Some(heart_ratings[count.min(3) - 1].to_string());
-                Meaning::Rating
-            } else if dates::range(path, root_name, scanned_at).is_some() {
-                Meaning::Acquired
-            } else if event(&name) {
-                Meaning::Event
-            } else if !dates::looks_like_date(&name) && type_name(original_name).is_some() {
-                Meaning::Type
-            } else {
-                return None;
-            }
-        }
-    };
+    }
+    if contents.direct_books < 2 || contents.in_single || in_author_container {
+        return None;
+    }
+    let (credit, title) = series::heading(original_name)?;
     Some(Suggestion {
-        meaning,
-        value,
+        meaning: Meaning::Series,
+        value: Some(title),
         source: RuleSource::Suggested,
+        tags: attribution(Meaning::Author, &credit),
     })
 }
 

@@ -37,7 +37,7 @@ export type FacetStatus = "ok" | "missing";
 
 export type FolderMeaning = "none" | "acquired" | "event" | "rating" | "author" | "circle" | "type" | "personal_tag" | "series" | "single" | "author_container" | "topic_container" | "ignore";
 
-export type FolderNodeDto = { rootId: RootId, relPath: string, name: string, kind: DirKind, bookCount: number, hasChildren: boolean, rule: FolderRuleDto | null, suggested: FolderRuleDto | null, };
+export type FolderNodeDto = { rootId: RootId, relPath: string, name: string, kind: DirKind, bookCount: number, hasChildren: boolean, rule: FolderRuleDto | null, suggested: FolderRuleDto | null, suggestedTags?: Array<string>, };
 
 export type FolderRuleArgs = { rootId: RootId, relPath: string, meaning: FolderMeaning, value: string | null, };
 
