@@ -128,6 +128,7 @@ export function useLibraryFilters() {
 
   useEffect(() => {
     if (ready) {
+      if (query === defaultLibraryQuery) return;
       const selected = new Set([...query.includeTags, ...query.excludeTags]);
       writeLibraryQuery(
         query,
@@ -173,7 +174,11 @@ export function useLibraryFilters() {
     }));
   }
 
-  return { query, tags, seriesName, ready, update, setTag, setSeries };
+  function reset() {
+    setState({ query: defaultLibraryQuery, tags: [], ready: true });
+  }
+
+  return { query, tags, seriesName, ready, update, setTag, setSeries, reset };
 }
 
 export type LibraryFilters = ReturnType<typeof useLibraryFilters>;

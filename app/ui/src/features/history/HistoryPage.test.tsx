@@ -60,6 +60,49 @@ function entry(
   };
 }
 
+test.each([
+  ["volume_offline", "磁盘未连接"],
+  ["root_missing", "找不到资料库根目录"],
+  ["missing", "文件已不在原位置"],
+] as const)(
+  "历史条目显示 %s 的原因，缺失字段和 null 都没有原因提示",
+  async (unavailable, label) => {
+    mockIPC(
+      () =>
+        ({
+          entries: [
+            entry(1, { available: false, unavailable }),
+            entry(2),
+            entry(3, { unavailable: null }),
+          ],
+          next: null,
+        }) satisfies HistoryPageData,
+    );
+    const openViewer = vi.fn();
+    render(<HistoryPage openViewer={openViewer} openDetail={() => {}} />);
+    const blocked = await screen.findByRole("button", {
+      name: "继续阅读 示例阅读 1",
+      description: new RegExp(label, "u"),
+    });
+    expect(blocked.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(blocked);
+    expect(openViewer).not.toHaveBeenCalled();
+    for (const id of [2, 3]) {
+      const available = screen.getByRole("button", {
+        name: `继续阅读 示例阅读 ${id}`,
+      });
+      expect(available.getAttribute("aria-disabled")).toBeNull();
+      expect(
+        document.getElementById(
+          available.getAttribute("aria-describedby") ?? "",
+        )?.textContent,
+      ).not.toContain(label);
+      fireEvent.click(available);
+    }
+    expect(openViewer).toHaveBeenCalledTimes(2);
+  },
+);
+
 test("开发 mock 的历史分为三天，离线作品的记录可删除", async () => {
   mockIPC(createLibraryMock(20, lifetime.signal));
   const list = () => commands.historyList({ before: null, limit: 50 });

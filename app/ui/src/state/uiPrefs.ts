@@ -1,7 +1,7 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { LibraryQuery, TagDto } from "../ipc";
 
-const values = {
+export const uiPrefValues = {
   theme: ["dark", "light"],
   coverFit: ["crop", "contain"],
   gridDensity: ["auto", "5", "6", "8"],
@@ -17,6 +17,61 @@ const values = {
 
 const prefix = "benzi.ui.";
 const oldDirectionKey = "benzi.viewer.direction";
+
+export const defaultListColumns = [
+  "title",
+  "rating",
+  "page_count",
+  "format",
+  "added",
+  "last_read",
+  "status",
+] as const;
+export type ListColumn = (typeof defaultListColumns)[number];
+const listColumnsKey = prefix + "listColumns";
+let unsavedColumns: string | undefined;
+
+function readListColumnsRaw() {
+  try {
+    return unsavedColumns ?? localStorage.getItem(listColumnsKey);
+  } catch {
+    return unsavedColumns ?? null;
+  }
+}
+
+function parseListColumns(raw: string | null): readonly ListColumn[] {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? "null");
+    if (!Array.isArray(parsed) || parsed.some((id) => typeof id !== "string"))
+      return defaultListColumns;
+    const columns = parsed.filter((id): id is ListColumn =>
+      defaultListColumns.includes(id),
+    );
+    if (new Set(columns).size !== columns.length) return defaultListColumns;
+    return columns.includes("title") ? columns : ["title", ...columns];
+  } catch {
+    return defaultListColumns;
+  }
+}
+
+export function useListColumns() {
+  const raw = useSyncExternalStore(subscribe, readListColumnsRaw);
+  return [
+    useMemo(() => parseListColumns(raw), [raw]),
+    writeListColumns,
+  ] as const;
+}
+
+function writeListColumns(columns: readonly ListColumn[]) {
+  const serialized = JSON.stringify(columns);
+  try {
+    localStorage.setItem(listColumnsKey, serialized);
+    unsavedColumns = undefined;
+  } catch {
+    unsavedColumns = serialized;
+  }
+  listeners.forEach((listener) => listener());
+}
 
 export const defaultLibraryQuery: LibraryQuery = {
   text: null,
@@ -160,8 +215,8 @@ export function writeLibraryQuery(query: LibraryQuery, tags: TagDto[]) {
   }
 }
 
-type PrefName = keyof typeof values;
-type PrefValue<K extends PrefName> = (typeof values)[K][number];
+export type PrefName = keyof typeof uiPrefValues;
+export type PrefValue<K extends PrefName> = (typeof uiPrefValues)[K][number];
 
 export const closeActionLabels: Record<PrefValue<"closeAction">, string> = {
   ask: "每次询问",
@@ -170,6 +225,20 @@ export const closeActionLabels: Record<PrefValue<"closeAction">, string> = {
 };
 const listeners = new Set<() => void>();
 const unsaved = new Map<PrefName, string>();
+
+export function resetUiPrefs() {
+  try {
+    for (let index = localStorage.length - 1; index >= 0; index--) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(prefix)) localStorage.removeItem(key);
+    }
+  } catch {
+    // 存储不可用时仍清空会话内的偏好值。
+  }
+  unsaved.clear();
+  unsavedQuery = unsavedTags = unsavedColumns = undefined;
+  listeners.forEach((listener) => listener());
+}
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -180,11 +249,11 @@ function isPrefValue<K extends PrefName>(
   name: K,
   value: string | null,
 ): value is PrefValue<K> {
-  return (values[name] as readonly (string | null)[]).includes(value);
+  return (uiPrefValues[name] as readonly (string | null)[]).includes(value);
 }
 
 export function readUiPref<K extends PrefName>(name: K): PrefValue<K> {
-  const fallback = values[name][0];
+  const fallback = uiPrefValues[name][0];
   try {
     const saved = localStorage.getItem(prefix + name);
     const value = unsaved.get(name) ?? saved;

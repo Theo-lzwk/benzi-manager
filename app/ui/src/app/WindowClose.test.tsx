@@ -159,16 +159,12 @@ test.each(["保存完成", "等待超时", "再次关窗"])(
 test("设置页可更改关窗偏好，随后收到关窗事件时使用新值", async () => {
   const invoke = setup();
   fireEvent.click(await screen.findByRole("button", { name: "设置" }));
-  const select = screen.getByRole<HTMLSelectElement>("combobox", {
-    name: "关闭窗口时",
-  });
-  expect(Array.from(select.options, (option) => option.text)).toEqual([
-    "每次询问",
-    "最小化到托盘",
-    "退出",
-  ]);
-  expect(select.value).toBe("ask");
-  fireEvent.change(select, { target: { value: "exit" } });
+  const group = within(screen.getByRole("group", { name: "关闭窗口时" }));
+  expect(group.getAllByRole("radio")).toHaveLength(3);
+  expect(
+    group.getByRole<HTMLInputElement>("radio", { name: "每次询问" }).checked,
+  ).toBe(true);
+  fireEvent.click(group.getByRole("radio", { name: "退出" }));
   expect(localStorage.getItem(prefKey)).toBe("exit");
   await requestClose();
   expect(invoke).toHaveBeenCalledWith("app_window_close", {
