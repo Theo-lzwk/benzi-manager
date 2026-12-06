@@ -503,24 +503,29 @@ impl RootsManifest {
     }
 
     pub(crate) fn sync(&mut self, db: &LibraryDb, data: &Path, probe: &dyn VolumeProbe) {
-        if !self.pending {
-            return;
-        }
-        let result = db
-            .read(|conn| Ok(registered_roots(conn, probe, &self.entries)))
-            .map_err(database)
-            .and_then(|result| result)
-            .and_then(|entries| {
-                self.entries = entries;
-                self.write(data).or_else(|_| self.write(data))
-            });
-        match result {
-            Ok(()) => self.pending = false,
-            Err(e) => log::warn!(
+        if let Err(e) = self.try_sync(db, data, probe) {
+            log::warn!(
                 "根目录清单待同步 code={}",
                 crate::error::core_code(e.code).as_str()
-            ),
+            );
         }
+    }
+
+    pub(crate) fn try_sync(
+        &mut self,
+        db: &LibraryDb,
+        data: &Path,
+        probe: &dyn VolumeProbe,
+    ) -> Result<(), IpcError> {
+        if !self.pending {
+            return Ok(());
+        }
+        self.entries = db
+            .read(|conn| Ok(registered_roots(conn, probe, &self.entries)))
+            .map_err(database)??;
+        self.write(data).or_else(|_| self.write(data))?;
+        self.pending = false;
+        Ok(())
     }
 
     fn write(&mut self, data: &Path) -> Result<(), IpcError> {
