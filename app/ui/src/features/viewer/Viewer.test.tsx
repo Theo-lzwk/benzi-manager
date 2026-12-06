@@ -235,26 +235,98 @@ test("系统要求减少动效时不添加翻页动画", async () => {
   expect(viewport().querySelector('[class*="viewer-slide-"]')).toBeNull();
 });
 
-test("工具栏静止两秒后隐藏，按键和移动唤醒，焦点在工具栏中时保持显示", async () => {
+test("阅读器控件与指针一起隐藏并唤醒，Tab 聚焦控件时保持显示", async () => {
   vi.useFakeTimers();
   const { container } = await open();
   const toolbar = container.querySelector(".viewer-toolbar");
+  const progress = container.querySelector(".viewer-progress");
+  const layout = container.querySelector(".viewer-layout");
+  const expectHidden = (hidden: boolean) => {
+    for (const element of [toolbar, progress, layout])
+      expect(element?.getAttribute("data-hidden")).toBe(String(hidden));
+  };
   const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
   await advance(1999);
-  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  expectHidden(false);
   await advance(1);
-  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expectHidden(true);
   fireEvent.mouseMove(viewport());
-  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
-  const button = screen.getByRole("button", { name: "全屏" });
+  expectHidden(false);
+  // Happy DOM 不执行 Tab 的默认焦点移动，用 focus 模拟浏览器的结果。
+  fireEvent.keyDown(viewport(), { key: "Tab", shiftKey: true });
+  const button = screen.getByRole("button", { name: "关闭" });
   act(() => button.focus());
   await advance(2000);
-  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  expectHidden(false);
+  fireEvent.keyDown(button, { key: "Tab" });
+  act(() => screen.getByRole("slider").focus());
+  await advance(2000);
+  expectHidden(false);
   act(() => viewport().focus());
   await advance(2000);
-  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expectHidden(true);
   await act(async () => press("ArrowRight"));
+  expectHidden(false);
+});
+
+test("鼠标点击全屏或拖完进度条后，控件在 2 秒后一起隐藏", async () => {
+  vi.useFakeTimers();
+  const { container } = await open();
+  const toolbar = container.querySelector(".viewer-toolbar");
+  const progress = container.querySelector(".viewer-progress");
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const fullscreen = screen.getByRole("button", { name: "全屏" });
+  act(() => fullscreen.focus());
+  await act(async () => fireEvent.click(fullscreen, { detail: 1 }));
+  expect(document.activeElement).toBe(viewport());
+  expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
+  await advance(2000);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
+
+  fireEvent.mouseMove(viewport());
+  const slider = screen.getByRole("slider");
+  fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+  act(() => slider.focus());
+  fireEvent.change(slider, { target: { value: "6" } });
+  await advance(2000);
+  expect(progress?.getAttribute("data-hidden")).toBe("false");
+  fireEvent.pointerUp(window, { pointerId: 1 });
+  expectPage(6);
+  expect(document.activeElement).toBe(viewport());
+  await advance(2000);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
+});
+
+test("固定工具栏后两处控件保持显示，图标按钮均有提示和可访问名称", async () => {
+  vi.useFakeTimers();
+  const { container } = await open();
+  const layout = container.querySelector(".viewer-layout");
+  const toolbar = container.querySelector(".viewer-toolbar");
+  const progress = container.querySelector(".viewer-progress");
+  const iconButtons = Array.from(
+    toolbar?.querySelectorAll("button") ?? [],
+  ).filter((button) => button.querySelector("svg"));
+  expect(iconButtons).toHaveLength(8);
+  for (const button of iconButtons) {
+    expect(button.getAttribute("aria-label")).toBeTruthy();
+    expect(button.title).toBeTruthy();
+  }
+  const pin = screen.getByRole("button", { name: "固定工具栏" });
+  expect(pin.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(pin);
+  expect(pin.getAttribute("aria-pressed")).toBe("true");
+  expect(layout?.getAttribute("data-pinned")).toBe("true");
+  expect(localStorage.getItem("benzi.ui.reader.pinned")).toBe("true");
+  await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  expect(progress?.getAttribute("data-hidden")).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "取消固定" }));
+  expect(layout?.getAttribute("data-pinned")).toBe("false");
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
 });
 
 test("F11 调用全屏，第一次 Esc 退出全屏，第二次 Esc 才关闭", async () => {
@@ -355,7 +427,7 @@ test("切换日漫方向会互换点击区域和方向键，重新打开保留�
   const right = screen.getByRole("button", { name: "下一页" });
   const toggle = screen.getByRole("button", { name: "切换阅读方向" });
   await act(async () => fireEvent.click(toggle));
-  expect(toggle.textContent).toBe("右→左（日漫）");
+  expect(toggle.title).toContain("从右到左");
   await act(async () => press("ArrowLeft"));
   expectPage(5);
   await act(async () => press("ArrowRight"));
@@ -366,8 +438,8 @@ test("切换日漫方向会互换点击区域和方向键，重新打开保留�
   expectPage(4);
   viewer.unmount();
   await open();
-  expect(screen.getByRole("button", { name: "切换阅读方向" }).textContent).toBe(
-    "右→左（日漫）",
+  expect(screen.getByRole("button", { name: "切换阅读方向" }).title).toContain(
+    "从右到左",
   );
 });
 
@@ -380,9 +452,9 @@ test("存储不可用时默认左到右，并可在本次阅读中切换", async
   });
   await open();
   const toggle = screen.getByRole("button", { name: "切换阅读方向" });
-  expect(toggle.textContent).toBe("左→右");
+  expect(toggle.title).toContain("从左到右");
   fireEvent.click(toggle);
-  expect(toggle.textContent).toBe("右→左（日漫）");
+  expect(toggle.title).toContain("从右到左");
 });
 
 test("数字键可跳页，RTL 滑块拖动只预览且松开时才跳转", async () => {
