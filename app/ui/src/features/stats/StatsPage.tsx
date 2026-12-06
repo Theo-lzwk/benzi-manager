@@ -58,10 +58,12 @@ function BarChart({
   title,
   bars,
   summarize = count,
+  categorical = false,
 }: {
   title: string;
   bars: Bar[];
   summarize?: (value: number) => string;
+  categorical?: boolean;
 }) {
   const peak = bars.reduce<Bar | undefined>(
     (peak, bar) => (!peak || bar.value > peak.value ? bar : peak),
@@ -80,25 +82,42 @@ function BarChart({
       <h3>{title}</h3>
       {peak && total > 0 ? (
         <div
-          className="stats-plot"
+          className={categorical ? "stats-category-scroll" : "stats-plot"}
           role="img"
           aria-label={`${title}，合计 ${summarize(total)}，最高 ${peak.label} ${summarize(peak.value)}`}
         >
-          {bars.map(({ label, value, detail, axisLabel }, index) => (
-            <div
-              className="stats-bar-slot"
-              key={label}
-              title={`${label} · ${detail}`}
-            >
-              <div
-                className="stats-bar"
-                style={{ height: `${(value / max) * 100}%` }}
-              />
-              {axis.has(index) && (
-                <span className="stats-axis-label">{axisLabel ?? label}</span>
-              )}
+          {categorical ? (
+            <div className="stats-category-plot">
+              {bars.map(({ label, value, detail }) => (
+                <div key={label} title={`${label} · ${detail}`}>
+                  <div className="stats-category-track">
+                    <span className="stats-category-value">{count(value)}</span>
+                    <div
+                      className="stats-bar"
+                      style={{ height: `${(value / max) * 112}px` }}
+                    />
+                  </div>
+                  <span className="stats-category-label">{label}</span>
+                </div>
+              ))}
             </div>
-          ))}
+          ) : (
+            bars.map(({ label, value, detail, axisLabel }, index) => (
+              <div
+                className="stats-bar-slot"
+                key={label}
+                title={`${label} · ${detail}`}
+              >
+                <div
+                  className="stats-bar"
+                  style={{ height: `${(value / max) * 100}%` }}
+                />
+                {axis.has(index) && (
+                  <span className="stats-axis-label">{axisLabel ?? label}</span>
+                )}
+              </div>
+            ))
+          )}
         </div>
       ) : (
         <p className="muted" role="img" aria-label={title + "，暂无数据"}>
@@ -163,6 +182,7 @@ export function StatsPage({
           <div className="stats-charts">
             <BarChart
               title="格式分布"
+              categorical
               bars={data.formats.map(({ format, editions, bytes }) => ({
                 label: formatLabels[format],
                 value: editions,
@@ -171,6 +191,7 @@ export function StatsPage({
             />
             <BarChart
               title="评分分布"
+              categorical
               bars={data.ratings.map(({ rating, works }) => ({
                 label: rating === null ? "未评分" : `${rating} 分`,
                 value: works,
