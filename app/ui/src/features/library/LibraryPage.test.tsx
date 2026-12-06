@@ -202,10 +202,18 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   expect(fourth.querySelector("clipPath rect")?.getAttribute("width")).toBe(
     "12",
   );
+  fireEvent.mouseMove(fourth, { clientX: 40 });
+  expect(panel().querySelector("output")?.textContent).toBe("≥ 8");
+  fireEvent.mouseLeave(fourth);
+  expect(panel().querySelector("output")?.textContent).toBe("评分不限");
+  fireEvent.mouseMove(fourth, { clientX: 20 });
   expect(limits.at(-1)).toBeNull();
+  const beforeConfirm = limits.length;
   fireEvent.click(fourth, { clientX: 20 });
+  fireEvent.click(fourth, { clientX: 40 });
   await waitFor(() => expect(limits.at(-1)).toBe(7));
-  closed();
+  await waitFor(closed);
+  expect(limits.slice(beforeConfirm)).toEqual([7]);
   expect(document.activeElement).toBe(trigger);
 
   open();
@@ -215,6 +223,7 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   );
   fireEvent.click(whole, { clientX: 40 });
   await waitFor(() => expect(limits.at(-1)).toBe(8));
+  await waitFor(closed);
   open();
   fireEvent.keyDown(slider(), { key: "ArrowLeft" });
   expect(slider().getAttribute("aria-valuenow")).toBe("7.5");

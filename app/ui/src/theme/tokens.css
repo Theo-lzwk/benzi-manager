@@ -11,6 +11,7 @@
   --text: #e6e6e3;
   --text-dim: #8c9096;
   --accent: #ffe100;
+  --heart: #ff7aa8;
   --on-accent: #111111;
   --warn: #ff6a3d;
 }
@@ -23,6 +24,7 @@
   --text: #1c1d1f;
   --text-dim: #5e6166;
   --accent: #ffe100;
+  --heart: #e64c8a;
   --on-accent: #111111;
   --warn: #d9481c;
 }

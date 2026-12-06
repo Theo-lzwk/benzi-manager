@@ -1,5 +1,5 @@
-import { useState, type MouseEvent } from "react";
-import { Heart } from "../../components/Rating";
+import { useEffect, useRef, useState } from "react";
+import { Heart, heartScore } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
 import { CountedOption } from "../../components/WorkCount";
 import type { LibraryFacets } from "../../ipc";
@@ -23,10 +23,8 @@ export function RatingFilter({
         <RatingOptions
           value={value}
           counts={counts}
-          confirm={(next) => {
-            onChange(next);
-            close();
-          }}
+          onChange={onChange}
+          close={close}
         />
       )}
     </ToolbarPopover>
@@ -35,16 +33,38 @@ export function RatingFilter({
 
 function RatingOptions({
   value,
-  confirm,
+  onChange,
+  close,
   counts,
 }: {
   value: number | null;
-  confirm: (value: number | null) => void;
+  onChange: (value: number | null) => void;
+  close: () => void;
   counts?: LibraryFacets["ratings"];
 }) {
   const [draft, setDraft] = useState(value);
   const [hover, setHover] = useState<number | null>(null);
+  const [confirmed, setConfirmed] = useState<number>();
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const shown = hover ?? draft;
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  function confirm(next: number | null, heart?: number) {
+    if (closeTimer.current !== undefined) return;
+    onChange(next);
+    if (
+      heart === undefined ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      close();
+      return;
+    }
+    setDraft(next);
+    setHover(null);
+    setConfirmed(heart);
+    closeTimer.current = setTimeout(close, 180);
+  }
+
   function countAt(minimum: number | null) {
     return counts?.reduce(
       (total, { bucket, count }) =>
@@ -54,12 +74,6 @@ function RatingOptions({
           : 0),
       0,
     );
-  }
-
-  function scoreAtPointer(event: MouseEvent<HTMLElement>, index: number) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const left = event.clientX < bounds.left + bounds.width / 2;
-    return index * 2 + (left ? 1 : 2);
   }
 
   return (
@@ -77,6 +91,7 @@ function RatingOptions({
         onMouseDown={(event) => event.preventDefault()}
         onMouseLeave={() => setHover(null)}
         onKeyDown={(event) => {
+          if (confirmed !== undefined) return;
           const current = draft ?? 0;
           switch (event.key) {
             case "ArrowLeft":
@@ -108,10 +123,20 @@ function RatingOptions({
           return (
             <span
               key={index}
-              onMouseMove={(event) => setHover(scoreAtPointer(event, index))}
-              onClick={(event) => confirm(scoreAtPointer(event, index))}
+              onMouseMove={
+                confirmed === undefined
+                  ? (event) => setHover(heartScore(event, index))
+                  : undefined
+              }
+              onMouseLeave={() => setHover(null)}
+              onClick={(event) => confirm(heartScore(event, index), index)}
             >
-              <Heart fill={fill} />
+              <Heart
+                fill={fill}
+                preview={hover !== null}
+                hovered={hover !== null && Math.ceil(hover / 2) === index + 1}
+                bounce={confirmed === index}
+              />
             </span>
           );
         })}

@@ -188,82 +188,75 @@ function Timeline({
       {!data.entries.length && !data.next && (
         <EmptyState title="还没有阅读记录" />
       )}
-      {historyGroups(data.entries).map(({ date, label, entries }) => (
-        <section
-          className="history-group"
-          key={date}
-          aria-labelledby={`history-date-${date}`}
-        >
-          <h3 id={`history-date-${date}`}>{label}</h3>
-          <ul>
-            {entries.map((entry) => (
-              <li
-                key={entry.sessionId}
-                className="history-row"
-                data-unavailable={!entry.available}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  const trigger =
-                    event.currentTarget.querySelector<HTMLButtonElement>(
-                      ".history-menu-trigger",
-                    );
-                  setMenu({
-                    entry,
-                    anchor: { x: event.clientX, y: event.clientY, trigger },
-                  });
-                }}
-              >
-                <time dateTime={new Date(entry.endedAt).toISOString()}>
-                  {readingTime(entry)}
-                </time>
-                <button
-                  type="button"
-                  className="history-read"
-                  aria-label={`继续阅读 ${entry.title}`}
-                  aria-describedby={`history-session-${entry.sessionId}`}
-                  aria-disabled={!entry.available || undefined}
-                  onClick={() => {
-                    if (entry.available)
-                      openViewer(entry.editionId, entry.title);
+      <div className="history-timeline">
+        {historyGroups(data.entries).map(({ date, label, entries }) => (
+          <section
+            className="history-group"
+            key={date}
+            aria-labelledby={`history-date-${date}`}
+          >
+            <h3 id={`history-date-${date}`}>{label}</h3>
+            <ul>
+              {entries.map((entry) => (
+                <li
+                  key={entry.sessionId}
+                  className="history-row"
+                  data-unavailable={!entry.available}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Delete" || event.repeat) return;
+                    event.preventDefault();
+                    void remove(entry.sessionId);
                   }}
-                >
-                  <HistoryCover entry={entry} preview={preview} />
-                  <span className="history-entry-text">
-                    <strong>{entry.title}</strong>
-                    <span
-                      className="history-meta"
-                      id={`history-session-${entry.sessionId}`}
-                    >
-                      <span>
-                        读到第 {entry.endPage + 1} / {entry.pageCount} 页
-                      </span>
-                      <span>{readingDuration(entry)}</span>
-                      {!entry.available && <span>磁盘离线或版本已失效</span>}
-                    </span>
-                  </span>
-                </button>
-                <button
-                  className="history-menu-trigger"
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={menu?.entry.sessionId === entry.sessionId}
-                  aria-label={`${entry.title}的记录操作`}
-                  onClick={(event) => {
-                    const trigger = event.currentTarget;
-                    const bounds = trigger.getBoundingClientRect();
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    const trigger =
+                      event.currentTarget.querySelector<HTMLButtonElement>(
+                        ".history-read",
+                      );
                     setMenu({
                       entry,
-                      anchor: { x: bounds.left, y: bounds.bottom, trigger },
+                      anchor: { x: event.clientX, y: event.clientY, trigger },
                     });
                   }}
                 >
-                  …
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+                  <time dateTime={new Date(entry.startedAt).toISOString()}>
+                    {readingTime(entry)}
+                  </time>
+                  <div className="history-entry-text">
+                    <button
+                      type="button"
+                      className="history-read"
+                      aria-label={`继续阅读 ${entry.title}`}
+                      aria-describedby={`history-session-${entry.sessionId}`}
+                      aria-disabled={!entry.available || undefined}
+                      onClick={() => {
+                        if (entry.available)
+                          openViewer(entry.editionId, entry.title);
+                      }}
+                    >
+                      <HistoryCover entry={entry} preview={preview} />
+                      <strong>{entry.title}</strong>
+                    </button>
+                    <div className="history-meta">
+                      <span id={`history-session-${entry.sessionId}`}>
+                        阅读{readingDuration(entry).replace(/^([0-9])/u, " $1")}
+                      </span>
+                      <button
+                        className="history-delete"
+                        type="button"
+                        disabled={editing}
+                        onClick={() => void remove(entry.sessionId)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
       {data.next && (
         <div className="history-more" ref={tail}>
           {failure && <p role="alert">{failure}</p>}

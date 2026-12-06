@@ -12,6 +12,7 @@ import {
 } from "react";
 import { hasEditingMenu } from "../../components/editable";
 import { Modal } from "../../components/Feedback";
+import { Icon } from "../../components/Icon";
 import {
   commands,
   toIpcError,
@@ -28,6 +29,11 @@ import { pageLabel, pagesIn, screenAt } from "./spread";
 
 const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
 const fits = ["window", "width", "original"] as const;
+const fitIcons = {
+  window: "fitWindow",
+  width: "fitWidth",
+  original: "fitOriginal",
+} as const;
 
 function subscribeMotion(listener: () => void) {
   const media = window.matchMedia(reducedMotionQuery);
@@ -65,6 +71,7 @@ export function Viewer({
   const [spread, setSpread] = useUiPref("reader.spread");
   const [coverAlone, setCoverAlone] = useUiPref("reader.coverAlone");
   const [animation, setAnimation] = useUiPref("reader.animation");
+  const [pinned, setPinned] = useUiPref("reader.pinned");
   const reduceMotion = useSyncExternalStore(subscribeMotion, reducedMotion);
   const [slide, setSlide] = useState<{
     first: number;
@@ -80,6 +87,7 @@ export function Viewer({
   const fullscreenPending = useRef(false);
   const closing = useRef(false);
   const toolbar = useRef<HTMLElement>(null);
+  const progressBar = useRef<HTMLElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const stage = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
@@ -160,11 +168,16 @@ export function Viewer({
 
   const scheduleHide = useCallback(() => {
     clearTimeout(hideTimer.current);
+    if (pinned === "true") return;
     hideTimer.current = setTimeout(() => {
-      if (!toolbar.current?.contains(document.activeElement))
+      const focused = document.activeElement;
+      if (
+        !toolbar.current?.contains(focused) &&
+        !progressBar.current?.contains(focused)
+      )
         setToolbarHidden(true);
     }, 2000);
-  }, []);
+  }, [pinned]);
 
   useEffect(() => {
     scheduleHide();
@@ -350,6 +363,9 @@ export function Viewer({
     animation === "true" && !reduceMotion && slide?.first === screen.first
       ? ` viewer-slide-${slide.side}`
       : "";
+  const controlsHidden = pinned === "false" && toolbarHidden;
+  const fullscreenLabel = fullscreen ? "退出全屏" : "全屏";
+  const pinLabel = pinned === "true" ? "取消固定" : "固定工具栏";
 
   return (
     <Modal
@@ -365,6 +381,8 @@ export function Viewer({
     >
       <div
         className="viewer-layout"
+        data-pinned={pinned}
+        data-hidden={controlsHidden}
         onKeyDownCapture={wakeToolbar}
         onKeyDown={keyDown}
         onMouseMove={wakeToolbar}
@@ -372,8 +390,18 @@ export function Viewer({
         <header
           className="viewer-toolbar"
           ref={toolbar}
-          data-hidden={toolbarHidden}
+          data-hidden={controlsHidden}
           onFocus={wakeToolbar}
+          onClickCapture={(event) => {
+            if (
+              event.detail > 0 &&
+              event.target instanceof Element &&
+              event.target.closest("button")
+            ) {
+              focusStage();
+              wakeToolbar();
+            }
+          }}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget))
               scheduleHide();
@@ -420,18 +448,28 @@ export function Viewer({
                   <span> / {count}</span>
                 </form>
               )}
-              <button type="button" title="切换适应方式 (F)" onClick={cycleFit}>
-                {fitLabels[fit]}
+              <button
+                type="button"
+                aria-label={`切换适应方式，当前${fitLabels[fit]}`}
+                title={`切换适应方式 (F) · 当前${fitLabels[fit]}`}
+                onClick={cycleFit}
+              >
+                <Icon name={fitIcons[fit]} />
               </button>
               <button
                 type="button"
-                title="切换单页或双页 (D)"
+                aria-label={spread === "double" ? "双页" : "单页"}
+                title={`切换单页或双页 (D) · 当前${spread === "double" ? "双页" : "单页"}`}
                 onClick={toggleSpread}
               >
-                {spread === "double" ? "双页" : "单页"}
+                <Icon
+                  name={spread === "double" ? "doublePage" : "singlePage"}
+                />
               </button>
               <button
                 type="button"
+                title="封面单独"
+                aria-label="封面单独"
                 aria-pressed={coverAlone === "true"}
                 disabled={spread === "single"}
                 onClick={() => {
@@ -439,43 +477,61 @@ export function Viewer({
                   setCoverAlone(coverAlone === "true" ? "false" : "true");
                 }}
               >
-                封面单独
+                <Icon name="coverAlone" />
               </button>
               <button
                 type="button"
                 aria-label="切换阅读方向"
+                title={`切换阅读方向 · 当前${rtl ? "从右到左" : "从左到右"}`}
                 onClick={() => setDirection(rtl ? "ltr" : "rtl")}
               >
-                {rtl ? "右→左（日漫）" : "左→右"}
+                <Icon name={rtl ? "arrowLeft" : "arrow"} />
               </button>
               <button
                 type="button"
+                title="翻页动画"
+                aria-label="翻页动画"
                 aria-pressed={animation === "true"}
                 onClick={() => {
                   setSlide(undefined);
                   setAnimation(animation === "true" ? "false" : "true");
                 }}
               >
-                翻页动画
+                <Icon name="pageAnimation" />
               </button>
             </>
           )}
           <button
             type="button"
-            title="切换全屏 (F11)"
+            title={`${fullscreenLabel} (F11)`}
+            aria-label={fullscreenLabel}
             onClick={() => {
               void setWindowFullscreen(!fullscreen);
             }}
           >
-            {fullscreen ? "退出全屏" : "全屏"}
+            <Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} />
           </button>
           <button
             type="button"
+            title={pinLabel}
+            aria-label={pinLabel}
+            aria-pressed={pinned === "true"}
+            onClick={() => {
+              setToolbarHidden(false);
+              setPinned(pinned === "true" ? "false" : "true");
+            }}
+          >
+            <Icon name="pin" />
+          </button>
+          <button
+            type="button"
+            title="关闭 (Esc)"
+            aria-label="关闭"
             onClick={() => {
               void close();
             }}
           >
-            关闭
+            <Icon name="close" />
           </button>
         </header>
         <ReaderViewport
@@ -507,7 +563,21 @@ export function Viewer({
           )}
         </ReaderViewport>
         {!!count && (
-          <ReaderProgress page={page} count={count} rtl={rtl} go={go} />
+          <ReaderProgress
+            ref={progressBar}
+            hidden={controlsHidden}
+            onFocus={wakeToolbar}
+            onBlur={scheduleHide}
+            onDragEnd={() => {
+              if (progressBar.current?.contains(document.activeElement))
+                focusStage();
+              wakeToolbar();
+            }}
+            page={page}
+            count={count}
+            rtl={rtl}
+            go={go}
+          />
         )}
       </div>
     </Modal>

@@ -11,6 +11,9 @@ import {
   type FolderNodeDto,
   type FolderRuleArgs,
   type FoldersArgs,
+  type HistoryDeleteArgs,
+  type HistoryEntry,
+  type HistoryPage,
   type IpcError,
   type JobsSummary,
   type LibraryFacets,
@@ -198,6 +201,32 @@ export function createLibraryMock(
       });
     }
   }
+
+  const unavailable = [...cards.values()].find((card) => card.status !== "ok");
+  let history = [cards.get(1), cards.get(2), unavailable ?? cards.get(3)]
+    .filter((card) => card !== undefined)
+    .map((card, index): HistoryEntry => {
+      const endedAt = new Date(now);
+      endedAt.setDate(endedAt.getDate() - index);
+      const midnight = new Date(endedAt);
+      midnight.setHours(0, 0, 0, 0);
+      const endPage = 6 + index * 3;
+      return {
+        sessionId: index + 1,
+        editionId: card.primaryEditionId,
+        workId: card.id,
+        title: card.title,
+        coverRev: card.coverRev,
+        startedAt: Math.max(+midnight, +endedAt - (8 + index * 7) * 60_000),
+        endedAt: +endedAt,
+        startPage: 0,
+        endPage,
+        maxPage: endPage,
+        pageCount: card.pageCount,
+        pagesTurned: endPage,
+        available: card.status === "ok",
+      };
+    });
 
   function jobs(): JobsSummary {
     const phases: JobsSummary["phases"] = [];
@@ -805,9 +834,17 @@ export function createLibraryMock(
         return null;
       }
       case "history_list":
-        return { entries: [], next: null };
-      case "history_delete":
+        return { entries: history, next: null } satisfies HistoryPage;
+      case "history_delete": {
+        const { sessionIds } = args as HistoryDeleteArgs;
+        history = history.filter(
+          (entry) => !sessionIds.includes(entry.sessionId),
+        );
+        return null;
+      }
       case "history_clear":
+        history = [];
+        return null;
       case "page_probe":
         return null;
       case "covers_set_viewport": {

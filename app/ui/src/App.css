@@ -74,11 +74,13 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 [tabindex]:focus-visible,
-summary:focus-visible {
+summary:focus-visible,
+.search-box:focus-within {
   outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
 }
-[data-theme="dark"] :focus-visible {
+[data-theme="dark"] :focus-visible,
+[data-theme="dark"] .search-box:focus-within {
   outline-color: var(--accent);
 }
 button.primary {
@@ -314,17 +316,14 @@ button.icon-button {
   border: 1px solid var(--border);
   padding-inline-start: 11px;
 }
-.search-box:focus-within {
-  border-color: var(--accent-ink);
-}
 .search-box input {
   min-height: 34px;
   width: 100%;
   border: 0;
   padding-inline-start: 1px;
 }
-.search-box input:focus-visible {
-  outline-offset: -2px;
+.search-box input:focus {
+  outline: none;
 }
 .search-hint,
 .suggestion-group {
@@ -762,11 +761,10 @@ button.icon-button {
   white-space: nowrap;
 }
 .rating-caption {
-  color: var(--accent-ink);
   white-space: nowrap;
 }
-[data-theme="dark"] .rating-caption {
-  color: var(--accent);
+.rating-caption > span {
+  color: var(--heart);
 }
 .tile-skeleton {
   height: 100%;
@@ -967,8 +965,10 @@ dialog::backdrop {
   height: 100%;
 }
 .viewer-layout {
+  position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
+  background: #000;
 }
 .viewer-toolbar,
 .viewer-progress {
@@ -976,11 +976,24 @@ dialog::backdrop {
   align-items: center;
   padding: 8px 12px;
   gap: 8px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+}
+.viewer-layout[data-pinned="false"] :is(.viewer-toolbar, .viewer-progress) {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 1;
 }
 .viewer-toolbar {
+  grid-row: 1;
+  inset-block-start: 0;
   flex-wrap: wrap;
 }
-.viewer-toolbar[data-hidden="true"]:not(:focus-within) {
+.viewer-progress {
+  grid-row: 3;
+  inset-block-end: 0;
+  position: relative;
+}
+.viewer-layout[data-hidden="true"] :is(.viewer-toolbar, .viewer-progress) {
   opacity: 0;
   pointer-events: none;
 }
@@ -1000,17 +1013,23 @@ dialog::backdrop {
 .viewer-toolbar form input {
   width: 7ch;
 }
+.viewer-toolbar button:has(> svg) {
+  width: 36px;
+  padding: 0;
+}
 .viewer-toolbar button[aria-pressed="true"] {
   background: var(--raised);
   border-color: var(--accent-ink);
 }
 .viewer-body {
+  grid-row: 2;
   position: relative;
   min-height: 0;
 }
 .viewer-stage {
   height: 100%;
-  background: var(--bg);
+  background: #000;
+  color: #eee;
   overscroll-behavior: contain;
 }
 .viewer-stage:focus-visible {
@@ -1080,6 +1099,10 @@ dialog::backdrop {
 .viewer-fit-width {
   overflow: hidden auto;
 }
+.viewer-layout[data-pinned="false"]
+  :is(.viewer-fit-width, .viewer-fit-original) {
+  scrollbar-width: none;
+}
 .viewer-fit-width .viewer-spread {
   align-items: flex-start;
 }
@@ -1100,6 +1123,10 @@ dialog::backdrop {
 }
 .viewer-fit-original .viewer-page {
   flex: 0 0 auto;
+}
+.viewer-layout[data-hidden="true"],
+.viewer-layout[data-hidden="true"] * {
+  cursor: none;
 }
 .viewer-slide-left {
   --viewer-slide: -24px;
@@ -1133,7 +1160,7 @@ dialog::backdrop {
   background: var(--panel);
   opacity: 0;
 }
-.viewer-body:hover .viewer-zone,
+.viewer-layout[data-hidden="false"] .viewer-body:hover .viewer-zone,
 .viewer .viewer-zone:focus-visible {
   opacity: 0.85;
 }
@@ -1150,9 +1177,6 @@ dialog::backdrop {
   min-width: 0;
   flex: 1;
   accent-color: var(--accent);
-}
-.viewer-progress {
-  position: relative;
 }
 .viewer-progress output {
   position: absolute;
@@ -1177,8 +1201,13 @@ dialog::backdrop {
   align-items: center;
   justify-content: space-between;
 }
-.history-group {
+.history-timeline:not(:empty) {
   margin-block: 20px;
+  padding-inline-start: 20px;
+  border-inline-start: 1px solid var(--border);
+}
+.history-group + .history-group {
+  margin-block-start: 20px;
 }
 .history-group h3 {
   margin-block-end: 8px;
@@ -1188,47 +1217,69 @@ dialog::backdrop {
 .history-group ul {
   padding: 0;
   list-style: none;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
 }
 .history-row {
+  position: relative;
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) auto;
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  padding: 8px;
+  gap: 12px;
+  padding-block: 6px;
 }
-.history-row + .history-row {
-  border-top: 1px solid var(--border);
+.history-row::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -24px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.history-row[data-unavailable="true"]::before {
+  background: var(--text-dim);
 }
 .history-row time {
-  padding-inline: 6px;
   font-variant-numeric: tabular-nums;
   color: var(--text-dim);
 }
-.history-row .history-read {
-  justify-content: flex-start;
-  gap: 12px;
-  padding: 4px;
-  border-color: transparent;
+.history-row button:is(.history-read, .history-delete) {
+  min-height: 0;
+  padding: 0;
+  border: 0;
   background: transparent;
   text-align: start;
   white-space: normal;
 }
-.history-row[data-unavailable="true"] .history-read {
-  opacity: 1;
-  color: var(--text-dim);
+.history-row .history-read {
+  align-self: flex-start;
+  max-width: 100%;
+  color: var(--accent-ink);
 }
-.history-row[data-unavailable="true"] .history-cover {
+[data-theme="dark"] .history-row .history-read {
+  color: var(--accent);
+}
+.history-read strong {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.history-read:focus-visible .history-cover {
+  outline: inherit;
+}
+.history-row[data-unavailable="true"]
+  :is(time, .history-read, .history-meta span) {
   opacity: 0.55;
 }
 .history-cover {
-  position: relative;
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 0;
   display: grid;
   place-items: center;
-  flex: 0 0 42px;
-  height: 56px;
+  width: 48px;
+  height: 68px;
   overflow: hidden;
   border-radius: var(--radius);
   background: var(--raised);
@@ -1241,15 +1292,27 @@ dialog::backdrop {
   object-fit: cover;
 }
 .history-entry-text {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   min-width: 0;
-  overflow-wrap: anywhere;
+  min-height: 68px;
+  padding-inline-start: 60px;
 }
 .history-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 2px 12px;
   color: var(--text-dim);
   font-size: 13px;
+}
+.history-row .history-delete {
+  color: var(--warn);
+}
+.history-row .history-delete:hover:enabled {
+  text-decoration: underline;
 }
 .history-more {
   display: grid;
@@ -1333,6 +1396,25 @@ dialog::backdrop {
   min-height: 32px;
   width: 30px;
   padding: 0;
+}
+.heart {
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .heart {
+    transition: scale 120ms ease-out;
+  }
+  .heart[data-hovered="true"] {
+    scale: 1.15;
+  }
+  .heart[data-bounce="true"] {
+    animation: heart-bounce 180ms ease-out;
+  }
+}
+@keyframes heart-bounce {
+  45% {
+    transform: scale(1.22);
+  }
 }
 .rating output {
   font-family: var(--font-mono);

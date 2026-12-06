@@ -47,7 +47,7 @@ export function historyGroups(entries: HistoryEntry[], now = new Date()) {
 }
 
 export function readingTime(entry: HistoryEntry) {
-  return `${clock(entry.startedAt)}–${clock(entry.endedAt)}`;
+  return clock(entry.startedAt);
 }
 
 export function readingDuration(entry: HistoryEntry) {
