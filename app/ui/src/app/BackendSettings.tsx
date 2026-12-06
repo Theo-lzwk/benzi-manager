@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import { Heart } from "../components/Rating";
 import { commands, toIpcError, type Settings } from "../ipc";
-import { useFeedback } from "../state/feedback";
 
 const scanFields = [
   { name: "scanThreads", label: "扫描线程数", min: 1, max: 64, auto: true },
@@ -88,12 +87,11 @@ function SettingField({
 
 export function BackendSettings({
   initial,
-  logsDirectory,
+  logs,
 }: {
   initial: Settings;
-  logsDirectory?: string;
+  logs: ReactNode;
 }) {
-  const { report } = useFeedback();
   const [effective, setEffective] = useState(initial);
   const [draft, setDraft] = useState(() => makeDraft(initial));
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -305,13 +303,7 @@ export function BackendSettings({
               <option value="debug">详细</option>
             </select>
           </SettingField>
-          {logsDirectory && <p className="path">{logsDirectory}</p>}
-          <button
-            type="button"
-            onClick={() => void commands.appOpenLogs().catch(report)}
-          >
-            打开日志文件夹
-          </button>
+          {logs}
         </section>
         <div className="settings-actions">
           <button type="submit" className="primary" disabled={saving}>

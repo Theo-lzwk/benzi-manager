@@ -133,6 +133,23 @@ function inputValue(name: string) {
   return screen.getByLabelText<HTMLInputElement>(name).value;
 }
 
+test("读取设置失败时仍可打开日志文件夹", async () => {
+  const invoke = vi.fn((name: string) => {
+    if (name === "settings_get")
+      throw {
+        code: "database",
+        message: "示例设置读取失败",
+        detail: null,
+        retryable: false,
+      } satisfies IpcError;
+  });
+  mockIPC(invoke);
+  render(<SettingsPage onReset={() => {}} />);
+  await screen.findByRole("alert");
+  click("打开日志文件夹");
+  expect(invoke.mock.calls.map(([name]) => name)).toContain("app_open_logs");
+});
+
 test("保存发送完整设置，显示后端生效值，错误标在对应项且还原到生效值", async () => {
   const set = vi.fn((args: Settings) => ({ ...args, thumbThreads: 6 }));
   const { invoke } = mount(set);
