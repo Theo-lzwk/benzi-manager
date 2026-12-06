@@ -1099,7 +1099,8 @@ dialog::backdrop {
 .viewer-fit-width {
   overflow: hidden auto;
 }
-.viewer-layout[data-pinned="false"] .viewer-fit-width {
+.viewer-layout[data-pinned="false"]
+  :is(.viewer-fit-width, .viewer-fit-original) {
   scrollbar-width: none;
 }
 .viewer-fit-width .viewer-spread {
