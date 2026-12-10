@@ -266,7 +266,7 @@ pub fn enqueue_suggestions(
     let payload = serde_json::json!(ids);
     let key = "suggest_tags:all";
     if works.is_empty() {
-        // 释放去重键后，后续扫描变动单独排队，以免也被全量任务的取消丢弃。
+        // 转存已登记的扫描变动，避免新全量任务再次取消时丢弃这些范围。
         let followup = tx
             .prepare_cached(
                 "UPDATE jobs SET dedupe_key=NULL WHERE dedupe_key=?1
