@@ -347,6 +347,7 @@ fn volume_monitor_startup_failure_is_visible_in_app_info_and_event() {
 }
 
 #[cfg(windows)]
+#[track_caller]
 fn wait_for(mut condition: impl FnMut() -> bool) {
     let timeout = Instant::now() + BACKGROUND_TIMEOUT;
     while !condition() {
