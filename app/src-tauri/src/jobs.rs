@@ -492,6 +492,9 @@ fn scan_root(
             }));
         },
     );
+    if matches!(&result, Err(scan::ScanError::Busy)) {
+        return Ok(JobOutcome::Busy);
+    }
     let target = check_target(service, Some(JobTarget::Root(root)));
     let (mut status, stats) = match &result {
         Ok(summary) => (
