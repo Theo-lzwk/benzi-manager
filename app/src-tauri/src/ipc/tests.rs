@@ -3047,12 +3047,14 @@ fn suggestions_rebuild_returns_a_new_job_only_after_a_cancel_request() {
     let state = AppState::open(app_config(tmp.path()), |_| {}).unwrap();
     let service = state.service().unwrap();
     let (_app, window) = mock_app(state);
+    let rebuild = || call::<JobId>(&window, "suggestions_rebuild", json!({}));
+    let original = DbJobId(rebuild().0);
     let scope = service
         .db
         .write(|tx| jobs::enqueue_suggestions(tx, &[DbWorkId(1)], 1))
         .unwrap();
-    let rebuild = || call::<JobId>(&window, "suggestions_rebuild", json!({}));
-    assert_eq!(rebuild().0, scope.0);
+    assert_ne!(scope, original);
+    assert_eq!(rebuild().0, original.0);
     service
         .db
         .write(move |tx| {
@@ -3060,28 +3062,29 @@ fn suggestions_rebuild_returns_a_new_job_only_after_a_cancel_request() {
                 jobs::take_next(tx, &[jobs::JobResource::Cpu], 2)?
                     .unwrap()
                     .id,
-                scope
+                original
             );
             Ok(())
         })
         .unwrap();
-    assert_eq!(rebuild().0, scope.0);
+    assert_eq!(rebuild().0, original.0);
     service
         .db
         .write(move |tx| {
-            jobs::request_cancel(tx, scope, 3)?;
+            jobs::request_cancel(tx, original, 3)?;
             assert_eq!(jobs::enqueue_suggestions(tx, &[DbWorkId(2)], 4)?, scope);
             Ok(())
         })
         .unwrap();
 
     let replacement = DbJobId(rebuild().0);
+    assert_ne!(replacement, original);
     assert_ne!(replacement, scope);
     assert_eq!(rebuild().0, replacement.0);
     service
         .db
         .write(move |tx| {
-            let old = jobs::get(tx, scope)?.unwrap();
+            let old = jobs::get(tx, original)?.unwrap();
             assert_eq!(old.state, jobs::JobState::Running);
             assert_eq!(
                 old.last_error,
@@ -3092,15 +3095,16 @@ fn suggestions_rebuild_returns_a_new_job_only_after_a_cancel_request() {
             let new = jobs::get(tx, replacement)?.unwrap();
             assert_eq!(new.state, jobs::JobState::Queued);
             assert_eq!(new.task.payload, Some(json!([])));
-            // 重启落实旧任务的取消时，已独立排队的范围只保留一份。
+            // 重启落实旧全量任务的取消时，局部范围仍只保留一份。
             jobs::recover_cancellations(tx, 5)?;
             assert_eq!(
-                jobs::get(tx, scope)?.unwrap().state,
+                jobs::get(tx, original)?.unwrap().state,
                 jobs::JobState::Cancelled
             );
             assert_eq!(jobs::active_id(tx, "suggest_tags:all")?, Some(replacement));
             let local = jobs::take_next(tx, &[jobs::JobResource::Cpu], 5)?.unwrap();
-            assert_eq!(local.task.payload, Some(json!([2])));
+            assert_eq!(local.id, scope);
+            assert_eq!(local.task.payload, Some(json!([1, 2])));
             assert_eq!(local.task.dedupe_key, None);
             assert_eq!(
                 jobs::take_next(tx, &[jobs::JobResource::Cpu], 5)?
