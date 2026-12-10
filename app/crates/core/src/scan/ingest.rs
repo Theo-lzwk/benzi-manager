@@ -33,6 +33,7 @@ use std::{
 #[derive(Clone)]
 struct Old {
     id: EditionId,
+    name: String,
     status: EditionStatus,
     format: EditionFormat,
     mtime: i64,
@@ -44,7 +45,7 @@ struct Old {
 fn editions(db: &LibraryDb, root: RootId) -> Result<BTreeMap<String, Old>, DbError> {
     db.read(|c| {
         let mut q = c.prepare(
-            "SELECT rel_path,id,status,format,mtime_ns,size_bytes,page_count,fp,fp_algo
+            "SELECT rel_path,id,status,format,mtime_ns,size_bytes,page_count,fp,fp_algo,name
              FROM editions WHERE root_id=?1",
         )?;
         let rows = q.query_map([root], |r| {
@@ -52,6 +53,7 @@ fn editions(db: &LibraryDb, root: RootId) -> Result<BTreeMap<String, Old>, DbErr
                 r.get(0)?,
                 Old {
                     id: r.get(1)?,
+                    name: r.get(9)?,
                     status: r.get(2)?,
                     format: r.get(3)?,
                     mtime: r.get(4)?,
@@ -189,6 +191,7 @@ fn persist(
     volume: VolumeId,
     time: i64,
     match_missing: bool,
+    affected: &mut BTreeSet<WorkId>,
 ) -> Result<(i64, i64, i64), DbError> {
     let new = &item.new;
     let mut prior = item.old.as_ref();
@@ -264,6 +267,12 @@ fn persist(
             },
             time,
         )?;
+    }
+    if counts.0 != 0 || counts.2 != 0 || prior.is_some_and(|old| old.name != new.location.name) {
+        let work = tx
+            .prepare_cached("SELECT work_id FROM editions WHERE id=?1")?
+            .query_row([id], |row| row.get(0))?;
+        affected.insert(work);
     }
     Ok(counts)
 }
@@ -368,11 +377,15 @@ fn write_batch(s: &mut Session<'_>, items: &[Item], match_missing: bool) -> Resu
     let batch = items.to_vec();
     let (added, updated, relinked) = s.write(move |tx| {
         let mut total = (0, 0, 0);
+        let mut affected = BTreeSet::new();
         for row in batch {
-            let (a, u, r) = persist(tx, &row, volume, time, match_missing)?;
+            let (a, u, r) = persist(tx, &row, volume, time, match_missing, &mut affected)?;
             total.0 += a;
             total.1 += u;
             total.2 += r;
+        }
+        if !affected.is_empty() {
+            jobs::enqueue_suggestions(tx, &affected.into_iter().collect::<Vec<_>>(), time)?;
         }
         Ok(total)
     })?;

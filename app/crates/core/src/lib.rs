@@ -14,6 +14,7 @@ pub mod pages;
 pub mod protocol;
 pub mod query;
 pub mod scan;
+pub mod suggestions;
 pub mod thumbs;
 pub mod volumes;
 pub mod watch;
