@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "tags": [
     {"name":"魅魔","ja":["サキュバス","淫魔","さきゅばす"],"en":["succubus"]},
     {"name":"精灵","ja":["エルフ","ダークエルフ"],"en":["elf","dark elf"]},
@@ -25,7 +25,7 @@
     {"name":"怪物 / 异种","ja":["モンスター","異種"],"en":["monster"]},
     {"name":"姐妹","ja":["姉妹","姉妹丼"],"en":["sisters"]},
     {"name":"青梅竹马","ja":["幼なじみ","幼馴染"],"en":["childhood friend"]},
-    {"name":"恋人","ja":["彼女","彼氏","恋人"],"en":["girlfriend","couple"]},
+    {"name":"恋人","ja":["彼氏","恋人"],"en":["girlfriend","couple"]},
     {"name":"炮友","ja":["セフレ"],"en":["sex friend"]},
     {"name":"后宫","ja":["ハーレム","ハーレムシェアハウス"],"en":["harem"]},
     {"name":"师生","ja":["先生と生徒"],"en":["teacher x student"]},

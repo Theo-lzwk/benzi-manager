@@ -567,6 +567,43 @@ fn dictionary_change_rebuilds_once_across_restarts() {
 }
 
 #[test]
+fn dictionary_change_removes_obsolete_pending_lover_suggestion_and_keeps_rejection() {
+    let f = Fixture::new();
+    f.seed(2, "[合成作者] 彼女が作る紙の時計");
+    f.set_version(3);
+    f.db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO tag_suggestions
+                 (id,work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at)
+             VALUES
+                 (1,1,'content','恋人','恋人',0.4,'title','pending',1,1),
+                 (2,2,'content','恋人','恋人',0.4,'title','rejected',1,2);",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(f.items(1)[0].name, "恋人");
+
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+
+    assert_eq!(f.version().as_deref(), Some("4"));
+    f.db.read(|conn| {
+        let counts: (i64, i64) = conn.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE id=2 AND work_id=2 AND state='rejected'
+                 AND name_norm='恋人' AND confidence=0.4 AND origin='title'
+                 AND created_at=1 AND updated_at=2)
+             FROM tag_suggestions WHERE namespace='content' AND name='恋人'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(counts, (1, 1));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn cancelled_queued_rebuild_stays_cancelled_across_restarts() {
     let f = Fixture::new();
     f.seed(1, "[合成作者] 合成");
