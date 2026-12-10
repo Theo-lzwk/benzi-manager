@@ -43,6 +43,61 @@ fn jobs_batch_rollback_commits_healthy_neighbors() {
     }
 }
 
+#[test]
+fn busy_rebuild_keeps_a_legacy_local_checkpoint_on_cancel() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx| {
+        let id = repo::enqueue_suggestions(tx, &[], 1)?;
+        assert_eq!(repo::take_next(tx, &[JobResource::Cpu], 1)?.unwrap().id, id);
+        assert!(repo::set_checkpoint(tx, id, Some(&json!([2])), 2)?);
+        assert_eq!(Completion::Busy.persist(tx, id, 3)?, None);
+        assert!(repo::cancel_active(tx, id, 4)?);
+        let local = repo::take_next(tx, &[JobResource::Cpu], 4)?.unwrap();
+        assert_eq!(local.task.payload, Some(json!([2])));
+        assert_eq!(local.task.dedupe_key, None);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn busy_suggestions_retry_all_work_without_overwriting_a_previous_failure() {
+    use crate::db::repo::WorkId;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx| {
+        let id = repo::enqueue_suggestions(tx, &[WorkId(1), WorkId(2)], 1)?;
+        tx.execute(
+            "UPDATE jobs SET attempts=1,last_error='internal' WHERE id=?1",
+            [id],
+        )?;
+        assert_eq!(repo::take_next(tx, &[JobResource::Cpu], 1)?.unwrap().id, id);
+        assert_eq!(
+            repo::enqueue_suggestions(tx, &[WorkId(2), WorkId(3)], 2)?,
+            id
+        );
+        assert_eq!(Completion::Busy.persist(tx, id, 3)?, None);
+        let queued = repo::get(tx, id)?.unwrap();
+        assert_eq!(queued.state, JobState::Queued);
+        assert_eq!(queued.checkpoint, None);
+        assert_eq!(queued.started_at, None);
+        assert_eq!(queued.attempts, 1);
+        assert_eq!(queued.last_error, Some(ErrorCode::Internal));
+        assert_eq!(queued.task.not_before, Some(1003));
+        assert!(repo::take_next(tx, &[JobResource::Cpu], 1002)?.is_none());
+        let retry = repo::take_next(tx, &[JobResource::Cpu], 1003)?.unwrap();
+        assert_eq!(retry.task.payload, Some(json!([1, 2, 3])));
+        assert!(repo::complete(tx, id, 1004)?);
+        Ok(())
+    })
+    .unwrap();
+}
+
 struct Volume(AtomicUsize);
 
 impl VolumeState for Volume {
