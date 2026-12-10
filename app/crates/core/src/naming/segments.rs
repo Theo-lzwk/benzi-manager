@@ -150,15 +150,23 @@ impl<'a> Original<'a> {
                 .and_then(|range| source.get(range.clone()))
                 .unwrap_or(normalized);
         }
+        let opening = previous_delimiter(body.start);
+        let closing = delimiter(body.end);
+        // 带括号的兼容字符只有一个原文字元，无法单独取出括号内的文字。
+        if let (Some(opening), Some(closing)) = (opening, closing) {
+            if opening == closing {
+                return source.get(opening.clone()).unwrap_or(normalized);
+            }
+        }
         let start = if body.start == 0 {
             Some(0)
         } else {
-            previous_delimiter(body.start).map(|raw| raw.end)
+            opening.map(|raw| raw.end)
         };
         let end = if body.end == self.normalized.len() {
             Some(source.len())
         } else {
-            delimiter(body.end)
+            closing
                 .map(|raw| raw.start)
                 .or_else(|| previous_delimiter(body.end).map(|raw| raw.end))
         };
