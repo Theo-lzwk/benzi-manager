@@ -73,6 +73,95 @@ fn credits_keep_nested_parentheses_inside_the_author_name() {
 }
 
 #[test]
+fn strips_archive_extensions_once_without_marking_tolerant() {
+    let stem = "[架空笔名] 星砂模型 [中国翻訳]";
+    let expected = parse(stem);
+    assert!(!expected.tolerant);
+    for extension in [".zip", ".CbZ", ".RAR", ".7Z", "．ＺＩＰ"] {
+        assert_eq!(parse(&format!("{stem}{extension}")), expected);
+    }
+    assert_eq!(parse(".Zip"), Default::default());
+    assert_eq!(parse("模型.zip.zip").title, "模型.zip");
+    assert_eq!(parse("模型.zip 草稿").title, "模型.zip 草稿");
+    assert_eq!(parse("模型.pdf").title, "模型.pdf");
+    assert_eq!(parse("[甲] 乙 [ＱＡ．ＺＩＰ").unknown, ["ＱＡ"]);
+}
+
+#[test]
+fn takes_multiple_leading_groups_then_event_and_credit() {
+    let parsed = parse("[星砂汉化组] (天球重嵌) 【远星翻訳】 (c108) [测绘社 (模型君)] 云图 [DL版]");
+    assert_eq!(parsed.event.as_deref(), Some("C108"));
+    assert_eq!(parsed.groups, ["星砂汉化组", "天球重嵌", "远星翻訳"]);
+    assert_eq!(parsed.circle.as_deref(), Some("测绘社"));
+    assert_eq!(parsed.authors, ["模型君"]);
+    assert_eq!(parsed.title, "云图");
+    assert_eq!(parsed.languages, ["中文"]);
+    assert_eq!(parsed.attributes, ["DL版"]);
+    assert!(parsed.unknown.is_empty());
+    assert!(!parsed.tolerant);
+}
+
+#[test]
+fn numeric_and_date_credits_are_preserved_as_unknown() {
+    for credit in [
+        "２０２４．０７",
+        "202501",
+        "01",
+        "2024-7-2",
+        "2024/07/02",
+        "2024年7月2日",
+    ] {
+        let parsed = parse(&format!("[{credit}] 云图 [無修正]"));
+        assert!(parsed.authors.is_empty());
+        assert!(parsed.circle.is_none());
+        assert_eq!(parsed.unknown, [credit]);
+        assert_eq!(parsed.title, "云图");
+        assert_eq!(parsed.attributes, ["无修正"]);
+        assert!(!parsed.tolerant);
+    }
+    assert_eq!(parse("[画师07] 云图").authors, ["画师07"]);
+    assert_eq!(parse("[测绘社 (01)] 云图").authors, ["01"]);
+}
+
+#[test]
+fn title_keeps_internal_brackets_and_both_languages() {
+    let parsed =
+        parse("[模型君] 星砂(注记)航行 [新版]｜Voyage (试验原作) [星砂の繁体翻訳] [天球重嵌]");
+    assert_eq!(parsed.title, "星砂(注记)航行 [新版]|Voyage");
+    assert_eq!(parsed.parody.as_deref(), Some("试验原作"));
+    assert_eq!(parsed.groups, ["星砂の繁体翻訳", "天球重嵌"]);
+    assert!(parsed.unknown.is_empty());
+    assert!(!parsed.tolerant);
+    assert!(parse("[模型君] 星砂(注记]航行").tolerant);
+
+    let suggestions = suggest("[模型君] 星砂(エルフ)航行｜Voyage (试验原作)");
+    assert!(suggestions.iter().any(|item| item.namespace == Ns::Content
+        && item.name == "精灵"
+        && item.confidence == 0.7));
+}
+
+#[test]
+fn only_unrecognized_intervening_metadata_triggers_fallback() {
+    let clean = "[模型君] [English] (Digital) 【样板重嵌】 星砂航行";
+    let parsed = parse(clean);
+    assert_eq!(parsed.title, "星砂航行");
+    assert_eq!(parsed.languages, ["英文"]);
+    assert_eq!(parsed.attributes, ["DL版"]);
+    assert_eq!(parsed.groups, ["样板重嵌"]);
+    assert!(parsed.unknown.is_empty());
+    assert!(!parsed.tolerant);
+    assert!(suggest(clean)
+        .iter()
+        .any(|item| item.namespace == Ns::Author && item.confidence == 0.8));
+
+    let unknown = parse("[模型君] (附注) [English] 星砂航行");
+    assert_eq!(unknown.title, parsed.title);
+    assert_eq!(unknown.languages, ["英文"]);
+    assert_eq!(unknown.unknown, ["附注"]);
+    assert!(unknown.tolerant);
+}
+
+#[test]
 fn suffixes_match_language_then_attribute_then_group() {
     let parsed = parse(
         "[合成笔名] 测试刊物 [汉化] 【Ｅｎｇｌｉｓｈ】 [日本語] [韓国翻訳] \

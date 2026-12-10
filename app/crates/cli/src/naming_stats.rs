@@ -19,7 +19,6 @@ struct Counts {
 
 impl Counts {
     fn record(&mut self, name: &str) {
-        let name = archive_stem(name);
         let parsed = parse(name);
         let fields = [
             parsed.event.is_some(),
@@ -66,21 +65,6 @@ impl Counts {
             self.content_hits,
             self.content_hits as f64 / denominator,
         );
-    }
-}
-
-fn archive_stem(name: &str) -> &str {
-    let Some((stem, extension)) = name.rsplit_once('.') else {
-        return name;
-    };
-    if !stem.is_empty()
-        && ["zip", "cbz", "rar", "cbr", "7z", "cb7"]
-            .iter()
-            .any(|ext| extension.eq_ignore_ascii_case(ext))
-    {
-        stem
-    } else {
-        name
     }
 }
 
