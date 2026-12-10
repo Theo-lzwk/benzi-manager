@@ -1303,7 +1303,13 @@ fn folder_expandability_matches_visible_ipc_children() {
                         (4,1,1,'合成有效分类',0,'category',0),
                         (5,1,2,'合成无标题分类/[模拟署名]',0,'other',0),
                         (6,1,3,'散本/[模拟署名] 合成标题',0,'other',0),
-                        (7,1,4,'合成有效分类/[模拟署名] 合成标题',0,'other',0);
+                        (7,1,4,'合成有效分类/[模拟署名] 合成标题',0,'other',0),
+                        (8,1,1,'合成有规则分类',0,'category',0),
+                        (9,1,1,'合成无规则分类',0,'category',0),
+                        (10,1,8,'合成有规则分类/合成普通目录',0,'other',0),
+                        (11,1,9,'合成无规则分类/合成普通目录',0,'other',0);
+                 INSERT INTO folder_rules(root_id,rel_path,meaning,source,updated_at)
+                 VALUES (1,'合成有规则分类/合成普通目录','none','manual',0);
                  INSERT INTO works(id,title,title_norm,created_at,updated_at)
                  VALUES (1,'合成作品','合成作品',0,0);
                  INSERT INTO editions(work_id,root_id,dir_id,rel_path,name,format,size_bytes,
@@ -1326,11 +1332,13 @@ fn folder_expandability_matches_visible_ipc_children() {
     };
 
     let parents = folders(None);
-    assert_eq!(parents.len(), 3);
+    assert_eq!(parents.len(), 5);
     for (parent, expected_child) in [
         ("合成无标题分类", None),
         ("散本", None),
         ("合成有效分类", Some("[模拟署名] 合成标题")),
+        ("合成有规则分类", Some("合成普通目录")),
+        ("合成无规则分类", None),
     ] {
         let node = parents.iter().find(|node| node.name == parent).unwrap();
         let children = folders(Some(&node.rel_path));
