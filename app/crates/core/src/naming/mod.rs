@@ -73,6 +73,10 @@ pub(crate) fn author_pair(name: &str) -> Option<(&str, &str)> {
     let (circle, author) = name
         .strip_suffix([')', '）', '﹚', '⁾', '₎'])?
         .rsplit_once(['(', '（', '﹙', '⁽', '₍'])?;
+    trimmed_pair(circle, author)
+}
+
+fn trimmed_pair<'a>(circle: &'a str, author: &'a str) -> Option<(&'a str, &'a str)> {
     let pair = (circle.trim(), author.trim());
     (!pair.0.is_empty() && !pair.1.is_empty()).then_some(pair)
 }
@@ -97,24 +101,38 @@ fn push_unique(values: &mut Vec<String>, text: &str) {
     }
 }
 
-fn take_credit(parsed: &mut ParsedName, text: &str, tolerant: bool) -> bool {
-    let pair = author_pair(text).or_else(|| {
-        if tolerant && !text.ends_with(')') {
-            let (circle, authors) = text.split_once('(')?;
-            let pair = (circle.trim(), authors.trim());
-            return (!pair.0.is_empty() && !pair.1.is_empty()).then_some(pair);
-        }
-        None
-    });
-    let authors = if let Some((circle, authors)) = pair {
-        parsed.tolerant |= text
-            .rfind('(')
-            .is_some_and(|open| !text[..open].ends_with(char::is_whitespace));
-        parsed.circle = Some(circle.to_owned());
-        authors
+fn split_filename_credit(text: &str, tolerant: bool) -> Option<(&str, &str)> {
+    if let Some(body) = text.strip_suffix(')') {
+        let mut depth = 0_usize;
+        let open = body.char_indices().rev().find_map(|(index, ch)| match ch {
+            '(' if depth == 0 => Some(index),
+            '(' => {
+                depth -= 1;
+                None
+            }
+            ')' => {
+                depth += 1;
+                None
+            }
+            _ => None,
+        });
+        open.map(|index| (&body[..index], &body[index + 1..]))
+    } else if tolerant {
+        text.split_once('(')
     } else {
-        text
-    };
+        None
+    }
+}
+
+fn take_credit(parsed: &mut ParsedName, text: &str, tolerant: bool) -> bool {
+    let authors = split_filename_credit(text, tolerant)
+        .and_then(|(raw_circle, raw_authors)| {
+            let (circle, authors) = trimmed_pair(raw_circle, raw_authors)?;
+            parsed.tolerant |= !raw_circle.ends_with(char::is_whitespace);
+            parsed.circle = Some(circle.to_owned());
+            Some(authors)
+        })
+        .unwrap_or(text);
     for author in authors
         .split(['、', ',', '&', '×'])
         .map(str::trim)
