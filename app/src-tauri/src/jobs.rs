@@ -555,7 +555,6 @@ fn scan_root(
     }
     match result {
         Ok(_) => Ok(JobOutcome::Done),
-        Err(e) if e.code() == ErrorCode::Busy => Ok(JobOutcome::Busy),
         Err(e) => Err(JobError::Code(e.code())),
     }
 }
