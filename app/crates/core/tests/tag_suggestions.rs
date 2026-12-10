@@ -587,7 +587,7 @@ fn dictionary_change_removes_obsolete_pending_lover_suggestion_and_keeps_rejecti
     let scheduler = f.start();
     f.wait_for_jobs(&scheduler, 1);
 
-    assert_eq!(f.version().as_deref(), Some("4"));
+    assert_eq!(f.version(), Some(naming::dictionary_version().to_string()));
     f.db.read(|conn| {
         let counts: (i64, i64) = conn.query_row(
             "SELECT count(*), count(*) FILTER (WHERE id=2 AND work_id=2 AND state='rejected'
