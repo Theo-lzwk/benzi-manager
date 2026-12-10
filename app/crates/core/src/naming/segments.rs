@@ -14,7 +14,13 @@ pub(super) struct Segment {
     pub(super) kind: Kind,
     pub(super) body: Range<usize>,
     pub(super) end: usize,
-    pub(super) tolerant: bool,
+    pub(super) malformed: bool,
+}
+
+impl Segment {
+    pub(super) fn tolerant(&self, name: &str, start: usize) -> bool {
+        self.malformed || (!matches!(self.kind, Kind::Text) && missing_space(name, start, self.end))
+    }
 }
 
 const BRACKETS: [char; 6] = ['(', ')', '[', ']', '【', '】'];
@@ -31,7 +37,7 @@ pub(super) fn next(name: &str, start: usize) -> Segment {
                 kind: Kind::StrayClose,
                 body: start..end,
                 end,
-                tolerant: true,
+                malformed: true,
             };
         }
         _ => {
@@ -40,7 +46,7 @@ pub(super) fn next(name: &str, start: usize) -> Segment {
                 kind: Kind::Text,
                 body: start..end,
                 end,
-                tolerant: false,
+                malformed: false,
             };
         }
     };
@@ -56,7 +62,7 @@ pub(super) fn next(name: &str, start: usize) -> Segment {
                 kind,
                 body: body_start..index,
                 end,
-                tolerant: round_depth != 0 || missing_space(name, start, end),
+                malformed: round_depth != 0,
             };
         }
         match ch {
@@ -76,7 +82,7 @@ pub(super) fn next(name: &str, start: usize) -> Segment {
                     kind,
                     body: body_start..index,
                     end: index + ch.len(),
-                    tolerant: true,
+                    malformed: true,
                 };
             }
         }
@@ -87,8 +93,25 @@ pub(super) fn next(name: &str, start: usize) -> Segment {
         kind,
         body: body_start..end,
         end,
-        tolerant: true,
+        malformed: true,
     }
+}
+
+/// 正文之间的括号属于标题，只有真正残缺的括号才触发容错。
+pub(super) fn title_end(name: &str, mut start: usize) -> (usize, bool) {
+    let mut end = start;
+    let mut malformed = false;
+    let mut title_malformed = false;
+    while start < name.len() {
+        let segment = next(name, start);
+        start = segment.end;
+        malformed |= segment.malformed;
+        if matches!(segment.kind, Kind::Text) && !name[segment.body].trim().is_empty() {
+            end = start;
+            title_malformed = malformed;
+        }
+    }
+    (end, title_malformed)
 }
 
 fn missing_space(name: &str, start: usize, end: usize) -> bool {

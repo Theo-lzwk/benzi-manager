@@ -124,7 +124,35 @@ fn split_filename_credit(text: &str, tolerant: bool) -> Option<(&str, &str)> {
     }
 }
 
+fn is_date_or_number(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if digits(text) {
+        return true;
+    }
+    let mut parts = text
+        .trim_end_matches(['月', '日'])
+        .split(['.', '-', '/', '年', '月']);
+    let (Some(year), Some(month)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let component = |part: &str, max: u8| {
+        part.len() <= 2
+            && digits(part)
+            && part
+                .parse::<u8>()
+                .is_ok_and(|value| (1..=max).contains(&value))
+    };
+    year.len() == 4
+        && digits(year)
+        && component(month, 12)
+        && parts.next().is_none_or(|day| component(day, 31))
+        && parts.next().is_none()
+}
+
 fn take_credit(parsed: &mut ParsedName, text: &str, tolerant: bool) -> bool {
+    if is_date_or_number(text) {
+        return false;
+    }
     let authors = split_filename_credit(text, tolerant)
         .and_then(|(raw_circle, raw_authors)| {
             let (circle, authors) = trimmed_pair(raw_circle, raw_authors)?;
@@ -184,31 +212,59 @@ fn magazine_name(text: &str) -> Option<&str> {
     Some(strip_numbered_issue(text).unwrap_or(text))
 }
 
-/// 解析版本名。压缩包调用方应先移除文件扩展名。
+fn without_archive_suffix<'a>(raw: &'a str, normalized: &'a str) -> (&'a str, &'a str) {
+    let Some((stem, extension)) = normalized.rsplit_once('.') else {
+        return (raw, normalized);
+    };
+    if !["zip", "cbz", "rar", "7z"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+    {
+        return (raw, normalized);
+    }
+    let suffix = &normalized[stem.len()..];
+    // 同时裁掉原文扩展名，避免未知片段取原文时带回后缀。
+    let original_stem = raw
+        .char_indices()
+        .rev()
+        .take(suffix.len())
+        .find_map(|(index, _)| {
+            raw[index..]
+                .nfkc()
+                .eq(suffix.chars())
+                .then_some(&raw[..index])
+        })
+        .unwrap_or(raw);
+    (original_stem, stem)
+}
+
+/// 解析版本名，忽略已知的压缩包扩展名。
 pub fn parse(name: &str) -> ParsedName {
     let normalized: String = name.nfkc().collect();
-    let original = Original::new(name, &normalized);
+    let (name, normalized) = without_archive_suffix(name, &normalized);
+    let original = Original::new(name, normalized);
     let mut parsed = ParsedName::default();
     let mut saw_credit = false;
-    let mut skipped_bracket_after_credit = false;
+    let mut skipped_unknown_after_credit = false;
     let mut start = 0;
     while start < normalized.len() {
-        let segment = segments::next(&normalized, start);
+        let segment = segments::next(normalized, start);
+        let tolerant = segment.tolerant(normalized, start);
         start = segment.end;
-        parsed.tolerant |= segment.tolerant;
+        parsed.tolerant |= tolerant;
         let text = normalized[segment.body.clone()].trim();
         let before_title = parsed.title.is_empty();
         let leading = before_title && !saw_credit;
-        skipped_bracket_after_credit |=
-            before_title && saw_credit && !matches!(segment.kind, Kind::Text);
-        saw_credit |= leading && matches!(segment.kind, Kind::Square);
         if text.is_empty() {
+            saw_credit |= leading && matches!(segment.kind, Kind::Square);
             continue;
         }
         match segment.kind {
-            Kind::Text if before_title => {
-                parsed.title = text.to_owned();
-                parsed.tolerant |= skipped_bracket_after_credit;
+            Kind::Text => {
+                let (end, malformed) = segments::title_end(normalized, start);
+                parsed.title = normalized[segment.body.start..end].trim().to_owned();
+                parsed.tolerant |= malformed || skipped_unknown_after_credit;
+                start = end;
             }
             Kind::Round if leading => {
                 if let Some(event) = FILENAME.event(text) {
@@ -225,8 +281,12 @@ pub fn parse(name: &str) -> ParsedName {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
                 }
             }
+            Kind::Square | Kind::Corner if leading && FILENAME.is_group(text) => {
+                push_unique(&mut parsed.groups, text);
+            }
             Kind::Square if leading => {
-                if !take_credit(&mut parsed, text, segment.tolerant) {
+                saw_credit = true;
+                if !take_credit(&mut parsed, text, tolerant) {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
                 }
             }
@@ -243,15 +303,16 @@ pub fn parse(name: &str) -> ParsedName {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
                 }
             }
-            Kind::Square | Kind::Corner => {
-                if let Some(language) = FILENAME.language(text).filter(|_| !leading) {
+            Kind::Square | Kind::Corner | Kind::Round if !leading => {
+                if let Some(language) = FILENAME.language(text) {
                     push_unique(&mut parsed.languages, language);
-                } else if let Some(attribute) = FILENAME.attribute(text).filter(|_| !leading) {
+                } else if let Some(attribute) = FILENAME.attribute(text) {
                     push_unique(&mut parsed.attributes, attribute);
                 } else if FILENAME.is_group(text) {
                     push_unique(&mut parsed.groups, text);
                 } else {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
+                    skipped_unknown_after_credit |= before_title;
                 }
             }
             _ => parsed.unknown.push(original.fragment(&segment).to_owned()),
