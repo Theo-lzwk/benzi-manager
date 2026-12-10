@@ -47,6 +47,10 @@ export function StatusBar({
   services?: ServicesStatus;
 }) {
   const phases = jobs?.phases ?? [];
+  const otherJobs =
+    (jobs?.queued.reduce((count, n) => count + n, 0) ?? 0) +
+    (jobs?.running ?? 0) -
+    phases.reduce((count, phase) => count + phase.queued + phase.running, 0);
   const scanPhase = phases.find((phase) => phase.phase === "scan");
   const directoryScans = scans.filter((scan) => scan.mode !== "verify");
   const active =
@@ -74,7 +78,13 @@ export function StatusBar({
       {jobs?.paused ? (
         <span role="status">后台已暂停</span>
       ) : (
-        !active && phases.length === 0 && jobs && <span>后台空闲</span>
+        !active &&
+        phases.length === 0 &&
+        otherJobs <= 0 &&
+        jobs && <span>后台空闲</span>
+      )}
+      {!jobs?.paused && otherJobs > 0 && (
+        <span role="status">后台任务 {otherJobs} 项</span>
       )}
       {active && (
         <PhaseBar

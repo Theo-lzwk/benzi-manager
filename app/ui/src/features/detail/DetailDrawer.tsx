@@ -22,6 +22,11 @@ import {
 import { useFeedback } from "../../state/feedback";
 import type { LibraryStore } from "../../state/libraryStore";
 import { useResource } from "../../state/useResource";
+import { SuggestionTags } from "../suggestions/SuggestionTags";
+import {
+  decideSuggestions,
+  useSuggestionAction,
+} from "../suggestions/suggestionActions";
 import { TagEditor } from "./TagEditor";
 import { namespaces, normalizeTag, tagNames } from "./tagNames";
 
@@ -34,6 +39,8 @@ export function DetailDrawer({
   onChanged,
   openViewer,
   refresh,
+  suggestionsRevision,
+  refreshSuggestions,
   store,
   preview,
 }: {
@@ -43,12 +50,20 @@ export function DetailDrawer({
   onChanged: (id: WorkId) => void;
   openViewer: (id: EditionId, title: string) => void;
   refresh: number;
+  suggestionsRevision: number;
+  refreshSuggestions: () => void;
   store: LibraryStore;
   preview?: PreviewCover;
 }) {
   const { report } = useFeedback();
   const load = useCallback(() => commands.workGet({ workId }), [workId]);
   const resource = useResource(load, refresh);
+  const loadSuggestions = useCallback(
+    () => commands.suggestionsForWork({ workId }),
+    [workId],
+  );
+  const suggestions = useResource(loadSuggestions, suggestionsRevision);
+  const suggestionAction = useSuggestionAction();
   const [optimistic, setOptimistic] = useState<{ edit: Edit }>();
   const [confirmTag, setConfirmTag] = useState<WorkTagDto>();
   const [highlightedTag, setHighlightedTag] = useState<TagId>();
@@ -66,6 +81,22 @@ export function DetailDrawer({
     }))
     .filter(({ tags }) => tags.length > 0);
   const lastTag = groups.at(-1)?.tags.at(-1);
+
+  function decideSuggestion(id: number, accept: boolean) {
+    void suggestionAction.run(
+      () => decideSuggestions([id], accept),
+      1,
+      (complete, count) => {
+        if (complete)
+          suggestions.update((items) => items.filter((item) => item.id !== id));
+        refreshSuggestions();
+        if (accept && count > 0) {
+          resource.reload();
+          onChanged(workId);
+        }
+      },
+    );
+  }
 
   function backspaceTag() {
     if (!lastTag) return;
@@ -257,6 +288,16 @@ export function DetailDrawer({
                 "再按一次退格键删除「" + lastTag.tag.name + "」"}
             </span>
           </section>
+          {suggestions.value && suggestions.value.length > 0 && (
+            <section className="detail-section">
+              <h3>建议</h3>
+              <SuggestionTags
+                items={suggestions.value}
+                busy={suggestionAction.busy || !!optimistic}
+                decide={decideSuggestion}
+              />
+            </section>
+          )}
           <section className="detail-section">
             <h3>
               版本 <span className="muted">{detail.editions.length}</span>
