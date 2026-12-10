@@ -130,7 +130,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [detailRefresh, setDetailRefresh] = useState(0);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [suggestionsRevision, setSuggestionsRevision] = useState(0);
-  const [eventSuggestionTotal, setEventSuggestionTotal] = useState<number>();
   const suggestions = useResource(
     commands.suggestionsSummary,
     suggestionsRevision,
@@ -139,7 +138,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     () => setSuggestionsRevision((revision) => revision + 1),
     [],
   );
-  const suggestionTotal = eventSuggestionTotal ?? suggestions.value?.total ?? 0;
+  const suggestionTotal = suggestions.value?.total ?? 0;
 
   function openViewer(editionId: EditionId, title: string) {
     setReading({ editionId, title });
@@ -152,6 +151,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   function changeLibrary(change: LibraryChanged) {
     store.invalidate(change);
     setLibraryRefresh((revision) => revision + 1);
+    if (change.reset || change.removed.length > 0) refreshSuggestions();
     if (detail !== undefined) {
       if (change.removed.includes(detail)) setDetail(undefined);
       else if (change.reset || change.updated.includes(detail))
@@ -162,10 +162,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   useIpcEvent(EVENTS.libraryChanged, changeLibrary);
   useIpcEvent(
     EVENTS.suggestionsChanged,
-    ({ total }) => {
-      setEventSuggestionTotal(total);
-      refreshSuggestions();
-    },
+    refreshSuggestions,
     true,
     refreshSuggestions,
   );
