@@ -213,14 +213,33 @@ pub struct FolderChild {
     pub scan_time: i64,
 }
 
-/// 查询下一层分类目录和可能作为系列的压缩包容器。
+// 列表和展开预判共享候选条件。查询中 d 指候选目录，?1 指根 ID。
+macro_rules! kind_or_rule {
+    () => {
+        "d.kind IN ('category','multivolume')
+         OR EXISTS(SELECT 1 FROM folder_rules r WHERE r.root_id=?1 AND r.rel_path=d.rel_path)"
+    };
+}
+
+macro_rules! archive_candidate {
+    ($initial:literal) => {
+        concat!(
+            $initial,
+            " IN ('[','［','﹇') AND EXISTS(
+                SELECT 1 FROM editions e WHERE e.dir_id=d.id
+                AND e.format IN ('zip','cbz') AND e.status<>'missing' LIMIT 1 OFFSET 1)"
+        )
+    };
+}
+
+/// 查询下一层分类目录、已有规则的目录和可能作为系列的压缩包容器。
 pub fn list_children(
     conn: &Connection,
     root: RootId,
     parent: &str,
 ) -> Result<Vec<FolderChild>, DbError> {
     check_path(parent)?;
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(concat!(
         "WITH RECURSIVE levels AS (
             SELECT d.id,d.parent_id,d.kind,d.rel_path,1 AS depth,
                    substr(d.rel_path,length(p.rel_path)+iif(p.rel_path='',1,2),1) AS initial
@@ -231,12 +250,11 @@ pub fn list_children(
                    substr(d.rel_path,length(l.rel_path)+2,1) FROM levels l
             JOIN dirs d ON d.parent_id=l.id WHERE l.depth=1
          ), visible AS (
-            SELECT l.* FROM levels l WHERE l.kind IN ('category','multivolume')
-            OR (l.initial IN ('[','［','﹇') AND EXISTS(
-                SELECT 1 FROM editions e WHERE e.dir_id=l.id
-                AND e.format IN ('zip','cbz') AND e.status<>'missing' LIMIT 1 OFFSET 1))
-            OR EXISTS(SELECT 1 FROM folder_rules r WHERE r.root_id=?1 AND r.rel_path=l.rel_path
-                      AND r.source='manual' AND (r.meaning='series' OR l.initial IN ('[','［','﹇')))
+            SELECT d.* FROM levels d WHERE ",
+        kind_or_rule!(),
+        " OR (",
+        archive_candidate!("d.initial"),
+        ")
          ), children AS (
             SELECT d.* FROM visible v JOIN dirs d ON d.id=v.id WHERE v.depth=1
          ), subtree(child,id) AS (
@@ -256,7 +274,7 @@ pub fn list_children(
                 coalesce(counts.books,0),coalesce(counts.direct_books,0),coalesce(s.started_at,0)
          FROM children c LEFT JOIN counts ON counts.child=c.id
          LEFT JOIN scan_runs s ON s.id=c.seen_scan_id ORDER BY c.rel_path",
-    )?;
+    ))?;
     let rows = stmt.query_map(params![root, parent], |r| {
         Ok(FolderChild {
             dir: as_dir(r)?,
@@ -267,6 +285,53 @@ pub fn list_children(
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 检查是否有仅凭目录类型或已有规则即可显示的直属子目录。
+pub fn has_child_by_kind_or_rule(
+    conn: &Connection,
+    root: RootId,
+    parent: &str,
+) -> Result<bool, DbError> {
+    check_path(parent)?;
+    Ok(conn
+        .prepare_cached(concat!(
+            "SELECT EXISTS(SELECT 1 FROM dirs p JOIN dirs d ON d.parent_id=p.id
+             WHERE p.root_id=?1 AND p.rel_path=?2 AND (",
+            kind_or_rule!(),
+            "))"
+        ))?
+        .query_row(params![root, parent], |r| r.get(0))?)
+}
+
+/// 按需读取压缩包候选的建议数据，命中 predicate 时停止读取。
+pub fn any_archive_child(
+    conn: &Connection,
+    root: RootId,
+    parent: &str,
+    mut predicate: impl FnMut(DirKind, &str, u64, i64) -> bool,
+) -> Result<bool, DbError> {
+    check_path(parent)?;
+    let mut stmt = conn.prepare_cached(concat!(
+        "SELECT d.kind,d.rel_path,
+                (SELECT count(*) FROM editions e WHERE e.dir_id=d.id
+                 AND e.format IN ('zip','cbz') AND e.status<>'missing')
+                + (SELECT count(*) FROM dirs c JOIN editions e ON e.dir_id=c.id
+                   WHERE c.parent_id=d.id AND e.format='folder' AND e.status<>'missing'),
+                coalesce(s.started_at,0)
+         FROM dirs p JOIN dirs d ON d.parent_id=p.id
+         LEFT JOIN scan_runs s ON s.id=d.seen_scan_id
+         WHERE p.root_id=?1 AND p.rel_path=?2 AND ",
+        archive_candidate!("substr(d.rel_path,length(p.rel_path)+iif(p.rel_path='',1,2),1)")
+    ))?;
+    let mut rows = stmt.query(params![root, parent])?;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(1)?;
+        if predicate(row.get(0)?, &path, row.get(2)?, row.get(3)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 检查指定目录是否直接包含至少两个未缺失的入库压缩包。
