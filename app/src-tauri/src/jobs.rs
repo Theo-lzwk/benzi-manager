@@ -188,6 +188,12 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
             }),
         ),
     ]);
+    let events = service.events.clone();
+    let db = service.db.clone();
+    handlers.push(Arc::new(benzi_core::suggestions::SuggestTagsHandler::new(
+        service.db.clone(),
+        move || events.suggestions_changed(&db),
+    )));
     handlers
 }
 
@@ -351,7 +357,8 @@ fn publish_scan(
     }
     check_target(service, Some(JobTarget::Root(root)))?;
     service.events.changes(added, updated, vec![]);
-    service.wake(); // 扫描器在写入版本的同一事务中生成指纹任务。
+    // 扫描器在登记版本的事务中同时入队指纹和标签建议任务。
+    service.wake();
     Ok(())
 }
 
