@@ -721,6 +721,51 @@ fn scheduler_recovery_keeps_scan_changes_after_a_cancelled_rebuild() {
 }
 
 #[test]
+fn cancelling_a_replacement_rebuild_keeps_its_predecessors_scan_changes() {
+    let f = Fixture::new();
+    f.seed(3, "[合成作者] 合成");
+    f.db.write(|tx| {
+        let old = jobs::enqueue_suggestions(tx, &[], 1)?;
+        assert_eq!(
+            jobs::take_next(tx, &[JobResource::Cpu], 1)?.unwrap().id,
+            old
+        );
+        jobs::request_cancel(tx, old, 2)?;
+        assert_eq!(
+            jobs::enqueue_suggestions(tx, &[WorkId(2), WorkId(3)], 3)?,
+            old
+        );
+
+        let replacement = jobs::enqueue_suggestions(tx, &[], 4)?;
+        assert_ne!(replacement, old);
+        assert!(jobs::cancel_active(tx, replacement, 5)?);
+        assert!(jobs::cancel_active(tx, old, 6)?);
+        for id in [old, replacement] {
+            assert_eq!(jobs::get(tx, id)?.unwrap().state, jobs::JobState::Cancelled);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(f.job_counts(), (3, 0));
+
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+    f.db.read(|conn| {
+        let payload: String = conn.query_row(
+            "SELECT payload FROM jobs WHERE kind='suggest_tags' AND state='done'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(payload, "[2,3]");
+        Ok(())
+    })
+    .unwrap();
+    assert!(f.items(1).is_empty());
+    assert_eq!(f.items(2).len(), 1);
+    assert_eq!(f.items(3).len(), 1);
+}
+
+#[test]
 fn cancellation_preserves_only_finished_batches_and_leaves_version_stale() {
     let f = Fixture::new();
     f.seed(501, "[合成作者] 合成");
