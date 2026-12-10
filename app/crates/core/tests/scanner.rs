@@ -318,9 +318,12 @@ fn classifications_archives_metadata_and_parallel_equivalence() {
     let mut req = f.req(Full, 8, None);
     let summary = run_scan(&other.db, &req, &AtomicBool::new(false), &|_| {}).unwrap();
     assert_eq!(a.stats, summary.stats);
-    for query in ["SELECT id||':'||work_id||':'||dir_id||':'||rel_path||':'||page_count||':'||size_bytes||':'||mtime_ns||':'||hex(fp) FROM editions ORDER BY id",
-        "SELECT id||':'||rel_path||':'||kind||':'||coalesce(parent_id,0) FROM dirs ORDER BY id","SELECT dedupe_key FROM jobs ORDER BY id"]{
-        assert_eq!(f.strings(query),other.strings(query));
+    for query in [
+        "SELECT id||':'||work_id||':'||dir_id||':'||rel_path||':'||page_count||':'||size_bytes||':'||mtime_ns||':'||hex(fp) FROM editions ORDER BY id",
+        "SELECT id||':'||rel_path||':'||kind||':'||coalesce(parent_id,0) FROM dirs ORDER BY id",
+        "SELECT json_array(kind,dedupe_key,payload) FROM jobs ORDER BY id",
+    ] {
+        assert_eq!(f.strings(query), other.strings(query));
     }
     req.mode = Incremental;
     for n in [1, 8] {
@@ -346,7 +349,7 @@ fn classifications_archives_metadata_and_parallel_equivalence() {
     for query in [
         "SELECT id||':'||work_id||':'||coalesce(dir_id,0)||':'||rel_path||':'||status||':'||page_count||':'||size_bytes||':'||hex(fp) FROM editions ORDER BY id",
         "SELECT id||':'||rel_path||':'||kind||':'||coalesce(parent_id,0) FROM dirs ORDER BY id",
-        "SELECT dedupe_key FROM jobs ORDER BY id",
+        "SELECT json_array(kind,dedupe_key,payload) FROM jobs ORDER BY id",
     ] {
         assert_eq!(f.strings(query), other.strings(query));
     }
