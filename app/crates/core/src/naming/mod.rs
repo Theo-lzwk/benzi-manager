@@ -1,0 +1,293 @@
+//! 版本名解析、标题关键词与自动标签建议。
+mod dictionary;
+mod segments;
+
+pub use dictionary::content_tags;
+pub(crate) use dictionary::is_folder_event;
+
+use crate::db::repo::{normalize, tags::TagNamespace};
+use dictionary::{CONTENT, FILENAME};
+use segments::{Kind, Original};
+use unicode_normalization::UnicodeNormalization;
+
+/// 从单个版本名拆出的结构字段。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ParsedName {
+    pub event: Option<String>,
+    pub circle: Option<String>,
+    pub authors: Vec<String>,
+    pub title: String,
+    pub parody: Option<String>,
+    pub magazine: Option<String>,
+    pub languages: Vec<String>,
+    pub groups: Vec<String>,
+    pub attributes: Vec<String>,
+    pub personal: Option<String>,
+    /// 未识别的非空片段，保留原文。
+    pub unknown: Vec<String>,
+    /// 解析时发现括号残缺或需要补空格。
+    pub tolerant: bool,
+}
+
+/// 建议来自文件名结构或标题关键词。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Filename,
+    Title,
+}
+
+impl Origin {
+    /// 返回建议表中使用的来源值。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Filename => "filename",
+            Self::Title => "title",
+        }
+    }
+}
+
+/// 单条待确认的标签建议。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggestion {
+    pub namespace: TagNamespace,
+    pub name: String,
+    pub confidence: f32,
+    pub origin: Origin,
+}
+
+/// 返回两份内置词典的版本号之和。
+pub fn dictionary_version() -> u32 {
+    FILENAME.version + CONTENT.version
+}
+
+/// 返回忽略空白、下划线、中点和连字符的原作比较键。
+pub fn ip_key(name: &str) -> String {
+    let compact: String = name
+        .nfkc()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '_' | '・' | '-'))
+        .collect();
+    normalize(&compact)
+}
+
+pub(crate) fn author_pair(name: &str) -> Option<(&str, &str)> {
+    let (circle, author) = name
+        .strip_suffix([')', '）', '﹚', '⁾', '₎'])?
+        .rsplit_once(['(', '（', '﹙', '⁽', '₍'])?;
+    let pair = (circle.trim(), author.trim());
+    (!pair.0.is_empty() && !pair.1.is_empty()).then_some(pair)
+}
+
+pub(crate) fn before_ascii_digits(text: &str) -> Option<&str> {
+    let text = text.trim_end();
+    let prefix = text.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    (prefix.len() < text.len()).then(|| prefix.trim_end())
+}
+
+fn personal_mark(text: &str) -> bool {
+    text.chars().count() <= 6
+        && text.chars().all(|ch| {
+            matches!(ch, '々' | '〆' | '〇' | 'ぁ'..='ゖ' | 'ゝ'..='ゟ' | 'ァ'..='ヺ' | 'ー'..='ヿ'
+                | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{20000}'..='\u{323af}')
+        })
+}
+
+fn push_unique(values: &mut Vec<String>, text: &str) {
+    if !values.iter().any(|value| value == text) {
+        values.push(text.to_owned());
+    }
+}
+
+fn take_credit(parsed: &mut ParsedName, text: &str, tolerant: bool) -> bool {
+    let pair = author_pair(text).or_else(|| {
+        if tolerant && !text.ends_with(')') {
+            let (circle, authors) = text.split_once('(')?;
+            let pair = (circle.trim(), authors.trim());
+            return (!pair.0.is_empty() && !pair.1.is_empty()).then_some(pair);
+        }
+        None
+    });
+    let authors = if let Some((circle, authors)) = pair {
+        parsed.tolerant |= text
+            .rfind('(')
+            .is_some_and(|open| !text[..open].ends_with(char::is_whitespace));
+        parsed.circle = Some(circle.to_owned());
+        authors
+    } else {
+        text
+    };
+    for author in authors
+        .split(['、', ',', '&', '×'])
+        .map(str::trim)
+        .filter(|author| !author.is_empty())
+    {
+        push_unique(&mut parsed.authors, author);
+    }
+    !parsed.authors.is_empty()
+}
+
+fn strip_numbered_issue(text: &str) -> Option<&str> {
+    let mut stem = text.strip_suffix(['号', '號'])?;
+    let mut found_number = false;
+    for marker in ['日', '月', '年'] {
+        if let Some(prefix) = stem
+            .trim_end()
+            .strip_suffix(marker)
+            .and_then(before_ascii_digits)
+        {
+            stem = prefix;
+            found_number = true;
+        }
+    }
+    if let Some(prefix) = before_ascii_digits(stem) {
+        return Some(prefix.strip_suffix('第').unwrap_or(prefix).trim_end());
+    }
+    found_number.then_some(stem)
+}
+
+fn magazine_name(text: &str) -> Option<&str> {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("comic")
+        && !lower.contains("vol")
+        && !text.contains("コミック")
+        && !text.contains(['号', '號'])
+    {
+        return None;
+    }
+    for (index, marker) in lower.rmatch_indices("vol") {
+        let suffix = lower[index + marker.len()..]
+            .trim_end_matches(['号', '號'])
+            .trim()
+            .trim_start_matches('.')
+            .trim_start();
+        if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(text[..index].trim_end());
+        }
+    }
+    Some(strip_numbered_issue(text).unwrap_or(text))
+}
+
+/// 解析版本名。压缩包调用方应先移除文件扩展名。
+pub fn parse(name: &str) -> ParsedName {
+    let normalized: String = name.nfkc().collect();
+    let original = Original::new(name, &normalized);
+    let mut parsed = ParsedName::default();
+    let mut saw_credit = false;
+    let mut skipped_bracket_after_credit = false;
+    let mut start = 0;
+    while start < normalized.len() {
+        let segment = segments::next(&normalized, start);
+        start = segment.end;
+        parsed.tolerant |= segment.tolerant;
+        let text = normalized[segment.body.clone()].trim();
+        let before_title = parsed.title.is_empty();
+        let leading = before_title && !saw_credit;
+        skipped_bracket_after_credit |=
+            before_title && saw_credit && !matches!(segment.kind, Kind::Text);
+        saw_credit |= leading && matches!(segment.kind, Kind::Square);
+        if text.is_empty() {
+            continue;
+        }
+        match segment.kind {
+            Kind::Text if before_title => {
+                parsed.title = text.to_owned();
+                parsed.tolerant |= skipped_bracket_after_credit;
+            }
+            Kind::Round if leading => {
+                if let Some(event) = FILENAME.event(text) {
+                    if parsed.event.is_none() {
+                        parsed.event = Some(event);
+                    } else {
+                        parsed.unknown.push(original.fragment(&segment).to_owned());
+                    }
+                } else if FILENAME.is_group(text) {
+                    push_unique(&mut parsed.groups, text);
+                } else if parsed.personal.is_none() && personal_mark(text) {
+                    parsed.personal = Some(text.to_owned());
+                } else {
+                    parsed.unknown.push(original.fragment(&segment).to_owned());
+                }
+            }
+            Kind::Square if leading => {
+                if !take_credit(&mut parsed, text, segment.tolerant) {
+                    parsed.unknown.push(original.fragment(&segment).to_owned());
+                }
+            }
+            Kind::Round if !before_title => {
+                if let Some(name) = magazine_name(text) {
+                    if !name.is_empty() && parsed.magazine.is_none() {
+                        parsed.magazine = Some(name.to_owned());
+                    } else {
+                        parsed.unknown.push(original.fragment(&segment).to_owned());
+                    }
+                } else if parsed.parody.is_none() {
+                    parsed.parody = Some(text.to_owned());
+                } else {
+                    parsed.unknown.push(original.fragment(&segment).to_owned());
+                }
+            }
+            Kind::Square | Kind::Corner => {
+                if let Some(language) = FILENAME.language(text).filter(|_| !leading) {
+                    push_unique(&mut parsed.languages, language);
+                } else if let Some(attribute) = FILENAME.attribute(text).filter(|_| !leading) {
+                    push_unique(&mut parsed.attributes, attribute);
+                } else if FILENAME.is_group(text) {
+                    push_unique(&mut parsed.groups, text);
+                } else {
+                    parsed.unknown.push(original.fragment(&segment).to_owned());
+                }
+            }
+            _ => parsed.unknown.push(original.fragment(&segment).to_owned()),
+        }
+    }
+    if !parsed.groups.is_empty() && parsed.languages.is_empty() {
+        parsed.languages.push("中文".to_owned());
+    }
+    parsed
+}
+
+/// 生成文件名结构及标题关键词对应的待确认标签建议。
+pub fn suggest(name: &str) -> Vec<Suggestion> {
+    use TagNamespace as Ns;
+
+    fn add(
+        suggestions: &mut Vec<Suggestion>,
+        namespace: TagNamespace,
+        names: impl IntoIterator<Item = String>,
+        confidence: f32,
+    ) {
+        suggestions.extend(names.into_iter().map(|name| Suggestion {
+            namespace,
+            name,
+            confidence,
+            origin: Origin::Filename,
+        }));
+    }
+
+    let parsed = parse(name);
+    let mut suggestions = Vec::new();
+    add(&mut suggestions, Ns::Source, parsed.event, 0.9);
+    add(&mut suggestions, Ns::Circle, parsed.circle, 0.8);
+    add(&mut suggestions, Ns::Author, parsed.authors, 0.8);
+    add(&mut suggestions, Ns::Ip, parsed.parody, 0.5);
+    add(&mut suggestions, Ns::Source, parsed.magazine, 0.7);
+    add(&mut suggestions, Ns::Language, parsed.languages, 0.9);
+    add(&mut suggestions, Ns::Group, parsed.groups, 0.7);
+    add(&mut suggestions, Ns::Attribute, parsed.attributes, 0.9);
+    add(&mut suggestions, Ns::Personal, parsed.personal, 0.5);
+    suggestions.extend(
+        content_tags(&parsed.title)
+            .into_iter()
+            .map(|(name, confidence)| Suggestion {
+                namespace: Ns::Content,
+                name,
+                confidence,
+                origin: Origin::Title,
+            }),
+    );
+    if parsed.tolerant {
+        for suggestion in &mut suggestions {
+            suggestion.confidence *= 0.6;
+        }
+    }
+    suggestions
+}

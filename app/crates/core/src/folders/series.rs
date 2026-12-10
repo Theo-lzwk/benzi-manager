@@ -1,3 +1,4 @@
+use crate::naming::before_ascii_digits as before_digits;
 use unicode_normalization::UnicodeNormalization;
 
 /// 拆出方括号内的署名，以及去除尾部范围标记的标题。
@@ -41,12 +42,6 @@ fn bare_marker(title: &str) -> Option<&str> {
 fn range_prefix(text: &str) -> Option<&str> {
     let start = before_digits(text)?.strip_suffix(['-', '~', '〜', '–', '−'])?;
     before_digits(start)
-}
-
-fn before_digits(text: &str) -> Option<&str> {
-    let text = text.trim_end();
-    let prefix = text.trim_end_matches(|ch: char| ch.is_ascii_digit());
-    (prefix.len() < text.len()).then(|| prefix.trim_end())
 }
 
 fn digit(ch: char) -> Option<u32> {

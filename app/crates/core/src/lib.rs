@@ -9,6 +9,7 @@ pub mod error;
 pub mod fingerprint;
 pub mod folders;
 pub mod jobs;
+pub mod naming;
 pub mod pages;
 pub mod protocol;
 pub mod query;
