@@ -200,7 +200,7 @@ mod tests {
         }
         assert!(FILENAME.version > 0);
         assert_eq!(FILENAME.events.len(), 8);
-        assert_eq!(FILENAME.group_suffixes.len(), 12);
+        assert_eq!(FILENAME.group_suffixes.len(), 14);
         assert_eq!(FILENAME.languages.len(), 4);
         assert_eq!(FILENAME.attributes.len(), 7);
     }
