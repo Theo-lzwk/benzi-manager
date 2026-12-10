@@ -266,12 +266,20 @@ pub fn enqueue_suggestions(
     let payload = serde_json::json!(ids);
     let key = "suggest_tags:all";
     if works.is_empty() {
-        // 新全量任务已包含旧任务的后续范围。保留旧任务的运行状态与取消标记。
-        tx.prepare_cached(
-            "UPDATE jobs SET dedupe_key=NULL,checkpoint=NULL WHERE dedupe_key=?1
-             AND state='running' AND last_error='cancelled'",
-        )?
-        .execute([key])?;
+        // 释放去重键后，后续扫描变动单独排队，以免也被全量任务的取消丢弃。
+        let followup = tx
+            .prepare_cached(
+                "UPDATE jobs SET dedupe_key=NULL WHERE dedupe_key=?1
+                 AND state='running' AND last_error='cancelled'
+                 RETURNING CASE WHEN checkpoint IS NOT NULL THEN id END",
+            )?
+            .query_row([key], |row| row.get::<_, Option<JobId>>(0))
+            .optional()?
+            .flatten();
+        if let Some(id) = followup {
+            enqueue_suggestion_followup(tx, id, now)?;
+            set_checkpoint(tx, id, None, now)?;
+        }
     }
     let merged = tx
         .query_row(
@@ -391,16 +399,6 @@ pub(crate) fn return_busy(
     )?
     .execute(params![id, now, until])?;
     Ok(())
-}
-
-/// 检查主库是否有运行中的扫描。建议范围可能包含来自多个根目录的作品。
-pub fn scan_running(conn: &Connection) -> Result<bool, DbError> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM jobs WHERE state='running'
-             AND kind IN ('scan_full','scan_incremental','verify'))",
-        )?
-        .query_row([], |row| row.get(0))?)
 }
 
 /// 在写事务中调整同一去重键的活跃任务优先级。

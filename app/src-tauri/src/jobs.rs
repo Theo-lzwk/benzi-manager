@@ -163,7 +163,7 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
     };
     let gc = ThumbsGcHandler::new(service.db.clone(), service.thumbs.clone());
     let scan_gate = Arc::new(Mutex::new(()));
-    // 与建议生成互斥，避免扫描在建议读取版本到提交结果之间开始发布。
+    // 只在扫描和建议实际执行期间持有，保护分批发布的扫描结果。
     let suggestions_gate = Arc::new(Mutex::new(()));
     let mut handlers = Vec::new();
     for (name, mode) in [
@@ -210,10 +210,7 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
     });
     handlers.push(wrap(
         suggest.kind(),
-        Box::new(move |service, job, ctx| {
-            if service.db.read(repo::scan_running)? {
-                return Ok(JobOutcome::Busy);
-            }
+        Box::new(move |_, job, ctx| {
             let Some(_suggestions) = try_enter(&suggestions_gate) else {
                 return Ok(JobOutcome::Busy);
             };
