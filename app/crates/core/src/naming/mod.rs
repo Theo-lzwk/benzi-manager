@@ -153,14 +153,9 @@ fn take_credit(parsed: &mut ParsedName, text: &str, tolerant: bool) -> bool {
     if is_date_or_number(text) {
         return false;
     }
-    let authors = split_filename_credit(text, tolerant)
-        .and_then(|(raw_circle, raw_authors)| {
-            let (circle, authors) = trimmed_pair(raw_circle, raw_authors)?;
-            parsed.tolerant |= !raw_circle.ends_with(char::is_whitespace);
-            parsed.circle = Some(circle.to_owned());
-            Some(authors)
-        })
-        .unwrap_or(text);
+    let pair = split_filename_credit(text, tolerant)
+        .filter(|(circle, authors)| trimmed_pair(circle, authors).is_some());
+    let authors = pair.map_or(text, |(_, authors)| authors);
     for author in authors
         .split(['、', ',', '&', '×'])
         .map(str::trim)
@@ -168,7 +163,14 @@ fn take_credit(parsed: &mut ParsedName, text: &str, tolerant: bool) -> bool {
     {
         push_unique(&mut parsed.authors, author);
     }
-    !parsed.authors.is_empty()
+    if parsed.authors.is_empty() {
+        return false;
+    }
+    if let Some((circle, _)) = pair {
+        parsed.circle = Some(circle.trim().to_owned());
+        parsed.tolerant |= !circle.ends_with(char::is_whitespace);
+    }
+    true
 }
 
 fn strip_numbered_issue(text: &str) -> Option<&str> {
