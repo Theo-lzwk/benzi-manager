@@ -121,6 +121,11 @@ fn numeric_and_date_credits_are_preserved_as_unknown() {
     }
     assert_eq!(parse("[画师07] 云图").authors, ["画师07"]);
     assert_eq!(parse("[测绘社 (01)] 云图").authors, ["01"]);
+
+    let parsed = parse("[测绘社 (&、)] 云图");
+    assert!(parsed.circle.is_none());
+    assert!(parsed.authors.is_empty());
+    assert_eq!(parsed.unknown, ["测绘社 (&、)"]);
 }
 
 #[test]
