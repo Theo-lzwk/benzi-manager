@@ -282,8 +282,27 @@ pub(crate) fn replace(
     }
     let mut changes = 0;
     let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
+    let mut refresh = tx.prepare_cached(
+        "UPDATE tag_suggestions SET confidence=?2,name=coalesce(?3,name),
+           name_norm=coalesce(?4,name_norm),updated_at=?5
+         WHERE id=?1 AND (confidence<>?2 OR name<>?3 OR name_norm<>?4)",
+    )?;
     for (id, key) in pending {
-        if merged.remove(&key).is_none() {
+        if let Some(suggestion) = merged.remove(&key) {
+            let canonical = if suggestion.namespace == TagNamespace::Ip {
+                ip_names.get(&key.1)
+            } else {
+                None
+            };
+            let normalized = canonical.map(|name| normalize(name));
+            changes += refresh.execute(params![
+                id,
+                stored_confidence(suggestion.confidence),
+                canonical,
+                normalized.as_deref().map(str::trim),
+                now,
+            ])?;
+        } else {
             changes += delete.execute([id])?;
         }
     }
@@ -296,18 +315,21 @@ pub(crate) fn replace(
     remaining.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     for (_, suggestion) in remaining {
         let normalized = normalize(&suggestion.name);
-        let confidence = (f64::from(suggestion.confidence) * 100.0).round() / 100.0;
         changes += insert.execute(params![
             work,
             suggestion.namespace,
             suggestion.name,
             normalized.trim(),
-            confidence,
+            stored_confidence(suggestion.confidence),
             suggestion.origin.as_str(),
             now,
         ])?;
     }
     Ok(changes)
+}
+
+fn stored_confidence(confidence: f32) -> f64 {
+    (f64::from(confidence) * 100.0).round() / 100.0
 }
 
 /// 接受建议时的计数和需要刷新的作品。
@@ -356,7 +378,7 @@ fn accept_selected<P: rusqlite::Params>(
         };
         let tag_id = tags::get_or_create(tx, namespace, name, now)?;
         clear_veto.execute(params![work_id, tag_id])?;
-        tags::add(
+        if !tags::add(
             tx,
             tags::WorkTag {
                 work_id,
@@ -366,7 +388,14 @@ fn accept_selected<P: rusqlite::Params>(
                 confirmed: true,
                 created_at: now,
             },
-        )?;
+        )? {
+            // 已解除否决；普通写入受更高优先级来源保护时，仍须确认现有关联。
+            tx.prepare_cached(
+                "UPDATE work_tags SET confirmed=1,confidence=max(confidence,?3)
+                 WHERE work_id=?1 AND tag_id=?2",
+            )?
+            .execute(params![work_id, tag_id, confidence])?;
+        }
         result.count += delete.execute([id])? as u64;
         works.insert(work_id);
     }

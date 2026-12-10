@@ -256,6 +256,161 @@ fn merges_live_editions_with_highest_confidence_and_respects_tag_blocks() {
 }
 
 #[test]
+fn pending_suggestion_refreshes_confidence_without_changing_id() {
+    let f = Fixture::new();
+    let work = WorkId(1);
+    f.seed(1, "[试验社(合成工匠)] 合成标题");
+    let author = || {
+        f.items(work.0)
+            .into_iter()
+            .find(|item| item.namespace == Ns::Author)
+            .unwrap()
+    };
+    generate(&f.db, &[work], || false, |_| {}).unwrap();
+    let first = author();
+    assert_eq!(first.confidence, 0.48);
+    f.db.write(move |tx| {
+        tx.execute(
+            "INSERT INTO editions(work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
+                                  page_count,added_at,updated_at,seen_scan_id)
+             VALUES (?1,1,'standard','[试验社 (合成工匠)] 合成标题','zip',100,0,1,0,0,1)",
+            [work],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let high_only = || {
+        f.db.read(|conn| {
+            repo::list(
+                conn,
+                repo::Filter {
+                    namespace: Some(Ns::Author),
+                    high_only: true,
+                },
+                None,
+                10,
+            )
+        })
+        .unwrap()
+    };
+    generate(&f.db, &[work], || false, |_| {}).unwrap();
+    let refreshed = author();
+    assert_eq!((refreshed.id, refreshed.confidence), (first.id, 0.8));
+    assert_eq!(high_only().works[0].items, [refreshed]);
+
+    f.db.write(|tx| {
+        tx.execute(
+            "UPDATE editions SET status='missing' WHERE rel_path='standard'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    generate(&f.db, &[work], || false, |_| {}).unwrap();
+    assert_eq!(author(), first);
+    assert!(high_only().works.is_empty());
+}
+
+#[test]
+fn pending_ip_suggestion_adopts_a_later_canonical_name() {
+    let f = Fixture::new();
+    f.seed(1, "[合成作者] 合成标题 (纸_月-图)");
+    let ip = || {
+        f.items(1)
+            .into_iter()
+            .find(|item| item.namespace == Ns::Ip)
+            .unwrap()
+    };
+    generate(&f.db, &[WorkId(1)], || false, |_| {}).unwrap();
+    let first = ip();
+    assert_eq!(first.name, "纸_月-图");
+    f.db.write(|tx| tags::get_or_create(tx, Ns::Ip, "纸・月图", 1))
+        .unwrap();
+    generate(
+        &f.db,
+        &[WorkId(1)],
+        || false,
+        |changed| assert_eq!(changed, 1),
+    )
+    .unwrap();
+    let refreshed = ip();
+    assert_eq!(
+        (refreshed.id, refreshed.name.as_str(), refreshed.confidence),
+        (first.id, "纸・月图", first.confidence)
+    );
+    f.db.read(|conn| {
+        let normalized: String = conn.query_row(
+            "SELECT name_norm FROM tag_suggestions WHERE id=?1",
+            [first.id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(normalized, "纸・月图");
+        Ok(())
+    })
+    .unwrap();
+    generate(
+        &f.db,
+        &[WorkId(1)],
+        || false,
+        |changed| assert_eq!(changed, 0),
+    )
+    .unwrap();
+}
+
+#[test]
+fn acceptance_confirms_higher_priority_tags_with_the_maximum_confidence() {
+    let f = Fixture::new();
+    f.seed(2, "[合成作者] 合成标题");
+    generate(&f.db, &[], || false, |_| {}).unwrap();
+    let ids = [f.items(1)[0].id, f.items(2)[0].id];
+    let tag =
+        f.db.write(move |tx| {
+            let tag = tags::get_or_create(tx, Ns::Author, "合成作者", 1)?;
+            for (work, confidence) in [(WorkId(1), 0.2), (WorkId(2), 0.9)] {
+                assert!(tags::add(
+                    tx,
+                    tags::WorkTag {
+                        work_id: work,
+                        tag_id: tag,
+                        source: tags::TagSource::Plugin,
+                        confidence,
+                        confirmed: false,
+                        created_at: 1,
+                    }
+                )?);
+                tx.execute(
+                    "INSERT INTO tag_vetoes VALUES (?1,?2,1)",
+                    rusqlite::params![work, tag],
+                )?;
+            }
+            let accepted = repo::accept(tx, &ids, 2)?;
+            assert_eq!(
+                (accepted.count, accepted.works),
+                (2, vec![WorkId(1), WorkId(2)])
+            );
+            assert_eq!(repo::accept(tx, &ids, 3)?.count, 0);
+            Ok(tag)
+        })
+        .unwrap();
+    f.db.read(|conn| {
+        for (work, confidence) in [(WorkId(1), 0.8), (WorkId(2), 0.9)] {
+            let stored = conn.query_row(
+                "SELECT source,confidence,confirmed,created_at FROM work_tags WHERE work_id=?1 AND tag_id=?2",
+                rusqlite::params![work, tag],
+                |row| Ok((row.get::<_, tags::TagSource>(0)?, row.get::<_, f64>(1)?, row.get::<_, bool>(2)?, row.get::<_, i64>(3)?)),
+            )?;
+            assert_eq!(stored, (tags::TagSource::Plugin, confidence, true, 1));
+            assert!(!tags::is_vetoed(conn, work, tag)?);
+        }
+        for id in ids {
+            assert!(!conn.query_row("SELECT EXISTS(SELECT 1 FROM tag_suggestions WHERE id=?1)", [id], |row| row.get::<_, bool>(0))?);
+        }
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn bulk_actions_clear_vetoes_and_ignore_stale_ids() {
     let f = Fixture::new();
     f.seed(3, "(C21) [试验社 (标记工匠)] エルフ (薄纸月) [English]");
@@ -462,6 +617,80 @@ fn terminal_failure_keeps_new_scan_changes_queued() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn cancelling_suggestions_requeues_only_scan_changes_after_the_request() {
+    let f = Fixture::new();
+    f.db.write(|tx| {
+        let id = jobs::enqueue_suggestions(tx, &[WorkId(1)], 1)?;
+        assert_eq!(jobs::take_next(tx, &[JobResource::Cpu], 1)?.unwrap().id, id);
+        jobs::enqueue_suggestions(tx, &[WorkId(2)], 2)?;
+        jobs::request_cancel(tx, id, 3)?;
+        jobs::enqueue_suggestions(tx, &[WorkId(3), WorkId(4)], 4)?;
+        jobs::request_cancel(tx, id, 5)?;
+        jobs::enqueue_suggestions(tx, &[WorkId(3)], 6)?;
+        assert!(jobs::take_next(tx, &[JobResource::Cpu], 6)?.is_none());
+        assert!(jobs::cancel_active(tx, id, 7)?);
+        assert!(!jobs::cancel_active(tx, id, 7)?);
+        assert_eq!(jobs::get(tx, id)?.unwrap().state, jobs::JobState::Cancelled);
+        let next = jobs::active_id(tx, "suggest_tags:all")?.unwrap();
+        let next = jobs::get(tx, next)?.unwrap();
+        assert_ne!(next.id, id);
+        assert_eq!(next.state, jobs::JobState::Queued);
+        assert_eq!(next.task.payload, Some(serde_json::json!([3, 4])));
+        assert_eq!(next.checkpoint, None);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(f.job_counts(), (2, 0));
+}
+
+#[test]
+fn scheduler_recovery_keeps_scan_changes_after_a_cancelled_rebuild() {
+    let f = Fixture::new();
+    f.seed(3, "[合成作者] 合成");
+    let id =
+        f.db.write(|tx| {
+            let id = jobs::enqueue_suggestions(tx, &[], 1)?;
+            assert_eq!(jobs::take_next(tx, &[JobResource::Cpu], 1)?.unwrap().id, id);
+            jobs::enqueue_suggestions(tx, &[WorkId(2)], 2)?;
+            jobs::request_cancel(tx, id, 3)?;
+            jobs::enqueue_suggestions(tx, &[WorkId(3)], 4)?;
+            Ok(id)
+        })
+        .unwrap();
+
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+    f.db.read(|conn| {
+        assert_eq!(
+            jobs::get(conn, id)?.unwrap().state,
+            jobs::JobState::Cancelled
+        );
+        let payload: String = conn.query_row(
+            "SELECT payload FROM jobs WHERE kind='suggest_tags' AND state='done'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(payload, "[3]");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(f.job_counts(), (2, 1));
+    assert!(f.items(1).is_empty());
+    assert!(f.items(2).is_empty());
+    assert_eq!(f.items(3).len(), 1);
+    assert_eq!(f.version(), None);
+
+    drop(scheduler);
+    let scheduler = f.start();
+    assert_eq!(f.job_counts(), (2, 1));
+    f.db.write(|tx| jobs::enqueue_suggestions(tx, &[], 5))
+        .unwrap();
+    f.wait_for_jobs(&scheduler, 2);
+    assert_eq!(f.db.read(repo::total).unwrap(), 3);
+    assert_eq!(f.version(), Some(naming::dictionary_version().to_string()));
 }
 
 #[test]

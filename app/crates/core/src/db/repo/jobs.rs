@@ -340,12 +340,7 @@ pub fn fail(
     )?;
     if state == JobState::Failed && has_followup {
         // 失败的范围保留在历史中；独立登记的后续扫描变动仍需处理。
-        tx.execute(
-            "INSERT INTO jobs(kind,priority,state,resource,dedupe_key,payload,max_attempts,created_at,updated_at)
-             SELECT kind,priority,'queued',resource,dedupe_key,checkpoint,max_attempts,?2,?2
-             FROM jobs WHERE id=?1",
-            params![id, now],
-        )?;
+        enqueue_suggestion_followup(tx, id, now)?;
     }
     Ok(Some(state))
 }
@@ -651,11 +646,29 @@ pub fn active_id(conn: &Connection, key: &str) -> Result<Option<JobId>, DbError>
 
 /// 明确取消排队中或运行中的任务。
 pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
-    Ok(tx.execute(
-        "UPDATE jobs SET state='cancelled',finished_at=?2,updated_at=?2
-        WHERE id=?1 AND state IN ('queued','running')",
+    let followup = tx
+        .query_row(
+            "UPDATE jobs SET state='cancelled',finished_at=?2,updated_at=?2
+             WHERE id=?1 AND state IN ('queued','running')
+             RETURNING kind='suggest_tags' AND last_error IS 'cancelled' AND checkpoint IS NOT NULL",
+            params![id, now],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    if followup == Some(true) {
+        enqueue_suggestion_followup(tx, id, now)?;
+    }
+    Ok(followup.is_some())
+}
+
+fn enqueue_suggestion_followup(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO jobs(kind,priority,state,resource,dedupe_key,payload,max_attempts,created_at,updated_at)
+         SELECT kind,priority,'queued',resource,dedupe_key,checkpoint,max_attempts,?2,?2
+         FROM jobs WHERE id=?1",
         params![id, now],
-    )? != 0)
+    )?;
+    Ok(())
 }
 
 /// 在一个事务里把当前可见的封面提级，把已离开视口的优先级 1 封面降回 2。
@@ -703,12 +716,35 @@ pub fn wake_requeued(tx: &Transaction<'_>) -> Result<(), DbError> {
 
 /// 记下用户对运行中任务的取消请求，使关闭与重启之间也能区分取消和中断。
 pub fn request_cancel(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
-    tx.execute("UPDATE jobs SET last_error='cancelled',not_before=NULL,updated_at=?2 WHERE id=?1 AND state='running'", params![id,now])?;
+    // 首次取消丢弃当前执行的旧范围，之后到达的范围重新积累在 checkpoint。
+    let rebuild = tx
+        .query_row(
+            "UPDATE jobs SET last_error='cancelled',not_before=NULL,updated_at=?2,
+                checkpoint=CASE WHEN kind='suggest_tags' THEN NULL ELSE checkpoint END
+             WHERE id=?1 AND state='running' AND (kind<>'suggest_tags' OR last_error IS NOT 'cancelled')
+             RETURNING kind='suggest_tags' AND payload IS '[]'",
+            params![id, now],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    if rebuild == Some(true) {
+        crate::suggestions::record_cancelled_rebuild(tx)?;
+    }
     Ok(())
 }
 
 /// 在启动恢复前落实上一次已经确认给用户的取消请求。
 pub fn recover_cancellations(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
+    let mut stmt = tx.prepare(
+        "SELECT id FROM jobs WHERE kind='suggest_tags' AND state='running'
+         AND last_error='cancelled' AND not_before IS NULL",
+    )?;
+    let suggestions = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<JobId>>>()?;
+    for id in suggestions {
+        cancel_active(tx, id, now)?;
+    }
     tx.execute(
         "UPDATE jobs SET state='cancelled',finished_at=?1,updated_at=?1
         WHERE state='running' AND last_error='cancelled' AND not_before IS NULL",
