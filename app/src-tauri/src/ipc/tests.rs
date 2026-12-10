@@ -1284,6 +1284,77 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     app.state::<AppState>().shutdown();
 }
 
+#[test]
+fn folder_expandability_matches_visible_ipc_children() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = AppState::open(app_config(temp.path()), |_| {}).unwrap();
+    let service = state.service().unwrap();
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,42,0);
+                 INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+                 VALUES (1,1,'synthetic','合成根',0);
+                 INSERT INTO dirs(id,root_id,parent_id,rel_path,mtime_ns,kind,seen_scan_id)
+                 VALUES (1,1,NULL,'',0,'category',0),
+                        (2,1,1,'合成无标题分类',0,'category',0),
+                        (3,1,1,'散本',0,'category',0),
+                        (4,1,1,'合成有效分类',0,'category',0),
+                        (5,1,2,'合成无标题分类/[模拟署名]',0,'other',0),
+                        (6,1,3,'散本/[模拟署名] 合成标题',0,'other',0),
+                        (7,1,4,'合成有效分类/[模拟署名] 合成标题',0,'other',0),
+                        (8,1,1,'合成有规则分类',0,'category',0),
+                        (9,1,1,'合成无规则分类',0,'category',0),
+                        (10,1,8,'合成有规则分类/合成普通目录',0,'other',0),
+                        (11,1,9,'合成无规则分类/合成普通目录',0,'other',0);
+                 INSERT INTO folder_rules(root_id,rel_path,meaning,source,updated_at)
+                 VALUES (1,'合成有规则分类/合成普通目录','none','manual',0);
+                 INSERT INTO works(id,title,title_norm,created_at,updated_at)
+                 VALUES (1,'合成作品','合成作品',0,0);
+                 INSERT INTO editions(work_id,root_id,dir_id,rel_path,name,format,size_bytes,
+                                      mtime_ns,page_count,added_at,updated_at,seen_scan_id)
+                 SELECT 1,1,d.id,d.rel_path || '/' || files.name || '.cbz',files.name,
+                        'cbz',0,0,0,0,0,0
+                 FROM dirs d CROSS JOIN (SELECT '合成甲' AS name UNION ALL SELECT '合成乙') files
+                 WHERE d.id IN (5,6,7);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (app, window) = mock_app(state);
+    let folders = |parent: Option<&str>| {
+        call::<Vec<FolderNodeDto>>(
+            &window,
+            "folders_list",
+            json!({"args": {"rootId": 1, "parent": parent}}),
+        )
+    };
+
+    let parents = folders(None);
+    assert_eq!(parents.len(), 5);
+    for (parent, expected_child) in [
+        ("合成无标题分类", None),
+        ("散本", None),
+        ("合成有效分类", Some("[模拟署名] 合成标题")),
+        ("合成有规则分类", Some("合成普通目录")),
+        ("合成无规则分类", None),
+    ] {
+        let node = parents.iter().find(|node| node.name == parent).unwrap();
+        let children = folders(Some(&node.rel_path));
+        assert_eq!(node.has_children, expected_child.is_some(), "{parent}");
+        assert_eq!(
+            children
+                .iter()
+                .map(|child| child.name.as_str())
+                .collect::<Vec<_>>(),
+            expected_child.into_iter().collect::<Vec<_>>(),
+            "{parent}"
+        );
+    }
+    app.state::<AppState>().shutdown();
+}
+
 #[cfg(windows)]
 #[test]
 fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {

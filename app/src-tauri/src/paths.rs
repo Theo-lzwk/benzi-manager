@@ -296,7 +296,7 @@ pub(crate) fn check_data_dir(
                 }
                 RootPaths::Legacy(paths) => {
                     for path in paths {
-                        check_root(data, &path)?;
+                        check_root(data, &path, Some(&path))?;
                     }
                     // 旧清单没有卷身份，仍需从只读主库检查当前挂载点。
                 }
@@ -328,7 +328,7 @@ pub(crate) fn check_data_dir(
         Err(e) => return Ok(database_fault(version, e)),
     };
     for root in &paths {
-        check_root(data, &root.path)?;
+        check_root(data, &root.path, None)?;
     }
     Ok(DataPreflight::Verified(paths))
 }
@@ -355,15 +355,29 @@ enum RootPaths {
     Legacy(Vec<PathBuf>),
 }
 
-fn check_root(data: &Path, root: &Path) -> Result<(), IpcError> {
-    if !root.is_absolute() || overlaps(data, root) {
+fn manifest_root_error(error: IpcError, path: &Path) -> IpcError {
+    error.with_detail(format!(
+        "roots.json 里有无法识别的根目录记录：{}",
+        path.display()
+    ))
+}
+
+fn check_root(data: &Path, root: &Path, manifest_path: Option<&Path>) -> Result<(), IpcError> {
+    let with_manifest_detail = |error| match manifest_path {
+        Some(path) => manifest_root_error(error, path),
+        None => error,
+    };
+    if !root.is_absolute() {
+        return Err(with_manifest_detail(error(ErrorCode::PathNotAllowed)));
+    }
+    if overlaps(data, root) {
         return Err(error(ErrorCode::PathNotAllowed));
     }
     match resolve(root) {
         Ok(path) if overlaps(data, &path) => Err(error(ErrorCode::PathNotAllowed)),
         Ok(_) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(21) => Ok(()),
-        Err(e) => Err(io_error(e)),
+        Err(e) => Err(with_manifest_detail(io_error(e))),
     }
 }
 
@@ -377,16 +391,16 @@ fn check_registered_roots(
     }
     let mounted = probe.mounted_volumes().map_err(platform)?;
     for root in roots {
-        check_root(data, &root.path)?;
+        check_root(data, &root.path, Some(&root.path))?;
         if let Some(volume) = mounted
             .volumes
             .iter()
             .find(|v| v.serial == root.volume_serial)
         {
-            let current =
-                benzi_platform::volume_path(&volume.mount, &root.rel_path).map_err(platform)?;
+            let current = benzi_platform::volume_path(&volume.mount, &root.rel_path)
+                .map_err(|e| manifest_root_error(platform(e), &root.path))?;
             if current != root.path {
-                check_root(data, &current)?;
+                check_root(data, &current, Some(&root.path))?;
             }
         }
     }
@@ -678,6 +692,42 @@ mod tests {
     }
 
     #[test]
+    fn reports_original_invalid_root_from_manifest() {
+        use benzi_platform::{MountedVolumes, PlatformError, VolumeInfo};
+
+        struct NoMountedVolumes;
+        impl VolumeProbe for NoMountedVolumes {
+            fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+                Ok(MountedVolumes {
+                    volumes: vec![],
+                    skipped: vec![],
+                })
+            }
+
+            fn volume_of(&self, _: &Path) -> Result<VolumeInfo, PlatformError> {
+                panic!("预检只应按序列号查询挂载点");
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = resolve(dir.path()).unwrap();
+        let path = r"\?\F:\合成目录";
+        let manifests = [
+            serde_json::json!([path]),
+            serde_json::json!([{"path": path, "volumeSerial": 1, "relPath": "合成目录"}]),
+        ];
+        for manifest in manifests {
+            fs::write(data.join(ROOTS_FILE), manifest.to_string()).unwrap();
+            let err = check_data_dir(&data, None, &NoMountedVolumes).unwrap_err();
+            assert_eq!(err.code, benzi_ipc::ErrorCode::PathNotAllowed);
+            assert_eq!(
+                err.detail.unwrap(),
+                format!("roots.json 里有无法识别的根目录记录：{path}")
+            );
+        }
+    }
+
+    #[test]
     fn rejects_overlap_from_legacy_roots_manifest_before_opening_database() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
@@ -685,12 +735,8 @@ mod tests {
         let root = root.path().canonicalize().unwrap();
         let data = data.canonicalize().unwrap();
         fs::write(data.join(ROOTS_FILE), serde_json::to_vec(&[root]).unwrap()).unwrap();
-        assert_eq!(
-            check_data_dir(&data, None, &PlatformVolumeProbe)
-                .unwrap_err()
-                .code,
-            benzi_ipc::ErrorCode::PathNotAllowed
-        );
+        let err = check_data_dir(&data, None, &PlatformVolumeProbe).unwrap_err();
+        assert_eq!(err, error(ErrorCode::PathNotAllowed));
         assert!(!data.join("library.db").exists());
         assert!(!data.join("benzi.lock").exists());
     }
@@ -743,10 +789,8 @@ mod tests {
             mount,
             serial: 12345,
         });
-        assert_eq!(
-            check_data_dir(&data, None, &probe).unwrap_err().code,
-            benzi_ipc::ErrorCode::PathNotAllowed
-        );
+        let err = check_data_dir(&data, None, &probe).unwrap_err();
+        assert_eq!(err, error(ErrorCode::PathNotAllowed));
         assert!(!data.join("library.db").exists());
         assert!(!data.join("benzi.lock").exists());
     }
