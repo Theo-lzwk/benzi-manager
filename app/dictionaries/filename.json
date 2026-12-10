@@ -1,0 +1,92 @@
+{
+  "version": 2,
+  "events": [
+    {"prefix":"C","min_digits":1,"folder_digits":[2,3]},
+    {"prefix":"COMIC1☆","min_digits":1,"folder_digits":[1,null]},
+    {"prefix":"コミティア","min_digits":1,"folder_digits":[1,null]},
+    {"prefix":"例大祭","min_digits":0,"folder_digits":[0,0]},
+    {"prefix":"紅楼夢","min_digits":0,"folder_digits":[0,0]},
+    {"prefix":"サンクリ","min_digits":1},
+    {"prefix":"こみトレ","min_digits":1},
+    {"prefix":"エアコミケ","min_digits":0}
+  ],
+  "group_suffixes": [
+    "汉化",
+    "漢化",
+    "翻译",
+    "翻譯",
+    "翻訳",
+    "汉化组",
+    "漢化組",
+    "字幕组",
+    "组",
+    "組",
+    "社",
+    "个人翻译",
+    "個人漢化",
+    "重嵌"
+  ],
+  "languages": {
+    "中文": [
+      "中国翻訳",
+      "中国語",
+      "Chinese",
+      "中文",
+      "汉化",
+      "漢化",
+      "中国翻译"
+    ],
+    "英文": [
+      "English",
+      "英訳",
+      "英语"
+    ],
+    "韩文": [
+      "Korean",
+      "韓国翻訳",
+      "韩文"
+    ],
+    "日文": [
+      "日本語",
+      "Japanese",
+      "日文"
+    ]
+  },
+  "attributes": {
+    "无修正": [
+      "無修正",
+      "无修正",
+      "Uncensored"
+    ],
+    "DL版": [
+      "DL版",
+      "Digital"
+    ],
+    "全彩": [
+      "カラー化",
+      "フルカラー",
+      "フルカラー版",
+      "Full Color",
+      "全彩"
+    ],
+    "AI 生成": [
+      "AI Generated",
+      "AI生成"
+    ],
+    "机翻": [
+      "機翻",
+      "机翻",
+      "Machine Translation"
+    ],
+    "连载中": [
+      "進行中",
+      "进行中",
+      "Ongoing"
+    ],
+    "官方中文": [
+      "買動漫授權中文版",
+      "官方中文",
+      "官中"
+    ]
+  }
+}

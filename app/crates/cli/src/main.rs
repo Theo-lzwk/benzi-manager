@@ -2,6 +2,7 @@
 mod bench;
 mod history_bench;
 mod mutate;
+mod naming_stats;
 mod query_bench;
 mod stats_bench;
 mod thumbs_bench;
@@ -151,7 +152,13 @@ benzi watch-bench --dir <合成库下的空目录> [--books 100] [--quiet-ms 300
         println!("benzi query-bench [--rounds 5]");
         println!("benzi history-bench");
         println!("benzi stats-bench");
+        println!("benzi naming-stats <文件>");
         return Ok(());
+    }
+    if cmd.as_deref().and_then(|s| s.to_str()) == Some("naming-stats") {
+        let path = PathBuf::from(args.next().context("缺少待统计文件")?);
+        ensure!(args.next().is_none(), "只接受一个待统计文件");
+        return naming_stats::run(&path);
     }
     let mut opts = Args::parse(args)?;
     match cmd.as_deref().and_then(|s| s.to_str()) {
