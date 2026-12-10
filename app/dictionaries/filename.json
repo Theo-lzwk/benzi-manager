@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "events": [
     {"prefix":"C","min_digits":1,"folder_digits":[2,3]},
     {"prefix":"COMIC1☆","min_digits":1,"folder_digits":[1,null]},
@@ -75,6 +75,7 @@
     ],
     "机翻": [
       "機翻",
+      "渣翻",
       "机翻",
       "Machine Translation"
     ],

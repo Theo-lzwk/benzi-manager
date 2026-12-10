@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, ops::Range};
+use std::{cell::OnceCell, collections::HashMap, ops::Range};
 use unicode_normalization::char::decompose_compatible;
 
 #[derive(Clone, Copy)]
@@ -102,8 +102,16 @@ pub(super) fn title_end(name: &str, mut start: usize) -> (usize, bool) {
     let mut end = start;
     let mut malformed = false;
     let mut title_malformed = false;
+    let mut pairs = None;
     while start < name.len() {
         let segment = next(name, start);
+        if segment.malformed {
+            let pairs = pairs.get_or_insert_with(|| balanced_brackets(name, start));
+            if let Some(&end) = pairs.get(&start) {
+                start = end;
+                continue;
+            }
+        }
         start = segment.end;
         malformed |= segment.malformed;
         if matches!(segment.kind, Kind::Text) && !name[segment.body].trim().is_empty() {
@@ -112,6 +120,26 @@ pub(super) fn title_end(name: &str, mut start: usize) -> (usize, bool) {
         }
     }
     (end, title_malformed)
+}
+
+fn balanced_brackets(name: &str, start: usize) -> HashMap<usize, usize> {
+    let mut stack = Vec::new();
+    let mut pairs = HashMap::new();
+    for (offset, bracket) in name[start..].match_indices(BRACKETS) {
+        let index = start + offset;
+        match bracket {
+            "(" => stack.push((index, ")")),
+            "[" => stack.push((index, "]")),
+            "【" => stack.push((index, "】")),
+            _ if stack.last().is_some_and(|&(_, close)| close == bracket) => {
+                if let Some((open, _)) = stack.pop() {
+                    pairs.insert(open, index + bracket.len());
+                }
+            }
+            _ => stack.clear(),
+        }
+    }
+    pairs
 }
 
 fn missing_space(name: &str, start: usize, end: usize) -> bool {
@@ -135,12 +163,7 @@ impl<'a> Original<'a> {
         }
     }
 
-    pub(super) fn fragment(&self, segment: &Segment) -> &str {
-        let body = segment.body.clone();
-        let normalized = &self.normalized[body.clone()];
-        let Some(source) = self.raw else {
-            return normalized;
-        };
+    fn delimiter(&self, source: &str, offset: usize) -> Option<&Range<usize>> {
         let brackets = self.brackets.get_or_init(|| {
             let mut raw = Vec::new();
             for (index, ch) in source.char_indices() {
@@ -156,12 +179,33 @@ impl<'a> Original<'a> {
                 .zip(raw)
                 .collect()
         });
-        let delimiter = |offset| {
-            brackets
-                .binary_search_by_key(&offset, |(index, _)| *index)
-                .ok()
-                .map(|index| &brackets[index].1)
+        brackets
+            .binary_search_by_key(&offset, |(index, _)| *index)
+            .ok()
+            .map(|index| &brackets[index].1)
+    }
+
+    pub(super) fn bracketed(&self, start: usize, segment: &Segment) -> &str {
+        if let Some(source) = self.raw {
+            if let (Some(open), Some(close)) = (
+                self.delimiter(source, start),
+                self.delimiter(source, segment.body.end),
+            ) {
+                if let Some(original) = source.get(open.start..close.end) {
+                    return original;
+                }
+            }
+        }
+        &self.normalized[start..segment.end]
+    }
+
+    pub(super) fn fragment(&self, segment: &Segment) -> &str {
+        let body = segment.body.clone();
+        let normalized = &self.normalized[body.clone()];
+        let Some(source) = self.raw else {
+            return normalized;
         };
+        let delimiter = |offset| self.delimiter(source, offset);
         let previous_delimiter = |offset| {
             self.normalized[..offset]
                 .char_indices()
