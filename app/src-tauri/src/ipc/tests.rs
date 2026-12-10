@@ -629,6 +629,13 @@ fn queries_multiple_works_and_keeps_card_status_when_only_root_is_unavailable() 
     service
         .stop_watching(benzi_core::db::repo::RootId(root.id.0))
         .unwrap();
+    // Windows 上正在读取作品的后台任务可能阻止目录改名。
+    let scheduler = service.scheduler().unwrap();
+    scheduler.set_paused(true);
+    wait_for(|| {
+        let summary = scheduler.summary().unwrap();
+        summary.paused && summary.running == 0
+    });
     fs::rename(&library, temp.path().join("unavailable")).unwrap();
     service.monitor().unwrap().check_now().unwrap();
     let roots: Vec<RootDto> = call(&window, "roots_list", json!({}));
@@ -2704,9 +2711,12 @@ fn start_scan_test_jobs(service: &Arc<crate::state::Service>) -> benzi_core::job
 #[cfg(windows)]
 #[test]
 fn contending_scans_retry_without_recording_an_offline_error() {
-    use benzi_core::db::repo::{RootId as DbRootId, VolumeId as DbVolumeId};
+    use benzi_core::{
+        db::repo::{RootId as DbRootId, VolumeId as DbVolumeId},
+        scan::{self, ScanRequest},
+    };
     use benzi_platform::MountedVolume;
-    use std::sync::Mutex;
+    use std::sync::{atomic::AtomicBool, Mutex};
 
     struct Probe {
         volume: MountedVolume,
@@ -2743,9 +2753,14 @@ fn contending_scans_retry_without_recording_an_offline_error() {
     let VolumeInfo { mount, serial, .. } = benzi_platform::volume_of(&roots[0]).unwrap();
     let (entered, ready) = mpsc::channel();
     let (release, pause) = mpsc::channel();
+    let (finished, summaries) = mpsc::channel();
     let state = AppState::open_with_probe(
         app_config(&tmp.path().join("data")),
-        |_| {},
+        move |event| {
+            if let crate::events::Event::Finished(summary) = event {
+                let _ = finished.send(summary);
+            }
+        },
         Arc::new(Probe {
             volume: MountedVolume { mount, serial },
             pause: Mutex::new(Some(pause)),
@@ -2807,6 +2822,48 @@ fn contending_scans_retry_without_recording_an_offline_error() {
         (job.attempts, job.last_error, job.task.not_before),
         (0, None, None)
     );
+
+    // 直接运行核心扫描，覆盖绕过桌面入口时由核心扫描锁拒绝的情况。
+    let third = std::thread::scope(|scope| {
+        let (entered, ready) = mpsc::channel();
+        let (release, pause) = mpsc::channel();
+        let request = ScanRequest {
+            root_id: DbRootId(1),
+            root_path: roots[0].clone(),
+            mode: scan::ScanMode::Full,
+            threads: 1,
+            subtree: None,
+            expected_serial: None,
+        };
+        let db = &service.db;
+        scope.spawn(move || {
+            let pause = std::cell::Cell::new(Some(pause));
+            scan::run_scan(db, &request, &AtomicBool::new(false), &|_| {
+                if let Some(pause) = pause.take() {
+                    entered.send(()).unwrap();
+                    pause.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
+                }
+            })
+            .unwrap();
+        });
+        ready.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
+        let third = enqueue(2);
+        wait_for(|| {
+            let job = load(third);
+            assert_eq!((job.attempts, job.last_error), (0, None));
+            job.state == jobs::JobState::Queued && job.task.not_before.is_some()
+        });
+        release.send(()).unwrap();
+        third
+    });
+    wait_for(|| load(third).state == jobs::JobState::Done);
+    loop {
+        let summary = summaries.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
+        if summary.job_id.0 == third.0 {
+            assert_eq!(summary.status, benzi_ipc::ScanStatus::Ok);
+            break;
+        }
+    }
     scheduler.shutdown(BACKGROUND_TIMEOUT).unwrap();
     state.shutdown();
 }
