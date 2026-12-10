@@ -2885,10 +2885,13 @@ fn suggestions_wait_for_the_running_scan_and_keep_ids_when_an_edition_moves() {
         db::repo::{suggestions, RootId as DbRootId, VolumeId as DbVolumeId, WorkId as DbWorkId},
         scan::{self, ScanRequest},
     };
+    use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::AtomicBool;
 
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("synthetic-library");
+    let segment = "合成路径_日本語_全角Ａ_".repeat(4);
+    let root = (0..8).fold(tmp.path().to_path_buf(), |path, _| path.join(&segment));
+    assert!(root.as_os_str().encode_wide().count() > 260);
     let name = "[合成作者] 合成试册";
     let old = root.join("before").join(name);
     let new = root.join("after").join(name);
