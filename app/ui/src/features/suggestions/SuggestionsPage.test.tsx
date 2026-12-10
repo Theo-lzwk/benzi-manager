@@ -16,6 +16,7 @@ import {
   type IpcError,
   type SuggestionsListArgs,
   type SuggestionsPage,
+  type SuggestionsSummaryDto,
 } from "../../ipc";
 import { emitMockEvent } from "../../ipc/mockEvents";
 import { createLibraryMock } from "../../mocks/libraryMock";
@@ -54,17 +55,36 @@ async function openSuggestions() {
   await screen.findByRole("heading", { name: "待确认" });
 }
 
-test("侧栏在资料库下面显示初始建议数，按事件更新并隐藏零", async () => {
-  mount();
+test("侧栏显示初始建议数，并在建议变更和作品移除时重新读取总数", async () => {
+  let total = 4;
+  mount(3, (mock) => (name, payload) => {
+    if (name === "suggestions_summary") {
+      return {
+        total,
+        works: 0,
+        byNamespace: [],
+      } satisfies SuggestionsSummaryDto;
+    }
+    return mock(name, payload);
+  });
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
   const pending = await nav.findByRole("button", { name: "待确认 4" });
   expect(pending.previousElementSibling).toBe(
     nav.getByRole("button", { name: "资料库" }),
   );
-  await act(() => emitMockEvent(EVENTS.suggestionsChanged, { total: 8 }));
-  expect(nav.getByRole("button", { name: "待确认 8" })).toBe(pending);
-  await act(() => emitMockEvent(EVENTS.suggestionsChanged, { total: 0 }));
-  expect(nav.getByRole("button", { name: "待确认" })).toBe(pending);
+  total = 8;
+  await act(() => emitMockEvent(EVENTS.suggestionsChanged, { total }));
+  expect(await nav.findByRole("button", { name: "待确认 8" })).toBe(pending);
+  total = 0;
+  await act(() =>
+    emitMockEvent(EVENTS.libraryChanged, {
+      added: [],
+      updated: [],
+      removed: [1, 2, 3],
+      reset: false,
+    }),
+  );
+  expect(await nav.findByRole("button", { name: "待确认" })).toBe(pending);
 });
 
 test("命名空间和置信度筛选使用正确参数、数量和样式", async () => {
