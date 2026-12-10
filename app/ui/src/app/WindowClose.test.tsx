@@ -172,7 +172,7 @@ test("设置页可更改关窗偏好，随后收到关窗事件时使用新值",
   });
 });
 
-test.each([null, "roots.json 里有无法识别的根目录记录：合成路径"])(
+test.each([null, "roots.json 里有无法识别的根目录记录：合成  路径"])(
   "启动错误页仅在有详情时显示详情（%s），并提供打开和退出操作",
   async (detail) => {
     const info = createLibraryMock(0)("app_info") as AppInfo;
@@ -202,6 +202,7 @@ test.each([null, "roots.json 里有无法识别的根目录记录：合成路径
       expect(detailRow?.textContent).toBe(detail);
       expect(heading.nextElementSibling).toBe(detailRow);
       expect(detailRow?.style.userSelect).toBe("text");
+      expect(detailRow?.style.whiteSpace).toBe("pre-wrap");
     }
     fireEvent.click(page.getByRole("button", { name: "打开数据目录" }));
     fireEvent.click(page.getByRole("button", { name: "退出" }));

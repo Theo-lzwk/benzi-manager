@@ -276,7 +276,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               <Icon name="alert" />
               <h2>无法打开数据目录：{startup.error?.message ?? "未知错误"}</h2>
               {startup.error?.detail && (
-                <p style={{ userSelect: "text", overflowWrap: "anywhere" }}>
+                <p
+                  style={{
+                    userSelect: "text",
+                    overflowWrap: "anywhere",
+                    whiteSpace: "pre-wrap",
+                  }}
+                >
                   {startup.error.detail}
                 </p>
               )}
