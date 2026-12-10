@@ -273,6 +273,24 @@ fn content_tags_fold_kana_width_and_case_and_keep_best_alias() {
 }
 
 #[test]
+fn lover_suggestion_requires_a_current_alias() {
+    for (title, expected) in [
+        ("彼女が作る紙の時計", false),
+        ("恋人が作る紙の時計", true),
+        ("彼氏が作る紙の時計", true),
+    ] {
+        let filename = format!("[合成作者] {title}");
+        assert_eq!(
+            suggest(&filename).iter().any(|item| {
+                item.namespace == Ns::Content && item.name == "恋人" && item.origin == Origin::Title
+            }),
+            expected,
+            "{title}"
+        );
+    }
+}
+
+#[test]
 fn suggestions_follow_every_confidence_rule_and_discount_tolerant_parse() {
     let standard = "(C19) (阅毕) 【星砂翻譯】 [环形社 (尺木)] エルフと天使 \
                     (星轨模型) (COMIC 试作社 第2号) [English] [Digital] [未知内容]";
