@@ -56,6 +56,97 @@ fn rule_dto(
     }
 }
 
+fn list_visible_children(
+    conn: &rusqlite::Connection,
+    root_id: wire::RootId,
+    parent: &str,
+    root_name: &str,
+    ratings: [u32; 3],
+) -> Result<Vec<wire::FolderNodeDto>, DbError> {
+    let root = RootId(root_id.0);
+    let parent_meaning = folders::get_rule(conn, root, parent)?
+        .filter(|(_, _, source)| *source == RuleSource::Manual)
+        .map(|(meaning, _, _)| meaning);
+    let in_single = rules::inside_single(conn, root, parent, root_name)?;
+    let mut nodes = Vec::new();
+    for FolderChild {
+        dir,
+        has_children,
+        book_count,
+        direct_books,
+        scan_time,
+    } in folders::list_children(conn, root, parent)?
+    {
+        let snapshot = dir.snapshot;
+        let rule = folders::get_rule(conn, root, &snapshot.rel_path)?
+            .map(|(meaning, value, source)| rule_dto(meaning, value, source));
+        let suggestion = rules::suggest(
+            snapshot.kind,
+            &snapshot.rel_path,
+            root_name,
+            parent_meaning,
+            scan_time,
+            ratings,
+            rules::SuggestionContents {
+                direct_books,
+                in_single,
+            },
+        );
+        if !matches!(snapshot.kind, DirKind::Category | DirKind::Multivolume)
+            && rule.is_none()
+            && suggestion.is_none()
+        {
+            continue;
+        }
+        let (suggested, suggested_tags) = match suggestion {
+            Some(suggestion) => {
+                let tags = (!suggestion.tags.is_empty()).then(|| {
+                    suggestion
+                        .tags
+                        .into_iter()
+                        .map(|(namespace, name)| format!("{}:{name}", namespace.as_str()))
+                        .collect()
+                });
+                (
+                    Some(rule_dto(
+                        suggestion.meaning,
+                        suggestion.value,
+                        suggestion.source,
+                    )),
+                    tags,
+                )
+            }
+            None => (None, None),
+        };
+        let name = snapshot
+            .rel_path
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        nodes.push(wire::FolderNodeDto {
+            root_id,
+            rel_path: snapshot.rel_path,
+            name,
+            kind: convert_enum!(
+                wire::DirKind,
+                DirKind,
+                snapshot.kind,
+                Book,
+                Category,
+                Multivolume,
+                Other
+            ),
+            has_children,
+            book_count,
+            rule,
+            suggested,
+            suggested_tags,
+        });
+    }
+    Ok(nodes)
+}
+
 impl Service {
     pub(crate) fn folders_list(
         &self,
@@ -68,87 +159,25 @@ impl Service {
                 let view = conn.unchecked_transaction()?;
                 let info = roots::get(&view, root)?.ok_or(DbError::NotFound)?;
                 let ratings = settings::get(&view)?.heart_ratings;
-                let parent_meaning = folders::get_rule(&view, root, parent)?
-                    .filter(|(_, _, source)| *source == RuleSource::Manual)
-                    .map(|(meaning, _, _)| meaning);
-                let in_single = rules::inside_single(&view, root, parent, &info.display_name)?;
-                let mut nodes = Vec::new();
-                for FolderChild {
-                    dir,
-                    has_children,
-                    book_count,
-                    direct_books,
-                    scan_time,
-                } in folders::list_children(&view, root, parent)?
-                {
-                    let snapshot = dir.snapshot;
-                    let rule = folders::get_rule(&view, root, &snapshot.rel_path)?
-                        .map(|(meaning, value, source)| rule_dto(meaning, value, source));
-                    let suggestion = rules::suggest(
-                        snapshot.kind,
-                        &snapshot.rel_path,
-                        &info.display_name,
-                        parent_meaning,
-                        scan_time,
-                        ratings,
-                        rules::SuggestionContents {
-                            direct_books,
-                            in_single,
-                        },
-                    );
-                    if !matches!(snapshot.kind, DirKind::Category | DirKind::Multivolume)
-                        && rule.is_none()
-                        && suggestion.is_none()
-                    {
-                        continue;
+                let mut nodes = list_visible_children(
+                    &view,
+                    args.root_id,
+                    parent,
+                    &info.display_name,
+                    ratings,
+                )?;
+                for node in &mut nodes {
+                    // SQL 先筛掉没有候选的目录，再用展开时的可见性规则检查其余目录。
+                    if node.has_children {
+                        node.has_children = !list_visible_children(
+                            &view,
+                            args.root_id,
+                            &node.rel_path,
+                            &info.display_name,
+                            ratings,
+                        )?
+                        .is_empty();
                     }
-                    let (suggested, suggested_tags) = match suggestion {
-                        Some(suggestion) => {
-                            let tags = (!suggestion.tags.is_empty()).then(|| {
-                                suggestion
-                                    .tags
-                                    .into_iter()
-                                    .map(|(namespace, name)| {
-                                        format!("{}:{name}", namespace.as_str())
-                                    })
-                                    .collect()
-                            });
-                            (
-                                Some(rule_dto(
-                                    suggestion.meaning,
-                                    suggestion.value,
-                                    suggestion.source,
-                                )),
-                                tags,
-                            )
-                        }
-                        None => (None, None),
-                    };
-                    let name = snapshot
-                        .rel_path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned();
-                    nodes.push(wire::FolderNodeDto {
-                        root_id: args.root_id,
-                        rel_path: snapshot.rel_path,
-                        name,
-                        kind: convert_enum!(
-                            wire::DirKind,
-                            DirKind,
-                            snapshot.kind,
-                            Book,
-                            Category,
-                            Multivolume,
-                            Other
-                        ),
-                        has_children,
-                        book_count,
-                        rule,
-                        suggested,
-                        suggested_tags,
-                    });
                 }
                 Ok(nodes)
             })
