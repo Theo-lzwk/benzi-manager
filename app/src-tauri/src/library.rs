@@ -676,7 +676,7 @@ fn tag_count(row: tags::TagCount) -> Result<wire::TagCount, IpcError> {
     })
 }
 
-fn core_namespace(namespace: wire::TagNamespace) -> tags::TagNamespace {
+pub(crate) fn core_namespace(namespace: wire::TagNamespace) -> tags::TagNamespace {
     use tags::TagNamespace as Core;
     use wire::TagNamespace as Wire;
     match namespace {

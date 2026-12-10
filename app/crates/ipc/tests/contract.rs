@@ -79,6 +79,12 @@ fn dto_json_round_trips_match_wire_fixtures() {
         HistoryEntry,
         HistoryPage,
         HistoryDeleteArgs,
+        SuggestionsListArgs,
+        SuggestionIdsArgs,
+        SuggestionsFilterArgs,
+        SuggestionsPage,
+        SuggestionsSummaryDto,
+        SuggestionsChanged,
         PageProbeArgs,
         ViewportArgs,
         PauseArgs,
@@ -110,6 +116,11 @@ fn nullable_command_fields_must_be_present() {
     assert!(serde_json::from_value::<WorksRatingArgs>(json!({"workIds": [3]})).is_err());
     assert!(serde_json::from_value::<HistoryArgs>(json!({"limit": 50})).is_err());
     assert!(serde_json::from_value::<HistoryArgs>(json!({"limit": 50, "before": null})).is_ok());
+    assert!(serde_json::from_value::<SuggestionsListArgs>(json!({
+        "limit": 50, "highOnly": false, "namespace": null
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<SuggestionsFilterArgs>(json!({"highOnly": true})).is_err());
     let fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
     for field in ["ratingMax", "unrated", "formats", "seriesId"] {
         let mut query = fixtures["LibraryQuery"].clone();
@@ -165,8 +176,8 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 39);
-    assert_eq!(EVENTS.len(), 8);
+    assert_eq!(COMMANDS.len(), 46);
+    assert_eq!(EVENTS.len(), 9);
     let mut names = HashSet::new();
     for command in COMMANDS {
         assert!(names.insert(command.name), "命令重名：{}", command.name);
@@ -192,6 +203,13 @@ fn command_and_event_names_are_unique() {
         "history_list",
         "history_delete",
         "history_clear",
+        "suggestions_summary",
+        "suggestions_list",
+        "suggestions_for_work",
+        "suggestions_accept",
+        "suggestions_reject",
+        "suggestions_accept_where",
+        "suggestions_rebuild",
         "page_probe",
     ] {
         assert!(names.contains(name), "命令缺失：{name}");
@@ -202,4 +220,5 @@ fn command_and_event_names_are_unique() {
         assert!(names.insert(event.name), "事件重名：{}", event.name);
     }
     assert!(names.contains("app:close-requested"));
+    assert!(names.contains("suggestions:changed"));
 }

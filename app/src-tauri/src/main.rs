@@ -15,6 +15,7 @@ mod protocol;
 mod reveal;
 mod roots;
 mod state;
+mod suggestions;
 mod watch;
 mod window;
 
@@ -43,6 +44,7 @@ fn main() -> anyhow::Result<()> {
                     Event::Progress(event) => handle.emit("scan:progress", event),
                     Event::Finished(event) => handle.emit("scan:finished", event),
                     Event::Library(event) => handle.emit("library:changed", event),
+                    Event::Suggestions(event) => handle.emit("suggestions:changed", event),
                     Event::Thumbs(event) => handle.emit("thumb:ready", event),
                     Event::Jobs(event) => handle.emit("jobs:summary", event),
                     Event::Volume(event) => handle.emit("volume:changed", event),

@@ -1,0 +1,411 @@
+//! 待确认建议的查询和写入。
+
+use super::{editions, normalize, settings, tags, tags::TagNamespace, EditionId, WorkId};
+use crate::{error::DbError, naming, thumbs};
+use rusqlite::{params, Connection, Row, Transaction};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// 线上建议的 ID、名称、来源和置信度。
+#[derive(Debug, PartialEq)]
+pub struct Item {
+    pub id: i64,
+    pub namespace: TagNamespace,
+    pub name: String,
+    pub confidence: f64,
+    pub origin: naming::Origin,
+}
+
+/// 一件作品的待确认建议与封面信息。
+#[derive(Debug)]
+pub struct WorkSuggestions {
+    pub work_id: WorkId,
+    pub title: String,
+    pub cover_rev: Option<String>,
+    pub edition_id: Option<EditionId>,
+    pub items: Vec<Item>,
+}
+
+/// 按作品分组的一页结果以及下一页游标。
+#[derive(Debug)]
+pub struct Page {
+    pub works: Vec<WorkSuggestions>,
+    pub next: Option<WorkId>,
+}
+
+/// 命名空间的待确认建议数及其中的高置信度建议数。
+#[derive(Debug)]
+pub struct NamespaceCount {
+    pub namespace: TagNamespace,
+    pub count: u64,
+    pub high: u64,
+}
+
+/// 全库待确认建议统计。
+#[derive(Debug)]
+pub struct Summary {
+    pub total: u64,
+    pub works: u64,
+    pub by_namespace: Vec<NamespaceCount>,
+}
+
+/// 列表和批量接受共用的筛选条件。
+#[derive(Clone, Copy, Default)]
+pub struct Filter {
+    pub namespace: Option<TagNamespace>,
+    pub high_only: bool,
+}
+
+macro_rules! filters {
+    () => {
+        " AND (?1 IS NULL OR namespace=?1) AND (NOT ?2 OR confidence>=0.8) "
+    };
+}
+
+/// 统计待确认建议的总数。
+pub fn total(conn: &Connection) -> Result<u64, DbError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM tag_suggestions WHERE state='pending'",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// 在同一快照读取待确认建议的各项计数。
+pub fn summary(conn: &Connection) -> Result<Summary, DbError> {
+    let view = conn.unchecked_transaction()?;
+    let mut stmt = view.prepare_cached(
+        "SELECT namespace,count(*),count(*) FILTER(WHERE confidence>=0.8)
+         FROM tag_suggestions WHERE state='pending' GROUP BY namespace ORDER BY namespace",
+    )?;
+    let by_namespace = stmt
+        .query_map([], |row| {
+            Ok(NamespaceCount {
+                namespace: row.get(0)?,
+                count: row.get(1)?,
+                high: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let works = view.query_row(
+        "SELECT count(*) FROM (SELECT work_id FROM tag_suggestions INDEXED BY tag_suggestions_pending_work
+                              WHERE state='pending' GROUP BY work_id)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(Summary {
+        total: by_namespace.iter().map(|row| row.count).sum(),
+        works,
+        by_namespace,
+    })
+}
+
+fn item(row: &Row<'_>, start: usize) -> rusqlite::Result<Item> {
+    let origin = match row.get_ref(start + 4)?.as_str()? {
+        "filename" => naming::Origin::Filename,
+        "title" => naming::Origin::Title,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(Item {
+        id: row.get(start)?,
+        namespace: row.get(start + 1)?,
+        name: row.get(start + 2)?,
+        confidence: row.get(start + 3)?,
+        origin,
+    })
+}
+
+/// 读取单件作品的全部待确认建议。
+pub fn for_work(conn: &Connection, work: WorkId) -> Result<Vec<Item>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id,namespace,name,confidence,origin FROM tag_suggestions
+         WHERE work_id=?1 AND state='pending' ORDER BY namespace,name_norm",
+    )?;
+    let items = stmt.query_map([work], |row| item(row, 0))?;
+    Ok(items.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 按作品 ID 倒序分页。每组只含符合条件的建议。
+pub fn list(
+    conn: &Connection,
+    filter: Filter,
+    cursor: Option<WorkId>,
+    limit: i64,
+) -> Result<Page, DbError> {
+    if limit < 1 {
+        return Err(DbError::InvalidArgument("每页至少需要一个作品"));
+    }
+    if cursor == Some(WorkId(i64::MIN)) {
+        return Ok(Page {
+            works: Vec::new(),
+            next: None,
+        });
+    }
+    let limit = limit.min(100) as usize;
+    let view = conn.unchecked_transaction()?;
+    let opts = settings::get(&view)?;
+    let mut stmt = view.prepare_cached(concat!(
+        "WITH page AS MATERIALIZED (
+           SELECT work_id FROM tag_suggestions INDEXED BY tag_suggestions_pending_work
+           WHERE state='pending' AND work_id<=?3 ",
+        filters!(),
+        " GROUP BY work_id ORDER BY work_id DESC LIMIT ?4
+         )
+         SELECT w.id,w.title,e.id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,
+                s.id,s.namespace,s.name,s.confidence,s.origin
+         FROM page p CROSS JOIN works w ON w.id=p.work_id
+         LEFT JOIN editions e ON e.id=(
+           SELECT id FROM editions WHERE work_id=w.id ORDER BY id LIMIT 1
+         )
+         CROSS JOIN tag_suggestions s INDEXED BY tag_suggestions_pending_work ON s.work_id=p.work_id
+         WHERE s.state='pending' ",
+        filters!(),
+        " ORDER BY w.id DESC,s.namespace,s.name_norm",
+    ))?;
+    let last_id = cursor.map_or(i64::MAX, |id| id.0 - 1);
+    let mut rows = stmt.query(params![
+        filter.namespace,
+        filter.high_only,
+        last_id,
+        limit + 1
+    ])?;
+    let mut works: Vec<WorkSuggestions> = Vec::with_capacity(limit);
+    let mut next = None;
+    while let Some(row) = rows.next()? {
+        let work_id = row.get(0)?;
+        if let Some(work) = works.last_mut().filter(|work| work.work_id == work_id) {
+            work.items.push(item(row, 7)?);
+            continue;
+        }
+        if works.len() == limit {
+            next = works.last().map(|work| work.work_id);
+            break;
+        }
+        let edition_id: Option<EditionId> = row.get(2)?;
+        let cover_rev = if edition_id.is_some() {
+            Some(thumbs::cover_rev(
+                editions::fingerprint(row, 5, 6)?,
+                row.get(3)?,
+                row.get(4)?,
+                opts.thumb_size,
+                opts.thumb_quality as u8,
+            ))
+        } else {
+            None
+        };
+        works.push(WorkSuggestions {
+            work_id,
+            title: row.get(1)?,
+            cover_rev,
+            edition_id,
+            items: vec![item(row, 7)?],
+        });
+    }
+    Ok(Page { works, next })
+}
+
+fn comparison_key(namespace: TagNamespace, name: &str) -> String {
+    if namespace == TagNamespace::Ip {
+        naming::ip_key(name)
+    } else {
+        normalize(name).trim().to_owned()
+    }
+}
+
+pub(crate) fn ip_names(conn: &Connection) -> Result<HashMap<String, String>, DbError> {
+    let mut stmt = conn.prepare_cached("SELECT name FROM tags WHERE namespace='ip' ORDER BY id")?;
+    let mut names = HashMap::new();
+    for name in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        let name = name?;
+        names.entry(naming::ip_key(&name)).or_insert(name);
+    }
+    Ok(names)
+}
+
+pub(crate) fn replace(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    candidates: Vec<naming::Suggestion>,
+    ip_names: &HashMap<String, String>,
+    now: i64,
+) -> Result<usize, DbError> {
+    let mut merged = HashMap::<_, naming::Suggestion>::new();
+    for mut suggestion in candidates {
+        let key = comparison_key(suggestion.namespace, &suggestion.name);
+        if key.is_empty() {
+            continue;
+        }
+        if suggestion.namespace == TagNamespace::Ip {
+            if let Some(name) = ip_names.get(&key) {
+                suggestion.name.clone_from(name);
+            }
+        }
+        use std::collections::hash_map::Entry;
+        match merged.entry((suggestion.namespace.as_str(), key)) {
+            Entry::Vacant(entry) => {
+                entry.insert(suggestion);
+            }
+            Entry::Occupied(mut entry) if suggestion.confidence > entry.get().confidence => {
+                entry.insert(suggestion);
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+    let mut blocked = tx.prepare_cached(
+        "SELECT namespace,name FROM tags JOIN (
+           SELECT tag_id FROM work_tags WHERE work_id=?1 UNION
+           SELECT tag_id FROM tag_vetoes WHERE work_id=?1
+         ) used ON tags.id=used.tag_id",
+    )?;
+    for tag in blocked.query_map([work], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))? {
+        let (namespace, name): (TagNamespace, _) = tag?;
+        merged.remove(&(namespace.as_str(), comparison_key(namespace, &name)));
+    }
+
+    let mut rejected = HashSet::new();
+    let mut pending = Vec::new();
+    let mut existing = tx.prepare_cached(
+        "SELECT id,namespace,name,state='rejected' FROM tag_suggestions WHERE work_id=?1",
+    )?;
+    let mut rows = existing.query([work])?;
+    while let Some(row) = rows.next()? {
+        let namespace: TagNamespace = row.get(1)?;
+        let name: String = row.get(2)?;
+        let key = (namespace.as_str(), comparison_key(namespace, &name));
+        if row.get(3)? {
+            rejected.insert(key);
+        } else {
+            pending.push((row.get::<_, i64>(0)?, key));
+        }
+    }
+    for key in &rejected {
+        merged.remove(key);
+    }
+    let mut changes = 0;
+    let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
+    for (id, key) in pending {
+        if merged.remove(&key).is_none() {
+            changes += delete.execute([id])?;
+        }
+    }
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at)
+         SELECT ?1,?2,?3,?4,?5,?6,?7,?7 WHERE EXISTS(SELECT 1 FROM works WHERE id=?1)",
+    )?;
+    // 固定插入顺序，使同一输入的建议 ID 分配可复现。
+    let mut remaining: Vec<_> = merged.into_iter().collect();
+    remaining.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    for (_, suggestion) in remaining {
+        let normalized = normalize(&suggestion.name);
+        let confidence = (f64::from(suggestion.confidence) * 100.0).round() / 100.0;
+        changes += insert.execute(params![
+            work,
+            suggestion.namespace,
+            suggestion.name,
+            normalized.trim(),
+            confidence,
+            suggestion.origin.as_str(),
+            now,
+        ])?;
+    }
+    Ok(changes)
+}
+
+/// 接受建议时的计数和需要刷新的作品。
+#[derive(Debug, Default)]
+pub struct Accepted {
+    pub count: u64,
+    pub works: Vec<WorkId>,
+}
+
+fn accept_selected<P: rusqlite::Params>(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: P,
+    now: i64,
+) -> Result<Accepted, DbError> {
+    let mut stmt = tx.prepare_cached(sql)?;
+    let selected = stmt
+        .query_map(params, |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get::<_, String>(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut canonical = if selected.iter().any(|row| row.2 == TagNamespace::Ip) {
+        ip_names(tx)?
+    } else {
+        HashMap::new()
+    };
+    let mut result = Accepted::default();
+    let mut works = BTreeSet::new();
+    let mut clear_veto =
+        tx.prepare_cached("DELETE FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2")?;
+    let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
+    for (id, work_id, namespace, name, confidence) in selected {
+        let name = if namespace == TagNamespace::Ip {
+            canonical
+                .entry(naming::ip_key(&name))
+                .or_insert(name)
+                .as_str()
+        } else {
+            &name
+        };
+        let tag_id = tags::get_or_create(tx, namespace, name, now)?;
+        clear_veto.execute(params![work_id, tag_id])?;
+        tags::add(
+            tx,
+            tags::WorkTag {
+                work_id,
+                tag_id,
+                source: tags::TagSource::Filename,
+                confidence,
+                confirmed: true,
+                created_at: now,
+            },
+        )?;
+        result.count += delete.execute([id])? as u64;
+        works.insert(work_id);
+    }
+    result.works = works.into_iter().collect();
+    Ok(result)
+}
+
+/// 接受待确认 ID，跳过重复、已处理或不存在的 ID。
+pub fn accept(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<Accepted, DbError> {
+    accept_selected(
+        tx,
+        "SELECT id,work_id,namespace,name,confidence FROM tag_suggestions
+         WHERE state='pending' AND id IN (SELECT value FROM json_each(?1)) ORDER BY id",
+        [serde_json::json!(ids).to_string()],
+        now,
+    )
+}
+
+/// 在调用方的同一写事务内接受全部符合条件的建议。
+pub fn accept_where(tx: &Transaction<'_>, filter: Filter, now: i64) -> Result<Accepted, DbError> {
+    accept_selected(
+        tx,
+        concat!(
+            "SELECT id,work_id,namespace,name,confidence FROM tag_suggestions
+                 WHERE state='pending' ",
+            filters!(),
+            " ORDER BY id"
+        ),
+        params![filter.namespace, filter.high_only],
+        now,
+    )
+}
+
+/// 拒绝待确认 ID，返回实际改变状态的数量。
+pub fn reject(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<u64, DbError> {
+    Ok(tx
+        .prepare_cached(
+            "UPDATE tag_suggestions SET state='rejected',updated_at=?2
+         WHERE state='pending' AND id IN (SELECT value FROM json_each(?1))",
+        )?
+        .execute(params![serde_json::json!(ids).to_string(), now])? as u64)
+}
