@@ -56,6 +56,8 @@ impl JobError {
 pub enum JobOutcome {
     Done,
     Requeue,
+    /// 资源暂被占用，稍后重试，保留原有错误与尝试次数。
+    Busy,
 }
 
 /// 等待一个任务的终态，超时仅结束本次等待。

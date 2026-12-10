@@ -698,10 +698,8 @@ fn cancelling_suggestions_requeues_only_scan_changes_after_the_request() {
         assert!(jobs::cancel_active(tx, id, 7)?);
         assert!(!jobs::cancel_active(tx, id, 7)?);
         assert_eq!(jobs::get(tx, id)?.unwrap().state, jobs::JobState::Cancelled);
-        let next = jobs::active_id(tx, "suggest_tags:all")?.unwrap();
-        let next = jobs::get(tx, next)?.unwrap();
+        let next = jobs::take_next(tx, &[JobResource::Cpu], 7)?.unwrap();
         assert_ne!(next.id, id);
-        assert_eq!(next.state, jobs::JobState::Queued);
         assert_eq!(next.task.payload, Some(serde_json::json!([3, 4])));
         assert_eq!(next.checkpoint, None);
         Ok(())
@@ -737,13 +735,13 @@ fn scheduler_recovery_keeps_scan_changes_after_a_cancelled_rebuild() {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(payload, "[3]");
+        assert_eq!(payload, "[2,3]");
         Ok(())
     })
     .unwrap();
     assert_eq!(f.job_counts(), (2, 1));
     assert!(f.items(1).is_empty());
-    assert!(f.items(2).is_empty());
+    assert_eq!(f.items(2).len(), 1);
     assert_eq!(f.items(3).len(), 1);
     assert_eq!(f.version(), None);
 
@@ -755,6 +753,80 @@ fn scheduler_recovery_keeps_scan_changes_after_a_cancelled_rebuild() {
     f.wait_for_jobs(&scheduler, 2);
     assert_eq!(f.db.read(repo::total).unwrap(), 3);
     assert_eq!(f.version(), Some(naming::dictionary_version().to_string()));
+}
+
+#[test]
+fn cancelling_a_replacement_rebuild_keeps_scan_changes_before_and_after_replacement() {
+    let f = Fixture::new();
+    f.seed(3, "[合成作者] 合成");
+    f.db.write(|tx| {
+        let old = jobs::enqueue_suggestions(tx, &[], 1)?;
+        assert_eq!(
+            jobs::take_next(tx, &[JobResource::Cpu], 1)?.unwrap().id,
+            old
+        );
+        jobs::request_cancel(tx, old, 2)?;
+        // 模拟旧版本把取消后到达的扫描范围写到全量任务的检查点。
+        assert!(jobs::set_checkpoint(
+            tx,
+            old,
+            Some(&serde_json::json!([2])),
+            3
+        )?);
+
+        let replacement = jobs::enqueue_suggestions(tx, &[], 4)?;
+        assert_ne!(replacement, old);
+        let local = jobs::enqueue_suggestions(tx, &[WorkId(3)], 5)?;
+        assert_ne!(local, replacement);
+        assert!(jobs::cancel_active(tx, replacement, 6)?);
+        assert!(jobs::cancel_active(tx, old, 7)?);
+        for id in [old, replacement] {
+            assert_eq!(jobs::get(tx, id)?.unwrap().state, jobs::JobState::Cancelled);
+        }
+        let local = jobs::get(tx, local)?.unwrap();
+        assert_eq!(local.state, jobs::JobState::Queued);
+        assert_eq!(local.task.payload, Some(serde_json::json!([2, 3])));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(f.job_counts(), (3, 0));
+
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+    f.db.read(|conn| {
+        let payload: String = conn.query_row(
+            "SELECT payload FROM jobs WHERE kind='suggest_tags' AND state='done'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(payload, "[2,3]");
+        Ok(())
+    })
+    .unwrap();
+    assert!(f.items(1).is_empty());
+    assert_eq!(f.items(2).len(), 1);
+    assert_eq!(f.items(3).len(), 1);
+}
+
+#[test]
+fn scan_changes_enqueue_a_local_job_during_a_running_rebuild() {
+    let f = Fixture::new();
+    f.db.write(|tx| {
+        let rebuild = jobs::enqueue_suggestions(tx, &[], 1)?;
+        assert_eq!(
+            jobs::take_next(tx, &[JobResource::Cpu], 1)?.unwrap().id,
+            rebuild
+        );
+        let local = jobs::enqueue_suggestions(tx, &[WorkId(2)], 2)?;
+        assert_ne!(local, rebuild);
+        assert_eq!(jobs::get(tx, rebuild)?.unwrap().checkpoint, None);
+        assert!(jobs::complete(tx, rebuild, 3)?);
+        let local = jobs::get(tx, local)?.unwrap();
+        assert_eq!(local.state, jobs::JobState::Queued);
+        assert_eq!(local.task.payload, Some(serde_json::json!([2])));
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]

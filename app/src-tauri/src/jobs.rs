@@ -23,7 +23,7 @@ use serde_json::json;
 use std::{
     cell::Cell,
     collections::{BTreeMap, HashSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, MutexGuard, TryLockError, Weak},
     time::{Duration, Instant},
 };
 
@@ -144,6 +144,15 @@ impl JobHandler for Handler {
     }
 }
 
+fn try_enter(gate: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
+    match gate.try_lock() {
+        Ok(guard) => Some(guard),
+        // 锁只用来协调执行，前一个处理器崩溃后也可继续领取。
+        Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
     let wrap = |name, run: Box<DoJob>| -> Arc<dyn JobHandler> {
         Arc::new(Handler {
@@ -154,6 +163,8 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
     };
     let gc = ThumbsGcHandler::new(service.db.clone(), service.thumbs.clone());
     let scan_gate = Arc::new(Mutex::new(()));
+    // 只在扫描和建议实际执行期间持有，保护分批发布的扫描结果。
+    let suggestions_gate = Arc::new(Mutex::new(()));
     let mut handlers = Vec::new();
     for (name, mode) in [
         ("scan_full", ScanMode::Full),
@@ -161,11 +172,15 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
         ("verify", ScanMode::Verify),
     ] {
         let gate = scan_gate.clone();
+        let suggestions_gate = suggestions_gate.clone();
         handlers.push(wrap(
             name,
             Box::new(move |service, job, ctx| {
-                let Ok(_scan) = gate.try_lock() else {
-                    return Ok(JobOutcome::Requeue);
+                let Some(_scan) = try_enter(&gate) else {
+                    return Ok(JobOutcome::Busy);
+                };
+                let Some(_suggestions) = try_enter(&suggestions_gate) else {
+                    return Ok(JobOutcome::Busy);
                 };
                 scan_root(service, job, ctx, mode)
             }),
@@ -181,8 +196,8 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
         wrap(
             "apply_folder_rules",
             Box::new(move |service, job, ctx| {
-                let Ok(_scan) = scan_gate.try_lock() else {
-                    return Ok(JobOutcome::Requeue);
+                let Some(_scan) = try_enter(&scan_gate) else {
+                    return Ok(JobOutcome::Busy);
                 };
                 apply_folder_rules(service, job, ctx)
             }),
@@ -190,10 +205,18 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
     ]);
     let events = service.events.clone();
     let db = service.db.clone();
-    handlers.push(Arc::new(benzi_core::suggestions::SuggestTagsHandler::new(
-        service.db.clone(),
-        move || events.suggestions_changed(&db),
-    )));
+    let suggest = benzi_core::suggestions::SuggestTagsHandler::new(service.db.clone(), move || {
+        events.suggestions_changed(&db)
+    });
+    handlers.push(wrap(
+        suggest.kind(),
+        Box::new(move |_, job, ctx| {
+            let Some(_suggestions) = try_enter(&suggestions_gate) else {
+                return Ok(JobOutcome::Busy);
+            };
+            suggest.run(job, ctx)
+        }),
+    ));
     handlers
 }
 
@@ -466,6 +489,9 @@ fn scan_root(
             }));
         },
     );
+    if matches!(&result, Err(scan::ScanError::Busy)) {
+        return Ok(JobOutcome::Busy);
+    }
     let target = check_target(service, Some(JobTarget::Root(root)));
     let (mut status, stats) = match &result {
         Ok(summary) => (
@@ -529,9 +555,6 @@ fn scan_root(
     }
     match result {
         Ok(_) => Ok(JobOutcome::Done),
-        Err(e) if matches!(e.code(), ErrorCode::Busy | ErrorCode::LibraryOffline) => {
-            Ok(JobOutcome::Requeue)
-        }
         Err(e) => Err(JobError::Code(e.code())),
     }
 }
