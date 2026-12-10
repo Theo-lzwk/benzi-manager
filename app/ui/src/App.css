@@ -186,6 +186,10 @@ button.icon-button {
   display: grid;
   gap: 5px;
 }
+.sidebar-count {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
 .sidebar button {
   width: 100%;
   min-height: 42px;
@@ -1423,10 +1427,64 @@ dialog::backdrop {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.history-page {
+.history-page,
+.suggestions-page {
   height: 100%;
   overflow: auto;
   padding: 24px clamp(16px, 3vw, 40px);
+}
+.suggestions-toolbar,
+.suggestions-toolbar label,
+.suggestion-tags,
+.suggestion-work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.suggestions-toolbar {
+  gap: 16px;
+  margin-block: 16px;
+}
+.suggestion-work {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  padding-block: 14px;
+  border-block-start: 1px solid var(--border);
+}
+.suggestion-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 82px;
+  padding: 0;
+  overflow: hidden;
+}
+.suggestion-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.suggestion-work h3 button {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.suggestion-tags {
+  list-style: none;
+  margin-block: 8px;
+  padding: 0;
+}
+.suggestion-tags .tag[data-low-confidence="true"] {
+  color: var(--text-dim);
+  border-color: var(--border);
 }
 .history-heading {
   align-items: center;

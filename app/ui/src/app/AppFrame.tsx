@@ -19,6 +19,7 @@ import { LibraryPage } from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
 import { StatsPage } from "../features/stats/StatsPage";
+import { SuggestionsPage } from "../features/suggestions/SuggestionsPage";
 import { Viewer, type ViewerHandle } from "../features/viewer/Viewer";
 import {
   commands,
@@ -95,7 +96,14 @@ export function AppFrame({ preview }: { preview?: PreviewCover }) {
   );
 }
 
-type Page = "library" | "roots" | "folders" | "history" | "stats" | "settings";
+type Page =
+  | "library"
+  | "suggestions"
+  | "roots"
+  | "folders"
+  | "history"
+  | "stats"
+  | "settings";
 
 function Workspace({ preview }: { preview?: PreviewCover }) {
   const { report } = useFeedback();
@@ -121,6 +129,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [foldersRevision, setFoldersRevision] = useState(0);
   const [detailRefresh, setDetailRefresh] = useState(0);
   const [historyRefresh, setHistoryRefresh] = useState(0);
+  const [suggestionsRevision, setSuggestionsRevision] = useState(0);
+  const suggestions = useResource(
+    commands.suggestionsSummary,
+    suggestionsRevision,
+  );
+  const refreshSuggestions = useCallback(
+    () => setSuggestionsRevision((revision) => revision + 1),
+    [],
+  );
+  const suggestionTotal = suggestions.value?.total ?? 0;
 
   function openViewer(editionId: EditionId, title: string) {
     setReading({ editionId, title });
@@ -133,6 +151,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   function changeLibrary(change: LibraryChanged) {
     store.invalidate(change);
     setLibraryRefresh((revision) => revision + 1);
+    if (change.reset || change.removed.length > 0) refreshSuggestions();
     if (detail !== undefined) {
       if (change.removed.includes(detail)) setDetail(undefined);
       else if (change.reset || change.updated.includes(detail))
@@ -141,6 +160,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   }
 
   useIpcEvent(EVENTS.libraryChanged, changeLibrary);
+  useIpcEvent(
+    EVENTS.suggestionsChanged,
+    refreshSuggestions,
+    true,
+    refreshSuggestions,
+  );
   useIpcEvent(
     EVENTS.appServices,
     setServices,
@@ -208,6 +233,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const startup = services ?? info.value?.services;
   const nav = [
     { id: "library", label: "资料库", icon: "library" },
+    { id: "suggestions", label: "待确认", icon: "list" },
     { id: "roots", label: "根目录", icon: "folder" },
     { id: "folders", label: "文件夹含义", icon: "meaning" },
     { id: "history", label: "阅读历史", icon: "history" },
@@ -247,6 +273,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               >
                 <Icon name={icon} />
                 {label}
+                {id === "suggestions" && suggestionTotal > 0 && (
+                  <span className="sidebar-count">{suggestionTotal}</span>
+                )}
               </button>
             ))}
           </nav>
@@ -332,6 +361,15 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   removed={() => changeLibrary(resetLibrary)}
                 />
               )}
+              {page === "suggestions" && (
+                <SuggestionsPage
+                  summary={suggestions.value}
+                  revision={suggestionsRevision}
+                  refresh={refreshSuggestions}
+                  openDetail={setDetail}
+                  preview={preview}
+                />
+              )}
               {page === "folders" && (
                 <FoldersPage roots={roots.value} revision={foldersRevision} />
               )}
@@ -371,6 +409,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           workId={detail}
           store={store}
           refresh={detailRefresh}
+          suggestionsRevision={suggestionsRevision}
+          refreshSuggestions={refreshSuggestions}
           close={() => setDetail(undefined)}
           onFilterTag={(tag) => {
             filters.setTag(tag, "include");
