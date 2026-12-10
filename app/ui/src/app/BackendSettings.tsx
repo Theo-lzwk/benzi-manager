@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import { Heart } from "../components/Rating";
 import { commands, toIpcError, type Settings } from "../ipc";
+import { useFeedback } from "../state/feedback";
 
 const scanFields = [
   { name: "scanThreads", label: "扫描线程数", min: 1, max: 64, auto: true },
@@ -99,6 +100,20 @@ export function BackendSettings({
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState<Settings>();
+  const [rebuilding, setRebuilding] = useState(false);
+  const { notify, report } = useFeedback();
+
+  async function rebuildSuggestions() {
+    setRebuilding(true);
+    try {
+      await commands.suggestionsRebuild();
+      notify("已开始重新识别");
+    } catch (error) {
+      report(error);
+    } finally {
+      setRebuilding(false);
+    }
+  }
 
   function clearError(field: Field) {
     setSaved(false);
@@ -291,6 +306,21 @@ export function BackendSettings({
               )}
             </SettingField>
           ))}
+          <div className="settings-field">
+            <p id="rebuild-suggestions-description">
+              按内置词典重新识别全部作品的标签建议，已拒绝的不会再出现
+            </p>
+            <div>
+              <button
+                type="button"
+                aria-describedby="rebuild-suggestions-description"
+                disabled={rebuilding}
+                onClick={() => void rebuildSuggestions()}
+              >
+                重新识别标签
+              </button>
+            </div>
+          </div>
         </section>
         <section className="settings-group">
           <h3>日志</h3>
