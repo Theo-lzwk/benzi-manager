@@ -256,7 +256,7 @@ pub fn complete(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbErr
     )? != 0)
 }
 
-/// 合并建议生成范围。空列表覆盖所有作品，运行中新增的范围留给下一次领取。
+/// 合并建议生成范围。全量重建替换已请求取消的任务，其他范围仍按原任务合并。
 pub fn enqueue_suggestions(
     tx: &Transaction<'_>,
     works: &[WorkId],
@@ -265,6 +265,14 @@ pub fn enqueue_suggestions(
     let ids: Vec<_> = works.iter().map(|id| id.0).collect();
     let payload = serde_json::json!(ids);
     let key = "suggest_tags:all";
+    if works.is_empty() {
+        // 新全量任务已包含旧任务的后续范围。保留旧任务的运行状态与取消标记。
+        tx.prepare_cached(
+            "UPDATE jobs SET dedupe_key=NULL,checkpoint=NULL WHERE dedupe_key=?1
+             AND state='running' AND last_error='cancelled'",
+        )?
+        .execute([key])?;
+    }
     let merged = tx
         .query_row(
             "WITH active AS (
@@ -361,6 +369,38 @@ pub(crate) fn return_unavailable(
          WHERE id=?1 AND state='running'",
         params![id, now, code],
     )? != 0)
+}
+
+pub(crate) fn return_busy(
+    tx: &Transaction<'_>,
+    id: JobId,
+    now: i64,
+    until: i64,
+) -> Result<(), DbError> {
+    // 忙退时没有处理任何范围。把领取期间追加的建议范围合回原范围。
+    tx.prepare_cached(
+        "UPDATE jobs SET state='queued',started_at=NULL,updated_at=?2,not_before=?3,
+         payload=CASE WHEN kind='suggest_tags' AND checkpoint IS NOT NULL THEN
+           CASE WHEN payload='[]' OR checkpoint='[]' THEN '[]' ELSE (
+             SELECT json_group_array(value) FROM (
+               SELECT value FROM json_each(payload) UNION SELECT value FROM json_each(checkpoint)
+             )
+           ) END ELSE payload END,
+         checkpoint=CASE WHEN kind='suggest_tags' THEN NULL ELSE checkpoint END
+         WHERE id=?1 AND state='running'",
+    )?
+    .execute(params![id, now, until])?;
+    Ok(())
+}
+
+/// 检查主库是否有运行中的扫描。建议范围可能包含来自多个根目录的作品。
+pub fn scan_running(conn: &Connection) -> Result<bool, DbError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE state='running'
+             AND kind IN ('scan_full','scan_incremental','verify'))",
+        )?
+        .query_row([], |row| row.get(0))?)
 }
 
 /// 在写事务中调整同一去重键的活跃任务优先级。
