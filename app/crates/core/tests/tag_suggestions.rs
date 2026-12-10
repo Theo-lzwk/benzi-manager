@@ -589,27 +589,15 @@ fn dictionary_change_removes_obsolete_pending_lover_suggestion_and_keeps_rejecti
 
     assert_eq!(f.version().as_deref(), Some("4"));
     f.db.read(|conn| {
-        let actual: (i64, i64, String, i64, i64) = conn.query_row(
-            "SELECT id,work_id,state,created_at,updated_at FROM tag_suggestions
-             WHERE namespace='content' AND name='恋人'",
+        let counts: (i64, i64) = conn.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE id=2 AND work_id=2 AND state='rejected'
+                 AND name_norm='恋人' AND confidence=0.4 AND origin='title'
+                 AND created_at=1 AND updated_at=2)
+             FROM tag_suggestions WHERE namespace='content' AND name='恋人'",
             [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        assert_eq!(actual, (2_i64, 2_i64, "rejected".to_string(), 1_i64, 2_i64));
-        let count: i64 = conn.query_row(
-            "SELECT count(*) FROM tag_suggestions WHERE namespace='content' AND name='恋人'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(count, 1);
+        assert_eq!(counts, (1, 1));
         Ok(())
     })
     .unwrap();

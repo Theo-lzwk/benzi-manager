@@ -280,11 +280,13 @@ fn lover_suggestion_requires_a_current_alias() {
         ("彼氏が作る紙の時計", true),
     ] {
         let filename = format!("[合成作者] {title}");
+        assert_eq!(parse(&filename).title, title);
         assert_eq!(
-            suggest(&filename).iter().any(|item| {
-                item.namespace == Ns::Content && item.name == "恋人" && item.origin == Origin::Title
-            }),
-            expected,
+            suggest(&filename)
+                .into_iter()
+                .find(|item| item.namespace == Ns::Content && item.name == "恋人")
+                .map(|item| item.origin),
+            expected.then_some(Origin::Title),
             "{title}"
         );
     }
