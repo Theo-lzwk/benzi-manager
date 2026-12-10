@@ -1,7 +1,11 @@
+use benzi_core::db::{repo::suggestions, LibraryDb};
 use benzi_ipc::*;
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::mpsc::{self, RecvTimeoutError, Sender},
+    sync::{
+        mpsc::{self, RecvTimeoutError, Sender},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -10,6 +14,7 @@ pub(crate) enum Event {
     Progress(ScanProgress),
     Finished(ScanSummary),
     Library(LibraryChanged),
+    Suggestions(SuggestionsChanged),
     Thumbs(ThumbReady),
     Jobs(JobsSummary),
     Volume(VolumeDto),
@@ -17,7 +22,7 @@ pub(crate) enum Event {
 }
 
 #[derive(Clone)]
-pub(crate) struct Events(Sender<Option<Event>>);
+pub(crate) struct Events(Sender<Option<Event>>, Arc<Mutex<()>>);
 
 impl Events {
     pub(crate) fn start(sink: impl Fn(Event) + Send + 'static) -> std::io::Result<Self> {
@@ -47,7 +52,7 @@ impl Events {
                     }
                 }
             })?;
-        Ok(Self(send))
+        Ok(Self(send, Arc::new(Mutex::new(()))))
     }
 
     pub(crate) fn send(&self, event: Event) {
@@ -69,6 +74,15 @@ impl Events {
 
     pub(crate) fn updated(&self, id: WorkId) {
         self.changes(vec![], vec![id], vec![]);
+    }
+
+    pub(crate) fn suggestions_changed(&self, db: &LibraryDb) {
+        // 按读取快照的顺序入队，避免旧计数覆盖并发提交后的新计数。
+        if let Ok(_ordered) = self.1.lock() {
+            if let Ok(total) = db.read(suggestions::total) {
+                self.send(Event::Suggestions(SuggestionsChanged { total }));
+            }
+        }
     }
 
     pub(crate) fn reset(&self) {
@@ -98,6 +112,8 @@ struct Pending {
     thumbs: BTreeMap<i64, ThumbReadyItem>,
     jobs: Option<JobsSummary>,
     last_jobs: Option<(Instant, JobsSummary)>,
+    suggestions: Option<SuggestionsChanged>,
+    last_suggestions: Option<Instant>,
 }
 
 impl Pending {
@@ -184,6 +200,18 @@ impl Pending {
                 self.last_jobs = Some((now, summary.clone()));
                 Some(Event::Jobs(summary))
             }
+            Event::Suggestions(changed) => {
+                if self
+                    .last_suggestions
+                    .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+                {
+                    self.suggestions = Some(changed);
+                    return None;
+                }
+                self.suggestions = None;
+                self.last_suggestions = Some(now);
+                Some(Event::Suggestions(changed))
+            }
             Event::Volume(_) | Event::Services(_) => Some(event),
         }
     }
@@ -196,10 +224,21 @@ impl Pending {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.library_at, self.thumbs_at, self.jobs_deadline()]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.library_at,
+            self.thumbs_at,
+            self.jobs_deadline(),
+            self.suggestions_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn suggestions_deadline(&self) -> Option<Instant> {
+        self.suggestions.as_ref()?;
+        self.last_suggestions
+            .map(|last| last + Duration::from_secs(1))
     }
 
     fn flush(&mut self, now: Instant) -> Vec<Event> {
@@ -240,6 +279,12 @@ impl Pending {
                 result.push(Event::Jobs(summary));
             }
         }
+        if self.suggestions_deadline().is_some_and(|at| at <= now) {
+            if let Some(changed) = self.suggestions.take() {
+                self.last_suggestions = Some(now);
+                result.push(Event::Suggestions(changed));
+            }
+        }
         result
     }
 }
@@ -247,6 +292,28 @@ impl Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_events_keep_the_latest_total_at_one_second_spacing() {
+        let mut pending = Pending::default();
+        let now = Instant::now();
+        let event = |total| Event::Suggestions(SuggestionsChanged { total });
+        assert!(matches!(
+            pending.push(event(7), now),
+            Some(Event::Suggestions(SuggestionsChanged { total: 7 }))
+        ));
+        assert!(pending
+            .push(event(8), now + Duration::from_millis(200))
+            .is_none());
+        assert!(pending
+            .push(event(6), now + Duration::from_millis(400))
+            .is_none());
+        assert!(pending.flush(now + Duration::from_millis(999)).is_empty());
+        assert!(matches!(
+            pending.flush(now + Duration::from_secs(1)).as_slice(),
+            [Event::Suggestions(SuggestionsChanged { total: 6 })]
+        ));
+    }
 
     #[test]
     fn merges_library_and_covers_with_separate_deadlines() {

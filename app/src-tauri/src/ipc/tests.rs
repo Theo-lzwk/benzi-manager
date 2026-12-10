@@ -202,7 +202,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        3
+        4
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -280,7 +280,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        3
+        4
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -413,6 +413,115 @@ fn query_body() -> Value {
         "ratingMax": null, "unrated": false, "formats": [], "seriesId": null,
         "status": "ok", "sort": "added", "descending": true, "randomSeed": null
     }})
+}
+
+#[cfg(windows)]
+#[test]
+fn pending_suggestions_leave_existing_query_payloads_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, window) = open_app(tmp.path());
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| {
+        service
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='suggest_tags' AND state='done')",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap()
+    });
+    service.db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,17,0);
+             INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+             VALUES (1,1,'synthetic','合成',0);
+             INSERT INTO works(id,title,title_norm,created_at,updated_at)
+             VALUES (1,'合成作品','合成作品',0,0);
+             INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
+                                  page_count,added_at,updated_at,seen_scan_id)
+             VALUES (1,1,1,'synthetic-edition','[纸构署名] 合成作品 [English]','zip',100,20,4,0,0,1);",
+        )?;
+        Ok(())
+    }).unwrap();
+    let work_args = json!({"args":{"workId":1}});
+    let existing = || {
+        let mut tag_search = query_body();
+        tag_search["args"]["text"] = json!("author:纸构署名");
+        [
+            call::<Value>(&window, "library_query", query_body()),
+            call::<Value>(&window, "library_query", tag_search),
+            call::<Value>(&window, "library_facets", query_body()),
+            call::<Value>(&window, "work_get", work_args.clone()),
+        ]
+    };
+    let before = existing();
+    assert_eq!(
+        call::<SuggestionsSummaryDto>(&window, "suggestions_summary", json!({})).total,
+        0
+    );
+    let job = call::<JobId>(&window, "suggestions_rebuild", json!({}));
+    assert!(job.0 > 0);
+    wait_for(|| {
+        call::<SuggestionsSummaryDto>(&window, "suggestions_summary", json!({})).total == 2
+    });
+    assert_eq!(existing(), before);
+
+    let summary = call::<SuggestionsSummaryDto>(&window, "suggestions_summary", json!({}));
+    assert_eq!((summary.total, summary.works), (2, 1));
+    let page = call::<SuggestionsPage>(
+        &window,
+        "suggestions_list",
+        json!({"args":{"namespace":null,"highOnly":false,"cursor":null,"limit":100}}),
+    );
+    let items = call::<Vec<SuggestionDto>>(&window, "suggestions_for_work", work_args.clone());
+    assert_eq!(page.works[0].items, items);
+    assert_eq!(
+        page.works[0].cover_rev.as_deref(),
+        before[3]["card"]["coverRev"].as_str()
+    );
+    assert_eq!(page.works[0].edition_id, Some(EditionId(1)));
+    assert_eq!(page.next, None);
+
+    let author = items
+        .iter()
+        .find(|item| item.namespace == TagNamespace::Author)
+        .unwrap();
+    let accepted = call::<u32>(
+        &window,
+        "suggestions_accept_where",
+        json!({"args":{"namespace":"author","highOnly":true}}),
+    );
+    assert_eq!(accepted, 1);
+    assert_eq!(
+        call::<u32>(
+            &window,
+            "suggestions_accept",
+            json!({"args":{"ids":[author.id,-1]}})
+        ),
+        0
+    );
+    let tags = call::<WorkDetail>(&window, "work_get", work_args.clone()).tags;
+    assert_eq!(
+        (tags[0].source, tags[0].confidence, tags[0].confirmed),
+        (TagSource::Filename, 0.8, true)
+    );
+
+    let remaining = call::<Vec<SuggestionDto>>(&window, "suggestions_for_work", work_args);
+    assert_eq!(
+        call::<u32>(
+            &window,
+            "suggestions_reject",
+            json!({"args":{"ids":[remaining[0].id,remaining[0].id]}})
+        ),
+        1
+    );
+    assert_eq!(
+        call::<SuggestionsSummaryDto>(&window, "suggestions_summary", json!({})).total,
+        0
+    );
 }
 
 #[cfg(windows)]
@@ -1015,7 +1124,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        3
+        4
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(

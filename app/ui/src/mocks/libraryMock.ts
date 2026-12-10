@@ -856,6 +856,17 @@ export function createLibraryMock(
       case "history_clear":
         history = [];
         return null;
+      case "suggestions_summary":
+        return { total: 0, works: 0, byNamespace: [] };
+      case "suggestions_list":
+        return { works: [], next: null };
+      case "suggestions_for_work":
+        return [];
+      case "suggestions_accept":
+      case "suggestions_reject":
+      case "suggestions_accept_where":
+      case "suggestions_rebuild":
+        return 0;
       case "page_probe":
         return null;
       case "covers_set_viewport": {
