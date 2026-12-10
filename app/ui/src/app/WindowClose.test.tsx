@@ -172,33 +172,45 @@ test("设置页可更改关窗偏好，随后收到关窗事件时使用新值",
   });
 });
 
-test("启动错误页可以打开数据目录或直接退出", async () => {
-  const info = createLibraryMock(0)("app_info") as AppInfo;
-  const invoke = setup((name) => {
-    if (name !== "app_info") return undefined;
-    return {
-      ...info,
-      services: {
-        state: "failed",
-        error: {
-          code: "database",
-          message: "示例数据库打不开",
-          detail: null,
-          retryable: false,
+test.each([null, "roots.json 里有无法识别的根目录记录：合成  路径"])(
+  "启动错误页仅在有详情时显示详情（%s），并提供打开和退出操作",
+  async (detail) => {
+    const info = createLibraryMock(0)("app_info") as AppInfo;
+    const invoke = setup((name) => {
+      if (name !== "app_info") return undefined;
+      return {
+        ...info,
+        services: {
+          state: "failed",
+          error: {
+            code: "database",
+            message: "示例数据库打不开",
+            detail,
+            retryable: false,
+          },
         },
-      },
-    } satisfies AppInfo;
-  });
-  const heading = await screen.findByRole("heading", {
-    name: "无法打开数据目录：示例数据库打不开",
-  });
-  const page = within(heading.closest("section")!);
-  fireEvent.click(page.getByRole("button", { name: "打开数据目录" }));
-  fireEvent.click(page.getByRole("button", { name: "退出" }));
-  expect(invoke.mock.calls.some(([name]) => name === "app_open_data_dir")).toBe(
-    true,
-  );
-  expect(invoke).toHaveBeenCalledWith("app_window_close", {
-    args: { action: "exit" },
-  });
-});
+      } satisfies AppInfo;
+    });
+    const heading = await screen.findByRole("heading", {
+      name: "无法打开数据目录：示例数据库打不开",
+    });
+    const page = within(heading.closest("section")!);
+    const detailRow = page.queryByRole("paragraph");
+    if (detail === null) {
+      expect(detailRow).toBeNull();
+    } else {
+      expect(detailRow?.textContent).toBe(detail);
+      expect(heading.nextElementSibling).toBe(detailRow);
+      expect(detailRow?.style.userSelect).toBe("text");
+      expect(detailRow?.style.whiteSpace).toBe("pre-wrap");
+    }
+    fireEvent.click(page.getByRole("button", { name: "打开数据目录" }));
+    fireEvent.click(page.getByRole("button", { name: "退出" }));
+    expect(
+      invoke.mock.calls.some(([name]) => name === "app_open_data_dir"),
+    ).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("app_window_close", {
+      args: { action: "exit" },
+    });
+  },
+);
