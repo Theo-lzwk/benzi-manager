@@ -142,8 +142,11 @@ impl VolumeState for Online {
 fn scans_enqueue_rename_cleanup_and_keep_rejections() {
     let f = Fixture::new();
     f.set_version(naming::dictionary_version());
-    let root = f.tmp.path().join("isolated");
-    fs::create_dir(&root).unwrap();
+    let component = "合成テスト".repeat(14);
+    let root = (0..4).fold(f.tmp.path().to_path_buf(), |path, _| path.join(&component));
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    assert!(root.to_string_lossy().encode_utf16().count() > 260);
     let old = root.join("(Ｃ１２３４) [仿制社 (量规作者)] 样本エルフ [English].cbz");
     fs::write(
         &old,
