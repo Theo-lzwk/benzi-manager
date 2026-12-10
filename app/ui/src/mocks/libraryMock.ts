@@ -32,6 +32,12 @@ import {
   type StatsArgs,
   type StatsOverview,
   type SetRatingArgs,
+  type SuggestionDto,
+  type SuggestionIdsArgs,
+  type SuggestionsFilterArgs,
+  type SuggestionsListArgs,
+  type SuggestionsPage,
+  type SuggestionsSummaryDto,
   type TagDto,
   type TagCount,
   type TagsListArgs,
@@ -41,6 +47,7 @@ import {
   type WorkCard,
   type WorkDetail,
   type WorkId,
+  type WorkSuggestionsDto,
   type WorkTagDto,
   type WorksArgs,
   type WorksRatingArgs,
@@ -49,6 +56,7 @@ import {
 } from "../ipc";
 import { emitMockEvent } from "../ipc/mockEvents";
 import { normalizeTag } from "../features/detail/tagNames";
+import { highConfidence } from "../features/suggestions/suggestionActions";
 
 export { previewCover } from "./mockCover";
 
@@ -124,6 +132,18 @@ export function createLibraryMock(
   const scans = new Map<RootDto["id"], () => void>();
   const folderRules = new Map<string, FolderNodeDto["rule"]>();
   const coverQueue = new Set<number>();
+  const suggestionSamples = [
+    [{ namespace: "author", name: "测试署名", confidence: 0.95 }],
+    [
+      { namespace: "language", name: "示例语言", confidence: 0.85 },
+      { namespace: "content", name: "示例主题", confidence: 0.55 },
+    ],
+    [{ namespace: "content", name: "示例题材", confidence: 0.8 }],
+  ] satisfies Omit<SuggestionDto, "id" | "origin">[][];
+  let nextSuggestionId = 0;
+  const suggestions = new Map<WorkId, SuggestionDto[]>();
+  let suggestionJob: number | undefined;
+  let runningSuggestions = false;
   let rootId = 0;
   let tagId = tagCatalog.length;
   let jobId = 0;
@@ -257,8 +277,13 @@ export function createLibraryMock(
         failed: 0,
       });
     return {
-      queued: [0, coverQueue.size, 0, 0],
-      running: scans.size,
+      queued: [
+        0,
+        coverQueue.size,
+        0,
+        suggestionJob !== undefined && !runningSuggestions ? 1 : 0,
+      ],
+      running: scans.size + Number(runningSuggestions),
       failed: 0,
       paused,
       applyingFolderRules: false,
@@ -600,10 +625,7 @@ export function createLibraryMock(
     update(ids);
   }
 
-  function addTag(
-    ids: WorkId[],
-    { namespace, name }: Omit<AddTagArgs, "workId">,
-  ) {
+  function findOrCreateTag({ namespace, name }: Omit<AddTagArgs, "workId">) {
     const normal = normalizeTag(name);
     if (!normal) fail("invalid_argument", "标签名称不能为空");
     let tag = [...tags.values()].find(
@@ -613,6 +635,11 @@ export function createLibraryMock(
       tag = { id: ++tagId, namespace, name: name.trim(), workCount: 0 };
       tags.set(tag.id, tag);
     }
+    return tag;
+  }
+
+  function addTag(ids: WorkId[], args: Omit<AddTagArgs, "workId">) {
+    const tag = findOrCreateTag(args);
     const entry = manualTag(tag);
     for (const id of ids) {
       vetoes.get(id)?.delete(tag.id);
@@ -640,6 +667,140 @@ export function createLibraryMock(
       );
     }
     update(ids);
+  }
+
+  suggestionSamples.forEach((items, index) => {
+    const workId = index + 1;
+    if (cards.has(workId)) {
+      suggestions.set(
+        workId,
+        items.map((item) => ({
+          ...item,
+          id: ++nextSuggestionId,
+          origin: "filename",
+        })),
+      );
+    }
+  });
+
+  function suggestionSummary(): SuggestionsSummaryDto {
+    const byNamespace = new Map<
+      TagDto["namespace"],
+      SuggestionsSummaryDto["byNamespace"][number]
+    >();
+    let total = 0;
+    for (const items of suggestions.values()) {
+      for (const item of items) {
+        const row = byNamespace.get(item.namespace) ?? {
+          namespace: item.namespace,
+          count: 0,
+          high: 0,
+        };
+        row.count += 1;
+        if (item.confidence >= highConfidence) row.high += 1;
+        byNamespace.set(row.namespace, row);
+        total += 1;
+      }
+    }
+    return {
+      total,
+      works: suggestions.size,
+      byNamespace: [...byNamespace.values()],
+    };
+  }
+
+  function suggestionsChanged() {
+    void emitMockEvent(EVENTS.suggestionsChanged, {
+      total: suggestionSummary().total,
+    });
+  }
+
+  function matchesSuggestion(
+    { namespace, highOnly }: SuggestionsFilterArgs,
+    item: SuggestionDto,
+  ) {
+    return (
+      (namespace === null || namespace === item.namespace) &&
+      (!highOnly || item.confidence >= highConfidence)
+    );
+  }
+
+  function listSuggestions(args: SuggestionsListArgs): SuggestionsPage {
+    const limit = Math.min(100, Math.max(1, args.limit));
+    const works: WorkSuggestionsDto[] = [];
+    for (const workId of [...suggestions.keys()].sort((a, b) => b - a)) {
+      if (args.cursor !== null && workId >= args.cursor) continue;
+      const items = suggestions
+        .get(workId)
+        ?.filter((item) => matchesSuggestion(args, item));
+      if (!items?.length) continue;
+      const card = required(cards.get(workId), "找不到示例作品");
+      works.push({
+        workId,
+        title: card.title,
+        coverRev: card.coverRev,
+        editionId: card.primaryEditionId,
+        items,
+      });
+      if (works.length > limit) break;
+    }
+    return {
+      works: works.slice(0, limit),
+      next: works.length > limit ? works[limit - 1].workId : null,
+    };
+  }
+
+  function decideSuggestionItems(
+    accept: boolean,
+    matches: (item: SuggestionDto) => boolean,
+  ) {
+    let count = 0;
+    const updated: WorkId[] = [];
+    for (const [workId, items] of suggestions) {
+      const decided = items.filter(matches);
+      if (decided.length === 0) continue;
+      const remaining = items.filter((item) => !decided.includes(item));
+      if (remaining.length) suggestions.set(workId, remaining);
+      else suggestions.delete(workId);
+      count += decided.length;
+      if (accept) {
+        const entries = [...getWorkTags(workId)];
+        for (const item of decided) {
+          const tag = findOrCreateTag(item);
+          vetoes.get(workId)?.delete(tag.id);
+          if (!entries.some((entry) => entry.tag.id === tag.id))
+            entries.push({
+              tag,
+              source: "filename",
+              confidence: item.confidence,
+              confirmed: true,
+            });
+        }
+        workTags.set(workId, entries);
+        updated.push(workId);
+      }
+    }
+    if (count > 0) suggestionsChanged();
+    if (updated.length > 0) update(updated);
+    return count;
+  }
+
+  function startSuggestionJob() {
+    if (paused || runningSuggestions || suggestionJob === undefined) return;
+    runningSuggestions = true;
+    void emitMockEvent(EVENTS.jobsSummary, jobs());
+    schedule(() => {
+      for (const [workId, items] of suggestions) {
+        suggestions.set(
+          workId,
+          items.map((item) => ({ ...item, id: ++nextSuggestionId })),
+        );
+      }
+      suggestionsChanged();
+      runningSuggestions = false;
+      suggestionJob = undefined;
+      void emitMockEvent(EVENTS.jobsSummary, jobs());
+    }, 350);
   }
 
   return (name, payload) => {
@@ -688,6 +849,7 @@ export function createLibraryMock(
         const { rootId } = args as RemoveRootArgs;
         required(roots.get(rootId), "找不到示例根目录");
         roots.delete(rootId);
+        const previousSuggestionWorks = suggestions.size;
         for (const [id, root] of rootOf) {
           if (root !== rootId) continue;
           cards.delete(id);
@@ -696,8 +858,10 @@ export function createLibraryMock(
           workTags.delete(id);
           sources.delete(id);
           vetoes.delete(id);
+          suggestions.delete(id);
         }
         scans.get(rootId)?.();
+        if (suggestions.size !== previousSuggestionWorks) suggestionsChanged();
         void emitMockEvent(EVENTS.libraryChanged, {
           added: [],
           updated: [],
@@ -857,16 +1021,29 @@ export function createLibraryMock(
         history = [];
         return null;
       case "suggestions_summary":
-        return { total: 0, works: 0, byNamespace: [] };
+        return suggestionSummary();
       case "suggestions_list":
-        return { works: [], next: null };
+        return listSuggestions(args as SuggestionsListArgs);
       case "suggestions_for_work":
-        return [];
+        return suggestions.get((args as WorkArgs).workId) ?? [];
       case "suggestions_accept":
-      case "suggestions_reject":
+      case "suggestions_reject": {
+        const ids = new Set((args as SuggestionIdsArgs).ids);
+        return decideSuggestionItems(name === "suggestions_accept", (item) =>
+          ids.has(item.id),
+        );
+      }
       case "suggestions_accept_where":
-      case "suggestions_rebuild":
-        return 0;
+        return decideSuggestionItems(true, (item) =>
+          matchesSuggestion(args as SuggestionsFilterArgs, item),
+        );
+      case "suggestions_rebuild": {
+        const id = suggestionJob ?? ++jobId;
+        suggestionJob = id;
+        void emitMockEvent(EVENTS.jobsSummary, jobs());
+        startSuggestionJob();
+        return id;
+      }
       case "page_probe":
         return null;
       case "covers_set_viewport": {
@@ -890,6 +1067,7 @@ export function createLibraryMock(
       case "jobs_set_paused":
         paused = (args as PauseArgs).paused;
         coverJobs();
+        startSuggestionJob();
         return null;
       case "settings_get":
         return { ...settings };
