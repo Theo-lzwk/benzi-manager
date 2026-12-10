@@ -256,7 +256,8 @@ pub fn complete(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbErr
     )? != 0)
 }
 
-/// 合并建议生成范围。全量重建替换已请求取消的任务，其他范围仍按原任务合并。
+/// 全量重建合并到有效的全量任务。扫描范围优先合并到排队中的局部任务。
+/// 只有运行中的局部任务可合并时，用检查点保存下一批范围。
 pub fn enqueue_suggestions(
     tx: &Transaction<'_>,
     works: &[WorkId],
@@ -264,28 +265,42 @@ pub fn enqueue_suggestions(
 ) -> Result<JobId, DbError> {
     let ids: Vec<_> = works.iter().map(|id| id.0).collect();
     let payload = serde_json::json!(ids);
-    let key = "suggest_tags:all";
-    if works.is_empty() {
-        // 转存已登记的扫描变动，避免新全量任务再次取消时丢弃这些范围。
+    let key = if works.is_empty() {
+        let key = "suggest_tags:all";
+        // 旧版本的局部任务可能占用全量去重键，全量任务也可能带有局部检查点。
+        // 释放被取消或只含局部范围的任务的键，转存全量任务上的局部检查点。
         let followup = tx
             .prepare_cached(
-                "UPDATE jobs SET dedupe_key=NULL WHERE dedupe_key=?1
-                 AND state='running' AND last_error='cancelled'
-                 RETURNING CASE WHEN checkpoint IS NOT NULL THEN id END",
+                "UPDATE jobs SET dedupe_key=CASE
+                   WHEN (state='running' AND last_error='cancelled')
+                     OR (payload IS NOT '[]' AND checkpoint IS NOT '[]')
+                   THEN NULL ELSE dedupe_key END
+                 WHERE dedupe_key=?1 AND state IN ('queued','running')
+                 RETURNING CASE WHEN payload='[]' AND checkpoint<>'[]' THEN id END",
             )?
             .query_row([key], |row| row.get::<_, Option<JobId>>(0))
             .optional()?
             .flatten();
         if let Some(id) = followup {
             enqueue_suggestion_followup(tx, id, now)?;
-            set_checkpoint(tx, id, None, now)?;
+            tx.execute(
+                "UPDATE jobs SET checkpoint=NULL,updated_at=?2 WHERE id=?1",
+                params![id, now],
+            )?;
         }
-    }
+        Some(key)
+    } else {
+        None
+    };
     let merged = tx
         .query_row(
             "WITH active AS (
            SELECT id, CASE state WHEN 'running' THEN checkpoint ELSE payload END AS scope
-           FROM jobs WHERE dedupe_key=?1 AND state IN ('queued','running')
+           FROM jobs WHERE state IN ('queued','running') AND (
+             dedupe_key=?1 OR (?1 IS NULL AND kind='suggest_tags'
+               AND payload<>'[]' AND checkpoint IS NOT '[]')
+           )
+           ORDER BY state='running',id LIMIT 1
          ), merged AS (
            SELECT id, CASE WHEN scope='[]' OR ?2='[]' THEN '[]' ELSE (
              SELECT json_group_array(value) FROM (
@@ -310,7 +325,7 @@ pub fn enqueue_suggestions(
             priority: 3,
             resource: JobResource::Cpu,
             target: None,
-            dedupe_key: Some(key.into()),
+            dedupe_key: key.map(str::to_owned),
             payload: Some(payload),
             max_attempts: 3,
             not_before: None,
@@ -385,7 +400,7 @@ pub(crate) fn return_busy(
     now: i64,
     until: i64,
 ) -> Result<(), DbError> {
-    // 忙退时没有处理任何范围。把领取期间追加的建议范围合回原范围。
+    // 忙退时合回局部任务追加的范围，全量任务保留旧版本遗留的局部检查点。
     tx.prepare_cached(
         "UPDATE jobs SET state='queued',started_at=NULL,updated_at=?2,not_before=?3,
          payload=CASE WHEN kind='suggest_tags' AND checkpoint IS NOT NULL THEN
@@ -394,7 +409,8 @@ pub(crate) fn return_busy(
                SELECT value FROM json_each(payload) UNION SELECT value FROM json_each(checkpoint)
              )
            ) END ELSE payload END,
-         checkpoint=CASE WHEN kind='suggest_tags' THEN NULL ELSE checkpoint END
+         checkpoint=CASE WHEN kind='suggest_tags' AND (payload IS NOT '[]' OR checkpoint='[]')
+                    THEN NULL ELSE checkpoint END
          WHERE id=?1 AND state='running'",
     )?
     .execute(params![id, now, until])?;
@@ -688,7 +704,8 @@ pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, 
         .query_row(
             "UPDATE jobs SET state='cancelled',finished_at=?2,updated_at=?2
              WHERE id=?1 AND state IN ('queued','running')
-             RETURNING kind='suggest_tags' AND last_error IS 'cancelled' AND checkpoint IS NOT NULL,
+             RETURNING kind='suggest_tags' AND checkpoint IS NOT NULL
+                       AND (last_error IS 'cancelled' OR (payload IS '[]' AND checkpoint<>'[]')),
                        kind='suggest_tags' AND payload IS '[]' AND started_at IS NULL",
             params![id, now],
             |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
@@ -710,7 +727,8 @@ pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, 
 fn enqueue_suggestion_followup(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
     tx.execute(
         "INSERT INTO jobs(kind,priority,state,resource,dedupe_key,payload,max_attempts,created_at,updated_at)
-         SELECT kind,priority,'queued',resource,dedupe_key,checkpoint,max_attempts,?2,?2
+         SELECT kind,priority,'queued',resource,CASE WHEN checkpoint='[]' THEN dedupe_key END,
+           checkpoint,max_attempts,?2,?2
          FROM jobs WHERE id=?1",
         params![id, now],
     )?;
@@ -762,11 +780,12 @@ pub fn wake_requeued(tx: &Transaction<'_>) -> Result<(), DbError> {
 
 /// 记下用户对运行中任务的取消请求，使关闭与重启之间也能区分取消和中断。
 pub fn request_cancel(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
-    // 首次取消丢弃当前执行的旧范围，之后到达的范围重新积累在 checkpoint。
+    // 首次取消局部任务丢弃旧范围。全量任务保留旧版本遗留的局部检查点。
     let rebuild = tx
         .query_row(
             "UPDATE jobs SET last_error='cancelled',not_before=NULL,updated_at=?2,
-                checkpoint=CASE WHEN kind='suggest_tags' THEN NULL ELSE checkpoint END
+                checkpoint=CASE WHEN kind='suggest_tags' AND (payload IS NOT '[]' OR checkpoint='[]')
+                           THEN NULL ELSE checkpoint END
              WHERE id=?1 AND state='running' AND (kind<>'suggest_tags' OR last_error IS NOT 'cancelled')
              RETURNING kind='suggest_tags' AND payload IS '[]'",
             params![id, now],
