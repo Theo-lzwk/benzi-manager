@@ -275,6 +275,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             <section className="empty-state" aria-label="启动错误">
               <Icon name="alert" />
               <h2>无法打开数据目录：{startup.error?.message ?? "未知错误"}</h2>
+              {startup.error?.detail && (
+                <p style={{ userSelect: "text", overflowWrap: "anywhere" }}>
+                  {startup.error.detail}
+                </p>
+              )}
               <div>
                 <button
                   type="button"
