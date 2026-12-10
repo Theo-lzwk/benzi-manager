@@ -11,6 +11,7 @@ text_enum! {
         Fingerprint => "fingerprint", Cover => "cover", ScanFull => "scan_full",
         ScanIncremental => "scan_incremental", Verify => "verify",
         ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc",
+        SuggestTags => "suggest_tags",
     }
 }
 
@@ -236,11 +237,70 @@ pub fn take_next(
 
 /// 在写事务中完成一条运行中的任务。
 pub fn complete(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
+    // 执行期间登记的新变动要等当前批次提交后再领取。
+    if tx
+        .prepare_cached(
+            "UPDATE jobs SET state='queued',payload=checkpoint,checkpoint=NULL,started_at=NULL,
+         attempts=0,updated_at=?2,not_before=NULL,last_error=NULL
+         WHERE id=?1 AND state='running' AND kind='suggest_tags' AND checkpoint IS NOT NULL",
+        )?
+        .execute(params![id, now])?
+        != 0
+    {
+        return Ok(false);
+    }
     Ok(tx.execute(
         "UPDATE jobs SET state='done',finished_at=?2,updated_at=?2,not_before=NULL,last_error=NULL
          WHERE id=?1 AND state='running'",
         params![id, now],
     )? != 0)
+}
+
+/// 合并建议生成范围。空列表覆盖所有作品，运行中新增的范围留给下一次领取。
+pub fn enqueue_suggestions(
+    tx: &Transaction<'_>,
+    works: &[WorkId],
+    now: i64,
+) -> Result<JobId, DbError> {
+    let ids: Vec<_> = works.iter().map(|id| id.0).collect();
+    let payload = serde_json::json!(ids);
+    let key = "suggest_tags:all";
+    let merged = tx
+        .query_row(
+            "WITH active AS (
+           SELECT id, CASE state WHEN 'running' THEN checkpoint ELSE payload END AS scope
+           FROM jobs WHERE dedupe_key=?1 AND state IN ('queued','running')
+         ), merged AS (
+           SELECT id, CASE WHEN scope='[]' OR ?2='[]' THEN '[]' ELSE (
+             SELECT json_group_array(value) FROM (
+               SELECT value FROM json_each(scope) UNION SELECT value FROM json_each(?2)
+             )
+           ) END AS scope FROM active
+         )
+         UPDATE jobs SET payload=CASE state WHEN 'queued' THEN merged.scope ELSE payload END,
+           checkpoint=CASE state WHEN 'running' THEN merged.scope ELSE checkpoint END
+         FROM merged WHERE jobs.id=merged.id RETURNING jobs.id",
+            params![key, payload.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = merged {
+        return Ok(id);
+    }
+    enqueue(
+        tx,
+        &NewJob {
+            kind: JobKind::SuggestTags,
+            priority: 3,
+            resource: JobResource::Cpu,
+            target: None,
+            dedupe_key: Some(key.into()),
+            payload: Some(payload),
+            max_attempts: 3,
+            not_before: None,
+        },
+        now,
+    )
 }
 
 /// 在写事务中记录运行中任务失败，并按 2^attempts × 10 秒退避或终止任务。
@@ -254,14 +314,15 @@ pub fn fail(
     if matches!(error, ErrorCode::LibraryOffline | ErrorCode::RootMissing) {
         return Ok(return_unavailable(tx, id, now, error)?.then_some(JobState::Queued));
     }
-    let counters: Option<(i64, i64)> = tx
+    let counters: Option<(i64, i64, bool)> = tx
         .query_row(
-            "SELECT attempts,max_attempts FROM jobs WHERE id=?1 AND state='running'",
+            "SELECT attempts,max_attempts,kind='suggest_tags' AND checkpoint IS NOT NULL
+             FROM jobs WHERE id=?1 AND state='running'",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((attempts, maximum)) = counters else {
+    let Some((attempts, maximum, has_followup)) = counters else {
         return Ok(None);
     };
     let attempts = attempts.saturating_add(1);
@@ -277,6 +338,10 @@ pub fn fail(
          updated_at=?7,started_at=CASE WHEN ?2='queued' THEN NULL ELSE started_at END WHERE id=?1",
         params![id, state, attempts, next, finished, error, now],
     )?;
+    if state == JobState::Failed && has_followup {
+        // 失败的范围保留在历史中；独立登记的后续扫描变动仍需处理。
+        enqueue_suggestion_followup(tx, id, now)?;
+    }
     Ok(Some(state))
 }
 
@@ -581,11 +646,37 @@ pub fn active_id(conn: &Connection, key: &str) -> Result<Option<JobId>, DbError>
 
 /// 明确取消排队中或运行中的任务。
 pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
-    Ok(tx.execute(
-        "UPDATE jobs SET state='cancelled',finished_at=?2,updated_at=?2
-        WHERE id=?1 AND state IN ('queued','running')",
+    let cancelled = tx
+        .query_row(
+            "UPDATE jobs SET state='cancelled',finished_at=?2,updated_at=?2
+             WHERE id=?1 AND state IN ('queued','running')
+             RETURNING kind='suggest_tags' AND last_error IS 'cancelled' AND checkpoint IS NOT NULL,
+                       kind='suggest_tags' AND payload IS '[]' AND started_at IS NULL",
+            params![id, now],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    let Some((followup, queued_rebuild)) = cancelled else {
+        return Ok(false);
+    };
+    if queued_rebuild {
+        // 排队中的全量任务不会先经过 request_cancel。
+        crate::suggestions::record_cancelled_rebuild(tx)?;
+    }
+    if followup {
+        enqueue_suggestion_followup(tx, id, now)?;
+    }
+    Ok(true)
+}
+
+fn enqueue_suggestion_followup(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO jobs(kind,priority,state,resource,dedupe_key,payload,max_attempts,created_at,updated_at)
+         SELECT kind,priority,'queued',resource,dedupe_key,checkpoint,max_attempts,?2,?2
+         FROM jobs WHERE id=?1",
         params![id, now],
-    )? != 0)
+    )?;
+    Ok(())
 }
 
 /// 在一个事务里把当前可见的封面提级，把已离开视口的优先级 1 封面降回 2。
@@ -633,12 +724,35 @@ pub fn wake_requeued(tx: &Transaction<'_>) -> Result<(), DbError> {
 
 /// 记下用户对运行中任务的取消请求，使关闭与重启之间也能区分取消和中断。
 pub fn request_cancel(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {
-    tx.execute("UPDATE jobs SET last_error='cancelled',not_before=NULL,updated_at=?2 WHERE id=?1 AND state='running'", params![id,now])?;
+    // 首次取消丢弃当前执行的旧范围，之后到达的范围重新积累在 checkpoint。
+    let rebuild = tx
+        .query_row(
+            "UPDATE jobs SET last_error='cancelled',not_before=NULL,updated_at=?2,
+                checkpoint=CASE WHEN kind='suggest_tags' THEN NULL ELSE checkpoint END
+             WHERE id=?1 AND state='running' AND (kind<>'suggest_tags' OR last_error IS NOT 'cancelled')
+             RETURNING kind='suggest_tags' AND payload IS '[]'",
+            params![id, now],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    if rebuild == Some(true) {
+        crate::suggestions::record_cancelled_rebuild(tx)?;
+    }
     Ok(())
 }
 
 /// 在启动恢复前落实上一次已经确认给用户的取消请求。
 pub fn recover_cancellations(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
+    let mut stmt = tx.prepare(
+        "SELECT id FROM jobs WHERE kind='suggest_tags' AND state='running'
+         AND last_error='cancelled' AND not_before IS NULL",
+    )?;
+    let suggestions = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<JobId>>>()?;
+    for id in suggestions {
+        cancel_active(tx, id, now)?;
+    }
     tx.execute(
         "UPDATE jobs SET state='cancelled',finished_at=?1,updated_at=?1
         WHERE state='running' AND last_error='cancelled' AND not_before IS NULL",

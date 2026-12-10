@@ -174,6 +174,20 @@
   },
   "HistoryPage": { "entries": [], "next": null },
   "HistoryDeleteArgs": { "sessionIds": [18, 21] },
+  "SuggestionsListArgs": { "namespace": null, "highOnly": false, "cursor": null, "limit": 100 },
+  "SuggestionIdsArgs": { "ids": [27, 28] },
+  "SuggestionsFilterArgs": { "namespace": "author", "highOnly": true },
+  "SuggestionsPage": {
+    "works": [{
+      "workId": 3, "title": "合成作品", "coverRev": "1a", "editionId": 4,
+      "items": [{ "id": 27, "namespace": "author", "name": "合成作者", "confidence": 0.8, "origin": "filename" }]
+    }],
+    "next": null
+  },
+  "SuggestionsSummaryDto": {
+    "total": 1, "works": 1, "byNamespace": [{ "namespace": "author", "count": 1, "high": 1 }]
+  },
+  "SuggestionsChanged": { "total": 1 },
   "PageProbeArgs": { "editionId": 4, "index": 2 },
   "PageProbeSuccess": null,
   "PageProbeFailure": "corrupt_file",

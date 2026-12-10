@@ -71,6 +71,7 @@ wire_enums! {
     LogLevel { Info, Debug }
     RootOfflineReason { VolumeOffline, RootMissing }
     HistoryUnavailable { VolumeOffline, RootMissing, Missing }
+    SuggestionOrigin { Filename, Title }
 }
 
 macro_rules! wire_structs {
@@ -472,6 +473,59 @@ wire_structs! {
         #[ts(type = "number[]")]
         session_ids: Vec<i64>,
     }
+    SuggestionDto {
+        #[ts(type = "number")]
+        id: i64,
+        namespace: TagNamespace,
+        name: String,
+        confidence: f64,
+        origin: SuggestionOrigin,
+    }
+    WorkSuggestionsDto {
+        work_id: WorkId,
+        title: String,
+        cover_rev: Option<String>,
+        edition_id: Option<EditionId>,
+        items: Vec<SuggestionDto>,
+    }
+    SuggestionsNamespaceDto {
+        namespace: TagNamespace,
+        #[ts(type = "number")]
+        count: u64,
+        #[ts(type = "number")]
+        high: u64,
+    }
+    SuggestionsSummaryDto {
+        #[ts(type = "number")]
+        total: u64,
+        #[ts(type = "number")]
+        works: u64,
+        by_namespace: Vec<SuggestionsNamespaceDto>,
+    }
+    SuggestionsPage {
+        works: Vec<WorkSuggestionsDto>,
+        #[ts(type = "number | null")]
+        next: Option<i64>,
+    }
+    SuggestionsListArgs {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        namespace: Option<TagNamespace>,
+        high_only: bool,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[ts(type = "number | null")]
+        cursor: Option<i64>,
+        #[ts(type = "number")]
+        limit: i64,
+    }
+    SuggestionIdsArgs {
+        #[ts(type = "number[]")]
+        ids: Vec<i64>,
+    }
+    SuggestionsFilterArgs {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        namespace: Option<TagNamespace>,
+        high_only: bool,
+    }
     PageProbeArgs {
         edition_id: EditionId,
         #[ts(type = "number")]
@@ -515,6 +569,10 @@ wire_structs! {
         updated: Vec<WorkId>,
         removed: Vec<WorkId>,
         reset: bool,
+    }
+    SuggestionsChanged {
+        #[ts(type = "number")]
+        total: u64,
     }
     ThumbReady { items: Vec<ThumbReadyItem> }
     ThumbReadyItem { edition_id: EditionId, rev: String }

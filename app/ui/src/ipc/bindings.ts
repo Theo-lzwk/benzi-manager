@@ -155,6 +155,24 @@ export type StatusCount = { status: FacetStatus, count: number, };
 
 export type StatusFilter = "ok" | "missing" | "all";
 
+export type SuggestionDto = { id: number, namespace: TagNamespace, name: string, confidence: number, origin: SuggestionOrigin, };
+
+export type SuggestionIdsArgs = { ids: number[], };
+
+export type SuggestionOrigin = "filename" | "title";
+
+export type SuggestionsChanged = { total: number, };
+
+export type SuggestionsFilterArgs = { namespace: TagNamespace | null, highOnly: boolean, };
+
+export type SuggestionsListArgs = { namespace: TagNamespace | null, highOnly: boolean, cursor: number | null, limit: number, };
+
+export type SuggestionsNamespaceDto = { namespace: TagNamespace, count: number, high: number, };
+
+export type SuggestionsPage = { works: Array<WorkSuggestionsDto>, next: number | null, };
+
+export type SuggestionsSummaryDto = { total: number, works: number, byNamespace: Array<SuggestionsNamespaceDto>, };
+
 export type TagChip = { id: TagId, namespace: TagNamespace, name: string, source: TagSource, };
 
 export type TagCount = { tag: TagDto, count: number, };
@@ -190,6 +208,8 @@ export type WorkDetail = { card: WorkCard, editions: Array<EditionDto>, tags: Ar
 export type WorkId = number;
 
 export type WorkSeriesDto = { seriesId: number, name: string, ordinal: number | null, source: SeriesSource, };
+
+export type WorkSuggestionsDto = { workId: WorkId, title: string, coverRev: string | null, editionId: EditionId | null, items: Array<SuggestionDto>, };
 
 export type WorkTagDto = { tag: TagDto, source: TagSource, confidence: number, confirmed: boolean, };
 
@@ -236,6 +256,13 @@ export const commands = {
   historyList: (args: HistoryArgs): Promise<HistoryPage> => call("history_list", { args }),
   historyDelete: (args: HistoryDeleteArgs): Promise<null> => call("history_delete", { args }),
   historyClear: (): Promise<null> => call("history_clear"),
+  suggestionsSummary: (): Promise<SuggestionsSummaryDto> => call("suggestions_summary"),
+  suggestionsList: (args: SuggestionsListArgs): Promise<SuggestionsPage> => call("suggestions_list", { args }),
+  suggestionsForWork: (args: WorkArgs): Promise<Array<SuggestionDto>> => call("suggestions_for_work", { args }),
+  suggestionsAccept: (args: SuggestionIdsArgs): Promise<number> => call("suggestions_accept", { args }),
+  suggestionsReject: (args: SuggestionIdsArgs): Promise<number> => call("suggestions_reject", { args }),
+  suggestionsAcceptWhere: (args: SuggestionsFilterArgs): Promise<number> => call("suggestions_accept_where", { args }),
+  suggestionsRebuild: (): Promise<JobId> => call("suggestions_rebuild"),
   pageProbe: (args: PageProbeArgs): Promise<ErrorCode | null> => call("page_probe", { args }),
   coversSetViewport: (args: ViewportArgs): Promise<null> => call("covers_set_viewport", { args }),
   jobsSummary: (): Promise<JobsSummary> => call("jobs_summary"),
@@ -249,6 +276,7 @@ export const EVENTS = {
   scanProgress: "scan:progress",
   scanFinished: "scan:finished",
   libraryChanged: "library:changed",
+  suggestionsChanged: "suggestions:changed",
   thumbReady: "thumb:ready",
   jobsSummary: "jobs:summary",
   volumeChanged: "volume:changed",
@@ -260,6 +288,7 @@ export type EventPayloads = {
   [EVENTS.scanProgress]: ScanProgress;
   [EVENTS.scanFinished]: ScanSummary;
   [EVENTS.libraryChanged]: LibraryChanged;
+  [EVENTS.suggestionsChanged]: SuggestionsChanged;
   [EVENTS.thumbReady]: ThumbReady;
   [EVENTS.jobsSummary]: JobsSummary;
   [EVENTS.volumeChanged]: VolumeDto;
