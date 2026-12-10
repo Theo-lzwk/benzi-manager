@@ -146,6 +146,71 @@ fn title_keeps_internal_brackets_and_both_languages() {
 }
 
 #[test]
+fn balanced_nested_brackets_in_titles_do_not_trigger_tolerance() {
+    for title in ["星砂(注[记])航行", "星砂[注【外(内)】记]航行"] {
+        let parsed = parse(&format!("[甲] {title} [English]"));
+        assert_eq!(parsed.title, title);
+        assert_eq!(parsed.authors, ["甲"]);
+        assert_eq!(parsed.languages, ["英文"]);
+        assert!(parsed.unknown.is_empty());
+        assert!(!parsed.tolerant);
+    }
+    assert!(parse("[甲] 星砂(注[记)航行 [English]").tolerant);
+}
+
+#[test]
+fn trailing_round_segments_recognize_metadata_before_parody() {
+    let parsed = parse("标题 (原作) (加笔12P) (某某个人汉化)");
+    assert_eq!(parsed.parody.as_deref(), Some("原作"));
+    assert_eq!(parsed.unknown, ["加笔12P"]);
+    assert_eq!(parsed.groups, ["某某个人汉化"]);
+    assert_eq!(parsed.languages, ["中文"]);
+    assert!(!parsed.tolerant);
+
+    let parsed =
+        parse("[甲] 星砂 （English） (Digital) (COMIC 星砂 12号) (试验原作) (官中) (附注)");
+    assert_eq!(parsed.languages, ["英文"]);
+    assert_eq!(parsed.attributes, ["DL版", "官方中文"]);
+    assert_eq!(parsed.magazine.as_deref(), Some("COMIC 星砂"));
+    assert_eq!(parsed.parody.as_deref(), Some("试验原作"));
+    assert_eq!(parsed.unknown, ["附注"]);
+}
+
+#[test]
+fn machine_translation_segments_add_an_attribute_and_optional_group() {
+    let parsed = parse("标题（ai渣翻）");
+    assert_eq!(parsed.attributes, ["机翻"]);
+    assert!(parsed.groups.is_empty());
+    assert!(parsed.languages.is_empty());
+    assert!(parsed.parody.is_none());
+    // 和其他贴着正文的尾注一样，贴着标题的圆括号仍缺少空格。
+    assert!(parsed.tolerant);
+
+    let parsed = parse("【星砂渣翻】 [甲] 航行 [某某機翻] (浮标 AI 机翻) 【渣翻】");
+    assert_eq!(parsed.authors, ["甲"]);
+    assert_eq!(parsed.groups, ["星砂渣翻", "某某機翻", "浮标 AI 机翻"]);
+    assert_eq!(parsed.attributes, ["机翻"]);
+    assert_eq!(parsed.languages, ["中文"]);
+    assert!(parsed.parody.is_none());
+    assert!(parsed.unknown.is_empty());
+    assert!(!parsed.tolerant);
+}
+
+#[test]
+fn title_parts_keep_their_brackets_and_stop_at_other_metadata() {
+    let parsed = parse("[甲] 星砂航行【前編】 [第12话] ［後篇］ (原作) [English] [下]");
+    assert_eq!(parsed.title, "星砂航行【前編】 [第12话] ［後篇］");
+    assert_eq!(parsed.parody.as_deref(), Some("原作"));
+    assert_eq!(parsed.languages, ["英文"]);
+    assert_eq!(parsed.unknown, ["下"]);
+    assert!(!parsed.tolerant);
+
+    let parsed = parse("[甲] 星砂航行 [第話] 【第A话】");
+    assert_eq!(parsed.title, "星砂航行");
+    assert_eq!(parsed.unknown, ["第話", "第A话"]);
+}
+
+#[test]
 fn only_unrecognized_intervening_metadata_triggers_fallback() {
     let clean = "[模型君] [English] (Digital) 【样板重嵌】 星砂航行";
     let parsed = parse(clean);
@@ -342,7 +407,7 @@ fn compares_normalized_ip_names_and_exports_dictionary_version() {
     ] {
         assert_eq!(ip_key(name), "fategrandorder");
     }
-    assert!(dictionary_version() >= 2);
+    assert!(dictionary_version() >= 5);
 }
 
 #[test]
