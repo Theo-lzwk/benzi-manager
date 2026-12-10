@@ -59,6 +59,20 @@ fn credits_title_and_leading_notes_are_separate() {
 }
 
 #[test]
+fn credits_keep_nested_parentheses_inside_the_author_name() {
+    let parsed = parse("[圈甲 (支部) (作者乙 (别名) & 作者丁)] 标题丙");
+    assert_eq!(parsed.circle.as_deref(), Some("圈甲 (支部)"));
+    assert_eq!(parsed.authors, ["作者乙 (别名)", "作者丁"]);
+    assert_eq!(parsed.title, "标题丙");
+    assert!(!parsed.tolerant);
+
+    let compact = parse("[圈甲(作者乙 (别名))] 标题丙");
+    assert_eq!(compact.circle.as_deref(), Some("圈甲"));
+    assert_eq!(compact.authors, ["作者乙 (别名)"]);
+    assert!(compact.tolerant);
+}
+
+#[test]
 fn suffixes_match_language_then_attribute_then_group() {
     let parsed = parse(
         "[合成笔名] 测试刊物 [汉化] 【Ｅｎｇｌｉｓｈ】 [日本語] [韓国翻訳] \
@@ -82,6 +96,7 @@ fn suffixes_match_language_then_attribute_then_group() {
     assert_eq!(parsed.unknown, ["  ＱＡ  ", "尾部杂项"]);
     assert_eq!(parse("[甲] 乙 [星砂汉化] [English]").languages, ["英文"]);
     assert_eq!(parse("试作裸标题 [中国翻译]").languages, ["中文"]);
+    assert_eq!(parse("[甲] ⒜ 浮标日记").unknown, ["⒜"]);
 }
 
 #[test]
