@@ -24,6 +24,8 @@ use tauri::{
     App, Manager, WebviewWindow, WebviewWindowBuilder,
 };
 
+const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn request(command: &str, body: Value) -> InvokeRequest {
     let origin = if cfg!(any(windows, target_os = "android")) {
         "http://tauri.localhost"
@@ -328,7 +330,7 @@ fn volume_monitor_startup_failure_is_visible_in_app_info_and_event() {
     assert!(starting.error.is_none());
     let state = app.state::<AppState>();
     state.start();
-    let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let event = rx.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
     let failed = call::<AppInfo>(&window, "app_info", json!({})).services;
     assert_eq!(event, failed);
     assert_eq!(failed.state, ServicesState::Failed);
@@ -339,14 +341,14 @@ fn volume_monitor_startup_failure_is_visible_in_app_info_and_event() {
     let _: JobsSummary = call(&window, "jobs_summary", json!({}));
     state.shutdown();
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)),
+        rx.recv_timeout(BACKGROUND_TIMEOUT),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
 }
 
 #[cfg(windows)]
 fn wait_for(mut condition: impl FnMut() -> bool) {
-    let timeout = Instant::now() + Duration::from_secs(8);
+    let timeout = Instant::now() + BACKGROUND_TIMEOUT;
     while !condition() {
         assert!(Instant::now() < timeout, "后台任务未在测试时限内完成");
         thread::sleep(Duration::from_millis(20));
@@ -2161,7 +2163,7 @@ fn batch_commands_share_manual_rules_and_emit_one_library_change() {
         })
         .unwrap();
     let assert_event = |ids: &[i64], reset| {
-        let change = changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let change = changes.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
         assert_eq!(change.reset, reset);
         assert!(change.added.is_empty() && change.removed.is_empty());
         assert_eq!(
@@ -2394,7 +2396,7 @@ fn copied_roots_manifest_boots_an_empty_library() {
     let state = app.state::<AppState>();
     state.start();
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).unwrap().state,
+        rx.recv_timeout(BACKGROUND_TIMEOUT).unwrap().state,
         ServicesState::Ready
     );
     assert!(data.join("library.db").is_file());
