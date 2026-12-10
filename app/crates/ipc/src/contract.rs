@@ -38,6 +38,13 @@ macro_rules! ipc_commands {
             async history_list(HistoryArgs) -> HistoryPage;
             async history_delete(HistoryDeleteArgs) -> ();
             async history_clear() -> ();
+            async suggestions_summary() -> SuggestionsSummaryDto;
+            async suggestions_list(SuggestionsListArgs) -> SuggestionsPage;
+            async suggestions_for_work(WorkArgs) -> Vec<SuggestionDto>;
+            async suggestions_accept(SuggestionIdsArgs) -> u32;
+            async suggestions_reject(SuggestionIdsArgs) -> u32;
+            async suggestions_accept_where(SuggestionsFilterArgs) -> u32;
+            async suggestions_rebuild() -> JobId;
             page_probe_command page_probe(PageProbeArgs) -> Option<ErrorCode>;
             sync covers_set_viewport(ViewportArgs) -> ();
             sync jobs_summary() -> JobsSummary;
@@ -125,6 +132,7 @@ event_table! {
     "scan:progress" => ScanProgress,
     "scan:finished" => ScanSummary,
     "library:changed" => LibraryChanged,
+    "suggestions:changed" => SuggestionsChanged,
     "thumb:ready" => ThumbReady,
     "jobs:summary" => JobsSummary,
     "volume:changed" => VolumeDto,

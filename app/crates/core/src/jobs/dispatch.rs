@@ -275,12 +275,16 @@ impl Dispatcher {
         if config.cpu_limit == 0 || config.cover_limit == 0 {
             return Err(JobError::Code(ErrorCode::InvalidArgument));
         }
-        let resources = db.write(|tx| {
+        let has_suggestions = registered.contains_key(JobKind::SuggestTags.as_str());
+        let resources = db.write(move |tx| {
             let now = now_ms();
             repo::recover_cancellations(tx, now)?;
             repo::requeue_running(tx, now)?;
             repo::reset_priorities(tx, now)?;
             repo::prune(tx, now)?;
+            if has_suggestions {
+                crate::suggestions::enqueue_if_stale(tx, now)?;
+            }
             Ok(repo::discover_resources(tx, now)?.0)
         })?;
         let (summary_tx, reports) = mpsc::channel();
