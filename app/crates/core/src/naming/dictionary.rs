@@ -1,0 +1,217 @@
+use serde::Deserialize;
+use std::{collections::BTreeMap, sync::LazyLock};
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+
+#[derive(Default, Deserialize)]
+pub(super) struct FilenameDictionary {
+    pub(super) version: u32,
+    events: Vec<EventRule>,
+    group_suffixes: Vec<String>,
+    languages: BTreeMap<String, Vec<String>>,
+    attributes: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct EventRule {
+    prefix: String,
+    min_digits: usize,
+    folder_digits: Option<(usize, Option<usize>)>,
+}
+
+impl EventRule {
+    fn digits<'a>(&self, name: &'a str, exact_case: bool) -> Option<&'a str> {
+        let (prefix, digits) = name.split_at_checked(self.prefix.len())?;
+        let matches_prefix = if exact_case {
+            prefix == self.prefix
+        } else {
+            prefix.eq_ignore_ascii_case(&self.prefix)
+        };
+        (matches_prefix && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+    }
+}
+
+pub(super) static FILENAME: LazyLock<FilenameDictionary> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../dictionaries/filename.json")).unwrap_or_default()
+});
+
+impl FilenameDictionary {
+    pub(super) fn event(&self, name: &str) -> Option<String> {
+        self.events.iter().find_map(|rule| {
+            let digits = rule.digits(name, false)?;
+            (digits.len() >= rule.min_digits).then(|| format!("{}{digits}", rule.prefix))
+        })
+    }
+
+    pub(super) fn language(&self, name: &str) -> Option<&str> {
+        canonical_name(&self.languages, name)
+    }
+
+    pub(super) fn attribute(&self, name: &str) -> Option<&str> {
+        canonical_name(&self.attributes, name)
+    }
+
+    pub(super) fn is_group(&self, name: &str) -> bool {
+        self.language(name).is_none()
+            && self
+                .group_suffixes
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+    }
+}
+
+fn canonical_name<'a>(
+    dictionary: &'a BTreeMap<String, Vec<String>>,
+    name: &str,
+) -> Option<&'a str> {
+    dictionary.iter().find_map(|(canonical, aliases)| {
+        (name.eq_ignore_ascii_case(canonical)
+            || aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
+        .then_some(canonical.as_str())
+    })
+}
+
+pub(crate) fn is_folder_event(name: &str) -> bool {
+    FILENAME.events.iter().any(|rule| {
+        let Some((min, max)) = rule.folder_digits else {
+            return false;
+        };
+        rule.digits(name, true)
+            .is_some_and(|digits| digits.len() >= min && max.is_none_or(|max| digits.len() <= max))
+    })
+}
+
+#[derive(Default, Deserialize)]
+struct ContentFile {
+    version: u32,
+    tags: Vec<ContentEntry>,
+}
+
+#[derive(Deserialize)]
+struct ContentEntry {
+    name: String,
+    ja: Vec<String>,
+    en: Vec<String>,
+}
+
+pub(super) struct ContentDictionary {
+    pub(super) version: u32,
+    tags: Vec<(String, Vec<Alias>)>,
+}
+
+struct Alias {
+    text: String,
+    word_boundary: bool,
+    short: bool,
+}
+
+impl Alias {
+    fn new(text: &str) -> Self {
+        let text = content_key(text);
+        Self {
+            word_boundary: text.bytes().any(|b| b.is_ascii_alphabetic()),
+            short: text.chars().count() <= 2,
+            text,
+        }
+    }
+
+    fn matches(&self, title: &str) -> bool {
+        title.match_indices(&self.text).any(|(start, matched)| {
+            !self.word_boundary
+                || (!title[..start].ends_with(is_word_char)
+                    && !title[start + matched.len()..].starts_with(is_word_char))
+        })
+    }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || is_combining_mark(ch)
+}
+
+fn content_key(text: &str) -> String {
+    let folded: String = text.nfkc().collect::<String>().to_lowercase();
+    let mut result = String::with_capacity(folded.len());
+    for ch in folded.chars() {
+        match ch {
+            'ァ'..='ヶ' | 'ヽ' | 'ヾ' => {
+                result.push(char::from_u32(ch as u32 - 0x60).unwrap_or(ch));
+            }
+            'ヷ' => result.push_str("わ\u{3099}"),
+            'ヸ' => result.push_str("ゐ\u{3099}"),
+            'ヹ' => result.push_str("ゑ\u{3099}"),
+            'ヺ' => result.push_str("を\u{3099}"),
+            _ => result.push(ch),
+        }
+    }
+    result
+}
+
+pub(super) static CONTENT: LazyLock<ContentDictionary> = LazyLock::new(|| {
+    let file: ContentFile =
+        serde_json::from_str(include_str!("../../../../dictionaries/content.json"))
+            .unwrap_or_default();
+    ContentDictionary {
+        version: file.version,
+        tags: file
+            .tags
+            .into_iter()
+            .map(|entry| {
+                let mut aliases: Vec<_> = std::iter::once(&entry.name)
+                    .chain(&entry.ja)
+                    .chain(&entry.en)
+                    .map(|alias| Alias::new(alias))
+                    .collect();
+                aliases.sort_by(|a, b| (a.short, &a.text).cmp(&(b.short, &b.text)));
+                aliases.dedup_by(|a, b| a.text == b.text);
+                (entry.name, aliases)
+            })
+            .collect(),
+    }
+});
+
+/// 匹配标题中的内置内容标签，每个规范名保留最强的命中。
+pub fn content_tags(title: &str) -> Vec<(String, f32)> {
+    let title = content_key(title);
+    CONTENT
+        .tags
+        .iter()
+        .filter_map(|(name, aliases)| {
+            let alias = aliases.iter().find(|alias| alias.matches(&title))?;
+            Some((name.clone(), if alias.short { 0.4 } else { 0.7 }))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn dictionaries_load_with_complete_versioned_vocabularies() {
+        let file: ContentFile =
+            serde_json::from_str(include_str!("../../../../dictionaries/content.json")).unwrap();
+        assert!(file.version > 0);
+        assert_eq!(file.tags.len(), 96);
+        let mut names = BTreeSet::new();
+        for entry in file.tags {
+            assert!(names.insert(entry.name));
+            assert!(!entry.ja.is_empty() && !entry.en.is_empty());
+            assert!(entry.ja.iter().chain(&entry.en).all(|s| !s.is_empty()));
+        }
+        assert!(FILENAME.version > 0);
+        assert_eq!(FILENAME.events.len(), 8);
+        assert_eq!(FILENAME.group_suffixes.len(), 14);
+        assert_eq!(FILENAME.languages.len(), 4);
+        assert_eq!(FILENAME.attributes.len(), 7);
+    }
+
+    #[test]
+    fn folder_events_keep_the_existing_matching_scope() {
+        for name in ["C12", "C123", "COMIC1☆1", "コミティア1", "例大祭", "紅楼夢"] {
+            assert!(is_folder_event(name));
+        }
+        for name in ["C1", "C1234", "c12", "COMIC1☆", "例大祭1", "サンクリ1"] {
+            assert!(!is_folder_event(name));
+        }
+    }
+}
