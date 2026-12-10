@@ -12,6 +12,7 @@ use crate::{
         RootId,
     },
     error::DbError,
+    naming::{author_pair, is_folder_event},
 };
 use rusqlite::Connection;
 use unicode_normalization::UnicodeNormalization;
@@ -36,16 +37,6 @@ fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn event(name: &str) -> bool {
-    matches!(name, "例大祭" | "紅楼夢")
-        || name
-            .strip_prefix('C')
-            .is_some_and(|n| (2..=3).contains(&n.len()) && digits(n))
-        || ["COMIC1☆", "コミティア"]
-            .iter()
-            .any(|prefix| name.strip_prefix(prefix).is_some_and(digits))
-}
-
 fn heart_count(name: &str) -> Option<usize> {
     let mut count = 0;
     let mut can_select_variant = false;
@@ -67,14 +58,6 @@ fn type_name(name: &str) -> Option<&str> {
     (!prefix.is_empty() && prefix.nfkc().all(|ch| ch.is_ascii_digit()))
         .then(|| value.trim())
         .filter(|value| !value.is_empty())
-}
-
-fn author_pair(name: &str) -> Option<(&str, &str)> {
-    let (circle, author) = name
-        .strip_suffix([')', '）', '﹚', '⁾', '₎'])?
-        .rsplit_once(['(', '（', '﹙', '⁽', '₍'])?;
-    let pair = (circle.trim(), author.trim());
-    (!pair.0.is_empty() && !pair.1.is_empty()).then_some(pair)
 }
 
 fn leaf(path: &str) -> &str {
@@ -169,7 +152,7 @@ pub fn suggest(
                     Some(Meaning::Rating)
                 } else if dates::range(path, root_name, scanned_at).is_some() {
                     Some(Meaning::Acquired)
-                } else if event(&name) {
+                } else if is_folder_event(&name) {
                     Some(Meaning::Event)
                 } else if !dates::looks_like_date(&name) && type_name(original_name).is_some() {
                     Some(Meaning::Type)
