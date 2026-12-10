@@ -646,19 +646,27 @@ pub fn active_id(conn: &Connection, key: &str) -> Result<Option<JobId>, DbError>
 
 /// 明确取消排队中或运行中的任务。
 pub fn cancel_active(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<bool, DbError> {
-    let followup = tx
+    let cancelled = tx
         .query_row(
             "UPDATE jobs SET state='cancelled',finished_at=?2,updated_at=?2
              WHERE id=?1 AND state IN ('queued','running')
-             RETURNING kind='suggest_tags' AND last_error IS 'cancelled' AND checkpoint IS NOT NULL",
+             RETURNING kind='suggest_tags' AND last_error IS 'cancelled' AND checkpoint IS NOT NULL,
+                       kind='suggest_tags' AND payload IS '[]' AND started_at IS NULL",
             params![id, now],
-            |row| row.get::<_, bool>(0),
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )
         .optional()?;
-    if followup == Some(true) {
+    let Some((followup, queued_rebuild)) = cancelled else {
+        return Ok(false);
+    };
+    if queued_rebuild {
+        // 排队中的全量任务不会先经过 request_cancel。
+        crate::suggestions::record_cancelled_rebuild(tx)?;
+    }
+    if followup {
         enqueue_suggestion_followup(tx, id, now)?;
     }
-    Ok(followup.is_some())
+    Ok(true)
 }
 
 fn enqueue_suggestion_followup(tx: &Transaction<'_>, id: JobId, now: i64) -> Result<(), DbError> {

@@ -567,6 +567,33 @@ fn dictionary_change_rebuilds_once_across_restarts() {
 }
 
 #[test]
+fn cancelled_queued_rebuild_stays_cancelled_across_restarts() {
+    let f = Fixture::new();
+    f.seed(1, "[合成作者] 合成");
+    f.db.write(|tx| {
+        let id = jobs::enqueue_suggestions(tx, &[], 1)?;
+        assert!(jobs::cancel_active(tx, id, 2)?);
+        Ok(())
+    })
+    .unwrap();
+
+    let scheduler = f.start();
+    assert!(f
+        .db
+        .read(|conn| jobs::active_id(conn, "suggest_tags:all"))
+        .unwrap()
+        .is_none());
+    assert!(f.items(1).is_empty());
+    assert_eq!(f.version(), None);
+
+    f.db.write(|tx| jobs::enqueue_suggestions(tx, &[], 3))
+        .unwrap();
+    f.wait_for_jobs(&scheduler, 1);
+    assert_eq!(f.items(1).len(), 1);
+    assert_eq!(f.version(), Some(naming::dictionary_version().to_string()));
+}
+
+#[test]
 fn scan_changes_coalesce_without_losing_changes_during_run() {
     let f = Fixture::new();
     f.db.write(|tx| {
