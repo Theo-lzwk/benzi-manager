@@ -101,6 +101,86 @@ fn push_unique(values: &mut Vec<String>, text: &str) {
     }
 }
 
+fn machine_translation(parsed: &mut ParsedName, text: &str) -> bool {
+    let Some(group) = ["機翻", "机翻", "渣翻"]
+        .into_iter()
+        .find_map(|suffix| text.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    push_unique(&mut parsed.attributes, "机翻");
+    if !group
+        .to_ascii_lowercase()
+        .replace("ai", "")
+        .trim()
+        .is_empty()
+    {
+        push_unique(&mut parsed.groups, text);
+    }
+    true
+}
+
+fn take_metadata(parsed: &mut ParsedName, text: &str) -> bool {
+    if let Some(language) = FILENAME.language(text) {
+        push_unique(&mut parsed.languages, language);
+    } else if let Some(attribute) = FILENAME.attribute(text) {
+        push_unique(&mut parsed.attributes, attribute);
+    } else if FILENAME.is_group(text) {
+        push_unique(&mut parsed.groups, text);
+    } else {
+        return machine_translation(parsed, text);
+    }
+    true
+}
+
+fn is_title_part(text: &str) -> bool {
+    matches!(
+        text,
+        "前編"
+            | "中編"
+            | "後編"
+            | "前篇"
+            | "中篇"
+            | "后篇"
+            | "後篇"
+            | "上"
+            | "中"
+            | "下"
+            | "完結編"
+            | "完结篇"
+            | "完"
+    ) || text
+        .strip_prefix('第')
+        .and_then(|stem| stem.strip_suffix(['話', '话']))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn append_title_parts(
+    name: &str,
+    original: &Original<'_>,
+    title: &mut String,
+    mut end: usize,
+) -> usize {
+    loop {
+        let start = name.len() - name[end..].trim_start().len();
+        if start == name.len() {
+            break;
+        }
+        let segment = segments::next(name, start);
+        if segment.malformed
+            || !matches!(segment.kind, Kind::Square | Kind::Corner)
+            || !is_title_part(name[segment.body.clone()].trim())
+        {
+            break;
+        }
+        title.push_str(&name[end..start]);
+        title.push_str(original.bracketed(start, &segment));
+        end = segment.end;
+    }
+    title.truncate(title.trim_end().len());
+    end
+}
+
 fn split_filename_credit(text: &str, tolerant: bool) -> Option<(&str, &str)> {
     if let Some(body) = text.strip_suffix(')') {
         let mut depth = 0_usize;
@@ -264,10 +344,12 @@ pub fn parse(name: &str) -> ParsedName {
         match segment.kind {
             Kind::Text => {
                 let (end, malformed) = segments::title_end(normalized, start);
-                parsed.title = normalized[segment.body.start..end].trim().to_owned();
+                parsed.title = normalized[segment.body.start..end].trim_start().to_owned();
                 parsed.tolerant |= malformed || skipped_unknown_after_credit;
-                start = end;
+                start = append_title_parts(normalized, &original, &mut parsed.title, end);
             }
+            Kind::Round | Kind::Square | Kind::Corner
+                if leading && machine_translation(&mut parsed, text) => {}
             Kind::Round if leading => {
                 if let Some(event) = FILENAME.event(text) {
                     if parsed.event.is_none() {
@@ -293,6 +375,9 @@ pub fn parse(name: &str) -> ParsedName {
                 }
             }
             Kind::Round if !before_title => {
+                if take_metadata(&mut parsed, text) {
+                    continue;
+                }
                 if let Some(name) = magazine_name(text) {
                     if !name.is_empty() && parsed.magazine.is_none() {
                         parsed.magazine = Some(name.to_owned());
@@ -306,13 +391,7 @@ pub fn parse(name: &str) -> ParsedName {
                 }
             }
             Kind::Square | Kind::Corner | Kind::Round if !leading => {
-                if let Some(language) = FILENAME.language(text) {
-                    push_unique(&mut parsed.languages, language);
-                } else if let Some(attribute) = FILENAME.attribute(text) {
-                    push_unique(&mut parsed.attributes, attribute);
-                } else if FILENAME.is_group(text) {
-                    push_unique(&mut parsed.groups, text);
-                } else {
+                if !take_metadata(&mut parsed, text) {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
                     skipped_unknown_after_credit |= before_title;
                 }
