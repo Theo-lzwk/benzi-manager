@@ -2671,6 +2671,335 @@ fn queued_full_scan_subsumes_full_and_incremental_requests_for_its_root() {
     assert_eq!(queued, 1);
 }
 
+#[cfg(windows)]
+struct OnlineScanVolume;
+
+#[cfg(windows)]
+impl benzi_core::jobs::VolumeState for OnlineScanVolume {
+    fn is_online(&self, _: benzi_core::db::repo::VolumeId) -> bool {
+        true
+    }
+
+    fn generation(&self, _: benzi_core::db::repo::VolumeId) -> u64 {
+        0
+    }
+
+    fn io_limit(&self, _: benzi_core::db::repo::VolumeId) -> usize {
+        2
+    }
+}
+
+#[cfg(windows)]
+fn start_scan_test_jobs(service: &Arc<crate::state::Service>) -> benzi_core::jobs::Scheduler {
+    benzi_core::jobs::Scheduler::start(
+        service.db.clone(),
+        crate::jobs::handlers(service),
+        Arc::new(OnlineScanVolume),
+        benzi_core::jobs::SchedulerConfig::default(),
+        Box::new(|_| {}),
+    )
+    .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn contending_scans_retry_without_recording_an_offline_error() {
+    use benzi_core::db::repo::{RootId as DbRootId, VolumeId as DbVolumeId};
+    use benzi_platform::MountedVolume;
+    use std::sync::Mutex;
+
+    struct Probe {
+        volume: MountedVolume,
+        pause: Mutex<Option<mpsc::Receiver<()>>>,
+        entered: mpsc::Sender<()>,
+    }
+
+    impl VolumeProbe for Probe {
+        fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+            let pause = self.pause.lock().unwrap().take();
+            if let Some(pause) = pause {
+                self.entered.send(()).unwrap();
+                pause.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
+            }
+            Ok(MountedVolumes {
+                volumes: vec![self.volume.clone()],
+                skipped: vec![],
+            })
+        }
+
+        fn volume_of(&self, path: &Path) -> Result<VolumeInfo, PlatformError> {
+            benzi_platform::volume_of(path)
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = ["synthetic-a", "synthetic-b"].map(|name| tmp.path().join(name));
+    let [first_rel, second_rel] = roots.each_ref().map(|path| {
+        fs::create_dir(path).unwrap();
+        benzi_platform::split_volume_path(&path.canonicalize().unwrap())
+            .unwrap()
+            .1
+    });
+    let VolumeInfo { mount, serial, .. } = benzi_platform::volume_of(&roots[0]).unwrap();
+    let (entered, ready) = mpsc::channel();
+    let (release, pause) = mpsc::channel();
+    let state = AppState::open_with_probe(
+        app_config(&tmp.path().join("data")),
+        |_| {},
+        Arc::new(Probe {
+            volume: MountedVolume { mount, serial },
+            pause: Mutex::new(Some(pause)),
+            entered,
+        }),
+    )
+    .unwrap();
+    let service = state.service().unwrap();
+    service
+        .db
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,?1,0)",
+                [serial],
+            )?;
+            tx.execute(
+                "INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+             VALUES (1,1,?1,'合成甲',0),(2,1,?2,'合成乙',0)",
+                [first_rel, second_rel],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let scheduler = start_scan_test_jobs(&service);
+    let enqueue = |root| {
+        scheduler
+            .enqueue(crate::jobs::scan_job(
+                DbRootId(root),
+                DbVolumeId(1),
+                ScanMode::Full,
+                None,
+            ))
+            .unwrap()
+    };
+    let first = enqueue(1);
+    ready.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
+    let second = enqueue(2);
+    let load = |id| {
+        service
+            .db
+            .read(|conn| jobs::get(conn, id))
+            .unwrap()
+            .unwrap()
+    };
+    wait_for(|| {
+        let job = load(second);
+        assert_eq!((job.attempts, job.last_error), (0, None));
+        job.state == jobs::JobState::Queued && job.task.not_before.is_some()
+    });
+    assert_eq!(load(first).state, jobs::JobState::Running);
+    release.send(()).unwrap();
+    wait_for(|| {
+        [first, second]
+            .iter()
+            .all(|&id| load(id).state == jobs::JobState::Done)
+    });
+    let job = load(second);
+    assert_eq!(
+        (job.attempts, job.last_error, job.task.not_before),
+        (0, None, None)
+    );
+    scheduler.shutdown(BACKGROUND_TIMEOUT).unwrap();
+    state.shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn suggestions_wait_for_the_running_scan_and_keep_ids_when_an_edition_moves() {
+    use benzi_core::{
+        db::repo::{suggestions, RootId as DbRootId, VolumeId as DbVolumeId, WorkId as DbWorkId},
+        scan::{self, ScanRequest},
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("synthetic-library");
+    let name = "[合成作者] 合成试册";
+    let old = root.join("before").join(name);
+    let new = root.join("after").join(name);
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::write(old.join("page.bmp"), synthetic_bmp()).unwrap();
+
+    let state = AppState::open(app_config(&tmp.path().join("data")), |_| {}).unwrap();
+    let service = state.service().unwrap();
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,17,0);
+             INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+             VALUES (1,1,'synthetic-library','合成根',0);",
+            )?;
+            let mut queued =
+                crate::jobs::scan_job(DbRootId(1), DbVolumeId(1), ScanMode::Verify, None);
+            let now = crate::state::now_ms();
+            queued.not_before = Some(now + 300_000);
+            jobs::enqueue(tx, &queued, now)?;
+            Ok(())
+        })
+        .unwrap();
+    let scan = |mode| {
+        scan::run_scan(
+            &service.db,
+            &ScanRequest {
+                root_id: DbRootId(1),
+                root_path: root.clone(),
+                mode,
+                threads: 1,
+                subtree: None,
+                expected_serial: None,
+            },
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap()
+    };
+    assert_eq!(scan(scan::ScanMode::Full).stats.editions_added, 1);
+    scan(scan::ScanMode::Verify);
+    let scheduler = start_scan_test_jobs(&service);
+    let suggestions = || {
+        service
+            .db
+            .read(|conn| suggestions::for_work(conn, DbWorkId(1)))
+            .unwrap()
+    };
+    wait_for(|| !suggestions().is_empty());
+    let original = suggestions()[0].id;
+    // 等首次全量生成结算，使下一次建议任务来自本次移动。
+    wait_for(|| {
+        service
+            .db
+            .read(|conn| jobs::active_id(conn, "suggest_tags:all"))
+            .unwrap()
+            .is_none()
+    });
+
+    fs::rename(old, new).unwrap();
+    let (scan_job, suggest_job) = service
+        .db
+        .write(|tx| {
+            let now = crate::state::now_ms();
+            let spec =
+                crate::jobs::scan_job(DbRootId(1), DbVolumeId(1), ScanMode::Incremental, None);
+            let scan_job = jobs::enqueue(tx, &spec, now)?;
+            tx.execute(
+                "UPDATE jobs SET state='running',started_at=?1 WHERE id=?2",
+                rusqlite::params![now, scan_job],
+            )?;
+            // 模拟扫描刚提交旧路径缺失、新路径尚未关联的事务边界。
+            tx.execute(
+                "UPDATE editions SET status='missing',missing_since=?1",
+                [now],
+            )?;
+            let suggest_job = jobs::enqueue_suggestions(tx, &[DbWorkId(1)], now)?;
+            Ok((scan_job, suggest_job))
+        })
+        .unwrap();
+    let load = |id| {
+        service
+            .db
+            .read(|conn| jobs::get(conn, id))
+            .unwrap()
+            .unwrap()
+    };
+    scheduler.wake();
+    wait_for(|| {
+        let job = load(suggest_job);
+        assert_eq!((job.attempts, job.last_error), (0, None));
+        job.state == jobs::JobState::Queued && job.task.not_before.is_some()
+    });
+    assert_eq!(suggestions()[0].id, original);
+    assert_eq!(scan(scan::ScanMode::Incremental).stats.editions_relinked, 1);
+    service
+        .db
+        .write(move |tx| jobs::complete(tx, scan_job, crate::state::now_ms()))
+        .unwrap();
+    wait_for(|| load(suggest_job).state == jobs::JobState::Done);
+    assert_eq!(suggestions()[0].id, original);
+    scheduler.shutdown(BACKGROUND_TIMEOUT).unwrap();
+    state.shutdown();
+}
+
+#[test]
+fn suggestions_rebuild_returns_a_new_job_only_after_a_cancel_request() {
+    use benzi_core::db::repo::{jobs, JobId as DbJobId, WorkId as DbWorkId};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState::open(app_config(tmp.path()), |_| {}).unwrap();
+    let service = state.service().unwrap();
+    let (_app, window) = mock_app(state);
+    let scope = service
+        .db
+        .write(|tx| jobs::enqueue_suggestions(tx, &[DbWorkId(1)], 1))
+        .unwrap();
+    let rebuild = || call::<JobId>(&window, "suggestions_rebuild", json!({}));
+    assert_eq!(rebuild().0, scope.0);
+    service
+        .db
+        .write(move |tx| {
+            assert_eq!(
+                jobs::take_next(tx, &[jobs::JobResource::Cpu], 2)?
+                    .unwrap()
+                    .id,
+                scope
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(rebuild().0, scope.0);
+    service
+        .db
+        .write(move |tx| {
+            jobs::request_cancel(tx, scope, 3)?;
+            assert_eq!(jobs::enqueue_suggestions(tx, &[DbWorkId(2)], 4)?, scope);
+            Ok(())
+        })
+        .unwrap();
+
+    let replacement = DbJobId(rebuild().0);
+    assert_ne!(replacement, scope);
+    assert_eq!(rebuild().0, replacement.0);
+    service
+        .db
+        .write(move |tx| {
+            let old = jobs::get(tx, scope)?.unwrap();
+            assert_eq!(old.state, jobs::JobState::Running);
+            assert_eq!(
+                old.last_error,
+                Some(benzi_core::error::ErrorCode::Cancelled)
+            );
+            assert_eq!(jobs::active_id(tx, "suggest_tags:all")?, Some(replacement));
+            let new = jobs::get(tx, replacement)?.unwrap();
+            assert_eq!(new.state, jobs::JobState::Queued);
+            assert_eq!(new.task.payload, Some(json!([])));
+            // 重启恢复旧任务的取消时，保留新全量任务，不另排已覆盖的范围。
+            jobs::recover_cancellations(tx, 5)?;
+            assert_eq!(
+                jobs::get(tx, scope)?.unwrap().state,
+                jobs::JobState::Cancelled
+            );
+            assert_eq!(jobs::active_id(tx, "suggest_tags:all")?, Some(replacement));
+            assert_eq!(
+                jobs::take_next(tx, &[jobs::JobResource::Cpu], 5)?
+                    .unwrap()
+                    .id,
+                replacement
+            );
+            assert!(jobs::take_next(tx, &[jobs::JobResource::Cpu], 5)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn panic_hook_records_location_and_message_in_the_daily_log() {
     if !in_log_test_child("ipc::tests::panic_hook_records_location_and_message_in_the_daily_log") {

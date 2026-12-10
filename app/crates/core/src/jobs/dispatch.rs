@@ -154,6 +154,7 @@ struct Running {
 enum Completion {
     Cancel,
     Requeue { defer: bool, code: ErrorCode },
+    Busy,
     Done,
     Fail(ErrorCode),
 }
@@ -168,6 +169,10 @@ impl Completion {
         match self {
             Self::Cancel => Ok(repo::cancel_active(tx, id, now)?.then_some(WaitResult::Cancelled)),
             Self::Done => Ok(repo::complete(tx, id, now)?.then_some(WaitResult::Done)),
+            Self::Busy => {
+                repo::return_busy(tx, id, now, now + 1000)?;
+                Ok(None)
+            }
             Self::Requeue { defer, code } => {
                 if repo::return_unavailable(tx, id, now, code)? && defer {
                     repo::defer_requeue(tx, id, now + 1000)?;
@@ -511,7 +516,7 @@ impl Dispatcher {
             }
             _ => false,
         };
-        if run.saw_offline || interrupted_io {
+        if (run.saw_offline || interrupted_io) && outcome != Ok(JobOutcome::Busy) {
             return Completion::Requeue {
                 defer: false,
                 code: ErrorCode::LibraryOffline,
@@ -519,6 +524,7 @@ impl Dispatcher {
         }
         match outcome {
             Ok(JobOutcome::Done) => Completion::Done,
+            Ok(JobOutcome::Busy) => Completion::Busy,
             Ok(JobOutcome::Requeue) => Completion::Requeue {
                 defer: true,
                 code: ErrorCode::LibraryOffline,
@@ -542,6 +548,9 @@ impl Dispatcher {
             .collect();
         for (id, change, result) in write_completions(&self.db, &self.stopping, changes) {
             let run = self.running.remove(&id);
+            if change == Completion::Busy && result.is_ok() {
+                log::debug!("任务忙，稍后重试 job={}", id.0);
+            }
             if let (Some(run), Completion::Fail(code), Ok(Some(WaitResult::Failed))) =
                 (run, change, &result)
             {
