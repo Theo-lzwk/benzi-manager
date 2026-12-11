@@ -120,6 +120,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "常规",
     "资料库显示",
     "阅读器",
+    "资料库",
     "文件夹评分",
     "扫描与封面",
     "日志",
@@ -190,6 +191,30 @@ test("读取设置失败时仍可打开日志文件夹", async () => {
   expect(invoke.mock.calls.map(([name]) => name)).toContain("app_open_logs");
 });
 
+test("资料库索引副本开关默认关闭，可保存开启和关闭", async () => {
+  const { invoke } = mount();
+  const label = "在资料库中保存索引副本";
+  const toggle = await screen.findByRole("switch", { name: label });
+  expect(screen.getByRole("heading", { name: "资料库" })).toBeTruthy();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(
+    document.getElementById(toggle.getAttribute("aria-describedby")!)
+      ?.textContent,
+  ).toBe(
+    "在每个根目录下建隐藏文件夹 .benzi 保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。",
+  );
+
+  for (const libraryIndexCopy of [true, false]) {
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe(String(libraryIndexCopy));
+    click("保存");
+    await screen.findByText("设置已保存");
+    expect(invoke).toHaveBeenLastCalledWith("settings_set", {
+      args: { ...initial, libraryIndexCopy },
+    });
+  }
+});
+
 test("保存发送完整设置，显示后端生效值，错误标在对应项且还原到生效值", async () => {
   const set = vi.fn((args: Settings) => ({ ...args, thumbThreads: 6 }));
   const { invoke } = mount(set);
@@ -204,6 +229,7 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
   expect(invoke).toHaveBeenCalledWith("settings_set", {
     args: {
       ...initial,
+      libraryIndexCopy: false,
       scanThreads: 8,
       thumbThreads: null,
       watchQuietSecs: 5,
@@ -307,7 +333,11 @@ test.each([
   click("保存");
   click("继续");
   await screen.findByText("设置已保存");
-  expect(set).toHaveBeenCalledExactlyOnceWith({ ...initial, ...patch });
+  expect(set).toHaveBeenCalledExactlyOnceWith({
+    ...initial,
+    libraryIndexCopy: false,
+    ...patch,
+  });
 });
 
 test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.ui.*", async () => {

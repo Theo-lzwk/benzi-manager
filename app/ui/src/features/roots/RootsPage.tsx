@@ -13,6 +13,7 @@ import { Icon } from "../../components/Icon";
 import {
   commands,
   pickFolder,
+  type IndexCopyInfo,
   type IpcError,
   type RootDto,
   type ScanMode,
@@ -45,6 +46,11 @@ export function RootsPage({
   const [browsing, setBrowsing] = useState(false);
   const [pending, setPending] = useState<RootDto["id"]>();
   const [confirm, setConfirm] = useState<RootDto>();
+  const [indexCopy, setIndexCopy] = useState<{
+    rootId: RootDto["id"];
+    info: IndexCopyInfo;
+  }>();
+  const [decidingIndexCopy, setDecidingIndexCopy] = useState(false);
   const { report, notify } = useFeedback();
 
   async function browse() {
@@ -67,6 +73,8 @@ export function RootsPage({
     setAdding(true);
     try {
       const root = await commands.rootsAdd({ path: candidate });
+      if (root.indexCopy)
+        setIndexCopy({ rootId: root.id, info: root.indexCopy });
       setAddedName(root.displayName);
       setPath("");
       reload();
@@ -74,6 +82,20 @@ export function RootsPage({
       reportFailure(error, setAddError);
     } finally {
       setAdding(false);
+    }
+  }
+
+  async function decideIndexCopy(rootId: RootDto["id"], restore: boolean) {
+    setDecidingIndexCopy(true);
+    try {
+      await commands.rootsRestoreIndex(
+        restore ? { rootId } : { rootId, restore },
+      );
+      setIndexCopy(undefined);
+    } catch (error) {
+      report(error);
+    } finally {
+      setDecidingIndexCopy(false);
     }
   }
 
@@ -156,7 +178,7 @@ export function RootsPage({
           </p>
         )}
       </form>
-      {addedName !== undefined && (
+      {addedName !== undefined && !indexCopy && (
         <div className="root-registration">
           <p role="status">
             已添加「{addedName}
@@ -260,6 +282,18 @@ export function RootsPage({
         <p role="status" className="loading">
           {error ? errorMessage(error) : "正在读取根目录…"}
         </p>
+      )}
+      {indexCopy && (
+        <ConfirmDialog
+          title="恢复资料库索引"
+          message={`这个文件夹里有之前保存的索引（${indexCopy.info.works.toLocaleString("zh-CN")} 件作品，保存于 ${displayDate(indexCopy.info.writtenAt)}），要恢复吗？`}
+          action="恢复"
+          cancelAction="不恢复"
+          actionClass="primary"
+          busy={decidingIndexCopy}
+          onCancel={() => void decideIndexCopy(indexCopy.rootId, false)}
+          onConfirm={() => void decideIndexCopy(indexCopy.rootId, true)}
+        />
       )}
       {confirm && (
         <ConfirmDialog
