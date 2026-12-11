@@ -45,11 +45,17 @@ function RenameTag({
   const [target, setTarget] = useState<TagDto>();
   const { report } = useFeedback();
 
-  async function rename(confirmed = false) {
+  async function rename(mergeInto?: TagDto) {
     setBusy(true);
     try {
-      const trimmed = name.trim();
-      if (!confirmed) {
+      if (mergeInto) {
+        setTarget(undefined);
+        await commands.tagsMerge({
+          fromTagId: source.tag.id,
+          toTagId: mergeInto.id,
+        });
+      } else {
+        const trimmed = name.trim();
         const [existing] = await mergeTargets(
           source,
           trimmed,
@@ -59,9 +65,8 @@ function RenameTag({
           setTarget(existing);
           return;
         }
+        await commands.tagsRename({ tagId: source.tag.id, name: trimmed });
       }
-      setTarget(undefined);
-      await commands.tagsRename({ tagId: source.tag.id, name: trimmed });
       changed();
       close();
     } catch (error) {
@@ -78,7 +83,7 @@ function RenameTag({
         message={mergeMessage(source, target)}
         action="合并"
         onCancel={() => setTarget(undefined)}
-        onConfirm={() => void rename(true)}
+        onConfirm={() => void rename(target)}
       />
     );
   }
@@ -162,11 +167,12 @@ export function ExistingTags({
           item.name !== null &&
           normalizeTag(item.name) === normalized,
       );
-      const candidates = await mergeTargets(
-        source,
-        name,
-        alias?.namespace ?? null,
-      );
+      // 规范名未附带命名空间，只有直接匹配的用户别名能确定目标范围。
+      if (!alias?.namespace) {
+        setChoice({ source, query: name });
+        return;
+      }
+      const candidates = await mergeTargets(source, name, alias.namespace);
       if (candidates.length === 1)
         setConfirm({ source, target: candidates[0] });
       else setChoice({ source, query: name });
