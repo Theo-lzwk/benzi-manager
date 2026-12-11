@@ -301,6 +301,140 @@ fn alias_change_during_generation_supersedes_the_old_snapshot_between_batches() 
 }
 
 #[test]
+fn changed_editions_skip_writes_and_requeue_only_affected_works() {
+    let f = Fixture::new();
+    f.seed(3, "[甲] 合成标题 (合成旧原作)");
+    f.db.write(|tx| {
+        let mut opts = settings::get(tx)?;
+        opts.suggest_auto_accept = vec![Ns::Ip];
+        settings::set(tx, &opts, 1)?;
+        Ok(())
+    })
+    .unwrap();
+    let checks = Cell::new(0);
+    generate(
+        &f.db,
+        &[WorkId(1), WorkId(2), WorkId(3)],
+        || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 2 {
+                // 第二次取消检查在读取并解析版本快照之后、写事务之前。
+                f.db.write(|tx| {
+                    tx.execute(
+                        "UPDATE editions SET name='[甲] 合成标题 (合成新原作)' WHERE work_id=1",
+                        [],
+                    )?;
+                    tx.execute("UPDATE editions SET status='missing' WHERE work_id=2", [])?;
+                    Ok(())
+                })
+                .unwrap();
+            }
+            false
+        },
+        |_| {},
+    )
+    .unwrap();
+    let accepted = || {
+        f.db.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT work_id,name FROM work_tags JOIN tags ON tags.id=tag_id ORDER BY work_id",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<(i64, String)>>>()?)
+        })
+        .unwrap()
+    };
+    assert_eq!(accepted(), vec![(3, "合成旧原作".into())]);
+    assert!(f.items(1).is_empty() && f.items(2).is_empty());
+    let payload: String =
+        f.db.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT payload FROM jobs WHERE kind='suggest_tags' AND state='queued'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(payload, "[1,2]");
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+    assert_eq!(
+        accepted(),
+        vec![(1, "合成新原作".into()), (3, "合成旧原作".into())]
+    );
+}
+
+#[test]
+fn merge_and_rename_keep_old_names_out_of_new_suggestions_and_accepted_tags() {
+    let f = Fixture::new();
+    f.seed(2, "[甲] 合成标题 (ブルアカ)");
+    f.set_version(naming::dictionary_version());
+    let kept =
+        f.db.write(|tx| {
+            let from = tags::get_or_create(tx, Ns::Ip, "Blue Archive", 1)?;
+            let to = tags::get_or_create(tx, Ns::Personal, "合成新标签", 1)?;
+            let alias = tag_aliases::upsert(tx, None, "ＢＬＵＥ ＡＲＣＨＩＶＥ", None, 1)?;
+            tags::merge(tx, from, to)?;
+            assert_eq!(
+                tag_aliases::list(tx)?,
+                vec![tag_aliases::TagAlias {
+                    id: alias.id,
+                    pattern: "Blue Archive".into(),
+                    target: Some((Ns::Personal, "合成新标签".into())),
+                }]
+            );
+            let (renamed, _) = tags::rename(tx, to, "Synthetic Label")?;
+            let (renamed, _) = tags::rename(tx, renamed.id, "SYNTHETIC LABEL")?;
+            assert_eq!(tag_aliases::list(tx)?.len(), 2);
+            let revision: String = tx.query_row(
+                "SELECT value FROM meta WHERE key='suggest.alias_rev'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(revision, "3");
+            Ok(renamed.id)
+        })
+        .unwrap();
+    generate(&f.db, &[WorkId(1)], || false, |_| {}).unwrap();
+    let pending = f.items(1);
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|item| item.namespace != Ns::Author)
+            .count(),
+        1
+    );
+    assert!(pending
+        .iter()
+        .any(|item| item.namespace == Ns::Personal
+            && item.name.eq_ignore_ascii_case("Synthetic Label")));
+    f.db.write(|tx| {
+        let mut opts = settings::get(tx)?;
+        opts.suggest_auto_accept = vec![Ns::Ip, Ns::Personal];
+        settings::set(tx, &opts, 1)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(f.job_counts(), (1, 0));
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+    f.db.read(move |conn| {
+        let tags = tags::list(conn, None, None, 10)?;
+        assert_eq!(tags.len(), 1);
+        assert_eq!((tags[0].id, tags[0].work_count), (kept, 1));
+        let accepted_work: WorkId = conn.query_row(
+            "SELECT work_id FROM work_tags WHERE tag_id=?1",
+            [kept],
+            |row| row.get(0),
+        )?;
+        assert_eq!(accepted_work, WorkId(2));
+        Ok(())
+    })
+    .unwrap();
+    assert!(f.items(2).iter().all(|item| item.namespace == Ns::Author));
+}
+
+#[test]
 fn tag_merge_moves_all_records_with_priority_and_rename_merges_on_collision() {
     let f = Fixture::new();
     f.seed(5, "合成标题");

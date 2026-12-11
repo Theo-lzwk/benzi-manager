@@ -422,6 +422,7 @@ impl Service {
     }
 
     fn tag_changed(&self, ids: Vec<WorkId>) {
+        self.wake();
         self.events.suggestions_changed(&self.db);
         if ids.is_empty() {
             self.events.reset();
@@ -685,8 +686,11 @@ impl Service {
             .and_then(dto::settings)
     }
 
-    pub(crate) fn settings_set(&self, args: wire::Settings) -> Result<wire::Settings, IpcError> {
-        let keep_auto_accept = args.suggest_auto_accept.is_none();
+    pub(crate) fn settings_set(
+        &self,
+        args: wire::Settings,
+        keep_auto_accept: bool,
+    ) -> Result<wire::Settings, IpcError> {
         let mut opts = dto::core_settings(args);
         let _gate = self
             .roots_gate

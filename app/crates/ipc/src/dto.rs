@@ -322,9 +322,8 @@ wire_structs! {
         thumb_quality: u8,
         heart_ratings: (u8, u8, u8),
         log_level: LogLevel,
-        // 旧版设置表单可省略，后端读取和保存时总是返回列表。
-        #[ts(optional)]
-        suggest_auto_accept: Option<Vec<TagNamespace>>,
+        #[serde(default)]
+        suggest_auto_accept: Vec<TagNamespace>,
     }
 
     StatsArgs { utc_offset_minutes: i32 }

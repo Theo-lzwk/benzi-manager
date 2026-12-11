@@ -198,6 +198,7 @@ export function BackendSettings({
       thumbThreads: draft.thumbThreads === "" ? null : numbers.thumbThreads,
       heartRatings,
       logLevel: draft.logLevel,
+      suggestAutoAccept: effective.suggestAutoAccept,
     };
     if (
       args.thumbSize !== effective.thumbSize ||

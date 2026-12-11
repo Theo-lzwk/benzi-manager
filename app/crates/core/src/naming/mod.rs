@@ -545,14 +545,15 @@ pub(crate) fn suggest_with<'a>(
             Ns::Personal => 8,
             _ => 9,
         };
-        let (namespace, name, confidence) =
-            match alias(raw).or_else(|| if raw == name { None } else { alias(name) }) {
-                Some(Some((namespace, name))) => (namespace, name, 0.9),
-                Some(None) => return,
-                None if namespace == Ns::Ip => canonical_ip(name)
-                    .map_or((namespace, name, confidence), |name| (namespace, name, 0.8)),
-                None => (namespace, name, confidence),
-            };
+        let canonical = (namespace == Ns::Ip).then(|| canonical_ip(name)).flatten();
+        let (namespace, name, confidence) = match alias(raw)
+            .or_else(|| if raw == name { None } else { alias(name) })
+            .or_else(|| canonical.filter(|value| *value != name).and_then(&alias))
+        {
+            Some(Some((namespace, name))) => (namespace, name, 0.9),
+            Some(None) => return,
+            None => canonical.map_or((namespace, name, confidence), |name| (namespace, name, 0.8)),
+        };
         let item = Suggestion {
             namespace,
             name: name.to_owned(),

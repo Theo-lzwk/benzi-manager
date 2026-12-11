@@ -1,7 +1,11 @@
 //! 标签、手工否决和作品的系列归属。
 
-use super::{normalize, tag_aliases::Aliases, text_enum, SeriesId, TagId, WorkId};
-use crate::{error::DbError, naming, query::search_fold};
+use super::{
+    normalize,
+    tag_aliases::{self, Aliases},
+    text_enum, SeriesId, TagId, WorkId,
+};
+use crate::{error::DbError, jobs::now_ms, naming, query::search_fold};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 text_enum! {
@@ -318,6 +322,7 @@ pub fn merge(tx: &Transaction<'_>, from: TagId, to: TagId) -> Result<Vec<WorkId>
         params![from, to],
     )?;
     move_suggestions(tx, &from_tag, to_tag.namespace, &to_tag.name)?;
+    tag_aliases::remember_old_name(tx, &from_tag, to_tag.namespace, &to_tag.name, now_ms())?;
     tx.execute("DELETE FROM tags WHERE id=?1", [from])?;
     Ok(works)
 }
@@ -400,6 +405,7 @@ pub fn rename(tx: &Transaction<'_>, id: TagId, name: &str) -> Result<(Tag, Vec<W
         "UPDATE tags SET name=?2,name_norm=?3,search_key=?4 WHERE id=?1",
         params![id, name, normalized, search_fold(name)],
     )?;
+    tag_aliases::remember_old_name(tx, &from, from.namespace, name, now_ms())?;
     Ok((get(tx, id)?, works))
 }
 

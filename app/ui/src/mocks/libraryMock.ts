@@ -157,6 +157,7 @@ export function createLibraryMock(
     thumbQuality: 80,
     heartRatings: [4, 6, 8],
     logLevel: "info",
+    suggestAutoAccept: [],
   };
 
   function schedule(task: () => void, delay: number) {
