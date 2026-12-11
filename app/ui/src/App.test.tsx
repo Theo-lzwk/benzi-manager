@@ -324,14 +324,14 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
   );
 
   fireEvent.click(screen.getByRole("button", { name: "浏览…" }));
-  await waitFor(() => expect(path).toHaveProperty("value", "Z:/示例新增目录"));
-  expect(invoke).toHaveBeenCalledWith("plugin:dialog|open", {
-    options: { directory: true, multiple: false },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "添加" }));
+  // S003 §7.1.5：选好文件夹后直接添加，不用再点「添加」
   const article = (
     await screen.findByRole("heading", { name: "示例新增目录" })
   ).closest("article")!;
+  expect(invoke).toHaveBeenCalledWith("plugin:dialog|open", {
+    options: { directory: true, multiple: false },
+  });
+  expect(path).toHaveProperty("value", "");
 
   expect(screen.getByText(/已添加「示例新增目录」，正在扫描/)).toBeTruthy();
   expect(within(article).getByText("Z:\\示例新增目录")).toBeTruthy();
