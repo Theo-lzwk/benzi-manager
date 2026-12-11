@@ -191,6 +191,39 @@ fn automatic_acceptance_checks_existing_pending_tags_rejections_and_vetoes() {
 }
 
 #[test]
+fn builtin_variant_veto_and_rejection_block_the_user_alias_target() {
+    let f = Fixture::new();
+    f.seed(3, "[合成作者] 合成标题 (ブルアカ)");
+    f.db.write(|tx| {
+        let variant = tags::get_or_create(tx, Ns::Ip, "ブルーアーカイブ", 1)?;
+        tx.execute("INSERT INTO tag_vetoes VALUES (1,?1,1)", [variant])?;
+        tx.execute(
+            "INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at)
+             VALUES (2,'ip','蔚蓝档案','蔚蓝档案',0.5,'filename','rejected',1,1)",
+            [],
+        )?;
+        tag_aliases::upsert(tx, None, "Blue Archive", Some((Ns::Personal, "合成目标")), 1)?;
+        settings::set(tx, &settings::Settings {
+            suggest_auto_accept: vec![Ns::Personal],
+            ..settings::Settings::default()
+        }, 1)
+    }).unwrap();
+    generate(&f.db, &[], || false, |_| {}).unwrap();
+    f.db.read(|conn| {
+        let mut stmt = conn.prepare("SELECT work_id FROM work_tags ORDER BY work_id")?;
+        let accepted = stmt
+            .query_map([], |row| row.get::<_, WorkId>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(accepted, [WorkId(3)]);
+        let page = tags::usage(conn, Some(Ns::Ip), None, None, 10)?;
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].alias_of.as_deref(), Some("合成目标"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn user_alias_changes_rebuild_all_works_and_respect_raw_fields_and_whole_values() {
     let f = Fixture::new();
     f.seed(1, "[合成蓝图] 合成蓝图エルフ (蓝图%3A月) [AI生成]");
