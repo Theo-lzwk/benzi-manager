@@ -5,7 +5,8 @@ use crate::{
 };
 use benzi_core::{
     db::repo::{
-        editions, history, settings, tags, works, EditionId, RootId, SeriesId, TagId, WorkId,
+        editions, history, settings, tag_aliases, tags, works, EditionId, RootId, SeriesId, TagId,
+        WorkId,
     },
     error::{DbError, ErrorCode},
     pages::{self, EditionLocation, EditionSource},
@@ -369,6 +370,105 @@ impl Service {
         tags.into_iter().map(dto::tag).collect()
     }
 
+    pub(crate) fn tags_usage(
+        &self,
+        args: wire::TagsUsageArgs,
+    ) -> Result<wire::TagUsagePage, IpcError> {
+        let page = self
+            .db
+            .read(|conn| {
+                tags::usage(
+                    conn,
+                    args.namespace.map(core_namespace),
+                    args.query.as_deref(),
+                    args.cursor,
+                    args.limit,
+                )
+            })
+            .map_err(database)?;
+        Ok(wire::TagUsagePage {
+            items: page
+                .items
+                .into_iter()
+                .map(|item| {
+                    Ok(wire::TagUsageDto {
+                        works: item.tag.work_count as u64,
+                        tag: dto::tag(item.tag)?,
+                        alias_of: item.alias_of,
+                    })
+                })
+                .collect::<Result<_, IpcError>>()?,
+            next: page.next,
+        })
+    }
+
+    pub(crate) fn tags_merge(&self, args: wire::TagsMergeArgs) -> Result<u32, IpcError> {
+        let ids = self
+            .db
+            .write(move |tx| tags::merge(tx, TagId(args.from_tag_id.0), TagId(args.to_tag_id.0)))
+            .map_err(database)?;
+        let count = ids.len() as u32;
+        self.tag_changed(ids);
+        Ok(count)
+    }
+
+    pub(crate) fn tags_rename(&self, args: wire::TagsRenameArgs) -> Result<wire::TagDto, IpcError> {
+        let (tag, ids) = self
+            .db
+            .write(move |tx| tags::rename(tx, TagId(args.tag_id.0), &args.name))
+            .map_err(database)?;
+        self.tag_changed(ids);
+        dto::tag(tag)
+    }
+
+    fn tag_changed(&self, ids: Vec<WorkId>) {
+        self.wake();
+        self.events.suggestions_changed(&self.db);
+        if ids.is_empty() {
+            self.events.reset();
+        } else {
+            self.works_updated(ids);
+        }
+    }
+
+    pub(crate) fn tag_aliases_list(&self) -> Result<Vec<wire::TagAliasDto>, IpcError> {
+        self.db
+            .read(tag_aliases::list)
+            .map_err(database)?
+            .into_iter()
+            .map(alias_dto)
+            .collect()
+    }
+
+    pub(crate) fn tag_aliases_upsert(
+        &self,
+        args: wire::TagAliasUpsertArgs,
+    ) -> Result<wire::TagAliasDto, IpcError> {
+        if args.namespace.is_some() != args.name.is_some() {
+            return Err(error(ErrorCode::InvalidArgument));
+        }
+        let alias = self
+            .db
+            .write(move |tx| {
+                let target = args.namespace.map(core_namespace).zip(args.name.as_deref());
+                tag_aliases::upsert(tx, args.id, &args.pattern, target, now_ms())
+            })
+            .map_err(database)?;
+        self.wake();
+        alias_dto(alias)
+    }
+
+    pub(crate) fn tag_aliases_delete(
+        &self,
+        args: wire::TagAliasDeleteArgs,
+    ) -> Result<(), IpcError> {
+        self.db
+            .write(move |tx| tag_aliases::delete(tx, args.id, now_ms()))
+            .map_err(database)?;
+        self.wake();
+        Ok(())
+    }
+
     pub(crate) fn edition_open(
         &self,
         args: wire::EditionArgs,
@@ -582,23 +682,30 @@ impl Service {
     pub(crate) fn settings_get(&self) -> Result<wire::Settings, IpcError> {
         self.db
             .read(settings::get)
-            .map(dto::settings)
             .map_err(database)
+            .and_then(dto::settings)
     }
 
-    pub(crate) fn settings_set(&self, args: wire::Settings) -> Result<wire::Settings, IpcError> {
-        let opts = dto::core_settings(args);
-        let saved = opts.clone();
+    pub(crate) fn settings_set(
+        &self,
+        args: wire::Settings,
+        keep_auto_accept: bool,
+    ) -> Result<wire::Settings, IpcError> {
+        let mut opts = dto::core_settings(args);
         let _gate = self
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
-        let previous = self
+        let (opts, previous) = self
             .db
             .write(move |tx| {
                 let previous = settings::get(tx)?;
-                settings::set(tx, &saved, now_ms())?;
-                Ok(previous)
+                if keep_auto_accept {
+                    opts.suggest_auto_accept
+                        .clone_from(&previous.suggest_auto_accept);
+                }
+                settings::set(tx, &opts, now_ms())?;
+                Ok((opts, previous))
             })
             .map_err(database)?;
         crate::logging::set_level(opts.log_level);
@@ -616,8 +723,20 @@ impl Service {
         if opts.thumb_size != previous.thumb_size || opts.thumb_quality != previous.thumb_quality {
             self.events.reset();
         }
-        Ok(dto::settings(opts))
+        dto::settings(opts)
     }
+}
+
+fn alias_dto(alias: tag_aliases::TagAlias) -> Result<wire::TagAliasDto, IpcError> {
+    let (namespace, name) = alias.target.unzip();
+    Ok(wire::TagAliasDto {
+        id: alias.id,
+        pattern: alias.pattern,
+        namespace: namespace
+            .map(|ns| dto::enum_value(ns.as_str()))
+            .transpose()?,
+        name,
+    })
 }
 
 fn check_reader_edition(

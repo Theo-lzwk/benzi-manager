@@ -157,6 +157,7 @@ export function createLibraryMock(
     thumbQuality: 80,
     heartRatings: [4, 6, 8],
     logLevel: "info",
+    suggestAutoAccept: [],
   };
 
   function schedule(task: () => void, delay: number) {
@@ -954,6 +955,10 @@ export function createLibraryMock(
           workCount: counts.get(tag.id) ?? 0,
         }));
       }
+      case "tag_aliases_list":
+        return [];
+      case "tags_usage":
+        return { items: [], next: null };
       case "folders_list": {
         const { rootId, parent } = args as FoldersArgs;
         const root = required(roots.get(rootId), "找不到示例根目录");

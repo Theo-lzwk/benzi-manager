@@ -106,6 +106,7 @@ macro_rules! tauri_command {
                     .and_then(|value| serde_json::from_value(value.clone()).ok())
                     .ok_or_else(|| error(CoreCode::InvalidArgument).with_detail(key))
             }
+            let keep_auto_accept = args.get("suggestAutoAccept").is_none();
             let settings = Settings {
                 scan_threads: field(&args, "scanThreads", "scan.threads")?,
                 watch_quiet_secs: field(&args, "watchQuietSecs", "scan.watch_quiet_secs")?,
@@ -114,8 +115,16 @@ macro_rules! tauri_command {
                 thumb_quality: field(&args, "thumbQuality", "thumbs.quality")?,
                 heart_ratings: field(&args, "heartRatings", "folders.heart_ratings")?,
                 log_level: field(&args, "logLevel", "log.level")?,
+                suggest_auto_accept: args
+                    .get("suggestAutoAccept")
+                    .map(|_| field(&args, "suggestAutoAccept", "suggest.auto_accept"))
+                    .transpose()?
+                    .unwrap_or_default(),
             };
-            background(state.service()?, move |service| service.$name(settings)).await
+            background(state.service()?, move |service| {
+                service.$name(settings, keep_auto_accept)
+            })
+            .await
         }
     };
     (state $name:ident() -> $returns:ty) => {

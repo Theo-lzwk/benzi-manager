@@ -142,7 +142,8 @@
     "thumbSize": 400,
     "thumbQuality": 80,
     "heartRatings": [12, 16, 20],
-    "logLevel": "info"
+    "logLevel": "info",
+    "suggestAutoAccept": ["ip"]
   },
   "StatsArgs": { "utcOffsetMinutes": 120 },
   "StatsOverview": {
@@ -159,6 +160,18 @@
   "AddTagArgs": { "workId": 3, "namespace": "author", "name": "示例" },
   "RemoveTagArgs": { "workId": 3, "tagId": 5 },
   "TagsListArgs": { "namespace": null, "prefix": null, "limit": 1 },
+  "TagsUsageArgs": { "namespace": null, "query": null, "cursor": null, "limit": 50 },
+  "TagUsageDto": {
+    "tag": { "id": 5, "namespace": "ip", "name": "合成旧名", "workCount": 2 },
+    "works": 2,
+    "aliasOf": "合成原作"
+  },
+  "TagUsagePage": { "items": [], "next": null },
+  "TagsMergeArgs": { "fromTagId": 5, "toTagId": 6 },
+  "TagsRenameArgs": { "tagId": 5, "name": "合成新名" },
+  "TagAliasDto": { "id": 1, "pattern": "合成写法", "namespace": null, "name": null },
+  "TagAliasUpsertArgs": { "id": null, "pattern": "合成写法", "namespace": "ip", "name": "合成原作" },
+  "TagAliasDeleteArgs": { "id": 1 },
   "FoldersArgs": { "rootId": 2, "parent": null },
   "FolderRuleArgs": { "rootId": 2, "relPath": "", "meaning": "none", "value": null },
   "EditionArgs": { "editionId": 4 },

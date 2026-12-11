@@ -1,11 +1,17 @@
 //! 标签、手工否决和作品的系列归属。
 
-use super::{normalize, text_enum, SeriesId, TagId, WorkId};
-use crate::{error::DbError, query::search_fold};
-use rusqlite::{params, Connection, Transaction};
+use super::{
+    normalize,
+    tag_aliases::{self, Aliases},
+    text_enum, SeriesId, TagId, WorkId,
+};
+use crate::{error::DbError, jobs::now_ms, query::search_fold};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 text_enum! {
     /// S002 定义的标签命名空间。
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "snake_case")]
     TagNamespace {
         Author => "author", Circle => "circle", Ip => "ip", Character => "character",
         Content => "content", Language => "language", Group => "group", Attribute => "attribute",
@@ -28,6 +34,17 @@ impl TagSource {
             Self::Filename => 1,
         }
     }
+}
+
+macro_rules! source_priority {
+    ($source:literal) => {
+        concat!(
+            "CASE ",
+            $source,
+            " WHEN 'manual' THEN 5 WHEN 'plugin' THEN 4
+               WHEN 'rule' THEN 3 WHEN 'folder' THEN 2 WHEN 'filename' THEN 1 END"
+        )
+    };
 }
 
 /// 卡片展示的标签及关联来源。
@@ -57,12 +74,13 @@ pub struct TagCount {
 
 /// 读取一个标签及其全库作品数。
 pub fn get(conn: &Connection, id: TagId) -> Result<Tag, DbError> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT t.id,t.namespace,t.name,(SELECT count(*) FROM work_tags WHERE tag_id=t.id)
+    conn.prepare_cached(
+        "SELECT t.id,t.namespace,t.name,(SELECT count(*) FROM work_tags WHERE tag_id=t.id)
          FROM tags t WHERE t.id=?1",
-        )?
-        .query_row([id], tag_from_row)?)
+    )?
+    .query_row([id], tag_from_row)
+    .optional()?
+    .ok_or(DbError::NotFound)
 }
 
 pub(crate) fn tag_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tag> {
@@ -118,16 +136,15 @@ pub fn add(tx: &Transaction<'_>, tag: WorkTag) -> Result<bool, DbError> {
             .execute(params![tag.work_id, tag.tag_id])?;
     }
     Ok(tx
-        .prepare_cached(
+        .prepare_cached(concat!(
             "INSERT INTO work_tags(work_id,tag_id,source,confidence,confirmed,created_at)
          SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS
             (SELECT 1 FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2)
          ON CONFLICT(work_id,tag_id) DO UPDATE SET source=excluded.source,
             confidence=excluded.confidence,confirmed=excluded.confirmed
-         WHERE ?7 >= CASE work_tags.source
-            WHEN 'manual' THEN 5 WHEN 'plugin' THEN 4 WHEN 'rule' THEN 3
-            WHEN 'folder' THEN 2 WHEN 'filename' THEN 1 END",
-        )?
+         WHERE ?7 >= ",
+            source_priority!("work_tags.source")
+        ))?
         .execute(params![
             tag.work_id,
             tag.tag_id,
@@ -216,6 +233,178 @@ pub fn list(
     )?;
     let rows = stmt.query_map(params![namespace, normalized, limit], tag_from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 标签使用量及可供用户合并的规范名。
+#[derive(Debug)]
+pub struct TagUsage {
+    pub tag: Tag,
+    pub alias_of: Option<String>,
+}
+
+/// 按作品数及标签 ID 稳定排序的一页标签。
+#[derive(Debug)]
+pub struct UsagePage {
+    pub items: Vec<TagUsage>,
+    pub next: Option<i64>,
+}
+
+/// 分页查询标签使用量，支持按命名空间和名称搜索。
+pub fn usage(
+    conn: &Connection,
+    namespace: Option<TagNamespace>,
+    query: Option<&str>,
+    cursor: Option<i64>,
+    limit: u32,
+) -> Result<UsagePage, DbError> {
+    let offset = cursor.unwrap_or(0);
+    if limit == 0 || offset < 0 {
+        return Err(DbError::InvalidArgument("标签分页参数无效"));
+    }
+    let limit = limit.min(200) as usize;
+    let query = query.map(search_fold);
+    let view = conn.unchecked_transaction()?;
+    let aliases = Aliases::load(&view)?;
+    let mut stmt = view.prepare_cached(
+        "SELECT t.id,t.namespace,t.name,
+                 (SELECT count(*) FROM work_tags WHERE tag_id=t.id) AS works
+         FROM tags t
+         WHERE (?1 IS NULL OR t.namespace=?1)
+           AND (?2 IS NULL OR instr(coalesce(t.search_key,t.name_norm),?2)>0)
+         ORDER BY works DESC,t.id LIMIT ?3 OFFSET ?4",
+    )?;
+    let rows = stmt.query_map(params![namespace, query, limit + 1, offset], tag_from_row)?;
+    let mut items = Vec::new();
+    let mut next = None;
+    for tag in rows {
+        let tag = tag?;
+        if items.len() == limit {
+            next = offset.checked_add(limit as i64);
+            break;
+        }
+        let alias_of = aliases
+            .resolve_tag(tag.namespace, &tag.name)
+            .filter(|(ns, name)| *ns != tag.namespace || *name != tag.name)
+            .map(|(_, name)| name.to_owned());
+        items.push(TagUsage { tag, alias_of });
+    }
+    Ok(UsagePage { items, next })
+}
+
+/// 在同一事务内合并标签，返回受影响的作品 ID。
+pub fn merge(tx: &Transaction<'_>, from: TagId, to: TagId) -> Result<Vec<WorkId>, DbError> {
+    let from_tag = get(tx, from)?;
+    if from == to {
+        return Ok(Vec::new());
+    }
+    let to_tag = get(tx, to)?;
+    let works = affected_works(tx, &from_tag)?;
+    tx.execute(
+        concat!(
+            "INSERT INTO work_tags(work_id,tag_id,source,confidence,confirmed,created_at)
+             SELECT work_id,?2,source,confidence,confirmed,created_at FROM work_tags WHERE tag_id=?1
+             ON CONFLICT(work_id,tag_id) DO UPDATE SET confirmed=max(work_tags.confirmed,excluded.confirmed),
+             source=CASE WHEN ", source_priority!("excluded.source"),
+            " > ", source_priority!("work_tags.source"),
+            " THEN excluded.source ELSE work_tags.source END,
+             confidence=CASE WHEN ", source_priority!("excluded.source"),
+            " > ", source_priority!("work_tags.source"),
+            " THEN excluded.confidence ELSE work_tags.confidence END"
+        ),
+        params![from, to],
+    )?;
+    tx.execute(
+        "INSERT INTO tag_vetoes(work_id,tag_id,created_at)
+         SELECT work_id,?2,created_at FROM tag_vetoes WHERE tag_id=?1
+         ON CONFLICT(work_id,tag_id) DO NOTHING",
+        params![from, to],
+    )?;
+    move_suggestions(tx, &from_tag, to_tag.namespace, &to_tag.name)?;
+    tag_aliases::remember_old_name(tx, &from_tag, to_tag.namespace, &to_tag.name, now_ms())?;
+    tx.execute("DELETE FROM tags WHERE id=?1", [from])?;
+    Ok(works)
+}
+
+fn affected_works(conn: &Connection, tag: &Tag) -> Result<Vec<WorkId>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT work_id FROM work_tags WHERE tag_id=?1
+         UNION SELECT work_id FROM tag_vetoes WHERE tag_id=?1
+         UNION SELECT work_id FROM tag_suggestions WHERE namespace=?2 AND name_norm=?3",
+    )?;
+    let normalized = normalize(&tag.name);
+    let rows = stmt.query_map(params![tag.id, tag.namespace, normalized.trim()], |row| {
+        row.get(0)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn move_suggestions(
+    tx: &Transaction<'_>,
+    from: &Tag,
+    namespace: TagNamespace,
+    name: &str,
+) -> Result<(), DbError> {
+    let from_norm = normalize(&from.name);
+    let to_norm = normalize(name);
+    if from.namespace != namespace || from_norm.trim() != to_norm.trim() {
+        // 同一作品目标已有记录时保留原目标 ID，拒绝优先于待确认。
+        tx.execute(
+            "UPDATE tag_suggestions AS dst SET state='rejected'
+             WHERE namespace=?3 AND name_norm=?4 AND state='pending' AND EXISTS(
+               SELECT 1 FROM tag_suggestions src WHERE src.work_id=dst.work_id
+                 AND src.namespace=?1 AND src.name_norm=?2 AND src.state='rejected'
+             )",
+            params![from.namespace, from_norm.trim(), namespace, to_norm.trim()],
+        )?;
+        tx.execute(
+            "DELETE FROM tag_suggestions AS src WHERE namespace=?1 AND name_norm=?2 AND EXISTS(
+               SELECT 1 FROM tag_suggestions dst WHERE dst.work_id=src.work_id
+                 AND dst.namespace=?3 AND dst.name_norm=?4
+             )",
+            params![from.namespace, from_norm.trim(), namespace, to_norm.trim()],
+        )?;
+    }
+    tx.execute(
+        "UPDATE tag_suggestions SET namespace=?3,name_norm=?4,name=?5
+         WHERE namespace=?1 AND name_norm=?2",
+        params![
+            from.namespace,
+            from_norm.trim(),
+            namespace,
+            to_norm.trim(),
+            name
+        ],
+    )?;
+    Ok(())
+}
+
+/// 改名并更新搜索键，同命名空间撞名时合并到已有标签。
+pub fn rename(tx: &Transaction<'_>, id: TagId, name: &str) -> Result<(Tag, Vec<WorkId>), DbError> {
+    let from = get(tx, id)?;
+    let normalized = normalize(name);
+    let normalized = normalized.trim();
+    if normalized.is_empty() {
+        return Err(DbError::InvalidArgument("标签名不能为空"));
+    }
+    let target = tx
+        .query_row(
+            "SELECT id FROM tags WHERE namespace=?1 AND name_norm=?2 AND id<>?3",
+            params![from.namespace, normalized, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(target) = target {
+        let works = merge(tx, id, target)?;
+        return Ok((get(tx, target)?, works));
+    }
+    let works = affected_works(tx, &from)?;
+    move_suggestions(tx, &from, from.namespace, name)?;
+    tx.execute(
+        "UPDATE tags SET name=?2,name_norm=?3,search_key=?4 WHERE id=?1",
+        params![id, name, normalized, search_fold(name)],
+    )?;
+    tag_aliases::remember_old_name(tx, &from, from.namespace, name, now_ms())?;
+    Ok((get(tx, id)?, works))
 }
 
 text_enum! {

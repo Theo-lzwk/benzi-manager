@@ -1,5 +1,8 @@
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::LazyLock,
+};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 #[derive(Default, Deserialize)]
@@ -16,17 +19,44 @@ struct EventRule {
     prefix: String,
     min_digits: usize,
     folder_digits: Option<(usize, Option<usize>)>,
+    #[serde(default)]
+    word_suffix: bool,
+    #[serde(default)]
+    space_before_digits: bool,
+    #[serde(default)]
+    no_digits: bool,
 }
 
 impl EventRule {
-    fn digits<'a>(&self, name: &'a str, exact_case: bool) -> Option<&'a str> {
+    fn suffix<'a>(&self, name: &'a str, exact_case: bool) -> Option<&'a str> {
         let (prefix, digits) = name.split_at_checked(self.prefix.len())?;
         let matches_prefix = if exact_case {
             prefix == self.prefix
         } else {
             prefix.eq_ignore_ascii_case(&self.prefix)
         };
-        (matches_prefix && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+        matches_prefix.then_some(digits)
+    }
+
+    fn matches_filename(&self, suffix: &str) -> bool {
+        let suffix = if self.space_before_digits {
+            suffix.strip_prefix(' ').unwrap_or(suffix)
+        } else {
+            suffix
+        };
+        let (digits, word) = if self.word_suffix {
+            suffix
+                .split_once(' ')
+                .map_or((suffix, None), |(a, b)| (a, Some(b)))
+        } else {
+            (suffix, None)
+        };
+        digits.len() >= self.min_digits
+            && (!self.no_digits || digits.is_empty())
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && word.is_none_or(|word| {
+                !word.is_empty() && word.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+            })
     }
 }
 
@@ -37,8 +67,9 @@ pub(super) static FILENAME: LazyLock<FilenameDictionary> = LazyLock::new(|| {
 impl FilenameDictionary {
     pub(super) fn event(&self, name: &str) -> Option<String> {
         self.events.iter().find_map(|rule| {
-            let digits = rule.digits(name, false)?;
-            (digits.len() >= rule.min_digits).then(|| format!("{}{digits}", rule.prefix))
+            let suffix = rule.suffix(name, false)?;
+            rule.matches_filename(suffix)
+                .then(|| format!("{}{suffix}", rule.prefix))
         })
     }
 
@@ -75,10 +106,39 @@ pub(crate) fn is_folder_event(name: &str) -> bool {
         let Some((min, max)) = rule.folder_digits else {
             return false;
         };
-        rule.digits(name, true)
-            .is_some_and(|digits| digits.len() >= min && max.is_none_or(|max| digits.len() <= max))
+        rule.suffix(name, true).is_some_and(|digits| {
+            digits.len() >= min
+                && max.is_none_or(|max| digits.len() <= max)
+                && digits.bytes().all(|b| b.is_ascii_digit())
+        })
     })
 }
+
+#[derive(Default, Deserialize)]
+struct IpFile {
+    version: u32,
+    aliases: BTreeMap<String, Vec<String>>,
+}
+
+pub(super) struct IpDictionary {
+    pub(super) version: u32,
+    pub(super) names: HashMap<String, String>,
+}
+
+pub(super) static IP: LazyLock<IpDictionary> = LazyLock::new(|| {
+    let file: IpFile =
+        serde_json::from_str(include_str!("../../../../dictionaries/ip.json")).unwrap_or_default();
+    let mut names = HashMap::new();
+    for (canonical, aliases) in file.aliases {
+        for alias in std::iter::once(&canonical).chain(&aliases) {
+            names.insert(super::ip_key(alias), canonical.clone());
+        }
+    }
+    IpDictionary {
+        version: file.version,
+        names,
+    }
+});
 
 #[derive(Default, Deserialize)]
 struct ContentFile {
@@ -199,10 +259,18 @@ mod tests {
             assert!(entry.ja.iter().chain(&entry.en).all(|s| !s.is_empty()));
         }
         assert!(FILENAME.version > 0);
-        assert_eq!(FILENAME.events.len(), 8);
+        assert_eq!(FILENAME.events.len(), 12);
         assert_eq!(FILENAME.group_suffixes.len(), 14);
         assert_eq!(FILENAME.languages.len(), 4);
-        assert_eq!(FILENAME.attributes.len(), 7);
+        assert_eq!(FILENAME.attributes.len(), 6);
+        let ip: IpFile =
+            serde_json::from_str(include_str!("../../../../dictionaries/ip.json")).unwrap();
+        assert_eq!(ip.aliases.len(), 33);
+        for (name, aliases) in ip.aliases {
+            for alias in std::iter::once(&name).chain(&aliases) {
+                assert_eq!(super::super::canonical_ip(alias), Some(name.as_str()));
+            }
+        }
     }
 
     #[test]
