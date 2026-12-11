@@ -10,7 +10,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { IpcError } from "../../ipc";
 import { RootsPage } from "./RootsPage";
 
-const path = "Z:/合成根目录";
+const path = "Z:\\" + "合成路径\\".repeat(60) + "合成根目录";
 const root = { id: 1, displayName: "合成根目录" };
 
 function renderRoots() {
