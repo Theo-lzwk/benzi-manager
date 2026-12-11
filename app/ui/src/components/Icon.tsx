@@ -4,6 +4,8 @@ const paths = {
   library: "M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z",
   list: "M9 5h12 M9 12h12 M9 19h12 M3 5h2 M3 12h2 M3 19h2",
   folder: "M3 7V5h6l3 3h9v12H3z",
+  tag: "M3 4h8l10 10-7 7L3 10z M7.5 7.5h.01",
+  chevron: "M6 9l6 6 6-6",
   file: "M6 3h8l4 4v14H6z M14 3v5h4 M12 10v3m0 2v2",
   meaning: "M4 4h6v6H4z M14 14h6v6h-6z M7 10v7h7 M10 7h7v7",
   history: "M3 12a9 9 0 1 1 2.6 6.4 M3 5v7h7 M12 7v5l4 2",
