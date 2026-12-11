@@ -149,7 +149,7 @@ export function ConfirmDialog({
   onConfirm,
 }: {
   title: string;
-  message: string;
+  message: ReactNode;
   action: string;
   cancelAction?: string;
   actionClass?: "danger" | "primary";
