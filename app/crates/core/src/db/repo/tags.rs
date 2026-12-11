@@ -5,7 +5,7 @@ use super::{
     tag_aliases::{self, Aliases},
     text_enum, SeriesId, TagId, WorkId,
 };
-use crate::{error::DbError, jobs::now_ms, naming, query::search_fold};
+use crate::{error::DbError, jobs::now_ms, query::search_fold};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 text_enum! {
@@ -282,10 +282,8 @@ pub fn usage(
             next = offset.checked_add(limit as i64);
             break;
         }
-        let target = aliases.get(&tag.name).unwrap_or_else(|| {
-            naming::canonical_tag(tag.namespace, &tag.name).map(|name| (tag.namespace, name))
-        });
-        let alias_of = target
+        let alias_of = aliases
+            .resolve_tag(tag.namespace, &tag.name)
             .filter(|(ns, name)| *ns != tag.namespace || *name != tag.name)
             .map(|(_, name)| name.to_owned());
         items.push(TagUsage { tag, alias_of });

@@ -222,7 +222,7 @@ fn remove_blocked(
     name: &str,
 ) {
     candidates.remove(&(namespace.as_str(), comparison_key(namespace, name)));
-    if let Some(Some((target_ns, target))) = aliases.get(name) {
+    if let Some((target_ns, target)) = aliases.resolve_tag(namespace, name) {
         candidates.remove(&(target_ns.as_str(), comparison_key(target_ns, target)));
     }
 }
