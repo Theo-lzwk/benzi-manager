@@ -496,7 +496,9 @@ fn parse_with(name: &str, emit: &mut Metadata<'_>) -> ParsedName {
                         parsed.unknown.push(original.fragment(&segment).to_owned());
                     }
                 } else if parsed.parody.is_none() {
-                    parsed.parody = Some(decode_ip(text).into_owned());
+                    let name = decode_ip(text);
+                    emit(TagNamespace::Ip, text, &name, 0.5);
+                    parsed.parody = Some(name.into_owned());
                 } else {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
                 }
@@ -568,7 +570,6 @@ pub(crate) fn suggest_with<'a>(
     for (namespace, names, confidence) in [
         (Ns::Circle, parsed.circle.into_iter().collect(), 0.8),
         (Ns::Author, parsed.authors, 0.8),
-        (Ns::Ip, parsed.parody.into_iter().collect(), 0.5),
         (Ns::Group, parsed.groups, 0.7),
         (Ns::Personal, parsed.personal.into_iter().collect(), 0.5),
     ] {
