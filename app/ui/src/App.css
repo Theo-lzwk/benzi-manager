@@ -1471,16 +1471,28 @@ dialog::backdrop {
   object-fit: cover;
 }
 .suggestion-work h3 button {
+  max-width: 100%;
   padding: 0;
   border-color: transparent;
   background: transparent;
   text-align: start;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 .suggestion-tags {
   list-style: none;
   margin-block: 8px;
   padding: 0;
+}
+.suggestion-work .suggestion-tags .tag {
+  max-width: 100%;
+}
+.suggestion-work .suggestion-tags .tag > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.suggestion-work .suggestion-tags .tag button {
+  flex-shrink: 0;
 }
 .suggestion-tags .tag[data-low-confidence="true"] {
   color: var(--text-dim);
