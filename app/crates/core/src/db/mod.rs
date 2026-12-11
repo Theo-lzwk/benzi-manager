@@ -310,6 +310,9 @@ impl LibraryDb {
         let data_dir = fs::canonicalize(data_dir)?;
         check_database_files(&data_dir, Kind::Library)?;
         let writer = Database::prepare(&data_dir, Kind::Library)?;
+        if repo::settings::get(&writer)?.library_index_copy {
+            crate::index_copy::tracking::configure(&writer, true)?;
+        }
         let path = fs::canonicalize(data_dir.join(Kind::Library.file_name()))?;
         let db = Database::start(&path, writer, "benzi-library")?;
         db.run_on_writer(search::backfill)?;

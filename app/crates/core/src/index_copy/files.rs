@@ -1,0 +1,231 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, ErrorKind, Write},
+    path::{Path, PathBuf},
+};
+
+const DIRECTORY: &str = ".benzi";
+const INDEX: &str = "index.json.gz";
+const TEMP: &str = "index.json.gz.tmp";
+
+fn denied() -> io::Error {
+    log::error!("拒绝访问索引副本边界之外的路径或重解析点");
+    io::Error::from(ErrorKind::PermissionDenied)
+}
+
+fn linked(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        m.is_symlink()
+    }
+}
+
+fn pin(path: &Path, writer: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // 禁止删除/改名；目录写句柄互斥。打开重解析点本身再验属性。
+        options
+            .custom_flags(0x02000000 | 0x00200000)
+            .access_mode(if writer { 0x81 } else { 0x80 })
+            .share_mode(if writer { 2 } else { 3 });
+    }
+    let f = options.open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_dir() || linked(&meta) || linked(&fs::symlink_metadata(path)?) {
+        return Err(denied());
+    }
+    #[cfg(not(windows))]
+    if writer {
+        f.try_lock().map_err(io::Error::from)?;
+    }
+    Ok(f)
+}
+
+struct Directory {
+    path: PathBuf,
+    _guards: Vec<File>,
+}
+impl Directory {
+    fn acquire(root: &Path, create: bool) -> io::Result<Self> {
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(denied());
+        }
+        // 上级目录可能仅允许穿越；检查重解析属性，只固定已登记根和副本目录。
+        for ancestor in root.ancestors() {
+            if linked(&fs::symlink_metadata(ancestor)?) {
+                return Err(denied());
+            }
+        }
+        let mut guards = vec![pin(root, false)?];
+        let root = root.canonicalize()?;
+        let path = root.join(DIRECTORY);
+        if create {
+            match fs::create_dir(&path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e),
+            }
+        }
+        guards.push(pin(&path, create)?);
+        if path.canonicalize()? != path {
+            return Err(denied());
+        }
+        Ok(Self {
+            path,
+            _guards: guards,
+        })
+    }
+
+    fn target(&self, name: &str) -> io::Result<PathBuf> {
+        if !matches!(name, INDEX | TEMP) || self.path.canonicalize()? != self.path {
+            return Err(denied());
+        }
+        let p = self.path.join(name);
+        match fs::symlink_metadata(&p) {
+            Ok(meta) if !meta.is_file() || linked(&meta) || p.canonicalize()? != p => Err(denied()),
+            Ok(_) => Ok(p),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(p),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn hide(path: &Path) -> io::Result<()> {
+    use std::os::windows::{fs::MetadataExt, process::CommandExt};
+    if fs::metadata(path)?.file_attributes() & 2 == 0 {
+        let windows =
+            std::env::var_os("SystemRoot").ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
+        let status = std::process::Command::new(Path::new(&windows).join("System32/attrib.exe"))
+            .creation_flags(0x08000000)
+            .current_dir(path.parent().ok_or_else(denied)?)
+            .arg("+H")
+            .arg(DIRECTORY)
+            .output()?;
+        if !status.status.success() || fs::metadata(path)?.file_attributes() & 2 == 0 {
+            return Err(io::Error::other("无法设置隐藏属性"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn open(root: &Path) -> io::Result<Option<File>> {
+    let result = Directory::acquire(root, false).and_then(|dir| {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x00200000);
+        }
+        let f = options.open(dir.target(INDEX)?)?;
+        let meta = f.metadata()?;
+        if !meta.is_file() || linked(&meta) {
+            return Err(denied());
+        }
+        Ok(f)
+    });
+    match result {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn replace(
+    root: &Path,
+    publish: impl Fn() -> bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    if !publish() {
+        return Ok(());
+    }
+    let dir = Directory::acquire(root, true)?;
+    let dest = dir.target(INDEX)?;
+    let tmp = dir.target(TEMP)?;
+    #[cfg(windows)]
+    hide(&dir.path)?;
+    // 不截断已有临时文件，它可能有指向资料文件的硬链接。
+    match fs::remove_file(&tmp) {
+        Ok(()) => (),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
+    let mut file = opts.open(dir.target(TEMP)?)?;
+    let result = write(&mut file)
+        .and_then(|_| file.flush())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    result?;
+    dir.target(INDEX)?;
+    if !publish() {
+        return Ok(());
+    }
+    fs::rename(dir.target(TEMP)?, dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recovers_stale_hard_link_without_modifying_its_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(DIRECTORY);
+        fs::create_dir(&dir).unwrap();
+        let original = temp.path().join("synthetic.page");
+        fs::write(&original, b"page").unwrap();
+        fs::hard_link(&original, dir.join(TEMP)).unwrap();
+        replace(temp.path(), || true, |tmp| tmp.write_all(b"index")).unwrap();
+        assert_eq!(fs::read(original).unwrap(), b"page");
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), b"index");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_ne!(dir.metadata().unwrap().file_attributes() & 2, 0);
+        }
+    }
+    #[test]
+    fn rejects_escape_and_failure_preserves_previous_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let d = Directory::acquire(temp.path(), true).unwrap();
+        assert!(d.target("../outside").is_err());
+        drop(d);
+        assert_eq!(
+            fs::read_dir(temp.path().join(DIRECTORY)).unwrap().count(),
+            0
+        );
+        replace(temp.path(), || true, |f| f.write_all(b"old")).unwrap();
+        assert!(replace(
+            temp.path(),
+            || true,
+            |f| {
+                f.write_all(b"partial")?;
+                Err(io::Error::other("模拟中断"))
+            }
+        )
+        .is_err());
+        assert_eq!(
+            fs::read(temp.path().join(DIRECTORY).join(INDEX)).unwrap(),
+            b"old"
+        );
+    }
+}

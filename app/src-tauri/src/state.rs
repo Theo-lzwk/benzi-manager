@@ -171,6 +171,7 @@ impl AppState {
             })
             .unwrap_or_default();
         let service = library.and_then(|library| {
+            library.write(resume_index_decisions).map_err(database)?;
             let mut manifest = paths::RootsManifest::new(entries);
             manifest
                 .try_sync(&library, &info.data_dir, probe.as_ref())
@@ -257,6 +258,7 @@ fn failed_services(error: IpcError) -> ServicesStatus {
 }
 
 pub(crate) struct Service {
+    pub(crate) copies: crate::index_copies::Copies,
     pub(crate) db: Arc<LibraryDb>,
     pub(crate) thumbs: Arc<ThumbsDb>,
     pub(crate) data_dir: PathBuf,
@@ -354,6 +356,7 @@ impl Service {
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
+            copies: Default::default(),
             watchers: Mutex::new(Watchers::new(RealWatchFactory {
                 db: db.clone(),
                 notes: notes.clone(),
@@ -467,6 +470,7 @@ impl Service {
             .map_err(job)
         });
         let _ = self.scheduler.set(scheduler.clone());
+        crate::index_copies::Copies::start(&self);
         drop(gate);
         self.publish_services(scheduler.map(drop));
         while !self.stopping.load(Ordering::Acquire) {
@@ -501,6 +505,7 @@ impl Service {
     pub(crate) fn shutdown(&self) {
         if !self.stopping.swap(true, Ordering::AcqRel) {
             self.stop_workers();
+            self.copies.shutdown();
             let _ = self.notes.send(Note::Stop);
             self.events.stop();
         }
@@ -807,6 +812,17 @@ pub(crate) fn cover_limit(settings: &settings::Settings) -> usize {
         || SchedulerConfig::default().cover_limit,
         |count| count as usize,
     )
+}
+
+fn resume_index_decisions(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
+    // 上次退出时未答复的提示按普通登记继续；已请求的恢复由持久任务继续。
+    let pending = tx.prepare("SELECT id FROM roots WHERE EXISTS(SELECT 1 FROM settings WHERE key='index.pending.'||roots.id)
+        AND NOT EXISTS(SELECT 1 FROM jobs WHERE kind='restore_index' AND target_id=roots.id AND state IN ('queued','running'))")?
+        .query_map([],|r|r.get::<_,RootId>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for root in pending {
+        benzi_core::index_copy::finish_registration(tx, root)?;
+    }
+    Ok(())
 }
 
 fn prepare_jobs(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
