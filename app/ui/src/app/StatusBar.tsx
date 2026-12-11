@@ -50,7 +50,13 @@ export function StatusBar({
   const otherJobs =
     (jobs?.queued.reduce((count, n) => count + n, 0) ?? 0) +
     (jobs?.running ?? 0) -
-    phases.reduce((count, phase) => count + phase.queued + phase.running, 0);
+    phases.reduce(
+      (count, phase) =>
+        count +
+        phase.running +
+        (String(phase.phase) === "restore_index" ? 0 : phase.queued),
+      0,
+    );
   const scanPhase = phases.find((phase) => phase.phase === "scan");
   const directoryScans = scans.filter((scan) => scan.mode !== "verify");
   const active =
