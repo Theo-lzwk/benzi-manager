@@ -638,7 +638,18 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
 
 #[cfg(windows)]
 #[test]
-fn disabling_index_copy_returns_while_writer_is_blocked_and_discards_temp() {
+fn disabling_index_copy_before_publish_lock_discards_temp() {
+    check_index_copy_close_at_publish(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn disabling_index_copy_after_publish_lock_waits_for_rename() {
+    check_index_copy_close_at_publish(true);
+}
+
+#[cfg(windows)]
+fn check_index_copy_close_at_publish(hold_read_lock: bool) {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("synthetic");
     fs::create_dir(&library).unwrap();
@@ -656,8 +667,8 @@ fn disabling_index_copy_returns_while_writer_is_blocked_and_discards_temp() {
     assert!(service
         .copies
         .publish_hook
-        .set(Box::new(move || {
-            if pending_file.is_file() {
+        .set(Box::new(move |locked| {
+            if locked == hold_read_lock && pending_file.is_file() {
                 blocked.send(()).unwrap();
                 resume_rx
                     .lock()
@@ -674,17 +685,168 @@ fn disabling_index_copy_returns_while_writer_is_blocked_and_discards_temp() {
     blocked_rx.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
     settings.library_index_copy = Some(false);
     let (closed, closed_rx) = mpsc::channel();
+    let closing_service = service.clone();
+    let index = library.join(".benzi/index.json.gz");
+    let published = index.clone();
     let close = thread::spawn(move || {
-        closed.send(service.settings_set(settings, false)).unwrap();
+        let settings = closing_service.settings_set(settings, false);
+        closed.send((settings, published.is_file())).unwrap();
     });
-    let closed_before_resume = closed_rx.recv_timeout(Duration::from_secs(3));
+    let closed_before_resume = if hold_read_lock {
+        // 设置事务已经提交，关闭请求仍在等待发布闸。
+        wait_for(|| {
+            !service
+                .db
+                .read(benzi_core::db::repo::settings::get)
+                .unwrap()
+                .library_index_copy
+        });
+        closed_rx.recv_timeout(Duration::from_millis(250))
+    } else {
+        closed_rx.recv_timeout(Duration::from_secs(3))
+    };
     resume.send(()).unwrap();
     close.join().unwrap();
-    let disabled = closed_before_resume.unwrap().unwrap();
-    assert_eq!(disabled.library_index_copy, Some(false));
+    let (disabled, published_at_close) = if hold_read_lock {
+        assert!(matches!(
+            closed_before_resume,
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        closed_rx.recv_timeout(BACKGROUND_TIMEOUT).unwrap()
+    } else {
+        closed_before_resume.unwrap()
+    };
+    assert_eq!(disabled.unwrap().library_index_copy, Some(false));
+    assert_eq!(published_at_close, hold_read_lock);
     state.shutdown();
     assert!(!temporary.exists());
-    assert!(!library.join(".benzi/index.json.gz").exists());
+    assert_eq!(index.is_file(), hold_read_lock);
+}
+
+#[cfg(windows)]
+fn seed_synthetic_index_copy(temp: &Path, library: &Path) {
+    use benzi_core::db::repo::{settings, RootId};
+
+    let db = LibraryDb::open(temp.join("seed")).unwrap();
+    db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO volumes(serial,last_seen_at) VALUES(1,0);
+             INSERT INTO roots(volume_id,rel_path,display_name,added_at)
+             VALUES(1,'','合成根',0);",
+        )?;
+        let mut opts = settings::get(tx)?;
+        opts.library_index_copy = true;
+        settings::set(tx, &opts, 0)
+    })
+    .unwrap();
+    benzi_core::index_copy::save(&db, RootId(1), library).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_selected_index_copy_releases_fingerprints_and_folder_rules() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic");
+    let work = library.join("合成分组/合成作品");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("page.bmp"), synthetic_bmp()).unwrap();
+    seed_synthetic_index_copy(temp.path(), &library);
+    let (app, window) = open_app(&temp.path().join("data"));
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let root: RootDto = call(&window, "roots_add", json!({"args":{"path":library}}));
+    assert!(root.index_copy.is_some());
+    let root_id = benzi_core::db::repo::RootId(root.id.0);
+    wait_for(|| {
+        service
+            .db
+            .read(|c| Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='scan_full' AND target_id=?1 AND state='done')",
+                [root_id],
+                |r| r.get(0),
+            )?))
+            .unwrap()
+    });
+    let scheduler = service.scheduler().unwrap();
+    scheduler.set_paused(true);
+    wait_for(|| scheduler.summary().unwrap().paused);
+    service
+        .db
+        .write(move |tx| {
+            assert!(benzi_core::index_copy::pending(tx, root_id)?);
+            let deferred: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM editions WHERE root_id=?1 AND fp IS NULL)
+                 AND NOT EXISTS(SELECT 1 FROM jobs WHERE kind IN ('fingerprint','apply_folder_rules'))",
+                [root_id],
+                |r| r.get(0),
+            )?;
+            assert!(deferred);
+            tx.execute(
+                "INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
+                 VALUES(?1,'合成分组','rating','18','manual',0)",
+                [root_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let job: JobId = call(
+        &window,
+        "roots_restore_index",
+        json!({"args":{"rootId":root.id}}),
+    );
+    fs::remove_file(library.join(".benzi/index.json.gz")).unwrap();
+    scheduler.set_paused(false);
+    wait_for(|| {
+        service.db.read(|c| {
+            let continued: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?1 AND attempts>0 AND last_error='not_found')
+                 AND EXISTS(SELECT 1 FROM editions WHERE root_id=?2 AND fp IS NOT NULL)
+                 AND EXISTS(SELECT 1 FROM works WHERE rating=18 AND rating_source='folder')",
+                (job.0, root_id),
+                |r| r.get(0),
+            )?;
+            Ok(continued && !benzi_core::index_copy::pending(c, root_id)?)
+        }).unwrap()
+    });
+    state.shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_first_scan_releases_pending_index_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic");
+    fs::create_dir(&library).unwrap();
+    seed_synthetic_index_copy(temp.path(), &library);
+    let (app, window) = open_app(&temp.path().join("data"));
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let scheduler = service.scheduler().unwrap();
+    scheduler.set_paused(true);
+    wait_for(|| scheduler.summary().unwrap().paused);
+    let root: RootDto = call(&window, "roots_add", json!({"args":{"path":library}}));
+    assert!(root.index_copy.is_some());
+    let root_id = benzi_core::db::repo::RootId(root.id.0);
+    assert!(service
+        .db
+        .read(|c| benzi_core::index_copy::pending(c, root_id))
+        .unwrap());
+    service.stop_watching(root_id).unwrap();
+    fs::rename(&library, temp.path().join("missing-root")).unwrap();
+    scheduler.set_paused(false);
+    wait_for(|| {
+        service.db.read(|c| {
+            let rules_queued: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='apply_folder_rules' AND target_id=?1)",
+                [root_id],
+                |r| r.get(0),
+            )?;
+            Ok(rules_queued && !benzi_core::index_copy::pending(c, root_id)?)
+        }).unwrap()
+    });
+    state.shutdown();
 }
 
 #[cfg(windows)]

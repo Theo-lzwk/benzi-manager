@@ -46,11 +46,20 @@ pub fn configure(c: &Connection, enabled: bool) -> Result<(), DbError> {
     Ok(())
 }
 
-/// 领取最后一次变化早于截止点的根，消费后失败只在有新变化时重试。
-pub fn take_due(tx: &Transaction<'_>, cutoff: i64) -> Result<Vec<RootId>, DbError> {
-    let mut stmt = tx.prepare_cached("DELETE FROM copy_dirty WHERE changed<=?1 RETURNING root")?;
+/// 列出已到期的根，保留标记供取快照前重新检查。
+pub fn due_roots(tx: &Transaction<'_>, cutoff: i64) -> Result<Vec<RootId>, DbError> {
+    let mut stmt =
+        tx.prepare_cached("SELECT root FROM copy_dirty WHERE changed<=?1 ORDER BY root")?;
     let ids = stmt
         .query_map([cutoff], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(ids)
+}
+
+/// 在取快照前重新检查并领取到期的根。领取后遇到写入错误，等下次变化再试。
+pub fn claim_due(tx: &Transaction<'_>, root: RootId, cutoff: i64) -> Result<bool, DbError> {
+    Ok(tx.execute(
+        "DELETE FROM copy_dirty WHERE root=?1 AND changed<=?2",
+        (root, cutoff),
+    )? != 0)
 }

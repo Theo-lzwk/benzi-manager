@@ -2,6 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
+    sync::RwLockReadGuard,
 };
 
 const DIRECTORY: &str = ".benzi";
@@ -151,19 +152,20 @@ pub(super) fn open(root: &Path) -> io::Result<Option<File>> {
     }
 }
 
-pub(super) fn replace(
+pub(super) fn replace<'a>(
     root: &Path,
-    publish: impl Fn() -> bool,
+    enter: impl Fn() -> Option<RwLockReadGuard<'a, ()>>,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    if !publish() {
-        return Ok(());
-    }
-    let dir = Directory::acquire(root, true)?;
-    let dest = dir.target(INDEX)?;
-    let tmp = dir.target(TEMP)?;
-    #[cfg(windows)]
-    hide(&dir.path)?;
+    let (dir, tmp) = {
+        let Some(_gate) = enter() else { return Ok(()) };
+        let dir = Directory::acquire(root, true)?;
+        dir.target(INDEX)?;
+        let tmp = dir.target(TEMP)?;
+        #[cfg(windows)]
+        hide(&dir.path)?;
+        (dir, tmp)
+    };
     // 不截断已有临时文件，它可能有指向资料文件的硬链接。
     match fs::remove_file(&tmp) {
         Ok(()) => (),
@@ -183,12 +185,12 @@ pub(super) fn replace(
         .and_then(|_| file.sync_all());
     drop(file);
     let result = result.and_then(|()| {
-        dir.target(INDEX)?;
+        let dest = dir.target(INDEX)?;
         let tmp = dir.target(TEMP)?;
-        if publish() {
-            return fs::rename(tmp, dest).map(|()| true);
-        }
-        Ok(false)
+        let Some(_gate) = enter() else {
+            return Ok(false);
+        };
+        fs::rename(tmp, dest).map(|()| true)
     });
     if !matches!(result, Ok(true)) {
         if let Err(e) = dir.target(TEMP).and_then(fs::remove_file) {
@@ -203,6 +205,10 @@ pub(super) fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::RwLock;
+
+    static GATE: RwLock<()> = RwLock::new(());
+
     #[cfg(windows)]
     #[test]
     fn writes_hidden_index_copy_at_long_windows_path() {
@@ -219,7 +225,7 @@ mod tests {
             .join(&component);
         assert!(root.as_os_str().to_string_lossy().encode_utf16().count() > 260);
         fs::create_dir_all(&root).unwrap();
-        replace(&root, || true, |file| file.write_all(b"index")).unwrap();
+        replace(&root, || GATE.read().ok(), |file| file.write_all(b"index")).unwrap();
         let dir = root.join(DIRECTORY);
         assert_ne!(dir.metadata().unwrap().file_attributes() & 2, 0);
         assert_eq!(fs::read(dir.join(INDEX)).unwrap(), b"index");
@@ -233,7 +239,12 @@ mod tests {
         let original = temp.path().join("synthetic.page");
         fs::write(&original, b"page").unwrap();
         fs::hard_link(&original, dir.join(TEMP)).unwrap();
-        replace(temp.path(), || true, |tmp| tmp.write_all(b"index")).unwrap();
+        replace(
+            temp.path(),
+            || GATE.read().ok(),
+            |tmp| tmp.write_all(b"index"),
+        )
+        .unwrap();
         assert_eq!(fs::read(original).unwrap(), b"page");
         assert_eq!(fs::read(dir.join(INDEX)).unwrap(), b"index");
         #[cfg(windows)]
@@ -249,7 +260,7 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         let rejected = replace(
             &nested.join(".."),
-            || true,
+            || GATE.read().ok(),
             |_| unreachable!("越界路径不应进入写入回调"),
         );
         assert_eq!(rejected.unwrap_err().kind(), ErrorKind::PermissionDenied);
@@ -261,10 +272,10 @@ mod tests {
             fs::read_dir(temp.path().join(DIRECTORY)).unwrap().count(),
             0
         );
-        replace(temp.path(), || true, |f| f.write_all(b"old")).unwrap();
+        replace(temp.path(), || GATE.read().ok(), |f| f.write_all(b"old")).unwrap();
         assert!(replace(
             temp.path(),
-            || true,
+            || GATE.read().ok(),
             |f| {
                 f.write_all(b"partial")?;
                 Err(io::Error::other("模拟中断"))

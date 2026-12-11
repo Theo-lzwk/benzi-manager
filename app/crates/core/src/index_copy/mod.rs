@@ -10,7 +10,11 @@ use crate::{
     jobs::now_ms,
 };
 use serde::Deserialize;
-use std::{io, path::Path};
+use std::{
+    io,
+    path::Path,
+    sync::{RwLock, RwLockReadGuard},
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,15 +192,16 @@ pub fn load(root: &Path) -> io::Result<Option<IndexCopy>> {
 
 /// 只在设置开启且无待决恢复时，从同一个 SQLite 快照导出并发布。
 pub fn save(db: &LibraryDb, id: RootId, root: &Path) -> Result<(), DbError> {
-    save_guarded(db, id, root, || true)
+    let gate = RwLock::new(());
+    save_guarded(db, id, root, || gate.read().ok())
 }
 
-/// 退出期限到达时放弃发布，现有副本继续可读。
-pub fn save_guarded(
+/// 建目录及发布时分别取得读锁；开关关闭或退出超时时放弃发布。
+pub fn save_guarded<'a>(
     db: &LibraryDb,
     id: RootId,
     root: &Path,
-    publish: impl Fn() -> bool,
+    enter: impl Fn() -> Option<RwLockReadGuard<'a, ()>>,
 ) -> Result<(), DbError> {
     let json=db.read(|c|{
         let view=c.unchecked_transaction()?;
@@ -205,7 +210,7 @@ pub fn save_guarded(
         Ok(Some(view.query_row(include_str!("snapshot.sql"),rusqlite::params![id,env!("CARGO_PKG_VERSION"),now_ms()],|r|r.get::<_,String>(0))?))
     })?;
     if let Some(json) = json {
-        files::replace(root, publish, |file| {
+        files::replace(root, enter, |file| {
             use std::io::Write;
             let mut gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
             gzip.write_all(json.as_bytes())?;
