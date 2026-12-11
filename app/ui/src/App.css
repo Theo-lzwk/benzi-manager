@@ -1607,6 +1607,9 @@ dialog::backdrop {
   border-radius: var(--radius);
   background: var(--raised);
 }
+.history-cover.cover-fit-contain {
+  background: var(--panel);
+}
 .history-cover img {
   position: absolute;
   inset: 0;
