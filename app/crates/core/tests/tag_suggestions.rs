@@ -3,7 +3,8 @@ mod scan_support;
 use benzi_core::{
     db::{
         repo::{
-            jobs, suggestions as repo, tags, tags::TagNamespace as Ns, RootId, VolumeId, WorkId,
+            jobs, settings, suggestions as repo, tag_aliases, tags, tags::TagNamespace as Ns,
+            RootId, VolumeId, WorkId,
         },
         LibraryDb,
     },
@@ -67,7 +68,7 @@ impl Fixture {
     fn start(&self) -> Scheduler {
         Scheduler::start(
             self.db.clone(),
-            vec![Arc::new(SuggestTagsHandler::new(self.db.clone(), || {}))],
+            vec![Arc::new(SuggestTagsHandler::new(self.db.clone(), |_| {}))],
             Arc::new(Online),
             SchedulerConfig::default(),
             Box::new(|_| {}),
@@ -125,6 +126,289 @@ impl Fixture {
 }
 
 struct Online;
+
+#[test]
+fn automatic_acceptance_checks_existing_pending_tags_rejections_and_vetoes() {
+    let f = Fixture::new();
+    f.seed(6, "[量规作者] 合成标题 (Blue Archive) [AI生成]");
+    generate(&f.db, &[WorkId(2), WorkId(3)], || false, |_| {}).unwrap();
+    let pending = f
+        .items(2)
+        .into_iter()
+        .find(|item| item.namespace == Ns::Ip)
+        .unwrap();
+    let reject = f
+        .items(3)
+        .into_iter()
+        .find(|item| item.namespace == Ns::Ip)
+        .unwrap();
+    f.db.write(move |tx| {
+        repo::reject(tx, &[reject.id], 1)?;
+        let japanese = tags::get_or_create(tx, Ns::Ip, "ブルーアーカイブ", 1)?;
+        tx.execute("INSERT INTO tag_vetoes VALUES (4,?1,1)", [japanese])?;
+        tags::add_manual(tx, WorkId(5), japanese, 1)?;
+        let old_ai = tags::get_or_create(tx, Ns::Attribute, "ＡＩ 生成", 1)?;
+        tags::add_manual(tx, WorkId(5), old_ai, 1)?;
+        // 验证从旧字典留存的拒绝也会阻止规范名。
+        tx.execute(
+            "INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at)
+             VALUES (6,'ip','蔚蓝档案','蔚蓝档案',0.5,'filename','rejected',1,1)",
+            [],
+        )?;
+        settings::set(tx, &settings::Settings {
+            suggest_auto_accept: vec![Ns::Ip],
+            ..settings::Settings::default()
+        }, 1)
+    }).unwrap();
+    generate(&f.db, &[], || false, |_| {}).unwrap();
+    let items = f.items(1);
+    assert!(items.iter().any(|item| item.namespace == Ns::Author));
+    assert!(items.iter().any(|item| item.namespace == Ns::Attribute));
+    assert!(items.iter().all(|item| item.namespace != Ns::Ip));
+    assert!(f.items(2).iter().any(|item| item.id == pending.id));
+    for work in [3, 4, 5, 6] {
+        assert!(f.items(work).iter().all(|item| item.namespace != Ns::Ip));
+    }
+    assert!(f
+        .items(5)
+        .iter()
+        .all(|item| item.namespace != Ns::Attribute));
+    f.db.read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT work_id,t.name,wt.source,wt.confirmed,wt.confidence
+             FROM work_tags wt JOIN tags t ON t.id=wt.tag_id WHERE t.namespace='ip' ORDER BY work_id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((
+            row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, tags::TagSource>(2)?,
+            row.get::<_, bool>(3)?, row.get::<_, f64>(4)?,
+        )))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows, [
+            (1, "Blue Archive".to_owned(), tags::TagSource::Filename, true, 0.8),
+            (5, "ブルーアーカイブ".to_owned(), tags::TagSource::Manual, true, 1.0),
+        ]);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn user_alias_changes_rebuild_all_works_and_respect_raw_fields_and_whole_values() {
+    let f = Fixture::new();
+    f.seed(1, "[合成蓝图] 合成蓝图エルフ (蓝图) [AI生成]");
+    generate(&f.db, &[], || false, |_| {}).unwrap();
+    assert!(f.items(1).iter().any(|item| item.name == "AI generated"));
+    let ip =
+        f.db.write(|tx| {
+            let ip = tag_aliases::upsert(tx, None, " 蓝图 ", Some((Ns::Ip, "Blue Archive")), 1)?;
+            tag_aliases::upsert(tx, None, "ＡＩ生成", None, 2)?;
+            Ok(ip)
+        })
+        .unwrap();
+    assert_eq!(f.job_counts(), (1, 0));
+    assert_eq!(
+        f.db.write(|tx| tag_aliases::upsert(tx, None, " ai生成 ", None, 3))
+            .unwrap_err()
+            .code(),
+        ErrorCode::Conflict
+    );
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+    assert_eq!(
+        f.version(),
+        Some(format!("{}:2", naming::dictionary_version()))
+    );
+    let items = f.items(1);
+    assert!(items.iter().any(|item| item.namespace == Ns::Ip
+        && item.name == "Blue Archive"
+        && item.confidence == 0.9));
+    assert!(items
+        .iter()
+        .any(|item| item.namespace == Ns::Author && item.name == "合成蓝图"));
+    assert!(items
+        .iter()
+        .any(|item| item.namespace == Ns::Content && item.origin == Origin::Title));
+    assert!(items
+        .iter()
+        .all(|item| item.name != "蓝图" && item.namespace != Ns::Attribute));
+
+    f.db.write(move |tx| {
+        tx.execute(
+            "UPDATE editions SET name='[甲] 合成标题 (ブルーアーカイブ)'",
+            [],
+        )?;
+        tag_aliases::upsert(
+            tx,
+            Some(ip.id),
+            "ブルーアーカイブ",
+            Some((Ns::Character, "合成人物")),
+            4,
+        )
+    })
+    .unwrap();
+    f.wait_for_jobs(&scheduler, 2);
+    assert_eq!(
+        f.version(),
+        Some(format!("{}:3", naming::dictionary_version()))
+    );
+    let items = f.items(1);
+    assert!(items.iter().any(|item| item.name == "合成人物"
+        && item.namespace == Ns::Character
+        && item.confidence == 0.9));
+    assert!(items.iter().all(|item| item.namespace != Ns::Ip));
+    f.db.write(move |tx| tag_aliases::delete(tx, ip.id, 5))
+        .unwrap();
+    f.wait_for_jobs(&scheduler, 3);
+    assert_eq!(
+        f.version(),
+        Some(format!("{}:4", naming::dictionary_version()))
+    );
+    let items = f.items(1);
+    assert!(items
+        .iter()
+        .any(|item| item.name == "Blue Archive" && item.confidence == 0.8));
+    assert!(items.iter().all(|item| item.namespace != Ns::Character));
+}
+
+#[test]
+fn alias_change_during_generation_supersedes_the_old_snapshot_between_batches() {
+    let f = Fixture::new();
+    f.seed(501, "[甲] 合成标题 (合成旧原作)");
+    let batches = Cell::new(0);
+    generate(
+        &f.db,
+        &[],
+        || false,
+        |_| {
+            batches.set(batches.get() + 1);
+            f.db.write(|tx| {
+                tag_aliases::upsert(tx, None, "合成旧原作", Some((Ns::Ip, "合成新原作")), 1)
+            })
+            .unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(batches.get(), 1);
+    assert!(f.version().is_none());
+    assert!(f.items(501).is_empty());
+    assert_eq!(f.job_counts(), (1, 0));
+    let scheduler = f.start();
+    f.wait_for_jobs(&scheduler, 1);
+    for work in [1, 500, 501] {
+        let items = f.items(work);
+        assert!(items.iter().any(|item| item.name == "合成新原作"));
+        assert!(items.iter().all(|item| item.name != "合成旧原作"));
+    }
+}
+
+#[test]
+fn tag_merge_moves_all_records_with_priority_and_rename_merges_on_collision() {
+    let f = Fixture::new();
+    f.seed(5, "合成标题");
+    f.db.write(|tx| {
+        let from = tags::get_or_create(tx, Ns::Attribute, "官方中文", 1)?;
+        let to = tags::get_or_create(tx, Ns::Language, "中文", 1)?;
+        for (work, id, source, confidence, confirmed) in [
+            (1, from, tags::TagSource::Manual, 0.7, false),
+            (1, to, tags::TagSource::Rule, 0.6, true),
+            (2, from, tags::TagSource::Folder, 0.9, true),
+            (2, to, tags::TagSource::Plugin, 0.8, false),
+            (3, from, tags::TagSource::Filename, 0.5, true),
+        ] {
+            tags::add(tx, tags::WorkTag {
+                work_id: WorkId(work), tag_id: id, source, confidence, confirmed, created_at: 1,
+            })?;
+        }
+        tx.execute("INSERT INTO tag_vetoes VALUES (4,?1,1),(4,?2,2)", [from, to])?;
+        tx.execute_batch(
+            "INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at)
+             VALUES (3,'attribute','官方中文','官方中文',0.8,'filename','rejected',1,1),
+                    (3,'language','中文','中文',0.9,'filename','pending',1,1),
+                    (5,'attribute','官方中文','官方中文',0.9,'filename','pending',1,1);",
+        )?;
+        assert_eq!(tags::merge(tx, from, to)?, (1..=5).map(WorkId).collect::<Vec<_>>());
+        assert_eq!(tags::get(tx, from).unwrap_err().code(), ErrorCode::NotFound);
+        for (work, source, confidence) in [
+            (1, tags::TagSource::Manual, 0.7),
+            (2, tags::TagSource::Plugin, 0.8),
+            (3, tags::TagSource::Filename, 0.5),
+        ] {
+            let stored = tx.query_row(
+                "SELECT source,confidence,confirmed FROM work_tags WHERE work_id=?1 AND tag_id=?2",
+                rusqlite::params![work, to], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(stored, (source, confidence, true));
+        }
+        assert!(tags::is_vetoed(tx, WorkId(4), to)?);
+        assert!(repo::for_work(tx, WorkId(3))?.is_empty());
+        assert_eq!(repo::for_work(tx, WorkId(5))?[0].name, "中文");
+        let (renamed, _) = tags::rename(tx, to, "合成译文")?;
+        assert_eq!((renamed.id, renamed.name.as_str()), (to, "合成译文"));
+        let search_key: String = tx.query_row(
+            "SELECT search_key FROM tags WHERE id=?1",
+            [to],
+            |row| row.get(0),
+        )?;
+        assert_eq!(search_key, "合成译文");
+        let other = tags::get_or_create(tx, Ns::Language, "目标", 2)?;
+        let (renamed, affected) = tags::rename(tx, to, "目标")?;
+        assert_eq!((renamed.id, renamed.work_count), (other, 3));
+        assert_eq!(affected.len(), 5);
+        assert!(tags::is_vetoed(tx, WorkId(4), other)?);
+        assert_eq!(repo::for_work(tx, WorkId(5))?[0].name, "目标");
+        let rejected: String = tx.query_row(
+            "SELECT name FROM tag_suggestions WHERE work_id=3 AND state='rejected'", [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(rejected, "目标");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn tag_usage_pages_by_count_with_stable_ties_and_reports_aliases() {
+    let f = Fixture::new();
+    f.seed(2, "合成标题");
+    let ids =
+        f.db.write(|tx| {
+            let ip = tags::get_or_create(tx, Ns::Ip, "ブルーアーカイブ", 1)?;
+            let author = tags::get_or_create(tx, Ns::Author, "合成署名", 1)?;
+            let canonical = tags::get_or_create(tx, Ns::Ip, "Blue Archive", 1)?;
+            let ai = tags::get_or_create(tx, Ns::Attribute, "AI 生成", 1)?;
+            tags::add_manual(tx, WorkId(1), author, 1)?;
+            tags::add_manual(tx, WorkId(1), ip, 1)?;
+            tags::add_manual(tx, WorkId(2), ip, 1)?;
+            tags::add_manual(tx, WorkId(2), canonical, 1)?;
+            tag_aliases::upsert(tx, None, "合成署名", Some((Ns::Group, "合成小组")), 1)?;
+            Ok([ip, author, canonical, ai])
+        })
+        .unwrap();
+    f.db.read(|conn| {
+        let mut cursor = None;
+        for ((id, works), alias) in ids.into_iter().zip([2, 1, 1, 0]).zip([
+            Some("Blue Archive"),
+            Some("合成小组"),
+            None,
+            Some("AI generated"),
+        ]) {
+            let page = tags::usage(conn, None, None, cursor, 1)?;
+            assert_eq!(page.items.len(), 1);
+            let item = &page.items[0];
+            assert_eq!(
+                (item.tag.id, item.tag.work_count, item.alias_of.as_deref()),
+                (id, works, alias)
+            );
+            cursor = page.next;
+        }
+        assert!(cursor.is_none());
+        assert_eq!(
+            tags::usage(conn, Some(Ns::Ip), Some("archive"), None, 200)?.items[0]
+                .tag
+                .id,
+            ids[2]
+        );
+        Ok(())
+    })
+    .unwrap();
+}
 
 impl VolumeState for Online {
     fn is_online(&self, _: VolumeId) -> bool {

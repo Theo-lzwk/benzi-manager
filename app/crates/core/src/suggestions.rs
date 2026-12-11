@@ -2,7 +2,7 @@
 
 use crate::{
     db::{
-        repo::{jobs as repo, suggestions, JobId, WorkId},
+        repo::{jobs as repo, settings, suggestions, tag_aliases, JobId, WorkId},
         LibraryDb,
     },
     error::{DbError, ErrorCode},
@@ -16,13 +16,22 @@ const BATCH_SIZE: usize = 500;
 const VERSION_KEY: &str = "suggest.dict_version";
 const CANCELLED_VERSION_KEY: &str = "suggest.cancelled_dict_version";
 
+fn version(revision: i64) -> String {
+    let builtin = naming::dictionary_version();
+    if revision == 0 {
+        builtin.to_string()
+    } else {
+        format!("{builtin}:{revision}")
+    }
+}
+
 pub(crate) fn enqueue_if_stale(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
     let handled: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM meta WHERE key IN (?1,?2) AND value=?3)",
         params![
             VERSION_KEY,
             CANCELLED_VERSION_KEY,
-            naming::dictionary_version().to_string()
+            version(tag_aliases::revision(tx)?)
         ],
         |row| row.get(0),
     )?;
@@ -37,10 +46,7 @@ pub(crate) fn record_cancelled_rebuild(tx: &Transaction<'_>) -> Result<(), DbErr
     tx.execute(
         "INSERT INTO meta(key,value) VALUES (?1,?2)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![
-            CANCELLED_VERSION_KEY,
-            naming::dictionary_version().to_string()
-        ],
+        params![CANCELLED_VERSION_KEY, version(tag_aliases::revision(tx)?)],
     )?;
     Ok(())
 }
@@ -59,9 +65,15 @@ pub fn generate(
     db: &LibraryDb,
     works: &[WorkId],
     cancelled: impl Fn() -> bool,
-    on_batch: impl FnMut(usize),
+    mut on_batch: impl FnMut(usize),
 ) -> Result<(), JobError> {
-    generate_for_job(db, works, None, cancelled, on_batch)
+    generate_for_job(db, works, None, cancelled, |changes, _| on_batch(changes))
+}
+
+enum Batch {
+    Committed(usize, Vec<WorkId>),
+    Cancelled,
+    Superseded,
 }
 
 fn generate_for_job(
@@ -69,8 +81,15 @@ fn generate_for_job(
     works: &[WorkId],
     job: Option<JobId>,
     cancelled: impl Fn() -> bool,
-    mut on_batch: impl FnMut(usize),
+    mut on_batch: impl FnMut(usize, Vec<WorkId>),
 ) -> Result<(), JobError> {
+    let (revision, aliases) = db.read(|conn| {
+        let view = conn.unchecked_transaction()?;
+        Ok((
+            tag_aliases::revision(&view)?,
+            Arc::new(tag_aliases::Aliases::load(&view)?),
+        ))
+    })?;
     let mut selected = works.to_vec();
     selected.sort_unstable();
     selected.dedup();
@@ -124,28 +143,45 @@ fn generate_for_job(
         let mut batch: BTreeMap<_, Vec<_>> = ids.into_iter().map(|id| (id, Vec::new())).collect();
         for (id, name) in names {
             if let Some(items) = batch.get_mut(&id) {
-                items.extend(naming::suggest(&name));
+                items.extend(naming::suggest_with(&name, |pattern| aliases.get(pattern)));
             }
         }
         if cancelled() {
             return Err(JobError::Code(ErrorCode::Cancelled));
         }
-        let changed = db.write(move |tx| {
+        let aliases = aliases.clone();
+        let result = db.write(move |tx| {
             if cancellation_requested(tx, job)? {
-                return Ok(None);
+                return Ok(Batch::Cancelled);
             }
-            let now = now_ms();
-            let ip = suggestions::ip_names(tx)?;
+            // 别名修改已在同一个事务登记全量重建，旧快照不能再自动写标签。
+            if tag_aliases::revision(tx)? != revision {
+                return Ok(Batch::Superseded);
+            }
+            let mut ip = suggestions::ip_names(tx)?;
+            let settings = settings::get(tx)?;
+            let mut options = suggestions::Generation {
+                ip_names: &mut ip,
+                aliases: &aliases,
+                auto_accept: &settings.suggest_auto_accept,
+                now: now_ms(),
+            };
             let mut changed = 0;
+            let mut updated = Vec::new();
             for (id, items) in batch {
-                changed += suggestions::replace(tx, id, items, &ip, now)?;
+                let (pending, accepted) = suggestions::replace(tx, id, items, &mut options)?;
+                changed += pending + accepted;
+                if accepted != 0 {
+                    updated.push(id);
+                }
             }
-            Ok(Some(changed))
+            Ok(Batch::Committed(changed, updated))
         })?;
-        let Some(changed) = changed else {
-            return Err(JobError::Code(ErrorCode::Cancelled));
-        };
-        on_batch(changed);
+        match result {
+            Batch::Committed(changed, updated) => on_batch(changed, updated),
+            Batch::Cancelled => return Err(JobError::Code(ErrorCode::Cancelled)),
+            Batch::Superseded => return Ok(()),
+        }
         if after == max_id && full {
             break;
         }
@@ -158,10 +194,13 @@ fn generate_for_job(
             if cancellation_requested(tx, job)? {
                 return Ok(false);
             }
+            if tag_aliases::revision(tx)? != revision {
+                return Ok(true);
+            }
             tx.execute(
                 "INSERT INTO meta(key,value) VALUES (?1,?2)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![VERSION_KEY, naming::dictionary_version().to_string()],
+                params![VERSION_KEY, version(revision)],
             )?;
             tx.execute("DELETE FROM meta WHERE key=?1", [CANCELLED_VERSION_KEY])?;
             Ok(true)
@@ -176,12 +215,15 @@ fn generate_for_job(
 /// 持久化建议任务的处理器。每次成功执行或提交了部分变动后调用回调。
 pub struct SuggestTagsHandler {
     db: Arc<LibraryDb>,
-    on_changed: Box<dyn Fn() + Send + Sync>,
+    on_changed: Box<dyn Fn(Vec<WorkId>) + Send + Sync>,
 }
 
 impl SuggestTagsHandler {
     /// 创建建议任务处理器和提交后的通知回调。
-    pub fn new(db: Arc<LibraryDb>, on_changed: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(
+        db: Arc<LibraryDb>,
+        on_changed: impl Fn(Vec<WorkId>) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             db,
             on_changed: Box::new(on_changed),
@@ -210,15 +252,19 @@ impl JobHandler for SuggestTagsHandler {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut changed = false;
+        let mut updated = Vec::new();
         let result = generate_for_job(
             &self.db,
             &works,
             Some(job.id),
             || context.is_cancelled(),
-            |count| changed |= count != 0,
+            |count, works| {
+                changed |= count != 0;
+                updated.extend(works);
+            },
         );
         if changed || result.is_ok() {
-            (self.on_changed)();
+            (self.on_changed)(updated);
         }
         result.map(|()| JobOutcome::Done)
     }

@@ -114,6 +114,10 @@ macro_rules! tauri_command {
                 thumb_quality: field(&args, "thumbQuality", "thumbs.quality")?,
                 heart_ratings: field(&args, "heartRatings", "folders.heart_ratings")?,
                 log_level: field(&args, "logLevel", "log.level")?,
+                suggest_auto_accept: args
+                    .get("suggestAutoAccept")
+                    .map(|_| field(&args, "suggestAutoAccept", "suggest.auto_accept"))
+                    .transpose()?,
             };
             background(state.service()?, move |service| service.$name(settings)).await
         }
