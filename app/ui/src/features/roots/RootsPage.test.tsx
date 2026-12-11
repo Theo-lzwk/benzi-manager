@@ -1,0 +1,114 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { IpcError } from "../../ipc";
+import { RootsPage } from "./RootsPage";
+
+const path = "Z:/合成根目录";
+const root = { id: 1, displayName: "合成根目录" };
+
+function renderRoots() {
+  const reload = vi.fn();
+  render(
+    <RootsPage
+      roots={[]}
+      scanning={new Set()}
+      reload={reload}
+      removed={() => {}}
+    />,
+  );
+  return reload;
+}
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+test.each(["添加你的第一个资料库文件夹", "浏览…"])(
+  "点「%s」选文件夹后直接添加",
+  async (name) => {
+    const invoke = vi.fn((command: string) => {
+      if (command === "plugin:dialog|open") return path;
+      if (command === "roots_add") return root;
+      throw new Error(command);
+    });
+    mockIPC(invoke);
+    const reload = renderRoots();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name })),
+    );
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+      "plugin:dialog|open",
+      "roots_add",
+    ]);
+    expect(invoke).toHaveBeenCalledWith("plugin:dialog|open", {
+      options: { directory: true, multiple: false },
+    });
+    expect(invoke).toHaveBeenCalledWith("roots_add", { args: { path } });
+    expect(reload).toHaveBeenCalledOnce();
+  },
+);
+
+test("取消选择不添加文件夹，也保留原先输入的路径", async () => {
+  const invoke = vi.fn(() => null);
+  mockIPC(invoke);
+  const reload = renderRoots();
+  const input = screen.getByRole("textbox", { name: "添加资料库文件夹" });
+  fireEvent.change(input, { target: { value: path } });
+  await act(async () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "添加你的第一个资料库文件夹" }),
+    ),
+  );
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledWith("plugin:dialog|open", {
+    options: { directory: true, multiple: false },
+  });
+  expect(reload).not.toHaveBeenCalled();
+  expect(input).toHaveProperty("value", path);
+});
+
+test("选中的路径添加失败时留在输入框，可以编辑后手动重试", async () => {
+  let fail = true;
+  const invoke = vi.fn((command: string) => {
+    if (command === "plugin:dialog|open") return path;
+    if (command === "app_log") return null;
+    if (command === "roots_add" && fail) {
+      throw {
+        code: "already_exists",
+        message: "该根目录已存在",
+        detail: null,
+        retryable: false,
+      } satisfies IpcError;
+    }
+    if (command === "roots_add") return root;
+    throw new Error(command);
+  });
+  mockIPC(invoke);
+  const reload = renderRoots();
+  const input = screen.getByRole("textbox", { name: "添加资料库文件夹" });
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "浏览…" })),
+  );
+  expect(input).toHaveProperty("value", path);
+  const error = screen.getByRole("alert");
+  expect(error.textContent).toBe("该根目录已存在");
+  expect(error.previousElementSibling?.contains(input)).toBe(true);
+  expect(reload).not.toHaveBeenCalled();
+
+  fail = false;
+  const edited = path + "二";
+  fireEvent.change(input, { target: { value: edited } });
+  fireEvent.submit(input.closest("form")!);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledWith("roots_add", { args: { path: edited } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(reload).toHaveBeenCalledOnce();
+});
