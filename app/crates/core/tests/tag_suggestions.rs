@@ -468,6 +468,27 @@ fn merge_and_rename_keep_old_names_out_of_new_suggestions_and_accepted_tags() {
 }
 
 #[test]
+fn cross_namespace_merge_with_same_name_remembers_old_namespace() {
+    let f = Fixture::new();
+    f.seed(1, "合成标题");
+    f.db.write(|tx| {
+        let from = tags::get_or_create(tx, Ns::Circle, "合成甲", 1)?;
+        let to = tags::get_or_create(tx, Ns::Author, "合成甲", 1)?;
+        tags::merge(tx, from, to)?;
+        let aliases = tag_aliases::list(tx)?;
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].pattern, "合成甲");
+        assert_eq!(aliases[0].target, Some((Ns::Author, "合成甲".into())));
+        // 同一命名空间里只改大小写，不加别名
+        let to_upper = tags::get_or_create(tx, Ns::Author, "Synthetic B", 1)?;
+        tags::rename(tx, to_upper, "SYNTHETIC B")?;
+        assert_eq!(tag_aliases::list(tx)?.len(), 1);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn tag_merge_moves_all_records_with_priority_and_rename_merges_on_collision() {
     let f = Fixture::new();
     f.seed(5, "合成标题");
