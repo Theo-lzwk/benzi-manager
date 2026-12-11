@@ -94,7 +94,9 @@ pub(crate) fn remember_old_name(
     now: i64,
 ) -> Result<(), DbError> {
     let pattern_norm = normalize(&from.name);
-    if pattern_norm.trim() == normalize(name).trim() {
+    // 只有同一命名空间里归一化后同名（例如只改大小写）才不用记旧名；
+    // 跨命名空间合并时，旧写法要指向新的命名空间（S003 D3.1 §7.4.3）。
+    if from.namespace == namespace && pattern_norm.trim() == normalize(name).trim() {
         return Ok(());
     }
     // 已经指向旧标签的别名也跟随标签，连续改名后仍只需匹配一次。
