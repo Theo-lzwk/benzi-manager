@@ -7,6 +7,7 @@ use crate::{
 use benzi_core::{
     db::repo::{jobs as repo_jobs, roots, JobId, RootId, VolumeId},
     error::{DbError, ErrorCode},
+    index_copy::{self, CopySummary},
 };
 use benzi_ipc as wire;
 use rusqlite::{params, OptionalExtension, Transaction};
@@ -19,7 +20,7 @@ use std::{
 
 impl Service {
     pub(crate) fn roots_list(&self) -> Result<Vec<wire::RootDto>, wire::IpcError> {
-        let (roots, volumes, running) = self
+        let (roots, volumes, running, undecided) = self
             .db
             .read(|conn| {
                 let view = conn.unchecked_transaction()?;
@@ -30,7 +31,12 @@ impl Service {
                 let running = stmt
                     .query_map([], |r| r.get(0))?
                     .collect::<rusqlite::Result<HashSet<RootId>>>()?;
-                Ok((roots::list(&view)?, roots::list_volumes(&view)?, running))
+                Ok((
+                    roots::list(&view)?,
+                    roots::list_volumes(&view)?,
+                    running,
+                    index_copy::undecided_copies(&view)?,
+                ))
             })
             .map_err(database)?;
         let volumes: HashMap<_, _> = volumes.iter().map(|v| (v.id, v)).collect();
@@ -52,13 +58,18 @@ impl Service {
                     _ => wire::RootOfflineReason::VolumeOffline,
                 });
                 let scanning = running.contains(&root.id);
-                root_dto(
+                let pending = undecided
+                    .get(&root.id)
+                    .and_then(|summary| summary.or_else(|| path.and_then(load_index_copy_info)));
+                let mut dto = root_dto(
                     root,
                     volume.info.last_mount.as_deref(),
                     path,
                     reason,
                     scanning,
-                )
+                )?;
+                dto.pending_index_copy = pending.map(index_copy_dto);
+                Ok(dto)
             })
             .collect()
     }
@@ -130,21 +141,7 @@ impl Service {
         let last_mount = path_string(&mount)?;
         let stored_mount = last_mount.clone();
         let serial = info.serial;
-        let index_copy = match benzi_core::index_copy::load(&path) {
-            Ok(copy) => copy.map(|copy| {
-                let (works, editions) = copy.counts();
-                wire::IndexCopyInfo {
-                    written_at: copy.written_at,
-                    works: works as u32,
-                    editions: editions as u32,
-                }
-            }),
-            Err(e) => {
-                log::warn!("忽略无法解析的索引副本 kind={:?}", e.kind());
-                None
-            }
-        };
-        let hold = index_copy.is_some();
+        let index_copy = load_index_copy_info(&path);
         let root = self.write_root_change(&mut manifest, move |tx| {
             let now = now_ms();
             let volume_id = roots::upsert_volume(
@@ -170,8 +167,8 @@ impl Service {
                     added_at: now,
                 },
             )?;
-            if hold {
-                benzi_core::index_copy::hold_registration(tx, id)?;
+            if let Some(summary) = index_copy {
+                index_copy::hold_registration(tx, id, summary)?;
             }
             repo_jobs::enqueue(
                 tx,
@@ -191,7 +188,7 @@ impl Service {
         self.refresh_volume_status();
         self.wake();
         let mut dto = root_dto(root, Some(&last_mount), Some(&path), None, false)?;
-        dto.index_copy = index_copy;
+        dto.index_copy = index_copy.map(index_copy_dto);
         Ok(dto)
     }
 
@@ -379,6 +376,7 @@ fn root_dto(
         .unwrap_or_else(|| root.rel_path.clone());
     Ok(wire::RootDto {
         index_copy: None,
+        pending_index_copy: None,
         id: wire::RootId(root.id.0),
         volume_id: wire::VolumeId(root.volume_id.0),
         display_name: root.display_name,
@@ -393,6 +391,31 @@ fn root_dto(
         last_check_at: root.last_check_at,
         scanning,
     })
+}
+
+fn load_index_copy_info(path: &Path) -> Option<CopySummary> {
+    match index_copy::load(path) {
+        Ok(copy) => copy.map(|copy| {
+            let (works, editions) = copy.counts();
+            CopySummary {
+                written_at: copy.written_at,
+                works: works as u32,
+                editions: editions as u32,
+            }
+        }),
+        Err(error) => {
+            log::warn!("忽略无法解析的索引副本 kind={:?}", error.kind());
+            None
+        }
+    }
+}
+
+fn index_copy_dto(summary: CopySummary) -> wire::IndexCopyInfo {
+    wire::IndexCopyInfo {
+        written_at: summary.written_at,
+        works: summary.works,
+        editions: summary.editions,
+    }
 }
 
 fn bus_type(bus: benzi_platform::BusType) -> roots::BusType {

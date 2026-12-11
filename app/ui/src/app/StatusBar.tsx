@@ -6,7 +6,10 @@ import type {
   ServicesStatus,
 } from "../ipc";
 
-const phaseLabels: Record<Exclude<JobPhase, "scan" | "thumbs_gc">, string> = {
+const phaseLabels: Record<
+  Exclude<JobPhase, "scan" | "thumbs_gc" | "restore_index">,
+  string
+> = {
   cover: "封面",
   fingerprint: "指纹",
   verify: "校验",
@@ -50,13 +53,7 @@ export function StatusBar({
   const otherJobs =
     (jobs?.queued.reduce((count, n) => count + n, 0) ?? 0) +
     (jobs?.running ?? 0) -
-    phases.reduce(
-      (count, phase) =>
-        count +
-        phase.running +
-        (String(phase.phase) === "restore_index" ? 0 : phase.queued),
-      0,
-    );
+    phases.reduce((count, phase) => count + phase.running + phase.queued, 0);
   const scanPhase = phases.find((phase) => phase.phase === "scan");
   const directoryScans = scans.filter((scan) => scan.mode !== "verify");
   const active =
@@ -106,9 +103,8 @@ export function StatusBar({
       )}
       {phases.map(({ phase, queued, running, done, failed }) => {
         if (phase === "scan" || phase === "thumbs_gc") return null;
-        // 当前后端尚未上报恢复阶段。收到该阶段时，仅在运行期间显示。
-        if (String(phase) === "restore_index") {
-          return running > 0 ? (
+        if (phase === "restore_index") {
+          return queued + running > 0 ? (
             <span key={phase} role="status">
               正在恢复索引
             </span>
