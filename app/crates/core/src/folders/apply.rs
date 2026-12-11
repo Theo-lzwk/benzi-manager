@@ -327,8 +327,9 @@ fn series_id(tx: &Transaction<'_>, name: &str, now: i64) -> Result<Option<Series
 }
 
 fn write_batch(tx: &Transaction<'_>, works: &[(WorkId, Effects)], now: i64) -> Result<(), DbError> {
-    let mut clear_tags =
-        tx.prepare_cached("DELETE FROM work_tags WHERE work_id=?1 AND source='folder'")?;
+    let mut clear_tags = tx.prepare_cached(
+        "DELETE FROM work_tags WHERE work_id=?1 AND source='folder' AND confirmed=0",
+    )?;
     let mut clear_series =
         tx.prepare_cached("DELETE FROM work_series WHERE work_id=?1 AND source='folder'")?;
     let mut update = tx.prepare_cached(
