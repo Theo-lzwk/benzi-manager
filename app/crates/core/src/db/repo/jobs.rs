@@ -11,7 +11,7 @@ text_enum! {
         Fingerprint => "fingerprint", Cover => "cover", ScanFull => "scan_full",
         ScanIncremental => "scan_incremental", Verify => "verify",
         ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc",
-        SuggestTags => "suggest_tags",
+        SuggestTags => "suggest_tags", RestoreIndex => "restore_index",
     }
 }
 

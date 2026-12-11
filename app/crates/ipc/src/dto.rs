@@ -106,7 +106,15 @@ wire_structs! {
         bus_type: BusType,
         seek_penalty: Option<bool>,
     }
+    IndexCopyInfo {
+        #[ts(type = "number")]
+        written_at: i64,
+        works: u32,
+        editions: u32,
+    }
     RootDto {
+        #[ts(optional = nullable)]
+        index_copy: Option<IndexCopyInfo>,
         id: RootId,
         volume_id: VolumeId,
         display_name: String,
@@ -313,6 +321,9 @@ wire_structs! {
     }
     AppLogArgs { level: AppLogLevel, message: String }
     Settings {
+        #[ts(optional)]
+        #[serde(default)]
+        library_index_copy: Option<bool>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         scan_threads: Option<u32>,
         watch_quiet_secs: u32,
@@ -395,6 +406,7 @@ wire_structs! {
         sessions: u64,
     }
 
+    RestoreIndexArgs { root_id: RootId, #[ts(optional)] restore: Option<bool> }
     AddRootArgs { path: String }
     RemoveRootArgs { root_id: RootId }
     RescanArgs { root_id: RootId, mode: ScanMode }

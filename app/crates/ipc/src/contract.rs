@@ -15,6 +15,7 @@ macro_rules! ipc_commands {
             window_command window_is_fullscreen() -> bool;
             async roots_list() -> Vec<RootDto>;
             async roots_add(AddRootArgs) -> RootDto;
+            async roots_restore_index(RestoreIndexArgs) -> JobId;
             async roots_remove(RemoveRootArgs) -> ();
             async roots_rescan(RescanArgs) -> JobId;
             async volumes_list() -> Vec<VolumeDto>;

@@ -108,6 +108,10 @@ macro_rules! tauri_command {
             }
             let keep_auto_accept = args.get("suggestAutoAccept").is_none();
             let settings = Settings {
+                library_index_copy: args
+                    .get("libraryIndexCopy")
+                    .map(|_| field(&args, "libraryIndexCopy", "library.index_copy"))
+                    .transpose()?,
                 scan_threads: field(&args, "scanThreads", "scan.threads")?,
                 watch_quiet_secs: field(&args, "watchQuietSecs", "scan.watch_quiet_secs")?,
                 thumb_threads: field(&args, "thumbThreads", "thumbs.threads")?,

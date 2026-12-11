@@ -168,7 +168,7 @@ pub(super) fn discover(
                                 {
                                     return Err(ScanError::OutsideRoot);
                                 }
-                                list(root, p)
+                                list(root, p, s.defer_fingerprints)
                             })();
                             (p.clone(), result)
                         })

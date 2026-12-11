@@ -100,6 +100,20 @@ pub fn mounted_volumes() -> Result<MountedVolumes, PlatformError> {
     }
 }
 
+/// 给已存在的文件或文件夹加上隐藏属性，保留其他属性。Windows 以外什么都不做。
+/// 路径先规范化成扩展形式，不受 260 字符限制。
+pub fn set_hidden(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::set_hidden(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// 按卷序列号返回第一个匹配的真实盘符。单盘诊断可通过 `mounted_volumes` 获取。
 pub fn find_mount_by_serial(serial: u32) -> Result<Option<PathBuf>, PlatformError> {
     Ok(mounted_volumes()?
