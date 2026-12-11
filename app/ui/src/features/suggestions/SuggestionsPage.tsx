@@ -47,7 +47,9 @@ export function SuggestionsPage({
       : undefined;
   const [failed, setFailed] = useState<"append" | "refresh">();
   const [loading, setLoading] = useState(true);
-  const [confirm, setConfirm] = useState<number>();
+  const [confirm, setConfirm] = useState<
+    SuggestionsFilterArgs & { count: number; all: boolean }
+  >();
   const pending = useRef<AbortController>(null);
   const pages = useRef(0);
   const scroll = useRef<HTMLElement>(null);
@@ -167,11 +169,15 @@ export function SuggestionsPage({
     );
   }
 
-  function acceptWhere(expected: number) {
+  function acceptWhere({
+    namespace,
+    highOnly,
+    count,
+  }: NonNullable<typeof confirm>) {
     setConfirm(undefined);
     void run(
       () => commands.suggestionsAcceptWhere({ namespace, highOnly }),
-      expected,
+      count,
       refresh,
     );
   }
@@ -191,6 +197,21 @@ export function SuggestionsPage({
     >
       <div className="page-heading">
         <h2>待确认</h2>
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || !summary?.total}
+          onClick={() =>
+            setConfirm({
+              namespace: null,
+              highOnly: false,
+              count: summary?.total ?? 0,
+              all: true,
+            })
+          }
+        >
+          全部接受（{summary?.total ?? 0} 条）
+        </button>
       </div>
       <div className="suggestions-toolbar">
         <label>
@@ -225,7 +246,7 @@ export function SuggestionsPage({
         <button
           type="button"
           disabled={busy || loading || count === 0}
-          onClick={() => setConfirm(count)}
+          onClick={() => setConfirm({ namespace, highOnly, count, all: false })}
         >
           接受当前筛选下的全部
         </button>
@@ -317,8 +338,12 @@ export function SuggestionsPage({
       )}
       {confirm !== undefined && (
         <ConfirmDialog
-          title="接受当前筛选下的全部建议"
-          message={`将接受 ${confirm} 条标签建议。继续吗？`}
+          title={confirm.all ? "接受全部建议" : "接受当前筛选下的全部建议"}
+          message={
+            confirm.all
+              ? `接受全部 ${confirm.count} 条建议？`
+              : `将接受 ${confirm.count} 条标签建议。继续吗？`
+          }
           action="接受全部"
           onCancel={() => setConfirm(undefined)}
           onConfirm={() => acceptWhere(confirm)}

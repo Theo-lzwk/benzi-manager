@@ -60,9 +60,9 @@ const fields = [
   ["reader.direction", "阅读方向", "从右到左", "rtl"],
   ["reader.fit", "适应方式", "适应宽度", "width"],
   ["reader.spread", "页面布局", "双页", "double"],
-  ["reader.coverAlone", "封面单独", "关闭", "false"],
-  ["reader.animation", "翻页动画", "关闭", "false"],
-  ["reader.pinned", "固定工具栏", "开启", "true"],
+  ["reader.coverAlone", "封面单独", null, "false"],
+  ["reader.animation", "翻页动画", null, "false"],
+  ["reader.pinned", "固定工具栏", null, "true"],
 ] as const;
 
 function SharedControl({ name }: { name: PrefName }) {
@@ -97,24 +97,26 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     </>,
   );
   for (const [key, label, option, value] of fields) {
-    const group = screen.getByRole("group", { name: label });
-    const radio = within(group).getByRole<HTMLInputElement>("radio", {
-      name: option,
-    });
-    fireEvent.click(radio);
+    const control = option
+      ? within(
+          screen.getByRole("group", { name: label }),
+        ).getByRole<HTMLInputElement>("radio", { name: option })
+      : screen.getByRole("switch", { name: label });
+    fireEvent.click(control);
     expect(localStorage.getItem("benzi.ui." + key)).toBe(value);
     const shared = screen.getByRole("button", { name: key });
     expect(shared.textContent).toBe(value);
     fireEvent.click(shared);
-    expect(radio.checked).toBe(false);
+    if (control instanceof HTMLInputElement)
+      expect(control.checked).toBe(false);
+    else
+      expect(control.getAttribute("aria-checked")).toBe(
+        String(value === "false"),
+      );
     expect(localStorage.getItem("benzi.ui." + key)).toBe(uiPrefValues[key][0]);
   }
   await screen.findByRole("heading", { name: "日志" });
-  expect(
-    screen
-      .getAllByRole("heading", { level: 3 })
-      .map((heading) => heading.textContent),
-  ).toEqual([
+  const groups = [
     "常规",
     "资料库显示",
     "阅读器",
@@ -122,8 +124,37 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "扫描与封面",
     "日志",
     "关于",
-  ]);
+  ];
+  expect(screen.getAllByRole("heading", { level: 3 })).toEqual(
+    groups.map((name) => screen.getByRole("heading", { name, level: 3 })),
+  );
   expect(invoke.mock.calls.map(([name]) => name)).toEqual(["settings_get"]);
+});
+
+test("设置组收起和展开写入偏好，重新挂载后保留，开关显示开或关", async () => {
+  const { unmount } = mount();
+  const toggle = () => screen.getByRole("button", { name: "阅读器" });
+  const switchControl = () => screen.getByRole("switch", { name: "翻页动画" });
+  await screen.findByRole("heading", { name: "日志" });
+  expect(switchControl().textContent).toBe("开");
+  fireEvent.click(switchControl());
+  expect(switchControl().textContent).toBe("关");
+  fireEvent.click(toggle());
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("switch", { name: "翻页动画" })).toBeNull();
+  expect(localStorage.getItem("benzi.ui.settings.expanded")).toBe(
+    '{"reader":false}',
+  );
+  unmount();
+  mount();
+  await screen.findByRole("heading", { name: "日志" });
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle());
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(switchControl().textContent).toBe("关");
+  expect(localStorage.getItem("benzi.ui.settings.expanded")).toBe(
+    '{"reader":true}',
+  );
 });
 
 function change(name: string, value: string) {
@@ -236,6 +267,7 @@ test("保存写入后返回错误时，保留用户输入和对应项错误，�
   click("保存");
   await saveSettled();
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "settings_get",
     "settings_get",
     "settings_set",
     "settings_get",
