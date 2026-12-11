@@ -5,6 +5,7 @@ export function ReaderProgress({
   hidden,
   onFocus,
   onBlur,
+  onDragStart,
   onDragEnd,
   page,
   count,
@@ -15,6 +16,7 @@ export function ReaderProgress({
   hidden: boolean;
   onFocus: () => void;
   onBlur: () => void;
+  onDragStart: () => void;
   onDragEnd: () => void;
   page: number;
   count: number;
@@ -66,6 +68,7 @@ export function ReaderProgress({
           if (event.button !== 0 || drag.current) return;
           drag.current = { id: event.pointerId, index: page };
           setPreview(page);
+          onDragStart();
         }}
         onChange={(event) => {
           const index = event.currentTarget.valueAsNumber - 1;

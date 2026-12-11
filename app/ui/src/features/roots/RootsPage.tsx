@@ -6,8 +6,8 @@ import {
 } from "../../components/displays";
 import {
   ConfirmDialog,
-  EmptyState,
   errorMessage,
+  reportFailure,
 } from "../../components/Feedback";
 import { Icon } from "../../components/Icon";
 import {
@@ -39,6 +39,7 @@ export function RootsPage({
   removed: () => void;
 }) {
   const [path, setPath] = useState("");
+  const [addError, setAddError] = useState<string>();
   const [addedName, setAddedName] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -47,10 +48,11 @@ export function RootsPage({
   const { report, notify } = useFeedback();
 
   async function browse() {
+    if (adding || browsing) return;
     setBrowsing(true);
     try {
       const selected = await pickFolder();
-      if (selected !== null) setPath(selected);
+      if (selected !== null) await add(selected);
     } catch (error) {
       report(error);
     } finally {
@@ -58,16 +60,18 @@ export function RootsPage({
     }
   }
 
-  async function add() {
-    if (!path.trim() || adding || browsing) return;
+  async function add(candidate: string) {
+    if (!candidate.trim() || adding) return;
+    setPath(candidate);
+    setAddError(undefined);
     setAdding(true);
     try {
-      const root = await commands.rootsAdd({ path });
+      const root = await commands.rootsAdd({ path: candidate });
       setAddedName(root.displayName);
       setPath("");
       reload();
     } catch (error) {
-      report(error);
+      reportFailure(error, setAddError);
     } finally {
       setAdding(false);
     }
@@ -113,13 +117,15 @@ export function RootsPage({
         className="root-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void add();
+          if (!browsing) void add(path);
         }}
       >
         <label htmlFor="root-path">添加资料库文件夹</label>
         <div className="root-form-controls">
           <input
             id="root-path"
+            aria-invalid={addError ? true : undefined}
+            aria-describedby={addError ? "root-path-error" : undefined}
             placeholder="粘贴文件夹路径"
             value={path}
             onChange={(event) => setPath(event.target.value)}
@@ -140,6 +146,15 @@ export function RootsPage({
             <Icon name="plus" /> 添加
           </button>
         </div>
+        {addError && (
+          <p
+            id="root-path-error"
+            className="root-form-error text-danger"
+            role="alert"
+          >
+            {addError}
+          </p>
+        )}
       </form>
       {addedName !== undefined && (
         <div className="root-registration">
@@ -230,7 +245,17 @@ export function RootsPage({
           </article>
         );
       })}
-      {roots?.length === 0 && <EmptyState title="添加你的第一个资料库文件夹" />}
+      {roots?.length === 0 && (
+        <button
+          type="button"
+          className="empty-state root-empty-action"
+          disabled={adding || browsing}
+          onClick={() => void browse()}
+        >
+          <Icon name="folder" />
+          <span>添加你的第一个资料库文件夹</span>
+        </button>
+      )}
       {!roots && (
         <p role="status" className="loading">
           {error ? errorMessage(error) : "正在读取根目录…"}

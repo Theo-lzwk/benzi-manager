@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { FolderNodeDto, RootDto } from "../../ipc";
@@ -15,7 +16,7 @@ afterEach(() => {
   clearMocks();
 });
 
-test("显示合成系列名和署名标签，采用时提交清理后的系列名", async () => {
+test("每条建议显示为独立标签，采用时提交清理后的系列名", async () => {
   const root: RootDto = {
     id: 1,
     volumeId: 1,
@@ -52,8 +53,16 @@ test("显示合成系列名和署名标签，采用时提交清理后的系列�
   });
 
   render(<FoldersPage roots={[root]} revision={0} />);
-  await screen.findByText(
-    "建议：系列 · 雪原札记 · circle:模拟社团 · author:模拟画师",
+  const suggestions = await screen.findByRole("list", { name: "建议" });
+  expect(suggestions.classList.contains("folder-suggestions")).toBe(true);
+  expect(
+    within(suggestions)
+      .getAllByRole("listitem")
+      .map((label) => label.textContent),
+  ).toEqual(["建议：系列：雪原札记", "社团：模拟社团", "作者：模拟画师"]);
+  expect(screen.getByText(name).getAttribute("title")).toBe(name);
+  expect(screen.getByText("2 本").classList.contains("folder-count")).toBe(
+    true,
   );
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "采用" }));

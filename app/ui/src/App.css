@@ -346,6 +346,7 @@ button.icon-button {
   position: relative;
   z-index: 2;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
   margin: -8px 0 12px;
   padding: 10px 12px;
@@ -372,10 +373,20 @@ button.icon-button {
   gap: 6px;
 }
 .filter-groups fieldset {
-  margin: 0;
+  flex: none;
+  flex-wrap: wrap;
+  width: max-content;
   min-width: 0;
+  max-width: 100%;
+  margin: 0;
   padding: 0;
   border: 0;
+}
+.filter-groups fieldset > * {
+  flex: none;
+}
+.filter-groups fieldset .counted-option {
+  white-space: nowrap;
 }
 .filter-groups legend,
 .facet-field,
@@ -484,9 +495,11 @@ button.icon-button {
 }
 .status-segments {
   display: flex;
+  flex-wrap: wrap;
 }
-.status-segments button + button {
-  margin-inline-start: -1px;
+.filter-groups fieldset > .status-segments {
+  flex: 0 1 auto;
+  gap: 2px;
 }
 .status-bar,
 .collection-total,
@@ -890,6 +903,9 @@ button.icon-button {
 .root-form-controls input {
   flex: 1 1 200px;
 }
+.root-form-error {
+  margin-block-start: 8px;
+}
 .root-registration {
   display: flex;
   align-items: center;
@@ -1173,6 +1189,14 @@ button.icon-button {
   color: var(--text);
   font-size: 17px;
 }
+.root-empty-action {
+  width: 100%;
+  background: transparent;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+  white-space: normal;
+}
 
 dialog {
   color: var(--text);
@@ -1202,7 +1226,7 @@ dialog::backdrop {
 .viewer-layout {
   position: relative;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) 32px;
   background: #000;
 }
 .viewer-toolbar,
@@ -1213,7 +1237,7 @@ dialog::backdrop {
   gap: 8px;
   background: color-mix(in srgb, var(--panel) 88%, transparent);
 }
-.viewer-layout[data-pinned="false"] :is(.viewer-toolbar, .viewer-progress) {
+.viewer-layout[data-pinned="false"] .viewer-toolbar {
   position: absolute;
   inset-inline: 0;
   z-index: 1;
@@ -1225,10 +1249,11 @@ dialog::backdrop {
 }
 .viewer-progress {
   grid-row: 3;
-  inset-block-end: 0;
   position: relative;
+  padding: 0 calc(12ch + 12px) 0 12px;
+  background: transparent;
 }
-.viewer-layout[data-hidden="true"] :is(.viewer-toolbar, .viewer-progress) {
+.viewer :is(.viewer-toolbar, .viewer-progress)[data-hidden="true"] {
   opacity: 0;
   pointer-events: none;
 }
@@ -1268,7 +1293,7 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 .viewer-stage:focus-visible {
-  outline-offset: -2px;
+  outline: none;
 }
 .viewer-stage > p {
   text-align: center;
@@ -1410,20 +1435,17 @@ dialog::backdrop {
 }
 .viewer-progress input[type="range"] {
   min-width: 0;
+  min-height: 0;
+  height: 20px;
   flex: 1;
   accent-color: var(--accent);
 }
 .viewer-progress output {
   position: absolute;
-  left: 50%;
-  bottom: 100%;
-  transform: translateX(-50%);
-  min-width: 10ch;
-  padding: 5px 8px;
-  pointer-events: none;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel);
+  inset-inline-end: 12px;
+  width: 12ch;
+  color: #eee;
+  font-size: 12px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -1585,12 +1607,15 @@ dialog::backdrop {
   border-radius: var(--radius);
   background: var(--raised);
 }
+.history-cover.cover-fit-contain {
+  background: var(--panel);
+}
 .history-cover img {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+}
+.history-cover img[hidden] {
+  display: none;
 }
 .history-entry-text {
   position: relative;
@@ -2027,8 +2052,7 @@ button.danger {
 .folder-root,
 .folder-actions,
 .folder-name,
-.folder-value-form,
-.folder-suggestion {
+.folder-value-form {
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -2044,29 +2068,41 @@ button.danger {
   padding: 0;
 }
 
-.folder-branch .folder-branch {
-  margin-inline-start: 1.15rem;
-  padding-inline-start: 0.65rem;
-  border-inline-start: 1px solid var(--border);
-}
-
 .folder-row {
   display: grid;
-  grid-template-columns:
-    minmax(9rem, 1fr) minmax(7rem, auto) minmax(0, 1fr)
-    minmax(0, auto);
+  grid-template-columns: minmax(0, 2fr) 5rem 10.5rem minmax(0, 1fr) 4rem;
   gap: 0.7rem;
-  align-items: center;
+  align-items: start;
   padding-block: 0.55rem;
   border-block-end: 1px solid var(--border);
 }
 
+.folder-name {
+  min-height: 36px;
+}
+
 .folder-name span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 
-.folder-name small {
+.folder-count {
+  line-height: 36px;
   white-space: nowrap;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-meaning select {
+  width: 100%;
+}
+
+.folder-value-form {
+  margin-block-start: 6px;
 }
 
 .folder-value-form input {
@@ -2074,12 +2110,19 @@ button.danger {
   width: 100%;
 }
 
-@media (max-width: 960px) {
-  .folder-row {
-    grid-template-columns: minmax(0, 1fr) minmax(7rem, auto);
-  }
+.folder-suggestions {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding: 4px 0;
+  list-style: none;
+}
 
-  .folder-value:empty {
-    display: none;
-  }
+.folder-suggestions li {
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  background: var(--raised);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
