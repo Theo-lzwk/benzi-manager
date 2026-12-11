@@ -16,6 +16,8 @@ use std::{
     sync::{RwLock, RwLockReadGuard},
 };
 
+const MAX_JSON_BYTES: u64 = 256 * 1024 * 1024;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 /// 已解析的格式 1 副本。
@@ -175,12 +177,11 @@ pub fn load(root: &Path) -> io::Result<Option<IndexCopy>> {
     let Some(file) = files::open(root)? else {
         return Ok(None);
     };
-    const LIMIT: u64 = 256 * 1024 * 1024;
     let mut data = Vec::new();
     flate2::read::MultiGzDecoder::new(file)
-        .take(LIMIT + 1)
+        .take(MAX_JSON_BYTES + 1)
         .read_to_end(&mut data)?;
-    if data.len() as u64 > LIMIT {
+    if data.len() as u64 > MAX_JSON_BYTES {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
     let copy: IndexCopy = serde_json::from_slice(&data)?;
@@ -210,6 +211,10 @@ pub fn save_guarded<'a>(
         Ok(Some(view.query_row(include_str!("snapshot.sql"),rusqlite::params![id,env!("CARGO_PKG_VERSION"),now_ms()],|r|r.get::<_,String>(0))?))
     })?;
     if let Some(json) = json {
+        // 保留上一份可读取的副本，避免发布超过读取上限的自生成副本。
+        if json.len() as u64 > MAX_JSON_BYTES {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
         files::replace(root, enter, |file| {
             use std::io::Write;
             let mut gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
