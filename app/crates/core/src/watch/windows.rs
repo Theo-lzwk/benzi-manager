@@ -752,6 +752,28 @@ mod tests {
     }
 
     #[test]
+    fn index_copy_events_do_not_request_a_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let mut watcher = debouncer();
+        watcher.root = root.path().to_owned();
+        watcher.quiet = Duration::ZERO;
+        let directory = watcher.root.join(".benzi");
+        let temporary = directory.join("index.json.gz.tmp");
+        let index = directory.join("index.json.gz");
+
+        watcher.handle(Event::new(EventKind::Create(CreateKind::Folder)).add_path(directory));
+        watcher.handle(Event::new(EventKind::Create(CreateKind::File)).add_path(temporary.clone()));
+        watcher.handle(
+            Event::new(EventKind::Modify(ModifyKind::Name(
+                notify::event::RenameMode::Both,
+            )))
+            .add_path(temporary)
+            .add_path(index),
+        );
+        assert_eq!(watcher.take_ready(), None);
+    }
+
+    #[test]
     fn late_directory_modifications_do_not_repeat_a_batch() {
         let root = tempfile::tempdir().unwrap();
         let mut watcher = debouncer();
