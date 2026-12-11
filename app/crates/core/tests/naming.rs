@@ -169,8 +169,8 @@ fn trailing_round_segments_recognize_metadata_before_parody() {
 
     let parsed =
         parse("[甲] 星砂 （English） (Digital) (COMIC 星砂 12号) (试验原作) (官中) (附注)");
-    assert_eq!(parsed.languages, ["英文"]);
-    assert_eq!(parsed.attributes, ["DL版", "官方中文"]);
+    assert_eq!(parsed.languages, ["英文", "中文"]);
+    assert_eq!(parsed.attributes, ["DL版"]);
     assert_eq!(parsed.magazine.as_deref(), Some("COMIC 星砂"));
     assert_eq!(parsed.parody.as_deref(), Some("试验原作"));
     assert_eq!(parsed.unknown, ["附注"]);
@@ -241,15 +241,7 @@ fn suffixes_match_language_then_attribute_then_group() {
     assert_eq!(parsed.languages, ["中文", "英文", "日文", "韩文"]);
     assert_eq!(
         parsed.attributes,
-        [
-            "官方中文",
-            "无修正",
-            "DL版",
-            "全彩",
-            "AI 生成",
-            "机翻",
-            "连载中"
-        ]
+        ["无修正", "DL版", "全彩", "AI generated", "机翻", "连载中"]
     );
     assert_eq!(parsed.groups, ["试验原作·浮标汉化组"]);
     assert_eq!(parsed.unknown, ["  ＱＡ  ", "尾部杂项"]);
@@ -272,6 +264,99 @@ fn magazine_issue_numbers_are_removed() {
         assert_eq!(parsed.magazine.as_deref(), Some(expected));
         assert_eq!(parsed.parody.as_deref(), Some("异星模型"));
     }
+}
+
+#[test]
+fn trailing_rounds_exclude_events_parts_notes_and_magazines_from_ip() {
+    for event in [
+        "C87",
+        "こみトレ31",
+        "サンクリ2018 Summer",
+        "コミティア138",
+        "エアコミケ3",
+        "名華祭",
+        "IDOL STAR FESTIV@L 4",
+        "秋葉原超同人祭",
+        "Cレヴォ12",
+    ] {
+        let parsed = parse(&format!("[甲] 合成标题 ({event}) (试验原作)"));
+        assert_eq!(parsed.event.as_deref(), Some(event));
+        assert_eq!(parsed.parody.as_deref(), Some("试验原作"));
+        assert!(parsed.unknown.is_empty());
+    }
+    let parsed = parse("(C1) [甲] 合成标题 (C2)");
+    assert_eq!(parsed.event.as_deref(), Some("C1"));
+    assert!(parsed.parody.is_none());
+    assert_eq!(parsed.unknown, ["C2"]);
+    for part in ["1", "2-6", "7~8", "上", "後編", "第5话"] {
+        let parsed = parse(&format!("[甲] 合成标题 （{part}） [完結編] (试验原作)"));
+        assert_eq!(parsed.title, format!("合成标题 （{part}） [完結編]"));
+        assert_eq!(parsed.parody.as_deref(), Some("试验原作"));
+        assert!(parsed.unknown.is_empty());
+        assert!(!parsed.tolerant);
+    }
+    for note in [
+        "オリジナル",
+        "オリ",
+        "Original",
+        "原创",
+        "よろず",
+        "Various",
+        "別スキャン",
+    ] {
+        let parsed = parse(&format!("[甲] 合成标题 ({note}) (试验原作)"));
+        assert_eq!(parsed.parody.as_deref(), Some("试验原作"));
+        assert_eq!(parsed.unknown, [note]);
+    }
+    let parsed = parse("[甲] 合成标题 (Decensored) (WEEKLY合成刊 2025 No.41)");
+    assert_eq!(parsed.attributes, ["无修正"]);
+    assert_eq!(parsed.magazine.as_deref(), Some("WEEKLY合成刊"));
+    assert!(parsed.parody.is_none());
+    assert!(parsed.unknown.is_empty());
+    let parsed = parse("（2-6） [甲] 合成标题");
+    assert_eq!(parsed.title, "（2-6） 合成标题");
+    assert_eq!(parsed.authors, ["甲"]);
+    assert!(parsed.unknown.is_empty());
+    assert_eq!(parse("(2-6)").unknown, ["2-6"]);
+}
+
+#[test]
+fn filename_metadata_normalizes_language_attribute_and_escaped_ip() {
+    let parsed = parse("[甲] 合成标题 (合成%3a星%2f月%3F) [官中] [AI生成]");
+    assert_eq!(parsed.parody.as_deref(), Some("合成:星/月?"));
+    assert_eq!(parsed.languages, ["中文"]);
+    assert_eq!(parsed.attributes, ["AI generated"]);
+    assert!(parse("合成标题 (官方中文)").attributes.is_empty());
+    assert_eq!(parse("合成标题 (買動漫授權中文版)").languages, ["中文"]);
+}
+
+#[test]
+fn builtin_ip_aliases_use_canonical_name_and_confidence() {
+    for (alias, canonical) in [
+        ("ブルーアーカイブ", "Blue Archive"),
+        ("蔚蓝档案", "Blue Archive"),
+        ("Blue_Archive", "Blue Archive"),
+        ("Arknights：Endfield", "Arknights: Endfield"),
+        ("Arknights%3A Endfield", "Arknights: Endfield"),
+        ("Fate_Grand Order", "Fate/Grand Order"),
+        ("FateGrand Order", "Fate/Grand Order"),
+    ] {
+        let suggestions = suggest(&format!("[甲] 合成标题 ({alias})"));
+        let ip = suggestions
+            .iter()
+            .find(|item| item.namespace == Ns::Ip)
+            .unwrap();
+        assert_eq!((ip.name.as_str(), ip.confidence), (canonical, 0.8));
+    }
+    let suggestions = suggest("[甲] 合成标题 (ポケットモンスター サン・ムーン)");
+    let ip = suggestions
+        .iter()
+        .find(|item| item.namespace == Ns::Ip)
+        .unwrap();
+    assert_eq!(
+        (ip.name.as_str(), ip.confidence),
+        ("ポケットモンスター サン・ムーン", 0.5)
+    );
 }
 
 #[test]

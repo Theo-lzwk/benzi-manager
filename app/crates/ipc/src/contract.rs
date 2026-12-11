@@ -30,6 +30,12 @@ macro_rules! ipc_commands {
             async works_set_rating(WorksRatingArgs) -> ();
             async works_tag_counts(WorksArgs) -> Vec<TagCount>;
             async tags_list(TagsListArgs) -> Vec<TagDto>;
+            async tags_usage(TagsUsageArgs) -> TagUsagePage;
+            async tags_merge(TagsMergeArgs) -> u32;
+            async tags_rename(TagsRenameArgs) -> TagDto;
+            async tag_aliases_list() -> Vec<TagAliasDto>;
+            async tag_aliases_upsert(TagAliasUpsertArgs) -> TagAliasDto;
+            async tag_aliases_delete(TagAliasDeleteArgs) -> ();
             async folders_list(FoldersArgs) -> Vec<FolderNodeDto>;
             async folder_rule_set(FolderRuleArgs) -> JobId;
             async edition_open(EditionArgs) -> OpenEditionResult;
