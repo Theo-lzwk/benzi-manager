@@ -100,6 +100,14 @@ export function StatusBar({
       )}
       {phases.map(({ phase, queued, running, done, failed }) => {
         if (phase === "scan" || phase === "thumbs_gc") return null;
+        // 当前后端尚未上报恢复阶段。收到该阶段时，仅在运行期间显示。
+        if (String(phase) === "restore_index") {
+          return running > 0 ? (
+            <span key={phase} role="status">
+              正在恢复索引
+            </span>
+          ) : null;
+        }
         const total = done + failed + queued + running;
         return (
           <PhaseBar
