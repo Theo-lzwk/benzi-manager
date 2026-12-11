@@ -269,18 +269,20 @@ test("阅读器控件与指针一起隐藏并唤醒，Tab 聚焦控件时保持�
   expectHidden(false);
 });
 
-test("鼠标点击全屏或拖完进度条后，控件在 2 秒后一起隐藏", async () => {
+test("窗口模式下点击按钮或拖完进度条后，控件在 2 秒后一起隐藏", async () => {
   vi.useFakeTimers();
   const { container } = await open();
   const toolbar = container.querySelector(".viewer-toolbar");
   const progress = container.querySelector(".viewer-progress");
   const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
-  const fullscreen = screen.getByRole("button", { name: "全屏" });
-  act(() => fullscreen.focus());
-  await act(async () => fireEvent.click(fullscreen, { detail: 1 }));
+  const animation = screen.getByRole("button", { name: "翻页动画" });
+  act(() => animation.focus());
+  fireEvent.click(animation, { detail: 1 });
   expect(document.activeElement).toBe(viewport());
-  expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
-  await advance(2000);
+  expect(animation.getAttribute("aria-pressed")).toBe("false");
+  await advance(1999);
+  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  await advance(1);
   expect(toolbar?.getAttribute("data-hidden")).toBe("true");
   expect(progress?.getAttribute("data-hidden")).toBe("true");
 
@@ -297,6 +299,83 @@ test("鼠标点击全屏或拖完进度条后，控件在 2 秒后一起隐藏",
   await advance(2000);
   expect(toolbar?.getAttribute("data-hidden")).toBe("true");
   expect(progress?.getAttribute("data-hidden")).toBe("true");
+});
+
+test("进入全屏即隐藏，上下边缘独立显示，指针在页面静止 1 秒后隐藏", async () => {
+  vi.useFakeTimers();
+  const { container } = await open();
+  const layout = container.querySelector<HTMLElement>(".viewer-layout")!;
+  const toolbar = layout.querySelector<HTMLElement>(".viewer-toolbar")!;
+  const progress = layout.querySelector(".viewer-progress")!;
+  vi.spyOn(layout, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 900, 600),
+  );
+  vi.spyOn(toolbar, "offsetHeight", "get").mockReturnValue(52);
+  const state = () =>
+    [toolbar, progress, layout].map((element) =>
+      element.getAttribute("data-hidden"),
+    );
+
+  const button = screen.getByRole("button", { name: "全屏" });
+  act(() => button.focus());
+  await act(async () => fireEvent.click(button, { detail: 1 }));
+  expect(state()).toEqual(["true", "true", "true"]);
+
+  fireEvent.mouseMove(viewport(), { clientY: 51 });
+  expect(state()).toEqual(["false", "true", "false"]);
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(state()).toEqual(["false", "true", "false"]);
+  fireEvent.mouseMove(viewport(), { clientY: 52 });
+  expect(state()).toEqual(["true", "true", "false"]);
+
+  fireEvent.mouseMove(viewport(), { clientY: 552 });
+  expect(state()).toEqual(["true", "false", "false"]);
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(state()).toEqual(["true", "false", "false"]);
+  fireEvent.mouseMove(viewport(), { clientY: 551 });
+  expect(state()).toEqual(["true", "true", "false"]);
+  await act(() => vi.advanceTimersByTimeAsync(999));
+  expect(state()).toEqual(["true", "true", "false"]);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(state()).toEqual(["true", "true", "true"]);
+});
+
+test("全屏时键盘焦点和页码输入保留相应控件，拖动期间保留进度条", async () => {
+  const { container } = await open();
+  const toolbar = container.querySelector(".viewer-toolbar");
+  const progress = container.querySelector(".viewer-progress");
+  await act(async () => press("F11"));
+
+  const pin = screen.getByRole("button", { name: "固定工具栏" });
+  act(() => pin.focus());
+  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
+  const slider = screen.getByRole("slider");
+  act(() => slider.focus());
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+  expect(progress?.getAttribute("data-hidden")).toBe("false");
+  fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+  act(() => viewport().focus());
+  expect(progress?.getAttribute("data-hidden")).toBe("false");
+  fireEvent.pointerUp(window, { pointerId: 1 });
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
+
+  press("2");
+  expect(screen.getByRole("spinbutton", { name: "跳转页码" })).toBeTruthy();
+  expect(toolbar?.getAttribute("data-hidden")).toBe("false");
+  act(() => viewport().focus());
+  expect(toolbar?.getAttribute("data-hidden")).toBe("true");
+});
+
+test("全屏隐藏进度条后，它仍与阅读区同在阅读器布局中", async () => {
+  const { container } = await open();
+  const layout = container.querySelector(".viewer-layout");
+  const progress = container.querySelector(".viewer-progress");
+  expect(progress?.previousElementSibling).toBe(viewport().parentElement);
+  expect(progress?.parentElement).toBe(layout);
+  await act(async () => press("F11"));
+  expect(progress?.getAttribute("data-hidden")).toBe("true");
+  expect(progress?.parentElement).toBe(layout);
 });
 
 test("固定工具栏后两处控件保持显示，图标按钮均有提示和可访问名称", async () => {
@@ -319,12 +398,13 @@ test("固定工具栏后两处控件保持显示，图标按钮均有提示和�
   expect(pin.getAttribute("aria-pressed")).toBe("true");
   expect(layout?.getAttribute("data-pinned")).toBe("true");
   expect(localStorage.getItem("benzi.ui.reader.pinned")).toBe("true");
+  await act(async () => press("F11"));
+  fireEvent.mouseLeave(layout!);
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(toolbar?.getAttribute("data-hidden")).toBe("false");
   expect(progress?.getAttribute("data-hidden")).toBe("false");
   fireEvent.click(screen.getByRole("button", { name: "取消固定" }));
   expect(layout?.getAttribute("data-pinned")).toBe("false");
-  await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(toolbar?.getAttribute("data-hidden")).toBe("true");
   expect(progress?.getAttribute("data-hidden")).toBe("true");
 });

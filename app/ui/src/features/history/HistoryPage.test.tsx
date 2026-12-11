@@ -18,6 +18,7 @@ import {
   type HistoryPage as HistoryPageData,
 } from "../../ipc";
 import { createLibraryMock } from "../../mocks/libraryMock";
+import { writeUiPref } from "../../state/uiPrefs";
 import { HistoryPage } from "./HistoryPage";
 import { historyGroups, readingDuration, readingTime } from "./historyDates";
 
@@ -59,6 +60,24 @@ function entry(
     ...changes,
   };
 }
+
+test("历史封面随偏好切换完整与裁切样式", async () => {
+  writeUiPref("coverFit", "contain");
+  mockIPC(
+    () => ({ entries: [entry(1)], next: null }) satisfies HistoryPageData,
+  );
+  render(<HistoryPage openViewer={() => {}} openDetail={() => {}} />);
+  const row = await screen.findByRole("button", {
+    name: "继续阅读 示例阅读 1",
+  });
+  const cover = row.querySelector(".history-cover");
+  expect(cover?.querySelector(".cover-picture")).toBeTruthy();
+  expect(cover?.classList.contains("cover-fit-contain")).toBe(true);
+  act(() => writeUiPref("coverFit", "crop"));
+  await waitFor(() =>
+    expect(row.querySelector(".cover-fit-crop")).toBeTruthy(),
+  );
+});
 
 test.each([
   ["volume_offline", "磁盘未连接"],
