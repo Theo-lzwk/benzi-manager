@@ -17,6 +17,11 @@ use std::{
 };
 
 const ROOT: RootId = RootId(1);
+const COPY_SUMMARY: index_copy::CopySummary = index_copy::CopySummary {
+    written_at: 0,
+    works: 1,
+    editions: 1,
+};
 
 fn db_at(dir: &Path) -> LibraryDb {
     let db = LibraryDb::open(dir).unwrap();
@@ -113,7 +118,7 @@ fn root_folder_copy_restores_after_mtime_changes_without_rehashing() {
     fs::remove_dir_all(&data).unwrap();
     let db = db_at(&data);
     let copy = index_copy::load(&root).unwrap().unwrap();
-    db.write(|tx| index_copy::hold_registration(tx, ROOT))
+    db.write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
         .unwrap();
     scan(&db, &root, ScanMode::Full);
     assert_ne!(
@@ -211,7 +216,7 @@ fn synthetic_round_trip_and_merge() {
     let db = db_at(&data);
     let copy = index_copy::load(&root).unwrap().unwrap();
     assert_eq!(copy.counts(), (2, 2));
-    db.write(|tx| index_copy::hold_registration(tx, ROOT))
+    db.write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
         .unwrap();
     page(&root, "合成新增", b"three");
     page(&root, ".benzi/模拟干扰", b"ignored");
@@ -329,7 +334,7 @@ fn only_identical_files_reuse_fingerprints_and_siblings_rejoin_one_work() {
     let copy = index_copy::load(&root).unwrap().unwrap();
     assert_eq!(copy.counts(), (4, 5));
     let db = db_at(&temp.path().join("target"));
-    db.write(|tx| index_copy::hold_registration(tx, ROOT))
+    db.write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
         .unwrap();
     scan(&db, &root, ScanMode::Full);
     assert_eq!(
@@ -496,7 +501,7 @@ fn benchmark_2500() {
         let start = Instant::now();
         let copy = index_copy::load(&root).unwrap().unwrap();
         restore_db
-            .write(|tx| index_copy::hold_registration(tx, ROOT))
+            .write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
             .unwrap();
         scan(&restore_db, &root, ScanMode::Full);
         let counts = restore_db

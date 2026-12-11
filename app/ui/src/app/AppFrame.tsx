@@ -38,6 +38,7 @@ import { LibraryStore } from "../state/libraryStore";
 import { useUiPref } from "../state/uiPrefs";
 import { useIpcEvent } from "../state/useIpcEvent";
 import { useResource } from "../state/useResource";
+import { IndexCopyPrompt } from "./IndexCopyPrompt";
 import { SettingsPage } from "./SettingsPage";
 import { StatusBar } from "./StatusBar";
 import { WindowClose } from "./WindowClose";
@@ -412,6 +413,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         roots={roots.value}
         services={startup}
       />
+      <IndexCopyPrompt roots={roots.value} reload={roots.reload} />
       {detail !== undefined && (
         <DetailDrawer
           key={detail}

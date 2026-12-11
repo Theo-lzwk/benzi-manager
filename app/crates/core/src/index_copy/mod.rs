@@ -2,7 +2,7 @@
 mod files;
 mod restore;
 pub mod tracking;
-pub use restore::{finish_registration, hold_registration, pending, restore};
+pub use restore::{finish_registration, hold_registration, pending, restore, undecided_copies};
 
 use crate::{
     db::{repo::RootId, LibraryDb},
@@ -17,6 +17,14 @@ use std::{
 };
 
 const MAX_JSON_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 可随待决标记保存的副本摘要。
+#[derive(Clone, Copy, Deserialize)]
+pub struct CopySummary {
+    pub written_at: i64,
+    pub works: u32,
+    pub editions: u32,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
