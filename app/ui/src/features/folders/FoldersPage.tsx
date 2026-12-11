@@ -15,6 +15,7 @@ import {
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import { useResource } from "../../state/useResource";
+import { splitTagInput, tagNames } from "../detail/tagNames";
 
 const meanings: Record<FolderMeaning, string> = {
   none: "没有含义",
@@ -38,9 +39,13 @@ function sameRule(first: FolderRuleDto | null, second: FolderRuleDto) {
 
 function describe(rule: FolderRuleDto) {
   if (rule.value === null) return meanings[rule.meaning];
-  const value =
-    rule.meaning === "rating" ? Number(rule.value) / 4 + " 颗心" : rule.value;
-  return meanings[rule.meaning] + " · " + value;
+  if (rule.meaning === "rating") return `评分 · ${Number(rule.value) / 4} 颗心`;
+  return meanings[rule.meaning] + "：" + rule.value;
+}
+
+function describeTag(tag: string) {
+  const { namespace, prefix } = splitTagInput(tag);
+  return namespace === null ? tag : tagNames[namespace] + "：" + prefix;
 }
 
 async function collectSuggestions(rootId: RootId) {
@@ -196,6 +201,7 @@ function FolderTree({
       <Branch
         rootId={rootId}
         parent={null}
+        depth={0}
         revision={revision + editRevision}
         disabled={busy || !!proposal}
         save={save}
@@ -218,12 +224,14 @@ function FolderTree({
 function Branch({
   rootId,
   parent,
+  depth,
   revision,
   disabled,
   save,
 }: {
   rootId: RootId;
   parent: string | null;
+  depth: number;
   revision: number;
   disabled: boolean;
   save: SaveRule;
@@ -250,6 +258,7 @@ function Branch({
         <FolderRow
           key={node.relPath}
           node={node}
+          depth={depth}
           revision={revision}
           disabled={disabled}
           save={save}
@@ -261,11 +270,13 @@ function Branch({
 
 function FolderRow({
   node,
+  depth,
   revision,
   disabled,
   save,
 }: {
   node: FolderNodeDto;
+  depth: number;
   revision: number;
   disabled: boolean;
   save: SaveRule;
@@ -280,7 +291,10 @@ function FolderRow({
   return (
     <li>
       <div className="folder-row">
-        <div className="folder-name">
+        <div
+          className="folder-name"
+          style={{ paddingInlineStart: `min(${depth * 1.15}rem, 35%)` }}
+        >
           {node.hasChildren && (
             <button
               type="button"
@@ -291,32 +305,32 @@ function FolderRow({
               {expanded ? "▾" : "▸"}
             </button>
           )}
-          <span>{node.name}</span>
-          <small className="muted">{node.bookCount} 本</small>
+          <span title={node.name}>{node.name}</span>
         </div>
-        <select
-          aria-label={node.name + "的含义"}
-          value={meaning ?? ""}
-          disabled={disabled}
-          onChange={(event) => {
-            const next = event.target.value as FolderMeaning;
-            const rating =
-              node.suggested?.meaning === "rating"
-                ? node.suggested.value
-                : "12";
-            void save(node, next, next === "rating" ? rating : null);
-          }}
-        >
-          <option value="" disabled>
-            尚未设置
-          </option>
-          {Object.entries(meanings).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
+        <small className="folder-count muted">{node.bookCount} 本</small>
+        <div className="folder-meaning">
+          <select
+            aria-label={node.name + "的含义"}
+            value={meaning ?? ""}
+            disabled={disabled}
+            onChange={(event) => {
+              const next = event.target.value as FolderMeaning;
+              const rating =
+                node.suggested?.meaning === "rating"
+                  ? node.suggested.value
+                  : "12";
+              void save(node, next, next === "rating" ? rating : null);
+            }}
+          >
+            <option value="" disabled>
+              尚未设置
             </option>
-          ))}
-        </select>
-        <div className="folder-value">
+            {Object.entries(meanings).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
           {meaning === "rating" && (
             <Rating
               value={Number(node.rule?.value) / 2}
@@ -337,11 +351,13 @@ function FolderRow({
           )}
         </div>
         {suggested && (
-          <div className="folder-suggestion">
-            <span>
-              建议：
-              {[describe(suggested), ...(node.suggestedTags ?? [])].join(" · ")}
-            </span>
+          <>
+            <ul className="folder-suggestions" aria-label="建议">
+              <li>建议：{describe(suggested)}</li>
+              {node.suggestedTags?.map((tag) => (
+                <li key={tag}>{describeTag(tag)}</li>
+              ))}
+            </ul>
             <button
               type="button"
               disabled={disabled}
@@ -351,13 +367,14 @@ function FolderRow({
             >
               采用
             </button>
-          </div>
+          </>
         )}
       </div>
       {expanded && node.hasChildren && (
         <Branch
           rootId={node.rootId}
           parent={node.relPath}
+          depth={depth + 1}
           revision={revision}
           disabled={disabled}
           save={save}

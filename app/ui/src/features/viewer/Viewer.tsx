@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
+  type MouseEvent,
   type Ref,
 } from "react";
 import { hasEditingMenu } from "../../components/editable";
@@ -28,6 +29,7 @@ import { ReaderViewport, fitLabels } from "./ReaderViewport";
 import { pageLabel, pagesIn, screenAt } from "./spread";
 
 const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
+const fullscreenEdgeHeight = 48;
 const fits = ["window", "width", "original"] as const;
 const fitIcons = {
   window: "fitWindow",
@@ -79,7 +81,13 @@ export function Viewer({
   }>();
   const [jump, setJump] = useState<string>();
   const [fullscreen, setFullscreen] = useState(false);
-  const [toolbarHidden, setToolbarHidden] = useState(false);
+  const [windowControlsHidden, setWindowControlsHidden] = useState(false);
+  const [hoveredEdge, setHoveredEdge] = useState<"toolbar" | "progress">();
+  const [focusedControls, setFocusedControls] = useState<
+    "toolbar" | "progress"
+  >();
+  const [cursorMoving, setCursorMoving] = useState(false);
+  const [draggingProgress, setDraggingProgress] = useState(false);
   const [landscapes, setLandscapes] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
@@ -89,6 +97,7 @@ export function Viewer({
   const toolbar = useRef<HTMLElement>(null);
   const progressBar = useRef<HTMLElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const cursorTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const stage = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -130,6 +139,10 @@ export function Viewer({
     };
   }, [report]);
 
+  useEffect(() => {
+    stage.current?.focus({ preventScroll: true });
+  }, []);
+
   function saveProgress() {
     const args = { editionId, page: currentPage.current };
     const write = async () => {
@@ -151,7 +164,6 @@ export function Viewer({
   const heartbeat = useEffectEvent(saveProgress);
   useEffect(() => {
     if (!edition || edition.pageCount === 0) return;
-    stage.current?.focus({ preventScroll: true });
     const timer = setInterval(() => heartbeat(), 20_000);
     return () => {
       clearInterval(timer);
@@ -168,25 +180,56 @@ export function Viewer({
 
   const scheduleHide = useCallback(() => {
     clearTimeout(hideTimer.current);
-    if (pinned === "true") return;
+    if (fullscreen || pinned === "true" || draggingProgress) return;
     hideTimer.current = setTimeout(() => {
       const focused = document.activeElement;
       if (
         !toolbar.current?.contains(focused) &&
         !progressBar.current?.contains(focused)
       )
-        setToolbarHidden(true);
+        setWindowControlsHidden(true);
     }, 2000);
-  }, [pinned]);
+  }, [draggingProgress, fullscreen, pinned]);
 
   useEffect(() => {
     scheduleHide();
     return () => clearTimeout(hideTimer.current);
   }, [scheduleHide]);
 
+  useEffect(() => () => clearTimeout(cursorTimer.current), []);
+
   function wakeToolbar() {
-    setToolbarHidden(false);
+    if (fullscreen) return;
+    setWindowControlsHidden(false);
     scheduleHide();
+  }
+
+  function clearPointer() {
+    clearTimeout(cursorTimer.current);
+    setHoveredEdge(undefined);
+    setCursorMoving(false);
+  }
+
+  function movePointer(event: MouseEvent<HTMLDivElement>) {
+    if (!fullscreen) {
+      wakeToolbar();
+      return;
+    }
+    const { top, bottom } = event.currentTarget.getBoundingClientRect();
+    const topHeight = Math.max(
+      fullscreenEdgeHeight,
+      toolbar.current?.offsetHeight ?? 0,
+    );
+    setHoveredEdge(
+      event.clientY - top < topHeight
+        ? "toolbar"
+        : event.clientY >= bottom - fullscreenEdgeHeight
+          ? "progress"
+          : undefined,
+    );
+    clearTimeout(cursorTimer.current);
+    setCursorMoving(true);
+    cursorTimer.current = setTimeout(() => setCursorMoving(false), 1000);
   }
 
   async function setWindowFullscreen(next: boolean) {
@@ -195,6 +238,8 @@ export function Viewer({
     fullscreenTouched.current = true;
     try {
       await commands.windowSetFullscreen({ fullscreen: next });
+      clearPointer();
+      setWindowControlsHidden(false);
       setFullscreen(next);
       return true;
     } catch (failure) {
@@ -363,7 +408,24 @@ export function Viewer({
     animation === "true" && !reduceMotion && slide?.first === screen.first
       ? ` viewer-slide-${slide.side}`
       : "";
-  const controlsHidden = pinned === "false" && toolbarHidden;
+  const unpinned = pinned === "false";
+  const toolbarHidden =
+    unpinned &&
+    (fullscreen
+      ? hoveredEdge !== "toolbar" &&
+        focusedControls !== "toolbar" &&
+        jump === undefined
+      : windowControlsHidden);
+  const progressHidden =
+    unpinned &&
+    (fullscreen
+      ? hoveredEdge !== "progress" &&
+        focusedControls !== "progress" &&
+        !draggingProgress
+      : windowControlsHidden);
+  const cursorHidden = fullscreen
+    ? !hoveredEdge && !cursorMoving && !draggingProgress
+    : unpinned && windowControlsHidden;
   const fullscreenLabel = fullscreen ? "退出全屏" : "全屏";
   const pinLabel = pinned === "true" ? "取消固定" : "固定工具栏";
 
@@ -382,16 +444,28 @@ export function Viewer({
       <div
         className="viewer-layout"
         data-pinned={pinned}
-        data-hidden={controlsHidden}
+        data-hidden={cursorHidden}
         onKeyDownCapture={wakeToolbar}
         onKeyDown={keyDown}
-        onMouseMove={wakeToolbar}
+        onMouseMove={movePointer}
+        onMouseLeave={clearPointer}
       >
         <header
           className="viewer-toolbar"
           ref={toolbar}
-          data-hidden={controlsHidden}
-          onFocus={wakeToolbar}
+          data-hidden={toolbarHidden}
+          onFocus={() => {
+            setFocusedControls("toolbar");
+            wakeToolbar();
+          }}
+          onMouseDown={(event) => {
+            if (
+              fullscreen &&
+              event.target instanceof Element &&
+              event.target.closest("button")
+            )
+              event.preventDefault();
+          }}
           onClickCapture={(event) => {
             if (
               event.detail > 0 &&
@@ -403,8 +477,10 @@ export function Viewer({
             }
           }}
           onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget))
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+              setFocusedControls(undefined);
               scheduleHide();
+            }
           }}
         >
           <h2 title={title}>{title}</h2>
@@ -517,7 +593,7 @@ export function Viewer({
             aria-label={pinLabel}
             aria-pressed={pinned === "true"}
             onClick={() => {
-              setToolbarHidden(false);
+              setWindowControlsHidden(false);
               setPinned(pinned === "true" ? "false" : "true");
             }}
           >
@@ -565,10 +641,21 @@ export function Viewer({
         {!!count && (
           <ReaderProgress
             ref={progressBar}
-            hidden={controlsHidden}
-            onFocus={wakeToolbar}
-            onBlur={scheduleHide}
+            hidden={progressHidden}
+            onFocus={() => {
+              setFocusedControls("progress");
+              wakeToolbar();
+            }}
+            onBlur={() => {
+              setFocusedControls(undefined);
+              scheduleHide();
+            }}
+            onDragStart={() => {
+              setDraggingProgress(true);
+              wakeToolbar();
+            }}
             onDragEnd={() => {
+              setDraggingProgress(false);
               if (progressBar.current?.contains(document.activeElement))
                 focusStage();
               wakeToolbar();
