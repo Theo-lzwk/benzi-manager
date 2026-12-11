@@ -157,6 +157,7 @@ export function createLibraryMock(
     thumbQuality: 80,
     heartRatings: [4, 6, 8],
     logLevel: "info",
+    libraryIndexCopy: false,
     suggestAutoAccept: [],
   };
 
@@ -844,8 +845,13 @@ export function createLibraryMock(
         }
         const root = newRoot(normalized);
         startScan({ rootId: root.id, mode: "full" });
-        return { ...root };
+        return { ...root, indexCopy: null };
       }
+      case "roots_restore_index":
+        return startScan({
+          rootId: (args as RemoveRootArgs).rootId,
+          mode: "full",
+        });
       case "roots_remove": {
         const { rootId } = args as RemoveRootArgs;
         required(roots.get(rootId), "找不到示例根目录");

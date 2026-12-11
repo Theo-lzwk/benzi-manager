@@ -130,6 +130,21 @@ impl Service {
         let last_mount = path_string(&mount)?;
         let stored_mount = last_mount.clone();
         let serial = info.serial;
+        let index_copy = match benzi_core::index_copy::load(&path) {
+            Ok(copy) => copy.map(|copy| {
+                let (works, editions) = copy.counts();
+                wire::IndexCopyInfo {
+                    written_at: copy.written_at,
+                    works: works as u32,
+                    editions: editions as u32,
+                }
+            }),
+            Err(e) => {
+                log::warn!("忽略无法解析的索引副本 kind={:?}", e.kind());
+                None
+            }
+        };
+        let hold = index_copy.is_some();
         let root = self.write_root_change(&mut manifest, move |tx| {
             let now = now_ms();
             let volume_id = roots::upsert_volume(
@@ -155,6 +170,9 @@ impl Service {
                     added_at: now,
                 },
             )?;
+            if hold {
+                benzi_core::index_copy::hold_registration(tx, id)?;
+            }
             repo_jobs::enqueue(
                 tx,
                 &jobs::scan_job(id, volume_id, wire::ScanMode::Full, None),
@@ -172,7 +190,9 @@ impl Service {
         self.watch_online(root.id, root.volume_id, path.clone());
         self.refresh_volume_status();
         self.wake();
-        root_dto(root, Some(&last_mount), Some(&path), None, false)
+        let mut dto = root_dto(root, Some(&last_mount), Some(&path), None, false)?;
+        dto.index_copy = index_copy;
+        Ok(dto)
     }
 
     pub(crate) fn roots_remove(&self, args: wire::RemoveRootArgs) -> Result<(), wire::IpcError> {
@@ -218,6 +238,10 @@ impl Service {
                      WHERE state='queued' AND target_kind='edition'
                      AND target_id IN (SELECT id FROM editions WHERE root_id=?1)",
                     params![root, now_ms()],
+                )?;
+                tx.execute(
+                    "DELETE FROM settings WHERE key='index.pending.'||?1",
+                    [root],
                 )?;
                 if !roots::delete(tx, root)? {
                     return Err(DbError::NotFound);
@@ -292,6 +316,26 @@ impl Service {
         result
     }
 
+    pub(crate) fn roots_restore_index(
+        &self,
+        args: wire::RestoreIndexArgs,
+    ) -> Result<wire::JobId, wire::IpcError> {
+        let id = RootId(args.root_id.0);
+        let job = self
+            .db
+            .write(move |tx| {
+                let root = roots::get(tx, id)?.ok_or(DbError::NotFound)?;
+                let mut spec = jobs::scan_job(id, root.volume_id, wire::ScanMode::Full, None);
+                spec.kind = repo_jobs::JobKind::RestoreIndex;
+                spec.payload = Some(serde_json::json!({"restore":args.restore.unwrap_or(true)}));
+                spec.dedupe_key = Some(format!("restore_index:{}", id.0));
+                repo_jobs::enqueue(tx, &spec, now_ms())
+            })
+            .map_err(database)?;
+        self.wake();
+        Ok(wire::JobId(job.0))
+    }
+
     pub(crate) fn roots_rescan(
         &self,
         args: wire::RescanArgs,
@@ -334,6 +378,7 @@ fn root_dto(
         .transpose()?
         .unwrap_or_else(|| root.rel_path.clone());
     Ok(wire::RootDto {
+        index_copy: None,
         id: wire::RootId(root.id.0),
         volume_id: wire::VolumeId(root.volume_id.0),
         display_name: root.display_name,

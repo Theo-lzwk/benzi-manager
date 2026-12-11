@@ -526,6 +526,74 @@ fn pending_suggestions_leave_existing_query_payloads_unchanged() {
 
 #[cfg(windows)]
 #[test]
+fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic");
+    fs::create_dir_all(library.join("合成作品")).unwrap();
+    fs::write(library.join("合成作品/page.bmp"), synthetic_bmp()).unwrap();
+    let data = temp.path().join("initial");
+    {
+        let (app, window) = open_app(&data);
+        let state = app.state::<AppState>();
+        let service = state.service().unwrap();
+        wait_for(|| service.scheduler().is_ok());
+        let root: RootDto = call(&window, "roots_add", json!({"args":{"path":library}}));
+        assert!(root.index_copy.is_none());
+        wait_for(|| {
+            service
+                .db
+                .read(|c| {
+                    Ok(c.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM editions WHERE fp IS NOT NULL)",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .unwrap()
+        });
+        let mut settings: Settings = call(&window, "settings_get", json!({}));
+        settings.library_index_copy = Some(true);
+        call::<Settings>(&window, "settings_set", json!({"args":settings}));
+        wait_for(|| library.join(".benzi/index.json.gz").is_file());
+        service
+            .db
+            .write(|tx| Ok(tx.execute_batch("UPDATE works SET rating=14,rating_source='manual'")?))
+            .unwrap();
+        state.shutdown();
+    }
+    for restore in [true, false] {
+        let (app, window) = open_app(&temp.path().join(format!("fresh-{restore}")));
+        let state = app.state::<AppState>();
+        let service = state.service().unwrap();
+        wait_for(|| service.scheduler().is_ok());
+        let root: RootDto = call(&window, "roots_add", json!({"args":{"path":library}}));
+        assert_eq!(root.index_copy.unwrap().editions, 1);
+        let args = if restore {
+            json!({"rootId":root.id})
+        } else {
+            json!({"rootId":root.id,"restore":false})
+        };
+        let job: JobId = call(&window, "roots_restore_index", json!({"args":args}));
+        wait_for(|| {
+            service
+                .db
+                .read(|c| {
+                    Ok(
+                        c.query_row("SELECT state='done' FROM jobs WHERE id=?1", [job.0], |r| {
+                            r.get(0)
+                        })?,
+                    )
+                })
+                .unwrap()
+        });
+        let (rated,hashed)=service.db.read(|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM works WHERE rating=14), EXISTS(SELECT 1 FROM jobs WHERE kind='fingerprint')",[],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?)))?)).unwrap();
+        assert_eq!((rated, hashed), (restore, !restore));
+        state.shutdown();
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn queries_multiple_works_and_keeps_card_status_when_only_root_is_unavailable() {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
@@ -2601,9 +2669,10 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
     let valid = json!({
         "scanThreads": 64, "watchQuietSecs": 1, "thumbThreads": 1,
         "thumbSize": 1024, "thumbQuality": 100, "heartRatings": [0, 10, 20],
-        "logLevel": "debug", "suggestAutoAccept": ["ip"]
+        "logLevel": "debug", "suggestAutoAccept": ["ip"], "libraryIndexCopy": true
     });
     for (field, key, invalid) in [
+        ("libraryIndexCopy", "library.index_copy", json!(1)),
         ("scanThreads", "scan.threads", json!(65)),
         ("watchQuietSecs", "scan.watch_quiet_secs", json!(0)),
         ("thumbThreads", "thumbs.threads", json!(-1)),
@@ -2637,6 +2706,7 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
     );
     let mut legacy = valid.clone();
     legacy.as_object_mut().unwrap().remove("suggestAutoAccept");
+    legacy.as_object_mut().unwrap().remove("libraryIndexCopy");
     assert_eq!(
         call::<Settings>(&window, "settings_set", json!({"args": legacy})),
         effective
