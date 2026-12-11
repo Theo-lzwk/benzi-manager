@@ -4,7 +4,7 @@ use super::{
     jobs, normalize,
     tags::{Tag, TagNamespace},
 };
-use crate::error::DbError;
+use crate::{error::DbError, naming};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use std::collections::HashMap;
 
@@ -164,6 +164,21 @@ impl Aliases {
         self.0
             .get(normalize(pattern).trim())
             .map(|target| target.as_ref().map(|(ns, name)| (*ns, name.as_str())))
+    }
+
+    pub(crate) fn resolve_tag<'a>(
+        &'a self,
+        namespace: TagNamespace,
+        name: &'a str,
+    ) -> Option<(TagNamespace, &'a str)> {
+        self.get(name).unwrap_or_else(|| {
+            naming::canonical_tag(namespace, name).and_then(|canonical| {
+                if canonical == name {
+                    return None;
+                }
+                self.get(canonical).unwrap_or(Some((namespace, canonical)))
+            })
+        })
     }
 
     pub(crate) fn is_target(&self, namespace: TagNamespace, name: &str) -> bool {
