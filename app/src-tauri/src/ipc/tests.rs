@@ -2724,7 +2724,11 @@ fn tag_management_commands_preserve_wire_shapes_and_report_conflicts() {
         0
     );
     call::<()>(&window, "tag_aliases_delete", args(json!({"id": alias.id})));
-    assert!(call::<Vec<TagAliasDto>>(&window, "tag_aliases_list", json!({})).is_empty());
+    let remaining: Vec<TagAliasDto> = call(&window, "tag_aliases_list", json!({}));
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].pattern, "目标来源");
+    assert_eq!(remaining[0].namespace, Some(TagNamespace::Source));
+    assert_eq!(remaining[0].name.as_deref(), Some("新目标来源"));
 }
 
 #[test]

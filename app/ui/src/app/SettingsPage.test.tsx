@@ -26,6 +26,7 @@ const initial: Settings = {
   thumbQuality: 80,
   heartRatings: [12, 16, 20],
   logLevel: "info",
+  suggestAutoAccept: ["ip"],
 };
 
 function mount(

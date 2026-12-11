@@ -2,14 +2,17 @@
 
 use crate::{
     db::{
-        repo::{jobs as repo, settings, suggestions, tag_aliases, JobId, WorkId},
+        repo::{
+            editions::EditionStatus, jobs as repo, settings, suggestions, tag_aliases, EditionId,
+            JobId, WorkId,
+        },
         LibraryDb,
     },
     error::{DbError, ErrorCode},
     jobs::{now_ms, Job, JobContext, JobError, JobHandler, JobKind, JobOutcome},
     naming,
 };
-use rusqlite::{params, Transaction};
+use rusqlite::{params, Connection, Transaction};
 use std::{collections::BTreeMap, sync::Arc};
 
 const BATCH_SIZE: usize = 500;
@@ -76,6 +79,39 @@ enum Batch {
     Superseded,
 }
 
+#[derive(PartialEq, Eq)]
+struct EditionSnapshot {
+    id: EditionId,
+    name: String,
+    status: EditionStatus,
+}
+
+fn edition_snapshots(
+    conn: &Connection,
+    ids_json: &str,
+) -> Result<BTreeMap<WorkId, Vec<EditionSnapshot>>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT work_id,id,name,status FROM editions
+         WHERE work_id IN (SELECT value FROM json_each(?1)) ORDER BY work_id,id",
+    )?;
+    let rows = stmt.query_map([ids_json], |row| {
+        Ok((
+            row.get(0)?,
+            EditionSnapshot {
+                id: row.get(1)?,
+                name: row.get(2)?,
+                status: row.get(3)?,
+            },
+        ))
+    })?;
+    let mut snapshots = BTreeMap::<_, Vec<_>>::new();
+    for row in rows {
+        let (id, edition) = row?;
+        snapshots.entry(id).or_default().push(edition);
+    }
+    Ok(snapshots)
+}
+
 fn generate_for_job(
     db: &LibraryDb,
     works: &[WorkId],
@@ -130,22 +166,23 @@ fn generate_for_job(
         let Some(last) = ids.last() else { break };
         after = Some(last.0);
         let ids_json = serde_json::json!(ids.iter().map(|id| id.0).collect::<Vec<_>>()).to_string();
-        let names = db.read(move |conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT work_id,name FROM editions WHERE status<>'missing'
-                 AND work_id IN (SELECT value FROM json_each(?1)) ORDER BY work_id,id",
-            )?;
-            let rows = stmt.query_map([ids_json], |row| {
-                Ok((row.get::<_, WorkId>(0)?, row.get::<_, String>(1)?))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })?;
-        let mut batch: BTreeMap<_, Vec<_>> = ids.into_iter().map(|id| (id, Vec::new())).collect();
-        for (id, name) in names {
-            if let Some(items) = batch.get_mut(&id) {
-                items.extend(naming::suggest_with(&name, |pattern| aliases.get(pattern)));
-            }
-        }
+        let snapshot_ids = ids_json.clone();
+        let snapshots = db.read(move |conn| edition_snapshots(conn, &snapshot_ids))?;
+        let batch: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                let items = snapshots
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|edition| edition.status != EditionStatus::Missing)
+                    .flat_map(|edition| {
+                        naming::suggest_with(&edition.name, |pattern| aliases.get(pattern))
+                    })
+                    .collect();
+                (id, items)
+            })
+            .collect();
         if cancelled() {
             return Err(JobError::Code(ErrorCode::Cancelled));
         }
@@ -168,12 +205,21 @@ fn generate_for_job(
             };
             let mut changed = 0;
             let mut updated = Vec::new();
+            let mut stale = Vec::new();
+            let current = edition_snapshots(tx, &ids_json)?;
             for (id, items) in batch {
+                if snapshots.get(&id) != current.get(&id) {
+                    stale.push(id);
+                    continue;
+                }
                 let (pending, accepted) = suggestions::replace(tx, id, items, &mut options)?;
                 changed += pending + accepted;
                 if accepted != 0 {
                     updated.push(id);
                 }
+            }
+            if !stale.is_empty() {
+                repo::enqueue_suggestions(tx, &stale, options.now)?;
             }
             Ok(Batch::Committed(changed, updated))
         })?;

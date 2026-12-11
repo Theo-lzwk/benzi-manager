@@ -1,6 +1,9 @@
 //! 用户别名及其重建修订号。
 
-use super::{jobs, normalize, tags::TagNamespace};
+use super::{
+    jobs, normalize,
+    tags::{Tag, TagNamespace},
+};
 use crate::error::DbError;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use std::collections::HashMap;
@@ -81,6 +84,42 @@ pub fn delete(tx: &Transaction<'_>, id: i64, now: i64) -> Result<(), DbError> {
         changed(tx, now)?;
     }
     Ok(())
+}
+
+pub(crate) fn remember_old_name(
+    tx: &Transaction<'_>,
+    from: &Tag,
+    namespace: TagNamespace,
+    name: &str,
+    now: i64,
+) -> Result<(), DbError> {
+    let pattern_norm = normalize(&from.name);
+    if pattern_norm.trim() == normalize(name).trim() {
+        return Ok(());
+    }
+    // 已经指向旧标签的别名也跟随标签，连续改名后仍只需匹配一次。
+    let mut stmt = tx.prepare("SELECT id,name FROM tag_aliases WHERE namespace=?1")?;
+    let aliases = stmt
+        .query_map([from.namespace], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, target) in aliases {
+        if normalize(&target).trim() == pattern_norm.trim() {
+            tx.execute(
+                "UPDATE tag_aliases SET namespace=?2,name=?3,updated_at=?4 WHERE id=?1",
+                params![id, namespace, name, now],
+            )?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO tag_aliases(pattern,pattern_norm,namespace,name,created_at,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?5)
+         ON CONFLICT(pattern_norm) DO UPDATE SET pattern=excluded.pattern,
+         namespace=excluded.namespace,name=excluded.name,updated_at=excluded.updated_at",
+        params![from.name, pattern_norm.trim(), namespace, name, now],
+    )?;
+    changed(tx, now)
 }
 
 fn changed(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {

@@ -129,7 +129,7 @@ export type SetFullscreenArgs = { fullscreen: boolean, };
 
 export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
-export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept?: Array<TagNamespace>, };
+export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
 
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
 
