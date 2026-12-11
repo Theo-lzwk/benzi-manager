@@ -1,9 +1,12 @@
 //! 待确认建议的查询和写入。
 
-use super::{editions, normalize, settings, tags, tags::TagNamespace, EditionId, WorkId};
+use super::{
+    editions, normalize, settings, tag_aliases::Aliases, tags, tags::TagNamespace, EditionId,
+    WorkId,
+};
 use crate::{error::DbError, naming, thumbs};
 use rusqlite::{params, Connection, Row, Transaction};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// 线上建议的 ID、名称、来源和置信度。
 #[derive(Debug, PartialEq)]
@@ -204,10 +207,23 @@ pub fn list(
 }
 
 fn comparison_key(namespace: TagNamespace, name: &str) -> String {
+    let name = naming::canonical_tag(namespace, name).unwrap_or(name);
     if namespace == TagNamespace::Ip {
         naming::ip_key(name)
     } else {
         normalize(name).trim().to_owned()
+    }
+}
+
+fn remove_blocked(
+    candidates: &mut HashMap<(&'static str, String), naming::Suggestion>,
+    aliases: &Aliases,
+    namespace: TagNamespace,
+    name: &str,
+) {
+    candidates.remove(&(namespace.as_str(), comparison_key(namespace, name)));
+    if let Some(Some((target_ns, target))) = aliases.get(name) {
+        candidates.remove(&(target_ns.as_str(), comparison_key(target_ns, target)));
     }
 }
 
@@ -216,26 +232,39 @@ pub(crate) fn ip_names(conn: &Connection) -> Result<HashMap<String, String>, DbE
     let mut names = HashMap::new();
     for name in stmt.query_map([], |row| row.get::<_, String>(0))? {
         let name = name?;
-        names.entry(naming::ip_key(&name)).or_insert(name);
+        if naming::canonical_ip(&name).is_none() {
+            names.entry(naming::ip_key(&name)).or_insert(name);
+        }
     }
     Ok(names)
+}
+
+pub(crate) struct Generation<'a> {
+    pub ip_names: &'a mut HashMap<String, String>,
+    pub aliases: &'a Aliases,
+    pub auto_accept: &'a [TagNamespace],
+    pub now: i64,
 }
 
 pub(crate) fn replace(
     tx: &Transaction<'_>,
     work: WorkId,
     candidates: Vec<naming::Suggestion>,
-    ip_names: &HashMap<String, String>,
-    now: i64,
-) -> Result<usize, DbError> {
+    options: &mut Generation<'_>,
+) -> Result<(usize, usize), DbError> {
+    let now = options.now;
     let mut merged = HashMap::<_, naming::Suggestion>::new();
     for mut suggestion in candidates {
         let key = comparison_key(suggestion.namespace, &suggestion.name);
         if key.is_empty() {
             continue;
         }
-        if suggestion.namespace == TagNamespace::Ip {
-            if let Some(name) = ip_names.get(&key) {
+        if suggestion.namespace == TagNamespace::Ip
+            && !options
+                .aliases
+                .is_target(suggestion.namespace, &suggestion.name)
+        {
+            if let Some(name) = options.ip_names.get(&key) {
                 suggestion.name.clone_from(name);
             }
         }
@@ -258,53 +287,49 @@ pub(crate) fn replace(
     )?;
     for tag in blocked.query_map([work], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))? {
         let (namespace, name): (TagNamespace, _) = tag?;
-        merged.remove(&(namespace.as_str(), comparison_key(namespace, &name)));
+        remove_blocked(&mut merged, options.aliases, namespace, &name);
     }
 
-    let mut rejected = HashSet::new();
     let mut pending = Vec::new();
     let mut existing = tx.prepare_cached(
-        "SELECT id,namespace,name,state='rejected' FROM tag_suggestions WHERE work_id=?1",
+        "SELECT id,namespace,name,state='rejected' FROM tag_suggestions WHERE work_id=?1 ORDER BY id",
     )?;
     let mut rows = existing.query([work])?;
     while let Some(row) = rows.next()? {
         let namespace: TagNamespace = row.get(1)?;
         let name: String = row.get(2)?;
-        let key = (namespace.as_str(), comparison_key(namespace, &name));
         if row.get(3)? {
-            rejected.insert(key);
+            remove_blocked(&mut merged, options.aliases, namespace, &name);
         } else {
-            pending.push((row.get::<_, i64>(0)?, key));
+            pending.push((
+                row.get::<_, i64>(0)?,
+                (namespace.as_str(), comparison_key(namespace, &name)),
+            ));
         }
-    }
-    for key in &rejected {
-        merged.remove(key);
     }
     let mut changes = 0;
     let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
-    let mut refresh = tx.prepare_cached(
-        "UPDATE tag_suggestions SET confidence=?2,name=coalesce(?3,name),
-           name_norm=coalesce(?4,name_norm),updated_at=?5
-         WHERE id=?1 AND (confidence<>?2 OR name<>?3 OR name_norm<>?4)",
-    )?;
+    let mut updates = Vec::new();
     for (id, key) in pending {
         if let Some(suggestion) = merged.remove(&key) {
-            let canonical = if suggestion.namespace == TagNamespace::Ip {
-                ip_names.get(&key.1)
-            } else {
-                None
-            };
-            let normalized = canonical.map(|name| normalize(name));
-            changes += refresh.execute(params![
-                id,
-                stored_confidence(suggestion.confidence),
-                canonical,
-                normalized.as_deref().map(str::trim),
-                now,
-            ])?;
+            updates.push((id, suggestion));
         } else {
             changes += delete.execute([id])?;
         }
+    }
+    let mut refresh = tx.prepare_cached(
+        "UPDATE tag_suggestions SET confidence=?2,name=?3,name_norm=?4,updated_at=?5,origin=?6
+         WHERE id=?1 AND (confidence<>?2 OR name<>?3 OR name_norm<>?4 OR origin<>?6)",
+    )?;
+    for (id, suggestion) in updates {
+        changes += refresh.execute(params![
+            id,
+            stored_confidence(suggestion.confidence),
+            suggestion.name,
+            normalize(&suggestion.name).trim(),
+            now,
+            suggestion.origin.as_str(),
+        ])?;
     }
     let mut insert = tx.prepare_cached(
         "INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at)
@@ -313,7 +338,40 @@ pub(crate) fn replace(
     // 固定插入顺序，使同一输入的建议 ID 分配可复现。
     let mut remaining: Vec<_> = merged.into_iter().collect();
     remaining.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-    for (_, suggestion) in remaining {
+    let work_exists = !remaining
+        .iter()
+        .any(|(_, suggestion)| options.auto_accept.contains(&suggestion.namespace))
+        || tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)")?
+            .query_row([work], |row| row.get::<_, bool>(0))?;
+    let mut accepted = 0;
+    for ((_, key), mut suggestion) in remaining {
+        if options.auto_accept.contains(&suggestion.namespace) {
+            if work_exists {
+                if suggestion.namespace == TagNamespace::Ip
+                    && naming::canonical_ip(&suggestion.name).is_none()
+                    && !options
+                        .aliases
+                        .is_target(suggestion.namespace, &suggestion.name)
+                {
+                    suggestion.name = options
+                        .ip_names
+                        .entry(key)
+                        .or_insert(suggestion.name)
+                        .clone();
+                }
+                apply_accepted(
+                    tx,
+                    work,
+                    suggestion.namespace,
+                    &suggestion.name,
+                    stored_confidence(suggestion.confidence),
+                    now,
+                )?;
+                accepted += 1;
+            }
+            continue;
+        }
         let normalized = normalize(&suggestion.name);
         changes += insert.execute(params![
             work,
@@ -325,7 +383,7 @@ pub(crate) fn replace(
             now,
         ])?;
     }
-    Ok(changes)
+    Ok((changes, accepted))
 }
 
 fn stored_confidence(confidence: f32) -> f64 {
@@ -362,13 +420,19 @@ fn accept_selected<P: rusqlite::Params>(
     } else {
         HashMap::new()
     };
+    let aliases = if selected.iter().any(|row| row.2 == TagNamespace::Ip) {
+        Aliases::load(tx)?
+    } else {
+        Aliases::default()
+    };
     let mut result = Accepted::default();
     let mut works = BTreeSet::new();
-    let mut clear_veto =
-        tx.prepare_cached("DELETE FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2")?;
     let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
     for (id, work_id, namespace, name, confidence) in selected {
-        let name = if namespace == TagNamespace::Ip {
+        let name = if namespace == TagNamespace::Ip
+            && naming::canonical_ip(&name).is_none()
+            && !aliases.is_target(namespace, &name)
+        {
             canonical
                 .entry(naming::ip_key(&name))
                 .or_insert(name)
@@ -376,31 +440,44 @@ fn accept_selected<P: rusqlite::Params>(
         } else {
             &name
         };
-        let tag_id = tags::get_or_create(tx, namespace, name, now)?;
-        clear_veto.execute(params![work_id, tag_id])?;
-        if !tags::add(
-            tx,
-            tags::WorkTag {
-                work_id,
-                tag_id,
-                source: tags::TagSource::Filename,
-                confidence,
-                confirmed: true,
-                created_at: now,
-            },
-        )? {
-            // 已解除否决；普通写入受更高优先级来源保护时，仍须确认现有关联。
-            tx.prepare_cached(
-                "UPDATE work_tags SET confirmed=1,confidence=max(confidence,?3)
-                 WHERE work_id=?1 AND tag_id=?2",
-            )?
-            .execute(params![work_id, tag_id, confidence])?;
-        }
+        apply_accepted(tx, work_id, namespace, name, confidence, now)?;
         result.count += delete.execute([id])? as u64;
         works.insert(work_id);
     }
     result.works = works.into_iter().collect();
     Ok(result)
+}
+
+fn apply_accepted(
+    tx: &Transaction<'_>,
+    work_id: WorkId,
+    namespace: TagNamespace,
+    name: &str,
+    confidence: f64,
+    now: i64,
+) -> Result<(), DbError> {
+    let tag_id = tags::get_or_create(tx, namespace, name, now)?;
+    tx.prepare_cached("DELETE FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2")?
+        .execute(params![work_id, tag_id])?;
+    if !tags::add(
+        tx,
+        tags::WorkTag {
+            work_id,
+            tag_id,
+            source: tags::TagSource::Filename,
+            confidence,
+            confirmed: true,
+            created_at: now,
+        },
+    )? {
+        // 已解除否决；普通写入受更高优先级来源保护时，仍须确认现有关联。
+        tx.prepare_cached(
+            "UPDATE work_tags SET confirmed=1,confidence=max(confidence,?3)
+                 WHERE work_id=?1 AND tag_id=?2",
+        )?
+        .execute(params![work_id, tag_id, confidence])?;
+    }
+    Ok(())
 }
 
 /// 接受待确认 ID，跳过重复、已处理或不存在的 ID。

@@ -205,9 +205,20 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
     ]);
     let events = service.events.clone();
     let db = service.db.clone();
-    let suggest = benzi_core::suggestions::SuggestTagsHandler::new(service.db.clone(), move || {
-        events.suggestions_changed(&db)
-    });
+    let suggest =
+        benzi_core::suggestions::SuggestTagsHandler::new(service.db.clone(), move |works| {
+            events.suggestions_changed(&db);
+            if !works.is_empty() {
+                events.changes(
+                    vec![],
+                    works
+                        .into_iter()
+                        .map(|id| benzi_ipc::WorkId(id.0))
+                        .collect(),
+                    vec![],
+                );
+            }
+        });
     handlers.push(wrap(
         suggest.kind(),
         Box::new(move |_, job, ctx| {
