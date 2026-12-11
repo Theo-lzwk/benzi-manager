@@ -117,8 +117,8 @@ pub(crate) fn work_tag(row: query::WorkTag) -> Result<WorkTagDto, IpcError> {
     })
 }
 
-pub(crate) fn settings(s: settings::Settings) -> Settings {
-    Settings {
+pub(crate) fn settings(s: settings::Settings) -> Result<Settings, IpcError> {
+    Ok(Settings {
         scan_threads: s.scan_threads,
         watch_quiet_secs: s.watch_quiet_secs,
         thumb_threads: s.thumb_threads,
@@ -133,7 +133,12 @@ pub(crate) fn settings(s: settings::Settings) -> Settings {
             s.heart_ratings[1] as u8,
             s.heart_ratings[2] as u8,
         ),
-    }
+        suggest_auto_accept: s
+            .suggest_auto_accept
+            .into_iter()
+            .map(|namespace| enum_value(namespace.as_str()))
+            .collect::<Result<_, _>>()?,
+    })
 }
 
 pub(crate) fn core_settings(s: Settings) -> settings::Settings {
@@ -152,6 +157,11 @@ pub(crate) fn core_settings(s: Settings) -> settings::Settings {
             s.heart_ratings.1.into(),
             s.heart_ratings.2.into(),
         ],
+        suggest_auto_accept: s
+            .suggest_auto_accept
+            .into_iter()
+            .map(crate::library::core_namespace)
+            .collect(),
     }
 }
 

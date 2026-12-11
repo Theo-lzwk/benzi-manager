@@ -1,14 +1,18 @@
 {
-  "version": 3,
+  "version": 4,
   "events": [
     {"prefix":"C","min_digits":1,"folder_digits":[2,3]},
     {"prefix":"COMIC1☆","min_digits":1,"folder_digits":[1,null]},
     {"prefix":"コミティア","min_digits":1,"folder_digits":[1,null]},
     {"prefix":"例大祭","min_digits":0,"folder_digits":[0,0]},
     {"prefix":"紅楼夢","min_digits":0,"folder_digits":[0,0]},
-    {"prefix":"サンクリ","min_digits":1},
+    {"prefix":"サンクリ","min_digits":1,"word_suffix":true},
     {"prefix":"こみトレ","min_digits":1},
-    {"prefix":"エアコミケ","min_digits":0}
+    {"prefix":"エアコミケ","min_digits":0},
+    {"prefix":"名華祭","min_digits":0},
+    {"prefix":"IDOL STAR FESTIV@L","min_digits":0,"space_before_digits":true},
+    {"prefix":"秋葉原超同人祭","min_digits":0,"no_digits":true},
+    {"prefix":"Cレヴォ","min_digits":1}
   ],
   "group_suffixes": [
     "汉化",
@@ -34,7 +38,10 @@
       "中文",
       "汉化",
       "漢化",
-      "中国翻译"
+      "中国翻译",
+      "買動漫授權中文版",
+      "官方中文",
+      "官中"
     ],
     "英文": [
       "English",
@@ -56,7 +63,8 @@
     "无修正": [
       "無修正",
       "无修正",
-      "Uncensored"
+      "Uncensored",
+      "Decensored"
     ],
     "DL版": [
       "DL版",
@@ -69,9 +77,10 @@
       "Full Color",
       "全彩"
     ],
-    "AI 生成": [
+    "AI generated": [
       "AI Generated",
-      "AI生成"
+      "AI生成",
+      "AI 生成"
     ],
     "机翻": [
       "機翻",
@@ -83,11 +92,6 @@
       "進行中",
       "进行中",
       "Ongoing"
-    ],
-    "官方中文": [
-      "買動漫授權中文版",
-      "官方中文",
-      "官中"
     ]
   }
 }

@@ -129,7 +129,7 @@ export type SetFullscreenArgs = { fullscreen: boolean, };
 
 export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
-export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, };
+export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
 
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
 
@@ -173,6 +173,12 @@ export type SuggestionsPage = { works: Array<WorkSuggestionsDto>, next: number |
 
 export type SuggestionsSummaryDto = { total: number, works: number, byNamespace: Array<SuggestionsNamespaceDto>, };
 
+export type TagAliasDeleteArgs = { id: number, };
+
+export type TagAliasDto = { id: number, pattern: string, namespace: TagNamespace | null, name: string | null, };
+
+export type TagAliasUpsertArgs = { id: number | null, pattern: string, namespace: TagNamespace | null, name: string | null, };
+
 export type TagChip = { id: TagId, namespace: TagNamespace, name: string, source: TagSource, };
 
 export type TagCount = { tag: TagDto, count: number, };
@@ -185,7 +191,17 @@ export type TagNamespace = "author" | "circle" | "ip" | "character" | "content" 
 
 export type TagSource = "manual" | "plugin" | "rule" | "folder" | "filename";
 
+export type TagUsageDto = { tag: TagDto, works: number, aliasOf: string | null, };
+
+export type TagUsagePage = { items: Array<TagUsageDto>, next: number | null, };
+
 export type TagsListArgs = { namespace: TagNamespace | null, prefix: string | null, limit: number, };
+
+export type TagsMergeArgs = { fromTagId: TagId, toTagId: TagId, };
+
+export type TagsRenameArgs = { tagId: TagId, name: string, };
+
+export type TagsUsageArgs = { namespace: TagNamespace | null, query: string | null, cursor: number | null, limit: number, };
 
 export type ThumbReady = { items: Array<ThumbReadyItem>, };
 
@@ -248,6 +264,12 @@ export const commands = {
   worksSetRating: (args: WorksRatingArgs): Promise<null> => call("works_set_rating", { args }),
   worksTagCounts: (args: WorksArgs): Promise<Array<TagCount>> => call("works_tag_counts", { args }),
   tagsList: (args: TagsListArgs): Promise<Array<TagDto>> => call("tags_list", { args }),
+  tagsUsage: (args: TagsUsageArgs): Promise<TagUsagePage> => call("tags_usage", { args }),
+  tagsMerge: (args: TagsMergeArgs): Promise<number> => call("tags_merge", { args }),
+  tagsRename: (args: TagsRenameArgs): Promise<TagDto> => call("tags_rename", { args }),
+  tagAliasesList: (): Promise<Array<TagAliasDto>> => call("tag_aliases_list"),
+  tagAliasesUpsert: (args: TagAliasUpsertArgs): Promise<TagAliasDto> => call("tag_aliases_upsert", { args }),
+  tagAliasesDelete: (args: TagAliasDeleteArgs): Promise<null> => call("tag_aliases_delete", { args }),
   foldersList: (args: FoldersArgs): Promise<Array<FolderNodeDto>> => call("folders_list", { args }),
   folderRuleSet: (args: FolderRuleArgs): Promise<JobId> => call("folder_rule_set", { args }),
   editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),

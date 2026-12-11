@@ -5,8 +5,8 @@ mod segments;
 pub use dictionary::content_tags;
 pub(crate) use dictionary::is_folder_event;
 
-use crate::db::repo::{normalize, tags::TagNamespace};
-use dictionary::{CONTENT, FILENAME};
+use crate::db::repo::tags::TagNamespace;
+use dictionary::{CONTENT, FILENAME, IP};
 use segments::{Kind, Original};
 use unicode_normalization::UnicodeNormalization;
 
@@ -55,18 +55,56 @@ pub struct Suggestion {
     pub origin: Origin,
 }
 
-/// 返回两份内置词典的版本号之和。
+/// 返回内置词典的合计修订号。
 pub fn dictionary_version() -> u32 {
-    FILENAME.version + CONTENT.version
+    // 原作初版与文件名词典第 4 版一起发布，共用本轮的修订增量。
+    FILENAME.version + CONTENT.version + IP.version.saturating_sub(1)
 }
 
-/// 返回忽略空白、下划线、中点和连字符的原作比较键。
+/// 返回忽略空白及文件名中常被替换的标点的原作比较键。
 pub fn ip_key(name: &str) -> String {
+    let name = decode_ip(name);
     let compact: String = name
         .nfkc()
-        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '_' | '・' | '-'))
+        .filter(|ch| {
+            !ch.is_whitespace()
+                && !matches!(ch, '_' | '・' | '-' | ':' | '/' | '!' | '.' | '。' | '☆')
+        })
         .collect();
-    normalize(&compact)
+    compact.to_lowercase()
+}
+
+/// 返回附录 B 中原作写法的规范名。
+pub fn canonical_ip(name: &str) -> Option<&'static str> {
+    IP.names.get(&ip_key(name)).map(String::as_str)
+}
+
+pub(crate) fn canonical_tag(namespace: TagNamespace, name: &str) -> Option<&str> {
+    match namespace {
+        TagNamespace::Ip => canonical_ip(name),
+        TagNamespace::Language | TagNamespace::Attribute => {
+            let folded: String = name.nfkc().collect();
+            match namespace {
+                TagNamespace::Language => FILENAME.language(folded.trim()),
+                _ => FILENAME.attribute(folded.trim()),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn decode_ip(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains('%') {
+        name.replace("%3A", ":")
+            .replace("%3a", ":")
+            .replace("%2F", "/")
+            .replace("%2f", "/")
+            .replace("%3F", "?")
+            .replace("%3f", "?")
+            .into()
+    } else {
+        name.into()
+    }
 }
 
 pub(crate) fn author_pair(name: &str) -> Option<(&str, &str)> {
@@ -101,7 +139,9 @@ fn push_unique(values: &mut Vec<String>, text: &str) {
     }
 }
 
-fn machine_translation(parsed: &mut ParsedName, text: &str) -> bool {
+type Metadata<'a> = dyn FnMut(TagNamespace, &str, &str, f32) + 'a;
+
+fn machine_translation(parsed: &mut ParsedName, text: &str, emit: &mut Metadata<'_>) -> bool {
     let Some(group) = ["機翻", "机翻", "渣翻"]
         .into_iter()
         .find_map(|suffix| text.strip_suffix(suffix))
@@ -109,6 +149,7 @@ fn machine_translation(parsed: &mut ParsedName, text: &str) -> bool {
         return false;
     };
     push_unique(&mut parsed.attributes, "机翻");
+    emit(TagNamespace::Attribute, text, "机翻", 0.9);
     if !group
         .to_ascii_lowercase()
         .replace("ai", "")
@@ -120,15 +161,17 @@ fn machine_translation(parsed: &mut ParsedName, text: &str) -> bool {
     true
 }
 
-fn take_metadata(parsed: &mut ParsedName, text: &str) -> bool {
+fn take_metadata(parsed: &mut ParsedName, text: &str, emit: &mut Metadata<'_>) -> bool {
     if let Some(language) = FILENAME.language(text) {
         push_unique(&mut parsed.languages, language);
+        emit(TagNamespace::Language, text, language, 0.9);
     } else if let Some(attribute) = FILENAME.attribute(text) {
         push_unique(&mut parsed.attributes, attribute);
+        emit(TagNamespace::Attribute, text, attribute, 0.9);
     } else if FILENAME.is_group(text) {
         push_unique(&mut parsed.groups, text);
     } else {
-        return machine_translation(parsed, text);
+        return machine_translation(parsed, text, emit);
     }
     true
 }
@@ -155,6 +198,14 @@ fn is_title_part(text: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
+fn is_numbered_part(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    digits(text)
+        || text
+            .split_once(['-', '~'])
+            .is_some_and(|(first, last)| digits(first.trim()) && digits(last.trim()))
+}
+
 fn append_title_parts(
     name: &str,
     original: &Original<'_>,
@@ -167,10 +218,17 @@ fn append_title_parts(
             break;
         }
         let segment = segments::next(name, start);
-        if segment.malformed
-            || !matches!(segment.kind, Kind::Square | Kind::Corner)
-            || !is_title_part(name[segment.body.clone()].trim())
-        {
+        let text = name[segment.body.clone()].trim();
+        let is_part = match segment.kind {
+            Kind::Round => is_numbered_part(text) || is_title_part(text),
+            Kind::Square | Kind::Corner => is_title_part(text),
+            _ => false,
+        };
+        if segment.malformed || !is_part {
+            break;
+        }
+        // 贴着标题的圆括号仍沿用原有空格规则，在主循环中处理。
+        if matches!(segment.kind, Kind::Round) && segment.tolerant(name, start) {
             break;
         }
         title.push_str(&name[end..start]);
@@ -274,6 +332,20 @@ fn strip_numbered_issue(text: &str) -> Option<&str> {
 
 fn magazine_name(text: &str) -> Option<&str> {
     let lower = text.to_ascii_lowercase();
+    if lower.starts_with("weekly") {
+        if let Some((stem, issue)) = lower.rsplit_once(" no.") {
+            if !issue.trim().is_empty() && issue.trim().bytes().all(|b| b.is_ascii_digit()) {
+                let name = text[..stem.len()].trim_end();
+                return Some(
+                    name.rsplit_once(char::is_whitespace)
+                        .filter(|(_, year)| {
+                            year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit())
+                        })
+                        .map_or(name, |(prefix, _)| prefix.trim_end()),
+                );
+            }
+        }
+    }
     if !lower.contains("comic")
         && !lower.contains("vol")
         && !text.contains("コミック")
@@ -322,14 +394,20 @@ fn without_archive_suffix<'a>(raw: &'a str, normalized: &'a str) -> (&'a str, &'
 
 /// 解析版本名，忽略已知的压缩包扩展名。
 pub fn parse(name: &str) -> ParsedName {
+    parse_with(name, &mut |_, _, _, _| {})
+}
+
+fn parse_with(name: &str, emit: &mut Metadata<'_>) -> ParsedName {
     let normalized: String = name.nfkc().collect();
     let (name, normalized) = without_archive_suffix(name, &normalized);
     let original = Original::new(name, normalized);
     let mut parsed = ParsedName::default();
+    let mut prefix_parts = Vec::new();
     let mut saw_credit = false;
     let mut skipped_unknown_after_credit = false;
     let mut start = 0;
     while start < normalized.len() {
+        let segment_start = start;
         let segment = segments::next(normalized, start);
         let tolerant = segment.tolerant(normalized, start);
         start = segment.end;
@@ -344,21 +422,32 @@ pub fn parse(name: &str) -> ParsedName {
         match segment.kind {
             Kind::Text => {
                 let (end, malformed) = segments::title_end(normalized, start);
-                parsed.title = normalized[segment.body.start..end].trim_start().to_owned();
+                for part in prefix_parts.drain(..) {
+                    parsed.title.push_str(part);
+                    parsed.title.push(' ');
+                }
+                parsed
+                    .title
+                    .push_str(normalized[segment.body.start..end].trim_start());
                 parsed.tolerant |= malformed || skipped_unknown_after_credit;
                 start = append_title_parts(normalized, &original, &mut parsed.title, end);
             }
             Kind::Round | Kind::Square | Kind::Corner
-                if leading && machine_translation(&mut parsed, text) => {}
+                if leading && machine_translation(&mut parsed, text, emit) => {}
             Kind::Round if leading => {
                 if let Some(event) = FILENAME.event(text) {
                     if parsed.event.is_none() {
+                        emit(TagNamespace::Source, text, &event, 0.9);
                         parsed.event = Some(event);
                     } else {
                         parsed.unknown.push(original.fragment(&segment).to_owned());
                     }
                 } else if FILENAME.is_group(text) {
                     push_unique(&mut parsed.groups, text);
+                } else if is_numbered_part(text) && segments::title_end(normalized, start).0 > start
+                {
+                    // 有正文的前缀编号也属于标题，单独的数字片段仍记为未知。
+                    prefix_parts.push(original.bracketed(segment_start, &segment));
                 } else if parsed.personal.is_none() && personal_mark(text) {
                     parsed.personal = Some(text.to_owned());
                 } else {
@@ -375,23 +464,47 @@ pub fn parse(name: &str) -> ParsedName {
                 }
             }
             Kind::Round if !before_title => {
-                if take_metadata(&mut parsed, text) {
+                if let Some(event) = FILENAME.event(text) {
+                    if parsed.event.is_none() {
+                        emit(TagNamespace::Source, text, &event, 0.9);
+                        parsed.event = Some(event);
+                    } else {
+                        parsed.unknown.push(original.fragment(&segment).to_owned());
+                    }
+                } else if is_numbered_part(text) || is_title_part(text) {
+                    if normalized[..segment_start].ends_with(char::is_whitespace) {
+                        parsed.title.push(' ');
+                    }
+                    parsed
+                        .title
+                        .push_str(original.bracketed(segment_start, &segment));
+                } else if text.eq_ignore_ascii_case("original")
+                    || text.eq_ignore_ascii_case("various")
+                    || matches!(
+                        text,
+                        "オリジナル" | "オリ" | "原创" | "よろず" | "別スキャン"
+                    )
+                {
+                    parsed.unknown.push(original.fragment(&segment).to_owned());
+                } else if take_metadata(&mut parsed, text, emit) {
                     continue;
-                }
-                if let Some(name) = magazine_name(text) {
+                } else if let Some(name) = magazine_name(text) {
                     if !name.is_empty() && parsed.magazine.is_none() {
+                        emit(TagNamespace::Source, text, name, 0.7);
                         parsed.magazine = Some(name.to_owned());
                     } else {
                         parsed.unknown.push(original.fragment(&segment).to_owned());
                     }
                 } else if parsed.parody.is_none() {
-                    parsed.parody = Some(text.to_owned());
+                    let name = decode_ip(text);
+                    emit(TagNamespace::Ip, text, &name, 0.5);
+                    parsed.parody = Some(name.into_owned());
                 } else {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
                 }
             }
             Kind::Square | Kind::Corner | Kind::Round if !leading => {
-                if !take_metadata(&mut parsed, text) {
+                if !take_metadata(&mut parsed, text, emit) {
                     parsed.unknown.push(original.fragment(&segment).to_owned());
                     skipped_unknown_after_credit |= before_title;
                 }
@@ -400,6 +513,7 @@ pub fn parse(name: &str) -> ParsedName {
         }
     }
     if !parsed.groups.is_empty() && parsed.languages.is_empty() {
+        emit(TagNamespace::Language, "中文", "中文", 0.9);
         parsed.languages.push("中文".to_owned());
     }
     parsed
@@ -407,33 +521,65 @@ pub fn parse(name: &str) -> ParsedName {
 
 /// 生成文件名结构及标题关键词对应的待确认标签建议。
 pub fn suggest(name: &str) -> Vec<Suggestion> {
+    suggest_with(name, |_| None)
+}
+
+pub(crate) fn suggest_with<'a>(
+    name: &str,
+    alias: impl Fn(&str) -> Option<Option<(TagNamespace, &'a str)>>,
+) -> Vec<Suggestion> {
     use TagNamespace as Ns;
 
-    fn add(
-        suggestions: &mut Vec<Suggestion>,
-        namespace: TagNamespace,
-        names: impl IntoIterator<Item = String>,
-        confidence: f32,
-    ) {
-        suggestions.extend(names.into_iter().map(|name| Suggestion {
+    let mut suggestions = Vec::new();
+    let mut emit = |namespace, raw: &str, name: &str, confidence| {
+        // 保留公开解析器的字段顺序，原作排在展会之后、杂志之前。
+        let order = match namespace {
+            Ns::Source if confidence == 0.9 => 0,
+            Ns::Circle => 1,
+            Ns::Author => 2,
+            Ns::Ip => 3,
+            Ns::Source => 4,
+            Ns::Language => 5,
+            Ns::Group => 6,
+            Ns::Attribute => 7,
+            Ns::Personal => 8,
+            _ => 9,
+        };
+        let canonical = (namespace == Ns::Ip).then(|| canonical_ip(name)).flatten();
+        let (namespace, name, confidence) = match alias(raw)
+            .or_else(|| if raw == name { None } else { alias(name) })
+            .or_else(|| canonical.filter(|value| *value != name).and_then(&alias))
+        {
+            Some(Some((namespace, name))) => (namespace, name, 0.9),
+            Some(None) => return,
+            None => canonical.map_or((namespace, name, confidence), |name| (namespace, name, 0.8)),
+        };
+        let item = Suggestion {
             namespace,
-            name,
+            name: name.to_owned(),
             confidence,
             origin: Origin::Filename,
-        }));
+        };
+        if !suggestions
+            .iter()
+            .any(|(_, suggestion)| suggestion == &item)
+        {
+            suggestions.push((order, item));
+        }
+    };
+    let parsed = parse_with(name, &mut emit);
+    for (namespace, names, confidence) in [
+        (Ns::Circle, parsed.circle.into_iter().collect(), 0.8),
+        (Ns::Author, parsed.authors, 0.8),
+        (Ns::Group, parsed.groups, 0.7),
+        (Ns::Personal, parsed.personal.into_iter().collect(), 0.5),
+    ] {
+        for name in names {
+            emit(namespace, &name, &name, confidence);
+        }
     }
-
-    let parsed = parse(name);
-    let mut suggestions = Vec::new();
-    add(&mut suggestions, Ns::Source, parsed.event, 0.9);
-    add(&mut suggestions, Ns::Circle, parsed.circle, 0.8);
-    add(&mut suggestions, Ns::Author, parsed.authors, 0.8);
-    add(&mut suggestions, Ns::Ip, parsed.parody, 0.5);
-    add(&mut suggestions, Ns::Source, parsed.magazine, 0.7);
-    add(&mut suggestions, Ns::Language, parsed.languages, 0.9);
-    add(&mut suggestions, Ns::Group, parsed.groups, 0.7);
-    add(&mut suggestions, Ns::Attribute, parsed.attributes, 0.9);
-    add(&mut suggestions, Ns::Personal, parsed.personal, 0.5);
+    suggestions.sort_by_key(|(order, _)| *order);
+    let mut suggestions: Vec<_> = suggestions.into_iter().map(|(_, item)| item).collect();
     suggestions.extend(
         content_tags(&parsed.title)
             .into_iter()

@@ -202,7 +202,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        4
+        5
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -280,7 +280,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        4
+        5
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1131,7 +1131,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        4
+        5
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -2601,7 +2601,7 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
     let valid = json!({
         "scanThreads": 64, "watchQuietSecs": 1, "thumbThreads": 1,
         "thumbSize": 1024, "thumbQuality": 100, "heartRatings": [0, 10, 20],
-        "logLevel": "debug"
+        "logLevel": "debug", "suggestAutoAccept": ["ip"]
     });
     for (field, key, invalid) in [
         ("scanThreads", "scan.threads", json!(65)),
@@ -2611,6 +2611,11 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
         ("thumbQuality", "thumbs.quality", json!(256)),
         ("heartRatings", "folders.heart_ratings", json!([0, 10, 21])),
         ("logLevel", "log.level", json!("warn")),
+        (
+            "suggestAutoAccept",
+            "suggest.auto_accept",
+            json!(["ip", "invalid"]),
+        ),
     ] {
         let mut args = valid.clone();
         args[field] = invalid;
@@ -2630,11 +2635,100 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
         call::<Settings>(&window, "settings_get", json!({})),
         effective
     );
+    let mut legacy = valid.clone();
+    legacy.as_object_mut().unwrap().remove("suggestAutoAccept");
+    assert_eq!(
+        call::<Settings>(&window, "settings_set", json!({"args": legacy})),
+        effective
+    );
     assert_eq!(log::max_level(), log::LevelFilter::Debug);
     log::debug!("测试调试日志");
     assert!(read_logs(data.path()).contains("测试调试日志"));
     call::<Settings>(&window, "settings_set", json!({"args": default}));
     assert_eq!(log::max_level(), log::LevelFilter::Info);
+}
+
+#[test]
+fn tag_management_commands_preserve_wire_shapes_and_report_conflicts() {
+    let data = tempfile::tempdir().unwrap();
+    let (app, window) = open_app(data.path());
+    let args = |value| json!({"args": value});
+    let alias: TagAliasDto = call(
+        &window,
+        "tag_aliases_upsert",
+        args(json!({
+            "id": null, "pattern": "测试别名", "namespace": "source", "name": "目标来源"
+        })),
+    );
+    assert_eq!(
+        call::<Vec<TagAliasDto>>(&window, "tag_aliases_list", json!({})),
+        std::slice::from_ref(&alias)
+    );
+    assert_eq!(
+        fail(
+            &window,
+            "tag_aliases_upsert",
+            args(json!({
+                "id": null, "pattern": " 测试别名 ", "namespace": null, "name": null
+            }))
+        ),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        fail(
+            &window,
+            "tag_aliases_upsert",
+            args(json!({
+                "id": null, "pattern": "合成写法", "namespace": "ip", "name": null
+            }))
+        ),
+        ErrorCode::InvalidArgument
+    );
+
+    let service = app.state::<AppState>().service().unwrap();
+    let (from, to) = service
+        .db
+        .write(|tx| {
+            use benzi_core::db::repo::tags::{get_or_create, TagNamespace};
+            Ok((
+                get_or_create(tx, TagNamespace::Source, "测试别名", 1)?,
+                get_or_create(tx, TagNamespace::Source, "目标来源", 1)?,
+            ))
+        })
+        .unwrap();
+    let page: TagUsagePage = call(
+        &window,
+        "tags_usage",
+        args(json!({
+            "namespace": "source", "query": null, "limit": 1, "cursor": null
+        })),
+    );
+    assert_eq!(page.items[0].alias_of.as_deref(), Some("目标来源"));
+    assert!(page.next.is_some());
+    let tag: TagDto = call(
+        &window,
+        "tags_rename",
+        args(json!({
+            "tagId": to.0, "name": "新目标来源"
+        })),
+    );
+    assert_eq!(tag.name, "新目标来源");
+    assert_eq!(
+        call::<u32>(
+            &window,
+            "tags_merge",
+            args(json!({
+                "fromTagId": from.0, "toTagId": to.0
+            }))
+        ),
+        0
+    );
+    call::<()>(&window, "tag_aliases_delete", args(json!({"id": alias.id})));
+    let remaining: Vec<TagAliasDto> = call(&window, "tag_aliases_list", json!({}));
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].pattern, "目标来源");
+    assert_eq!(remaining[0].namespace, Some(TagNamespace::Source));
+    assert_eq!(remaining[0].name.as_deref(), Some("新目标来源"));
 }
 
 #[test]
