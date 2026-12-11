@@ -1,0 +1,112 @@
+import { useId, type ComponentProps, type ReactNode } from "react";
+import { useSettingsGroup } from "../state/uiPrefs";
+import { Icon } from "./Icon";
+
+export function SettingsGroup({
+  id,
+  icon,
+  title,
+  description,
+  children,
+}: {
+  id: string;
+  icon: ComponentProps<typeof Icon>["name"];
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  const [expanded, toggle] = useSettingsGroup(id);
+  const panel = useId();
+  const hint = useId();
+  const heading = useId();
+  return (
+    <section className="settings-group">
+      <h3 aria-labelledby={heading}>
+        <button
+          type="button"
+          className="settings-group-toggle"
+          aria-expanded={expanded}
+          aria-controls={panel}
+          aria-labelledby={heading}
+          aria-describedby={hint}
+          onClick={toggle}
+        >
+          <span className="settings-group-icon">
+            <Icon name={icon} />
+          </span>
+          <span className="settings-group-copy">
+            <span id={heading}>{title}</span>
+            <span className="settings-group-description" id={hint}>
+              {description}
+            </span>
+          </span>
+          <Icon name="chevron" className="settings-group-chevron" />
+        </button>
+      </h3>
+      <div className="settings-group-body" id={panel} hidden={!expanded}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+export function SettingsRow({
+  title,
+  description,
+  htmlFor,
+  labelledBy,
+  descriptionId,
+  pref,
+  children,
+}: {
+  title: ReactNode;
+  description: ReactNode;
+  htmlFor?: string;
+  labelledBy?: string;
+  descriptionId?: string;
+  pref?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="settings-field" data-pref={pref}>
+      <div className="settings-field-copy">
+        {htmlFor ? (
+          <label htmlFor={htmlFor} id={labelledBy}>
+            {title}
+          </label>
+        ) : (
+          <span id={labelledBy}>{title}</span>
+        )}
+        <p id={descriptionId}>{description}</p>
+      </div>
+      <div className="settings-field-control">{children}</div>
+    </div>
+  );
+}
+
+export function SettingsSwitch({
+  label,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      className="settings-switch"
+      aria-label={label}
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="settings-switch-track" aria-hidden="true" />
+      <span aria-hidden="true">{checked ? "开" : "关"}</span>
+    </button>
+  );
+}

@@ -117,6 +117,11 @@ test.each(["保存完成", "等待超时", "再次关窗"])(
     const invoke = setup((name) =>
       name === "progress_set" ? save : undefined,
     );
+    // 只比较关窗相关的命令，阅读器的预读等 IPC 可以独立完成。
+    const closeCalls = () =>
+      invoke.mock.calls.filter(
+        ([name]) => name === "progress_set" || name === "app_window_close",
+      );
     fireEvent.click(await screen.findByText("サンプル作品 00001"));
     const drawer = await screen.findByRole("dialog", { name: "作品详情" });
     fireEvent.click(
@@ -143,9 +148,10 @@ test.each(["保存完成", "等待超时", "再次关窗"])(
     if (scenario === "保存完成") await act(async () => finishSave(null));
     else if (scenario === "再次关窗") await requestClose();
     else await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(invoke).toHaveBeenLastCalledWith("app_window_close", {
-      args: { action: "exit" },
-    });
+    expect(closeCalls()).toEqual([
+      ["progress_set", { args: { editionId: 1, page: 1 } }],
+      ["app_window_close", { args: { action: "exit" } }],
+    ]);
     if (scenario === "再次关窗") {
       await act(async () => finishSave(null));
       await act(() => vi.advanceTimersByTimeAsync(1000));

@@ -17,6 +17,56 @@ export const uiPrefValues = {
 
 const prefix = "benzi.ui.";
 const oldDirectionKey = "benzi.viewer.direction";
+const settingsExpandedKey = prefix + "settings.expanded";
+let unsavedSettingsExpanded: string | undefined;
+
+function readSettingsExpanded() {
+  try {
+    return unsavedSettingsExpanded ?? localStorage.getItem(settingsExpandedKey);
+  } catch {
+    return unsavedSettingsExpanded ?? null;
+  }
+}
+
+function settingsGroups(value: string | null): Record<string, boolean> {
+  try {
+    const parsed: unknown = JSON.parse(value ?? "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      return parsed as Record<string, boolean>;
+  } catch {
+    // 损坏的记录按默认展开处理。
+  }
+  return {};
+}
+
+function writeSettingsGroups(groups: Record<string, boolean>) {
+  const next = JSON.stringify(groups);
+  try {
+    localStorage.setItem(settingsExpandedKey, next);
+    unsavedSettingsExpanded = undefined;
+  } catch {
+    unsavedSettingsExpanded = next;
+  }
+  listeners.forEach((listener) => listener());
+}
+
+export function expandSettingsGroups(ids: string[]) {
+  const groups = settingsGroups(readSettingsExpanded());
+  if (!ids.some((id) => groups[id] === false)) return;
+  for (const id of ids) groups[id] = true;
+  writeSettingsGroups(groups);
+}
+
+export function useSettingsGroup(id: string) {
+  const raw = useSyncExternalStore(subscribe, readSettingsExpanded);
+  return [
+    settingsGroups(raw)[id] !== false,
+    () => {
+      const current = settingsGroups(readSettingsExpanded());
+      writeSettingsGroups({ ...current, [id]: current[id] === false });
+    },
+  ] as const;
+}
 
 export const defaultListColumns = [
   "title",
@@ -237,6 +287,7 @@ export function resetUiPrefs() {
   }
   unsaved.clear();
   unsavedQuery = unsavedTags = unsavedColumns = undefined;
+  unsavedSettingsExpanded = undefined;
   listeners.forEach((listener) => listener());
 }
 
