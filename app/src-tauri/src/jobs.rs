@@ -270,10 +270,8 @@ fn restore_index(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOu
         .and_then(|v| v.as_bool())
         == Some(false)
     {
-        service.db.write(move |tx| {
-            benzi_core::index_copy::finish_registration(tx, root)?;
-            repo::enqueue_folder_rules(tx, root, now_ms())?;
-            Ok(())
+        ctx.write_unless_cancelled(move |tx| {
+            benzi_core::index_copy::finish_registration(tx, root)
         })?;
     } else {
         let path = service.copy_root(root).map_err(JobError::Code)?;
@@ -287,7 +285,7 @@ fn restore_index(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOu
             return Err(JobError::Code(ErrorCode::Cancelled));
         }
         let removing = service.removing_roots.clone();
-        let (matched, works) = service.db.write(move |tx| {
+        let (matched, works) = ctx.write_unless_cancelled(move |tx| {
             if !active_root(tx, &removing, root)? {
                 return Err(DbError::NotFound);
             }

@@ -110,13 +110,17 @@ impl Database {
         &self,
         f: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
     ) -> Result<R, DbError> {
-        self.run_on_writer(move |connection| {
-            let tx =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let value = f(&tx)?;
-            tx.commit()?;
-            Ok(value)
-        })
+        self.run_on_writer(move |connection| Self::transaction(connection, f))
+    }
+
+    fn transaction<R>(
+        connection: &mut Connection,
+        f: impl FnOnce(&Transaction<'_>) -> Result<R, DbError>,
+    ) -> Result<R, DbError> {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
     }
 
     fn run_on_writer<R: Send + 'static>(
@@ -302,6 +306,20 @@ macro_rules! database_access {
 pub struct LibraryDb(Database, PathBuf);
 
 impl LibraryDb {
+    /// 在写连接领取请求后、开启事务前检查是否继续。
+    pub(crate) fn write_if<R: Send + 'static>(
+        &self,
+        can_begin: impl FnOnce(&Connection) -> Result<bool, DbError> + Send + 'static,
+        f: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
+    ) -> Result<Option<R>, DbError> {
+        self.0.run_on_writer(move |connection| {
+            if !can_begin(connection)? {
+                return Ok(None);
+            }
+            Database::transaction(connection, f).map(Some)
+        })
+    }
+
     /// 从应用配置的数据目录打开或创建主库，并应用内置迁移。
     /// 同一应用共享这个实例来访问主库。
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self, DbError> {
