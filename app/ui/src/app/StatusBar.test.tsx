@@ -31,6 +31,7 @@ test("任务摘要上报恢复阶段时，只在实际运行期间显示正在�
     <StatusBar scans={[]} jobs={await commands.jobsSummary()} />,
   );
   expect(screen.queryByText("正在恢复索引")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("后台任务 1 项");
 
   running = 1;
   rerender(<StatusBar scans={[]} jobs={await commands.jobsSummary()} />);

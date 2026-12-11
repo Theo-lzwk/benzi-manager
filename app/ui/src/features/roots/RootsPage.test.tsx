@@ -8,7 +8,6 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { displayDate } from "../../components/displays";
 import type { IpcError } from "../../ipc";
 import { FeedbackContext } from "../../state/feedback";
 import { RootsPage } from "./RootsPage";
@@ -66,7 +65,7 @@ test.each(["添加你的第一个资料库文件夹", "浏览…"])(
 
 const indexCopy = {
   works: 23,
-  writtenAt: Date.UTC(2025, 4, 19, 10, 35),
+  writtenAt: new Date(2025, 4, 19, 10, 35).getTime(),
   editions: 25,
 };
 
@@ -90,7 +89,7 @@ test.each([
 
   const dialog = await screen.findByRole("dialog", { name: "恢复资料库索引" });
   expect(dialog.textContent).toContain(
-    `这个文件夹里有之前保存的索引（23 件作品，保存于 ${displayDate(indexCopy.writtenAt)}），要恢复吗？`,
+    "这个文件夹里有之前保存的索引（23 件作品，保存于 2025/05/19 10:35），要恢复吗？",
   );
   expect(
     invoke.mock.calls.some(([command]) => command === "roots_restore_index"),
