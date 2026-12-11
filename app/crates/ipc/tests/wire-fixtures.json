@@ -21,6 +21,7 @@
   },
   "RootDto": {
     "indexCopy": null,
+    "pendingIndexCopy": null,
     "id": 2,
     "volumeId": 1,
     "displayName": "示例",

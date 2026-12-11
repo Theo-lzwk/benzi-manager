@@ -197,6 +197,7 @@ export function createLibraryMock(
     rootId += 1;
     const root: RootDto = {
       id: rootId,
+      pendingIndexCopy: null,
       volumeId: rootId,
       displayName: path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path,
       path: online ? path : null,
