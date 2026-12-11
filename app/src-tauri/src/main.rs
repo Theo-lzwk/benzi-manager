@@ -6,6 +6,7 @@ mod dto;
 mod error;
 mod events;
 mod folders;
+mod index_copies;
 mod ipc;
 mod jobs;
 mod library;

@@ -119,6 +119,7 @@ pub(crate) fn work_tag(row: query::WorkTag) -> Result<WorkTagDto, IpcError> {
 
 pub(crate) fn settings(s: settings::Settings) -> Result<Settings, IpcError> {
     Ok(Settings {
+        library_index_copy: Some(s.library_index_copy),
         scan_threads: s.scan_threads,
         watch_quiet_secs: s.watch_quiet_secs,
         thumb_threads: s.thumb_threads,
@@ -143,6 +144,7 @@ pub(crate) fn settings(s: settings::Settings) -> Result<Settings, IpcError> {
 
 pub(crate) fn core_settings(s: Settings) -> settings::Settings {
     settings::Settings {
+        library_index_copy: s.library_index_copy.unwrap_or_default(),
         scan_threads: s.scan_threads,
         watch_quiet_secs: s.watch_quiet_secs,
         thumb_threads: s.thumb_threads,

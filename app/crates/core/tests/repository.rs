@@ -94,6 +94,7 @@ fn settings_and_meta_round_trip_and_invalid_keys_fall_back_individually() {
     );
 
     let saved = Settings {
+        library_index_copy: false,
         scan_threads: Some(8),
         watch_quiet_secs: 1,
         thumb_threads: Some(2),
@@ -163,6 +164,7 @@ fn settings_accept_inclusive_bounds_and_reject_out_of_range_values() {
     let db = LibraryDb::open(dir.path()).unwrap();
     let defaults = Settings::default();
     let lower = Settings {
+        library_index_copy: false,
         scan_threads: Some(1),
         watch_quiet_secs: 1,
         thumb_threads: Some(1),
@@ -173,6 +175,7 @@ fn settings_accept_inclusive_bounds_and_reject_out_of_range_values() {
         suggest_auto_accept: vec![],
     };
     let upper = Settings {
+        library_index_copy: false,
         scan_threads: Some(64),
         watch_quiet_secs: 60,
         thumb_threads: Some(64),
