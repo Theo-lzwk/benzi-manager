@@ -65,6 +65,7 @@ pub enum LogLevel {
 /// S002 定义的整组应用设置。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
+    pub library_index_copy: bool,
     pub scan_threads: Option<u32>,
     pub watch_quiet_secs: u32,
     pub thumb_threads: Option<u32>,
@@ -78,6 +79,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            library_index_copy: false,
             scan_threads: None,
             watch_quiet_secs: 3,
             thumb_threads: None,
@@ -90,6 +92,7 @@ impl Default for Settings {
     }
 }
 
+const INDEX_COPY: &str = "library.index_copy";
 const SCAN_THREADS: &str = "scan.threads";
 const WATCH_QUIET_SECS: &str = "scan.watch_quiet_secs";
 const THUMB_THREADS: &str = "thumbs.threads";
@@ -137,10 +140,11 @@ fn valid_ratings(ratings: &[u32; 3]) -> bool {
 /// 在读连接上读取同一快照中的设置；缺省或非法的键单独回退到默认值。
 pub fn get(conn: &Connection) -> Result<Settings, DbError> {
     let mut stmt =
-        conn.prepare("SELECT key,value FROM settings WHERE key IN (?1,?2,?3,?4,?5,?6,?7,?8)")?;
+        conn.prepare("SELECT key,value FROM settings WHERE key IN (?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
     let rows = stmt
         .query_map(
             params![
+                INDEX_COPY,
                 SCAN_THREADS,
                 WATCH_QUIET_SECS,
                 THUMB_THREADS,
@@ -156,6 +160,7 @@ pub fn get(conn: &Connection) -> Result<Settings, DbError> {
         .collect::<rusqlite::Result<_>>()?;
     let default = Settings::default();
     Ok(Settings {
+        library_index_copy: read_value(&rows, INDEX_COPY, false, |_| true),
         scan_threads: read_value(&rows, SCAN_THREADS, default.scan_threads, valid_threads),
         watch_quiet_secs: read_value(
             &rows,
@@ -209,7 +214,11 @@ pub fn validate(settings: &Settings) -> Result<(), DbError> {
 /// 在写事务中校验并保存整组设置，保留其他版本所用的键。
 pub fn set(tx: &Transaction<'_>, settings: &Settings, updated_at: i64) -> Result<(), DbError> {
     validate(settings)?;
-    let values: [(&str, Value); 8] = [
+    if get(tx)?.library_index_copy != settings.library_index_copy {
+        crate::index_copy::tracking::configure(tx, settings.library_index_copy)?;
+    }
+    let values: [(&str, Value); 9] = [
+        (INDEX_COPY, json!(settings.library_index_copy)),
         (SCAN_THREADS, json!(settings.scan_threads)),
         (WATCH_QUIET_SECS, json!(settings.watch_quiet_secs)),
         (THUMB_THREADS, json!(settings.thumb_threads)),

@@ -8,6 +8,7 @@ pub mod db;
 pub mod error;
 pub mod fingerprint;
 pub mod folders;
+pub mod index_copy;
 pub mod jobs;
 pub mod naming;
 pub mod pages;

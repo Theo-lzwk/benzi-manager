@@ -191,6 +191,7 @@ fn persist(
     volume: VolumeId,
     time: i64,
     match_missing: bool,
+    defer_fingerprints: bool,
     affected: &mut BTreeSet<WorkId>,
 ) -> Result<(i64, i64, i64), DbError> {
     let new = &item.new;
@@ -249,7 +250,8 @@ fn persist(
     };
     if let Some(code) = item.error {
         unreadable(tx, id, code)?;
-    } else if new.format == EditionFormat::Folder
+    } else if !defer_fingerprints
+        && new.format == EditionFormat::Folder
         && new.fingerprint.is_none()
         && (item.old.is_none() || item.refresh)
     {
@@ -375,11 +377,13 @@ fn write_batch(s: &mut Session<'_>, items: &[Item], match_missing: bool) -> Resu
     let time = now();
     s.report("ingesting", None);
     let batch = items.to_vec();
+    let root = s.req.root_id;
     let (added, updated, relinked) = s.write(move |tx| {
         let mut total = (0, 0, 0);
         let mut affected = BTreeSet::new();
+        let defer = crate::index_copy::pending(tx, root)?;
         for row in batch {
-            let (a, u, r) = persist(tx, &row, volume, time, match_missing, &mut affected)?;
+            let (a, u, r) = persist(tx, &row, volume, time, match_missing, defer, &mut affected)?;
             total.0 += a;
             total.1 += u;
             total.2 += r;
@@ -468,6 +472,7 @@ pub(super) fn apply(
     let mut returning = Vec::new();
     let cancel = s.cancel;
     let request = s.req;
+    let defer = s.defer_fingerprints;
     for chunk in observed.chunks_mut(256) {
         s.report("fingerprinting", None);
         if stop(s) {
@@ -475,7 +480,8 @@ pub(super) fn apply(
         }
         s.pool.install(|| {
             chunk.par_iter_mut().for_each(|f| {
-                if f.format == EditionFormat::Folder
+                if !defer
+                    && f.format == EditionFormat::Folder
                     && old
                         .get(&f.path)
                         .is_none_or(|e| e.status == EditionStatus::Missing)
@@ -529,9 +535,23 @@ pub(super) fn apply(
                         .ok_or(ScanError::Unicode)?,
                 )
             };
+            // 根目录的 mtime 仍用于发现变更，但创建 .benzi 不应使根目录版本失效。
+            let mtime = prior.as_ref().map_or(f.mtime, |e| {
+                if f.path.is_empty()
+                    && f.format == EditionFormat::Folder
+                    && e.format == f.format
+                    && e.status == EditionStatus::Ok
+                    && e.pages == f.pages
+                    && e.bytes == f.bytes
+                {
+                    e.mtime
+                } else {
+                    f.mtime
+                }
+            });
             let refresh = f.format == EditionFormat::Folder
                 && prior.as_ref().is_some_and(|e| {
-                    e.mtime != f.mtime
+                    e.mtime != mtime
                         || e.pages != f.pages
                         || e.bytes != f.bytes
                         || e.status != EditionStatus::Ok
@@ -547,7 +567,7 @@ pub(super) fn apply(
                 format: f.format,
                 file: EditionFile {
                     size_bytes: f.bytes,
-                    mtime_ns: f.mtime,
+                    mtime_ns: mtime,
                     page_count: f.pages,
                     seen_scan_id: s.summary.scan_id,
                 },

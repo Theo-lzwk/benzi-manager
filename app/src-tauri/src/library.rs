@@ -691,6 +691,7 @@ impl Service {
         args: wire::Settings,
         keep_auto_accept: bool,
     ) -> Result<wire::Settings, IpcError> {
+        let keep_index_copy = args.library_index_copy.is_none();
         let mut opts = dto::core_settings(args);
         let _gate = self
             .roots_gate
@@ -700,6 +701,9 @@ impl Service {
             .db
             .write(move |tx| {
                 let previous = settings::get(tx)?;
+                if keep_index_copy {
+                    opts.library_index_copy = previous.library_index_copy;
+                }
                 if keep_auto_accept {
                     opts.suggest_auto_accept
                         .clone_from(&previous.suggest_auto_accept);
@@ -708,6 +712,9 @@ impl Service {
                 Ok((opts, previous))
             })
             .map_err(database)?;
+        if opts.library_index_copy != previous.library_index_copy {
+            self.copies.set_enabled(opts.library_index_copy);
+        }
         crate::logging::set_level(opts.log_level);
         if opts.thumb_threads != previous.thumb_threads {
             if let Ok(scheduler) = self.scheduler() {

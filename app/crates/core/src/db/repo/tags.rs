@@ -141,7 +141,7 @@ pub fn add(tx: &Transaction<'_>, tag: WorkTag) -> Result<bool, DbError> {
          SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS
             (SELECT 1 FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2)
          ON CONFLICT(work_id,tag_id) DO UPDATE SET source=excluded.source,
-            confidence=excluded.confidence,confirmed=excluded.confirmed
+            confidence=excluded.confidence,confirmed=max(work_tags.confirmed,excluded.confirmed)
          WHERE ?7 >= ",
             source_priority!("work_tags.source")
         ))?

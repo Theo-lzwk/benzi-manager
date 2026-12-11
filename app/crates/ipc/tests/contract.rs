@@ -58,6 +58,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
         StatsArgs,
         StatsOverview,
         AddRootArgs,
+        RestoreIndexArgs,
         RemoveRootArgs,
         RescanArgs,
         CardsArgs,
@@ -184,7 +185,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 52);
+    assert_eq!(COMMANDS.len(), 53);
     assert_eq!(EVENTS.len(), 9);
     let mut names = HashSet::new();
     for command in COMMANDS {

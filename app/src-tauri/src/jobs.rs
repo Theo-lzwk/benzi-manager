@@ -182,10 +182,25 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
                 let Some(_suggestions) = try_enter(&suggestions_gate) else {
                     return Ok(JobOutcome::Busy);
                 };
-                scan_root(service, job, ctx, mode)
+                let outcome = scan_root(service, job, ctx, mode);
+                if mode == ScanMode::Full {
+                    finish_failed_registration(service, job, outcome)
+                } else {
+                    outcome
+                }
             }),
         ));
     }
+    let restore_gate = scan_gate.clone();
+    handlers.push(wrap(
+        "restore_index",
+        Box::new(move |service, job, ctx| {
+            let Some(_scan) = try_enter(&restore_gate) else {
+                return Ok(JobOutcome::Busy);
+            };
+            finish_failed_registration(service, job, restore_index(service, job, ctx))
+        }),
+    ));
     handlers.extend([
         wrap(
             "fingerprint",
@@ -229,6 +244,105 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
         }),
     ));
     handlers
+}
+
+fn finish_failed_registration(
+    service: &Service,
+    job: &Job,
+    outcome: Result<JobOutcome, JobError>,
+) -> Result<JobOutcome, JobError> {
+    let (Err(error), Some(JobTarget::Root(root))) = (&outcome, job.task.target) else {
+        return outcome;
+    };
+    if error.code() == ErrorCode::Cancelled {
+        return outcome;
+    }
+    let removing = service.removing_roots.clone();
+    let released = service.db.write(move |tx| {
+        if active_root(tx, &removing, root)? {
+            benzi_core::index_copy::finish_registration(tx, root)
+        } else {
+            Ok(false)
+        }
+    })?;
+    if released {
+        log::warn!(
+            "索引登记相关任务失败，已转为普通登记 root={} kind={} code={}",
+            root.0,
+            job.task.kind.as_str(),
+            error.code().as_str()
+        );
+        service.wake();
+    }
+    outcome
+}
+
+fn restore_index(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutcome, JobError> {
+    let Some(JobTarget::Root(root)) = job.task.target else {
+        return Err(JobError::Code(ErrorCode::InvalidArgument));
+    };
+    let (scanned, scheduled, pending) = service.db.read(|conn| {
+        let (scanned, scheduled) = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scan_runs WHERE root_id=?1 AND mode='full'
+                       AND status IN ('ok','partial')),
+                    EXISTS(SELECT 1 FROM jobs WHERE target_kind='root' AND target_id=?1
+                       AND kind='scan_full' AND state IN ('queued','running'))",
+            [root],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+        )?;
+        Ok((
+            scanned,
+            scheduled,
+            benzi_core::index_copy::pending(conn, root)?,
+        ))
+    })?;
+    if !scanned {
+        return if scheduled && pending {
+            Ok(JobOutcome::Busy)
+        } else {
+            Err(JobError::Code(ErrorCode::Io))
+        };
+    }
+    if job
+        .task
+        .payload
+        .as_ref()
+        .and_then(|p| p.get("restore"))
+        .and_then(|v| v.as_bool())
+        == Some(false)
+    {
+        ctx.write_unless_cancelled(move |tx| {
+            benzi_core::index_copy::finish_registration(tx, root)
+        })?;
+    } else {
+        // 首扫失败已经转为普通登记，避免重试成功后再与指纹任务争用。
+        if !pending {
+            return Err(JobError::Code(ErrorCode::NotFound));
+        }
+        let path = service.copy_root(root).map_err(JobError::Code)?;
+        let copy = benzi_core::index_copy::load(&path)
+            .map_err(|_| JobError::Code(ErrorCode::Io))?
+            .ok_or(JobError::Code(ErrorCode::NotFound))?;
+        if ctx.is_cancelled() {
+            return Err(JobError::Code(ErrorCode::Cancelled));
+        }
+        let removing = service.removing_roots.clone();
+        let (matched, works) = ctx.write_unless_cancelled(move |tx| {
+            if !active_root(tx, &removing, root)? {
+                return Err(DbError::NotFound);
+            }
+            benzi_core::index_copy::restore(tx, root, &copy)
+        })?;
+        log::info!(
+            "索引恢复完成 root={} 对上版本={} 恢复作品={}",
+            root.0,
+            matched,
+            works
+        );
+        service.events.reset();
+    }
+    service.wake();
+    Ok(JobOutcome::Done)
 }
 
 fn apply_folder_rules(
@@ -549,7 +663,8 @@ fn scan_root(
     if mode != ScanMode::Verify && matches!(status, ScanStatus::Ok | ScanStatus::Partial) {
         let service_guard = service.removing_roots.clone();
         service.db.write(move |tx| {
-            if active_root(tx, &service_guard, root)? {
+            if active_root(tx, &service_guard, root)? && !benzi_core::index_copy::pending(tx, root)?
+            {
                 repo::enqueue_folder_rules(tx, root, now_ms())?;
             }
             Ok(())

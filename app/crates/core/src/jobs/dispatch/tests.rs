@@ -7,6 +7,52 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
+fn guarded_job_write_checks_cancellation_before_transaction_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(LibraryDb::open(dir.path()).unwrap());
+    db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO jobs(id,kind,priority,state,resource,created_at,updated_at)
+             VALUES (1,'restore_index',2,'running','io:1',0,0),
+                    (2,'restore_index',2,'running','io:1',0,0)",
+        )?;
+        repo::request_cancel(tx, JobId(1), 1)
+    })
+    .unwrap();
+    let context = |id| JobContext {
+        db: db.clone(),
+        id: JobId(id),
+        cancelled: Arc::new(AtomicBool::new(false)),
+        stopping: Arc::new(AtomicBool::new(false)),
+        cover_relabels: Arc::new(AtomicU64::new(0)),
+    };
+
+    let before = context(1);
+    assert!(!before.is_cancelled());
+    let result: Result<(), _> =
+        before.write_unless_cancelled(|_| panic!("已持久化取消的任务不应开启事务"));
+    assert_eq!(result.unwrap_err().code(), ErrorCode::Cancelled);
+
+    let during = context(2);
+    let cancelled = during.cancelled.clone();
+    during
+        .write_unless_cancelled(move |tx| {
+            tx.execute("UPDATE jobs SET updated_at=2 WHERE id=2", [])?;
+            cancelled.store(true, Ordering::Release);
+            Ok(())
+        })
+        .unwrap();
+    assert!(during.is_cancelled());
+    assert_eq!(
+        db.read(|c| repo::get(c, JobId(2)))
+            .unwrap()
+            .unwrap()
+            .updated_at,
+        2
+    );
+}
+
+#[test]
 fn jobs_batch_rollback_commits_healthy_neighbors() {
     let dir = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(dir.path()).unwrap();
