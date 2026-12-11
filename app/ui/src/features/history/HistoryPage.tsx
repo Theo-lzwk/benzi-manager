@@ -24,6 +24,7 @@ import {
   type WorkId,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
+import { useUiPref } from "../../state/uiPrefs";
 import { useResource } from "../../state/useResource";
 import { historyGroups, readingDuration, readingTime } from "./historyDates";
 
@@ -320,12 +321,14 @@ function HistoryCover({
   entry: HistoryEntry;
   preview?: PreviewCover;
 }) {
+  const [fit] = useUiPref("coverFit");
   const rev = entry.coverRev;
   return (
-    <span className="history-cover" aria-hidden="true">
+    <span className={`history-cover cover-fit-${fit}`} aria-hidden="true">
       <Icon name="file" />
       {rev && (
         <img
+          className="cover-picture"
           key={rev}
           src={
             preview
