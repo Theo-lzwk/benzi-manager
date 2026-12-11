@@ -21,8 +21,8 @@ pub fn pending(c: &Connection, root: RootId) -> Result<bool, DbError> {
         |r| r.get(0),
     )?)
 }
-/// 释放待决状态，补排文件夹规则和仍然缺指纹的可读版本。
-pub fn finish_registration(tx: &Transaction<'_>, root: RootId) -> Result<(), DbError> {
+/// 释放待决状态，补排文件夹规则和仍然缺指纹的可读版本，返回是否清除了标记。
+pub fn finish_registration(tx: &Transaction<'_>, root: RootId) -> Result<bool, DbError> {
     if tx.execute(
         "DELETE FROM settings WHERE key='index.pending.'||?1",
         [root],
@@ -36,8 +36,9 @@ pub fn finish_registration(tx: &Transaction<'_>, root: RootId) -> Result<(), DbE
         if crate::db::repo::settings::get(tx)?.library_index_copy {
             tx.execute("INSERT INTO copy_dirty VALUES(?1,?2) ON CONFLICT(root) DO UPDATE SET changed=excluded.changed",params![root,now])?;
         }
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 type Matches = HashMap<String, (EditionId, WorkId, i64)>;

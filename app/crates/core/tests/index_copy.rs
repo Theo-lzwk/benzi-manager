@@ -195,11 +195,9 @@ fn synthetic_round_trip_and_merge() {
     assert_eq!(before, files(&root));
     assert!(!root.join(".benzi").exists());
     set_enabled(&db, true);
-    assert_eq!(
-        db.write(|tx| index_copy::tracking::take_due(tx, 0))
-            .unwrap(),
-        [ROOT]
-    );
+    assert!(db
+        .write(|tx| index_copy::tracking::claim_due(tx, ROOT, 0))
+        .unwrap());
     index_copy::save(&db, ROOT, &root).unwrap();
     let mut after = files(&root);
     assert!(after.remove(Path::new(".benzi/index.json.gz")).is_some());
@@ -385,7 +383,7 @@ fn deadline_tracks_last_committed_change() {
     page(&root, "合成", b"x");
     scan(&db, &root, ScanMode::Full);
     set_enabled(&db, true);
-    db.write(|tx| index_copy::tracking::take_due(tx, 0))
+    db.write(|tx| index_copy::tracking::claim_due(tx, ROOT, 0))
         .unwrap();
     for n in 1..=3 {
         db.write(move |tx| {
@@ -400,15 +398,53 @@ fn deadline_tracks_last_committed_change() {
         })
         .unwrap();
         assert!(db
-            .write(|tx| index_copy::tracking::take_due(tx, 0))
+            .write(|tx| index_copy::tracking::due_roots(tx, 0))
             .unwrap()
             .is_empty());
     }
     db.write(|tx| {
         let changed: i64 = tx.query_row("SELECT changed FROM copy_dirty", [], |r| r.get(0))?;
-        assert!(index_copy::tracking::take_due(tx, changed - 1)?.is_empty());
-        assert_eq!(index_copy::tracking::take_due(tx, changed)?, [ROOT]);
-        assert!(index_copy::tracking::take_due(tx, i64::MAX)?.is_empty());
+        assert!(!index_copy::tracking::claim_due(tx, ROOT, changed - 1)?);
+        assert!(index_copy::tracking::claim_due(tx, ROOT, changed)?);
+        assert!(index_copy::tracking::due_roots(tx, i64::MAX)?.is_empty());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn backlogged_roots_recheck_the_debounce_deadline_before_snapshot() {
+    use index_copy::tracking::{claim_due, due_roots};
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = db_at(temp.path());
+    let second = RootId(2);
+    sql(
+        &db,
+        "INSERT INTO roots(volume_id,rel_path,display_name,added_at) VALUES(1,'second','合成根乙',0)",
+    );
+    set_enabled(&db, true);
+    sql(&db, "UPDATE copy_dirty SET changed=1");
+    let due = db.write(|tx| due_roots(tx, 1)).unwrap();
+    assert_eq!(due, [ROOT, second]);
+    assert!(db.write(move |tx| claim_due(tx, due[0], 1)).unwrap());
+
+    // 第一个根在写副本时，第二个根有了新变化。
+    sql(
+        &db,
+        "UPDATE roots SET display_name='合成根乙改名' WHERE id=2",
+    );
+    db.write(move |tx| {
+        let changed: i64 = tx.query_row(
+            "SELECT changed FROM copy_dirty WHERE root=?1",
+            [second],
+            |r| r.get(0),
+        )?;
+        assert!(changed > 1);
+        assert!(!claim_due(tx, second, changed - 1)?);
+        assert_eq!(due_roots(tx, changed)?, [second]);
+        assert!(claim_due(tx, second, changed)?);
+        assert!(due_roots(tx, i64::MAX)?.is_empty());
         Ok(())
     })
     .unwrap();
