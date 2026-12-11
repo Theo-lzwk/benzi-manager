@@ -273,10 +273,19 @@ fn corrupt_and_future_copies_are_rejected() {
     let file = dir.join("index.json.gz");
     fs::write(&file, b"broken").unwrap();
     assert!(index_copy::load(temp.path()).is_err());
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    gzip.write_all(br#"{"format":2,"appVersion":"future","writtenAt":0,"editions":[],"works":[],"folderRules":[]}"#).unwrap();
-    fs::write(file, gzip.finish().unwrap()).unwrap();
-    assert!(index_copy::load(temp.path()).is_err());
+    let rule = serde_json::json!({"relPath":"synthetic","meaning":"ignore","value":null,
+        "source":"manual","updatedAt":0});
+    for (format, rules) in [(2, vec![]), (1, vec![rule.clone(), rule])] {
+        let copy = serde_json::json!({"format":format,"appVersion":"test","writtenAt":0,
+            "editions":[],"works":[],"folderRules":rules});
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(copy.to_string().as_bytes()).unwrap();
+        fs::write(&file, gzip.finish().unwrap()).unwrap();
+        assert_eq!(
+            index_copy::load(temp.path()).err().unwrap().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
 }
 
 #[test]
@@ -292,6 +301,12 @@ fn deadline_tracks_last_committed_change() {
     for n in 1..=3 {
         db.write(move |tx| {
             tx.execute("UPDATE works SET rating=?1", [n])?;
+            let changed: i64 = tx.query_row("SELECT changed FROM copy_dirty", [], |r| r.get(0))?;
+            assert!(changed > 30_001);
+            if n < 3 {
+                // 模拟上一条变化已经接近截止时间，下一条必须推迟领取。
+                tx.execute("UPDATE copy_dirty SET changed=1", [])?;
+            }
             Ok(())
         })
         .unwrap();
