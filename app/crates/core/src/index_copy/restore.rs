@@ -1,6 +1,6 @@
 use super::{IndexCopy, Work};
 use crate::{
-    db::repo::{jobs, normalize, tags, EditionId, RootId, WorkId},
+    db::repo::{jobs, normalize, roots, tags, EditionId, RootId, WorkId},
     error::DbError,
     jobs::now_ms,
     query::search_fold,
@@ -50,6 +50,7 @@ pub fn restore(
 ) -> Result<(usize, usize), DbError> {
     let now = now_ms();
     let mut groups: HashMap<i64, Matches> = HashMap::new();
+    let mut covers = Vec::new();
     // 首次创建 .benzi 会改变根目录自身的 mtime，此版本改用页数辅助匹配。
     let mut lookup = tx.prepare_cached(
         "SELECT id,work_id,page_count FROM editions
@@ -72,8 +73,15 @@ pub fn restore(
             .optional()?;
         if let Some((id, work, pages)) = matched {
             if let (Some(bytes), Some(algo)) = (&e.fp, e.fp_algo) {
-                tx.prepare_cached("UPDATE editions SET fp=?2,fp_algo=?3,fp_at=?4 WHERE id=?1")?
+                let changed = tx
+                    .prepare_cached(
+                        "UPDATE editions SET fp=?2,fp_algo=?3,fp_at=?4
+                     WHERE id=?1 AND (fp IS NOT ?2 OR fp_algo IS NOT ?3)",
+                    )?
                     .execute(params![id, bytes.as_slice(), algo, now])?;
+                if changed != 0 {
+                    covers.push(id);
+                }
             }
             groups
                 .entry(e.work)
@@ -152,6 +160,10 @@ pub fn restore(
             tx.prepare_cached("INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at) VALUES(?1,?2,?3,?4,?5,?6)")?
                 .execute(params![root,rule.rel_path,rule.meaning,rule.value,rule.source,rule.updated_at])?;
         }
+    }
+    if !covers.is_empty() {
+        let volume = roots::get(tx, root)?.ok_or(DbError::NotFound)?.volume_id;
+        crate::thumbs::enqueue_covers(tx, &covers, volume)?;
     }
     finish_registration(tx, root)?;
     Ok((count, restored))

@@ -240,6 +240,14 @@ fn synthetic_round_trip_and_merge() {
         2
     );
     assert_eq!(
+        number(
+            &db,
+            "SELECT count(*) FROM jobs j JOIN editions e ON e.id=j.target_id
+             WHERE j.kind='cover' AND j.state='queued' AND e.fp=zeroblob(16)"
+        ),
+        2
+    );
+    assert_eq!(
         number(&db, "SELECT count(*) FROM jobs WHERE kind='fingerprint'"),
         1
     );
