@@ -193,12 +193,13 @@ fn automatic_acceptance_checks_existing_pending_tags_rejections_and_vetoes() {
 #[test]
 fn user_alias_changes_rebuild_all_works_and_respect_raw_fields_and_whole_values() {
     let f = Fixture::new();
-    f.seed(1, "[合成蓝图] 合成蓝图エルフ (蓝图) [AI生成]");
+    f.seed(1, "[合成蓝图] 合成蓝图エルフ (蓝图%3A月) [AI生成]");
     generate(&f.db, &[], || false, |_| {}).unwrap();
     assert!(f.items(1).iter().any(|item| item.name == "AI generated"));
     let ip =
         f.db.write(|tx| {
-            let ip = tag_aliases::upsert(tx, None, " 蓝图 ", Some((Ns::Ip, "Blue Archive")), 1)?;
+            let ip =
+                tag_aliases::upsert(tx, None, " 蓝图%3A月 ", Some((Ns::Ip, "Blue Archive")), 1)?;
             tag_aliases::upsert(tx, None, "ＡＩ生成", None, 2)?;
             Ok(ip)
         })
@@ -228,7 +229,7 @@ fn user_alias_changes_rebuild_all_works_and_respect_raw_fields_and_whole_values(
         .any(|item| item.namespace == Ns::Content && item.origin == Origin::Title));
     assert!(items
         .iter()
-        .all(|item| item.name != "蓝图" && item.namespace != Ns::Attribute));
+        .all(|item| item.name != "蓝图:月" && item.namespace != Ns::Attribute));
 
     f.db.write(move |tx| {
         tx.execute(
