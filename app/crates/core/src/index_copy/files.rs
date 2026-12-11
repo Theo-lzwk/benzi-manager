@@ -105,26 +105,12 @@ impl Directory {
 
 #[cfg(windows)]
 fn hide(path: &Path) -> io::Result<()> {
-    use std::os::windows::{fs::MetadataExt, process::CommandExt};
+    use std::os::windows::fs::MetadataExt;
+    // 直接调用系统接口（benzi-platform），不再启动 PowerShell 子进程：
+    // 避免无超时等待，也避免安全软件拦截。
+    benzi_platform::set_hidden(path)?;
     if fs::metadata(path)?.file_attributes() & 2 == 0 {
-        let windows =
-            std::env::var_os("SystemRoot").ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
-        // 通过 .NET 使用规范化的长路径，避免 attrib 和工作目录的长度限制。
-        let status = std::process::Command::new(
-            Path::new(&windows).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
-        )
-        .creation_flags(0x08000000)
-        .env("BENZI_INDEX_COPY_DIRECTORY", path)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$ErrorActionPreference = 'Stop'; $dir = $env:BENZI_INDEX_COPY_DIRECTORY; [IO.File]::SetAttributes($dir, ([IO.File]::GetAttributes($dir) -bor [IO.FileAttributes]::Hidden))",
-        ])
-        .output()?;
-        if !status.status.success() || fs::metadata(path)?.file_attributes() & 2 == 0 {
-            return Err(io::Error::other("无法设置隐藏属性"));
-        }
+        return Err(io::Error::other("无法设置隐藏属性"));
     }
     Ok(())
 }
