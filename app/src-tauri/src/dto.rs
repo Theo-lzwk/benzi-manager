@@ -133,12 +133,11 @@ pub(crate) fn settings(s: settings::Settings) -> Result<Settings, IpcError> {
             s.heart_ratings[1] as u8,
             s.heart_ratings[2] as u8,
         ),
-        suggest_auto_accept: Some(
-            s.suggest_auto_accept
-                .into_iter()
-                .map(|namespace| enum_value(namespace.as_str()))
-                .collect::<Result<_, _>>()?,
-        ),
+        suggest_auto_accept: s
+            .suggest_auto_accept
+            .into_iter()
+            .map(|namespace| enum_value(namespace.as_str()))
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -160,7 +159,6 @@ pub(crate) fn core_settings(s: Settings) -> settings::Settings {
         ],
         suggest_auto_accept: s
             .suggest_auto_accept
-            .unwrap_or_default()
             .into_iter()
             .map(crate::library::core_namespace)
             .collect(),
