@@ -535,9 +535,23 @@ pub(super) fn apply(
                         .ok_or(ScanError::Unicode)?,
                 )
             };
+            // 根目录的 mtime 仍用于发现变更，但创建 .benzi 不应使根目录版本失效。
+            let mtime = prior.as_ref().map_or(f.mtime, |e| {
+                if f.path.is_empty()
+                    && f.format == EditionFormat::Folder
+                    && e.format == f.format
+                    && e.status == EditionStatus::Ok
+                    && e.pages == f.pages
+                    && e.bytes == f.bytes
+                {
+                    e.mtime
+                } else {
+                    f.mtime
+                }
+            });
             let refresh = f.format == EditionFormat::Folder
                 && prior.as_ref().is_some_and(|e| {
-                    e.mtime != f.mtime
+                    e.mtime != mtime
                         || e.pages != f.pages
                         || e.bytes != f.bytes
                         || e.status != EditionStatus::Ok
@@ -553,7 +567,7 @@ pub(super) fn apply(
                 format: f.format,
                 file: EditionFile {
                     size_bytes: f.bytes,
-                    mtime_ns: f.mtime,
+                    mtime_ns: mtime,
                     page_count: f.pages,
                     seen_scan_id: s.summary.scan_id,
                 },

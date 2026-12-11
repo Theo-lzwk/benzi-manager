@@ -6,7 +6,10 @@ use benzi_core::{
 };
 use std::{
     path::PathBuf,
-    sync::{mpsc, Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -20,14 +23,22 @@ enum Note {
 pub(crate) struct Copies {
     notes: OnceLock<mpsc::Sender<Note>>,
     deadline: OnceLock<Instant>,
-    // 和设置提交互斥，让关闭操作返回时已没有写盘者。
-    pub(crate) publishing: Mutex<()>,
+    enabled: AtomicBool,
+    #[cfg(test)]
+    pub(crate) publish_hook: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 impl Copies {
     pub(crate) fn start(service: &Arc<Service>) {
         let (tx, rx) = mpsc::channel();
         if service.copies.notes.set(tx).is_err() {
             return;
+        }
+        match service.db.read(settings::get) {
+            Ok(opts) => service
+                .copies
+                .enabled
+                .store(opts.library_index_copy, Ordering::Release),
+            Err(e) => log::warn!("读取索引副本设置失败 code={}", e.code().as_str()),
         }
         let service = Arc::downgrade(service);
         if let Err(e) = thread::Builder::new()
@@ -46,13 +57,7 @@ impl Copies {
                 Some(Note::Exit(_, deadline)) => Some(*deadline),
                 _ => None,
             };
-            let enabled =
-                s.db.read(settings::get)
-                    .map(|opts| opts.library_index_copy)
-                    .unwrap_or_else(|e| {
-                        log::warn!("读取索引副本设置失败 code={}", e.code().as_str());
-                        false
-                    });
+            let enabled = s.copies.enabled.load(Ordering::Acquire);
             if enabled {
                 let cutoff = if deadline.is_some() {
                     i64::MAX
@@ -104,7 +109,8 @@ impl Copies {
             .is_some_and(|end| Instant::now() >= *end)
     }
 
-    pub(crate) fn changed(&self) {
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Release);
         if let Some(tx) = self.notes.get() {
             let _ = tx.send(Note::Settings);
         }
@@ -132,12 +138,13 @@ impl Service {
     }
     fn save_copy(&self, id: RootId) -> Result<(), ErrorCode> {
         let path = self.copy_root(id)?;
-        let _gate = self
-            .copies
-            .publishing
-            .lock()
-            .map_err(|_| ErrorCode::Internal)?;
-        index_copy::save_guarded(&self.db, id, &path, || !self.copies.expired())
-            .map_err(|e| e.code())
+        index_copy::save_guarded(&self.db, id, &path, || {
+            #[cfg(test)]
+            if let Some(hook) = self.copies.publish_hook.get() {
+                hook();
+            }
+            self.copies.enabled.load(Ordering::Acquire) && !self.copies.expired()
+        })
+        .map_err(|e| e.code())
     }
 }

@@ -1,6 +1,6 @@
 use super::{IndexCopy, Work};
 use crate::{
-    db::repo::{normalize, tags, EditionId, RootId, WorkId},
+    db::repo::{jobs, normalize, tags, EditionId, RootId, WorkId},
     error::DbError,
     jobs::now_ms,
     query::search_fold,
@@ -21,18 +21,20 @@ pub fn pending(c: &Connection, root: RootId) -> Result<bool, DbError> {
         |r| r.get(0),
     )?)
 }
-/// 用户作出决定后，只为仍然缺指纹的可读版本入队。
+/// 释放待决状态，补排文件夹规则和仍然缺指纹的可读版本。
 pub fn finish_registration(tx: &Transaction<'_>, root: RootId) -> Result<(), DbError> {
     if tx.execute(
         "DELETE FROM settings WHERE key='index.pending.'||?1",
         [root],
     )? != 0
     {
+        let now = now_ms();
         tx.execute("INSERT OR IGNORE INTO jobs(kind,priority,state,resource,target_kind,target_id,dedupe_key,created_at,updated_at)
             SELECT 'fingerprint',3,'queued','io:'||r.volume_id,'edition',e.id,'fingerprint:'||e.id,?2,?2
-            FROM editions e JOIN roots r ON r.id=e.root_id WHERE e.root_id=?1 AND e.status='ok' AND e.fp IS NULL",params![root,now_ms()])?;
+            FROM editions e JOIN roots r ON r.id=e.root_id WHERE e.root_id=?1 AND e.status='ok' AND e.fp IS NULL",params![root,now])?;
+        jobs::enqueue_folder_rules(tx, root, now)?;
         if crate::db::repo::settings::get(tx)?.library_index_copy {
-            tx.execute("INSERT INTO copy_dirty VALUES(?1,?2) ON CONFLICT(root) DO UPDATE SET changed=excluded.changed",params![root,now_ms()])?;
+            tx.execute("INSERT INTO copy_dirty VALUES(?1,?2) ON CONFLICT(root) DO UPDATE SET changed=excluded.changed",params![root,now])?;
         }
     }
     Ok(())
@@ -48,11 +50,23 @@ pub fn restore(
 ) -> Result<(usize, usize), DbError> {
     let now = now_ms();
     let mut groups: HashMap<i64, Matches> = HashMap::new();
-    let mut lookup=tx.prepare_cached("SELECT id,work_id,page_count FROM editions WHERE root_id=?1 AND rel_path=?2 AND format=?3 AND size_bytes=?4 AND mtime_ns=?5 AND status='ok'")?;
+    // 首次创建 .benzi 会改变根目录自身的 mtime，此版本改用页数辅助匹配。
+    let mut lookup = tx.prepare_cached(
+        "SELECT id,work_id,page_count FROM editions
+         WHERE root_id=?1 AND rel_path=?2 AND format=?3 AND size_bytes=?4 AND status='ok'
+           AND CASE WHEN rel_path='' AND format='folder' THEN page_count=?6 ELSE mtime_ns=?5 END",
+    )?;
     for e in &copy.editions {
         let matched = lookup
             .query_row(
-                params![root, e.rel_path, e.format, e.size_bytes, e.mtime_ns],
+                params![
+                    root,
+                    e.rel_path,
+                    e.format,
+                    e.size_bytes,
+                    e.mtime_ns,
+                    e.page_count
+                ],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;

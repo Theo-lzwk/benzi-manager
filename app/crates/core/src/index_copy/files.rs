@@ -108,12 +108,19 @@ fn hide(path: &Path) -> io::Result<()> {
     if fs::metadata(path)?.file_attributes() & 2 == 0 {
         let windows =
             std::env::var_os("SystemRoot").ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
-        let status = std::process::Command::new(Path::new(&windows).join("System32/attrib.exe"))
-            .creation_flags(0x08000000)
-            .current_dir(path.parent().ok_or_else(denied)?)
-            .arg("+H")
-            .arg(DIRECTORY)
-            .output()?;
+        // 通过 .NET 使用规范化的长路径，避免 attrib 和工作目录的长度限制。
+        let status = std::process::Command::new(
+            Path::new(&windows).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+        )
+        .creation_flags(0x08000000)
+        .env("BENZI_INDEX_COPY_DIRECTORY", path)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference = 'Stop'; $dir = $env:BENZI_INDEX_COPY_DIRECTORY; [IO.File]::SetAttributes($dir, ([IO.File]::GetAttributes($dir) -bor [IO.FileAttributes]::Hidden))",
+        ])
+        .output()?;
         if !status.status.success() || fs::metadata(path)?.file_attributes() & 2 == 0 {
             return Err(io::Error::other("无法设置隐藏属性"));
         }
@@ -177,8 +184,9 @@ pub(super) fn replace(
     drop(file);
     let result = result.and_then(|()| {
         dir.target(INDEX)?;
+        let tmp = dir.target(TEMP)?;
         if publish() {
-            return fs::rename(dir.target(TEMP)?, dest).map(|()| true);
+            return fs::rename(tmp, dest).map(|()| true);
         }
         Ok(false)
     });
@@ -195,6 +203,28 @@ pub(super) fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn writes_hidden_index_copy_at_long_windows_path() {
+        use std::os::windows::fs::MetadataExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let component = "合成目录".repeat(16);
+        let root = temp
+            .path()
+            .join(&component)
+            .join(&component)
+            .join(&component)
+            .join(&component)
+            .join(&component);
+        assert!(root.as_os_str().to_string_lossy().encode_utf16().count() > 260);
+        fs::create_dir_all(&root).unwrap();
+        replace(&root, || true, |file| file.write_all(b"index")).unwrap();
+        let dir = root.join(DIRECTORY);
+        assert_ne!(dir.metadata().unwrap().file_attributes() & 2, 0);
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), b"index");
+    }
+
     #[test]
     fn recovers_stale_hard_link_without_modifying_its_contents() {
         let temp = tempfile::tempdir().unwrap();
