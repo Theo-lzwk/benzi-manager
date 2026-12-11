@@ -20,6 +20,7 @@
     "seekPenalty": null
   },
   "RootDto": {
+    "indexCopy": null,
     "id": 2,
     "volumeId": 1,
     "displayName": "示例",
@@ -136,6 +137,7 @@
   "PhaseProgress": { "phase": "cover", "queued": 1, "running": 0, "done": 2, "failed": 1 },
   "AppLogArgs": { "level": "warn", "message": "io 无法访问文件" },
   "Settings": {
+    "libraryIndexCopy": false,
     "scanThreads": null,
     "watchQuietSecs": 3,
     "thumbThreads": null,
@@ -152,6 +154,7 @@
     "reading": { "totalMs": 0, "sessions": 0, "pagesTurned": 0, "days": [], "topWorks": [] }
   },
   "AddRootArgs": { "path": "C:/ipc-example" },
+  "RestoreIndexArgs": { "rootId": 2, "restore": true },
   "RemoveRootArgs": { "rootId": 2 },
   "RescanArgs": { "rootId": 2, "mode": "verify" },
   "CardsArgs": { "ids": [3] },

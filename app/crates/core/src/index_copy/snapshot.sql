@@ -20,4 +20,3 @@ SELECT json_object(
  )) FROM works w WHERE w.id IN (SELECT work_id FROM editions WHERE root_id=?1)),
  'folderRules',(SELECT json_group_array(json_object('relPath',rel_path,'meaning',meaning,
    'value',value,'source',source,'updatedAt',updated_at)) FROM folder_rules WHERE root_id=?1))
-
