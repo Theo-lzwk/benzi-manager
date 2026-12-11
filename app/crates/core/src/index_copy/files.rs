@@ -175,12 +175,21 @@ pub(super) fn replace(
         .and_then(|_| file.flush())
         .and_then(|_| file.sync_all());
     drop(file);
-    result?;
-    dir.target(INDEX)?;
-    if !publish() {
-        return Ok(());
+    let result = result.and_then(|()| {
+        dir.target(INDEX)?;
+        if publish() {
+            return fs::rename(dir.target(TEMP)?, dest).map(|()| true);
+        }
+        Ok(false)
+    });
+    if !matches!(result, Ok(true)) {
+        if let Err(e) = dir.target(TEMP).and_then(fs::remove_file) {
+            if e.kind() != ErrorKind::NotFound {
+                log::warn!("清理索引副本临时文件失败 kind={:?}", e.kind());
+            }
+        }
     }
-    fs::rename(dir.target(TEMP)?, dest)
+    result.map(|_| ())
 }
 
 #[cfg(test)]
@@ -206,6 +215,15 @@ mod tests {
     #[test]
     fn rejects_escape_and_failure_preserves_previous_copy() {
         let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        let rejected = replace(
+            &nested.join(".."),
+            || true,
+            |_| unreachable!("越界路径不应进入写入回调"),
+        );
+        assert_eq!(rejected.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
         let d = Directory::acquire(temp.path(), true).unwrap();
         assert!(d.target("../outside").is_err());
         drop(d);
@@ -223,6 +241,7 @@ mod tests {
             }
         )
         .is_err());
+        assert!(!temp.path().join(DIRECTORY).join(TEMP).exists());
         assert_eq!(
             fs::read(temp.path().join(DIRECTORY).join(INDEX)).unwrap(),
             b"old"

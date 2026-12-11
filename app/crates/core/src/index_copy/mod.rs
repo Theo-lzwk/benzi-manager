@@ -118,6 +118,7 @@ impl IndexCopy {
         };
         use std::collections::{HashMap, HashSet};
         let keys: HashSet<_> = self.works.iter().map(|w| w.key).collect();
+        let mut rule_paths = HashSet::new();
         let paths: HashMap<_, _> = self
             .editions
             .iter()
@@ -152,6 +153,7 @@ impl IndexCopy {
             })
             && self.folder_rules.iter().all(|r| {
                 crate::scan::valid_relative(&r.rel_path)
+                    && rule_paths.insert(&r.rel_path)
                     && FolderMeaning::parse(&r.meaning).is_some()
                     && RuleSource::parse(&r.source).is_some()
             })
