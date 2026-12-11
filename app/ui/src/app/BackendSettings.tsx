@@ -1,21 +1,53 @@
 import { useState, type ReactNode } from "react";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import { Heart } from "../components/Rating";
+import { SettingsGroup, SettingsRow } from "../components/SettingsCards";
 import { commands, toIpcError, type Settings } from "../ipc";
 import { useFeedback } from "../state/feedback";
+import { expandSettingsGroups } from "../state/uiPrefs";
+import { readSettings, updateSettings } from "./settingsStorage";
 
 const scanFields = [
-  { name: "scanThreads", label: "扫描线程数", min: 1, max: 64, auto: true },
-  { name: "thumbThreads", label: "封面线程数", min: 1, max: 64, auto: true },
+  {
+    name: "scanThreads",
+    label: "扫描线程数",
+    description: "并行扫描作品的线程数",
+    min: 1,
+    max: 64,
+    auto: true,
+  },
+  {
+    name: "thumbThreads",
+    label: "封面线程数",
+    description: "并行生成封面的线程数",
+    min: 1,
+    max: 64,
+    auto: true,
+  },
   {
     name: "watchQuietSecs",
     label: "监控静默秒数",
+    description: "文件停止变化后，等待多久开始处理",
     min: 1,
     max: 60,
     auto: false,
   },
-  { name: "thumbSize", label: "封面尺寸", min: 128, max: 1024, auto: false },
-  { name: "thumbQuality", label: "封面质量", min: 1, max: 100, auto: false },
+  {
+    name: "thumbSize",
+    label: "封面尺寸",
+    description: "生成封面图片的尺寸（像素）",
+    min: 128,
+    max: 1024,
+    auto: false,
+  },
+  {
+    name: "thumbQuality",
+    label: "封面质量",
+    description: "数值越高，生成的封面越清晰",
+    min: 1,
+    max: 100,
+    auto: false,
+  },
 ] as const;
 const threadCounts = Array.from({ length: 64 }, (_, index) => index + 1);
 
@@ -34,6 +66,13 @@ const hearts = [0, 1, 2] as const;
 const heartFields = ["heart-1", "heart-2", "heart-3"] as const;
 type Field = keyof Settings | (typeof heartFields)[number];
 type FieldErrors = Partial<Record<Field, string>>;
+type BackendDraft = Omit<Settings, "suggestAutoAccept">;
+
+function groupFor(field: Field) {
+  if (field === "logLevel") return "logs";
+  if (field === "heartRatings" || field.startsWith("heart-")) return "ratings";
+  return "scan";
+}
 
 function makeDraft(settings: Settings) {
   return {
@@ -67,22 +106,21 @@ function inputError(field: Field, errors: FieldErrors) {
 function SettingField({
   name,
   label,
+  description,
   errors,
   children,
 }: {
   name: Field;
   label: ReactNode;
+  description: string;
   errors: FieldErrors;
   children: ReactNode;
 }) {
   return (
-    <div className="settings-field">
-      <label htmlFor={name}>{label}</label>
-      <div>
-        {children}
-        {fieldError(name, errors)}
-      </div>
-    </div>
+    <SettingsRow title={label} description={description} htmlFor={name}>
+      {children}
+      {fieldError(name, errors)}
+    </SettingsRow>
   );
 }
 
@@ -99,7 +137,7 @@ export function BackendSettings({
   const [failure, setFailure] = useState<string>();
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [confirm, setConfirm] = useState<Settings>();
+  const [confirm, setConfirm] = useState<BackendDraft>();
   const [rebuilding, setRebuilding] = useState(false);
   const { notify, report } = useFeedback();
 
@@ -133,11 +171,14 @@ export function BackendSettings({
     setSaved(false);
   }
 
-  async function save(args: Settings) {
+  async function save(args: BackendDraft) {
     setConfirm(undefined);
     setSaving(true);
     try {
-      const applied = await commands.settingsSet(args);
+      const applied = await updateSettings((current) => ({
+        ...args,
+        suggestAutoAccept: current.suggestAutoAccept,
+      }));
       setEffective(applied);
       setDraft(makeDraft(applied));
       setSaved(true);
@@ -149,11 +190,13 @@ export function BackendSettings({
           ? settingKeys[key as keyof typeof settingKeys]
           : undefined;
       const message = field ? undefined : errorMessage(error);
-      if (field) setErrors({ [field]: error.message });
-      else setFailure(message);
+      if (field) {
+        expandSettingsGroups([groupFor(field)]);
+        setErrors({ [field]: error.message });
+      } else setFailure(message);
       try {
         // 只更新「还原」的依据，保留用户输入，错误提示才能对上那一项的值。
-        setEffective(await commands.settingsGet());
+        setEffective(await readSettings());
       } catch (refreshError) {
         const refreshMessage = `重新读取设置失败（${errorMessage(toIpcError(refreshError))}）`;
         setFailure(message ? `${message}。${refreshMessage}` : refreshMessage);
@@ -191,14 +234,17 @@ export function BackendSettings({
         errors[heartFields[index]] = "请输入 0–10 分，步长为 0.5 分";
     }
     setErrors(errors);
-    if (Object.keys(errors).length) return;
-    const args: Settings = {
+    const invalid = Object.keys(errors) as Field[];
+    if (invalid.length) {
+      expandSettingsGroups(invalid.map(groupFor));
+      return;
+    }
+    const args: BackendDraft = {
       ...numbers,
       scanThreads: draft.scanThreads === "" ? null : numbers.scanThreads,
       thumbThreads: draft.thumbThreads === "" ? null : numbers.thumbThreads,
       heartRatings,
       logLevel: draft.logLevel,
-      suggestAutoAccept: effective.suggestAutoAccept,
     };
     if (
       args.thumbSize !== effective.thumbSize ||
@@ -217,8 +263,12 @@ export function BackendSettings({
           if (!saving && !confirm) submit();
         }}
       >
-        <section className="settings-group">
-          <h3>文件夹评分</h3>
+        <SettingsGroup
+          id="ratings"
+          icon="folder"
+          title="文件夹评分"
+          description="设置心形标记对应的作品评分"
+        >
           {hearts.map((index) => {
             const name = heartFields[index];
             return (
@@ -226,6 +276,7 @@ export function BackendSettings({
                 key={name}
                 name={name}
                 errors={errors}
+                description={`文件夹标有 ${index + 1} 颗心时使用的分数`}
                 label={
                   <span className="settings-hearts">
                     <span className="visually-hidden">
@@ -268,11 +319,21 @@ export function BackendSettings({
             );
           })}
           {fieldError("heartRatings", errors)}
-        </section>
-        <section className="settings-group">
-          <h3>扫描与封面</h3>
-          {scanFields.map(({ name, label, min, max, auto }) => (
-            <SettingField key={name} name={name} label={label} errors={errors}>
+        </SettingsGroup>
+        <SettingsGroup
+          id="scan"
+          icon="search"
+          title="扫描与封面"
+          description="扫描性能、封面生成和标签识别"
+        >
+          {scanFields.map(({ name, label, description, min, max, auto }) => (
+            <SettingField
+              key={name}
+              name={name}
+              label={label}
+              description={description}
+              errors={errors}
+            >
               {auto ? (
                 <select
                   id={name}
@@ -307,25 +368,33 @@ export function BackendSettings({
               )}
             </SettingField>
           ))}
-          <div className="settings-field">
-            <p id="rebuild-suggestions-description">
-              按内置词典重新识别全部作品的标签建议，已拒绝的不会再出现
-            </p>
-            <div>
-              <button
-                type="button"
-                aria-describedby="rebuild-suggestions-description"
-                disabled={rebuilding}
-                onClick={() => void rebuildSuggestions()}
-              >
-                重新识别标签
-              </button>
-            </div>
-          </div>
-        </section>
-        <section className="settings-group">
-          <h3>日志</h3>
-          <SettingField name="logLevel" label="日志级别" errors={errors}>
+          <SettingsRow
+            title="重新识别标签"
+            description="按内置词典重新识别全部作品的标签建议，已拒绝的不会再出现"
+            descriptionId="rebuild-suggestions-description"
+          >
+            <button
+              type="button"
+              aria-describedby="rebuild-suggestions-description"
+              disabled={rebuilding}
+              onClick={() => void rebuildSuggestions()}
+            >
+              重新识别标签
+            </button>
+          </SettingsRow>
+        </SettingsGroup>
+        <SettingsGroup
+          id="logs"
+          icon="file"
+          title="日志"
+          description="日志详细程度和存放位置"
+        >
+          <SettingField
+            name="logLevel"
+            label="日志级别"
+            description="详细级别会记录更多诊断信息"
+            errors={errors}
+          >
             <select
               id="logLevel"
               value={draft.logLevel}
@@ -343,7 +412,7 @@ export function BackendSettings({
             </select>
           </SettingField>
           {logs}
-        </section>
+        </SettingsGroup>
         <div className="settings-actions">
           <button type="submit" className="primary" disabled={saving}>
             保存

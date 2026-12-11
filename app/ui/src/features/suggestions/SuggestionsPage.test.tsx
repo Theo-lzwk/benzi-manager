@@ -72,6 +72,9 @@ test("侧栏显示初始建议数，并在建议变更和作品移除时重新�
   expect(pending.previousElementSibling).toBe(
     nav.getByRole("button", { name: "资料库" }),
   );
+  expect(pending.nextElementSibling).toBe(
+    nav.getByRole("button", { name: "标签设置" }),
+  );
   total = 8;
   await act(() => emitMockEvent(EVENTS.suggestionsChanged, { total }));
   expect(await nav.findByRole("button", { name: "待确认 8" })).toBe(pending);
@@ -85,6 +88,32 @@ test("侧栏显示初始建议数，并在建议变更和作品移除时重新�
     }),
   );
   expect(await nav.findByRole("button", { name: "待确认" })).toBe(pending);
+});
+
+test("全部接受使用筛选前的总数，确认后发送无筛选接受命令", async () => {
+  const invoke = mount();
+  await openSuggestions();
+  fireEvent.change(screen.getByRole("combobox", { name: "命名空间" }), {
+    target: { value: "content" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看高置信度" }));
+  const all = await screen.findByRole("button", { name: "全部接受（4 条）" });
+  expect(all.classList.contains("primary")).toBe(true);
+  fireEvent.click(all);
+  const dialog = screen.getByRole("dialog", { name: "接受全部建议" });
+  expect(within(dialog).getByText("接受全部 4 条建议？")).toBeTruthy();
+  expect(
+    invoke.mock.calls.some(([name]) => name === "suggestions_accept_where"),
+  ).toBe(false);
+  fireEvent.click(within(dialog).getByRole("button", { name: "接受全部" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("suggestions_accept_where", {
+      args: { namespace: null, highOnly: false },
+    }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "全部接受（0 条）" }),
+  ).toHaveProperty("disabled", true);
 });
 
 test("命名空间和置信度筛选使用正确参数、数量和样式", async () => {

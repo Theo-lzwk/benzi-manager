@@ -20,6 +20,7 @@ import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
 import { StatsPage } from "../features/stats/StatsPage";
 import { SuggestionsPage } from "../features/suggestions/SuggestionsPage";
+import { TagSettingsPage } from "../features/tags/TagSettingsPage";
 import { Viewer, type ViewerHandle } from "../features/viewer/Viewer";
 import {
   commands,
@@ -99,6 +100,7 @@ export function AppFrame({ preview }: { preview?: PreviewCover }) {
 type Page =
   | "library"
   | "suggestions"
+  | "tags"
   | "roots"
   | "folders"
   | "history"
@@ -234,6 +236,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const nav = [
     { id: "library", label: "资料库", icon: "library" },
     { id: "suggestions", label: "待确认", icon: "list" },
+    { id: "tags", label: "标签设置", icon: "tag" },
     { id: "roots", label: "根目录", icon: "folder" },
     { id: "folders", label: "文件夹含义", icon: "meaning" },
     { id: "history", label: "阅读历史", icon: "history" },
@@ -368,6 +371,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   refresh={refreshSuggestions}
                   openDetail={setDetail}
                   preview={preview}
+                />
+              )}
+              {page === "tags" && (
+                <TagSettingsPage
+                  libraryRevision={libraryRefresh}
+                  refreshSuggestions={refreshSuggestions}
                 />
               )}
               {page === "folders" && (

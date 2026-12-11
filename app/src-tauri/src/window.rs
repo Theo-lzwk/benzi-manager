@@ -72,9 +72,39 @@ pub(super) fn window_set_fullscreen<R: Runtime>(
     app: AppHandle<R>,
     args: benzi_ipc::SetFullscreenArgs,
 ) -> Result<(), IpcError> {
-    main_window(&app)?
-        .set_fullscreen(args.fullscreen)
-        .map_err(ipc_error)
+    let window = main_window(&app)?;
+    #[cfg(windows)]
+    let result = set_windows_fullscreen(
+        args.fullscreen,
+        |fullscreen| window.set_fullscreen(fullscreen),
+        |decorated| window.set_decorations(decorated),
+    );
+    #[cfg(not(windows))]
+    let result = window.set_fullscreen(args.fullscreen);
+    result.map_err(ipc_error)
+}
+
+#[cfg(any(windows, test))]
+fn set_windows_fullscreen<E>(
+    fullscreen: bool,
+    set_fullscreen: impl Fn(bool) -> Result<(), E>,
+    set_decorations: impl Fn(bool) -> Result<(), E>,
+) -> Result<(), E> {
+    // 保留窗口有装饰时的原生 placement，退出时先恢复装饰再还原它。
+    if fullscreen {
+        set_fullscreen(true)?;
+        if let Err(error) = set_decorations(false) {
+            let _ = set_fullscreen(false);
+            return Err(error);
+        }
+    } else {
+        set_decorations(true)?;
+        if let Err(error) = set_fullscreen(false) {
+            let _ = set_decorations(false);
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn window_is_fullscreen<R: Runtime>(app: AppHandle<R>) -> Result<bool, IpcError> {
@@ -145,6 +175,34 @@ pub(super) fn install<R: Runtime>(window: &WebviewWindow<R>) -> anyhow::Result<(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn fullscreen_saves_and_restores_placement_with_decorations() {
+        let calls = RefCell::new(Vec::new());
+        for fullscreen in [true, false] {
+            set_windows_fullscreen(
+                fullscreen,
+                |value| {
+                    calls.borrow_mut().push(("fullscreen", value));
+                    Ok::<(), ()>(())
+                },
+                |value| {
+                    calls.borrow_mut().push(("decorations", value));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            *calls.borrow(),
+            [
+                ("fullscreen", true),
+                ("decorations", false),
+                ("decorations", true),
+                ("fullscreen", false),
+            ]
+        );
+    }
 
     #[test]
     fn close_dispatches_only_the_requested_action() {

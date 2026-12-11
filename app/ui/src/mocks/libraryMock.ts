@@ -38,9 +38,16 @@ import {
   type SuggestionsListArgs,
   type SuggestionsPage,
   type SuggestionsSummaryDto,
+  type TagAliasDto,
+  type TagAliasDeleteArgs,
+  type TagAliasUpsertArgs,
   type TagDto,
   type TagCount,
   type TagsListArgs,
+  type TagsMergeArgs,
+  type TagsRenameArgs,
+  type TagsUsageArgs,
+  type TagUsagePage,
   type ViewportArgs,
   type VolumeDto,
   type WorkArgs,
@@ -90,6 +97,10 @@ const tagCatalog: TagDto[] = [
   { id: 3, namespace: "personal", name: "待读", workCount: 0 },
   { id: 4, namespace: "personal", name: "读完", workCount: 0 },
 ];
+const tagSettingsSamples: TagDto[] = [
+  { id: 1001, namespace: "ip", name: "示例原作旧称", workCount: 0 },
+  { id: 1002, namespace: "ip", name: "示例原作", workCount: 0 },
+];
 const mockFormats: EditionFormat[] = ["cbz", "zip", "folder"];
 const mockDataDir = "Z:/示例程序数据";
 
@@ -125,7 +136,14 @@ export function createLibraryMock(
   const day = 86_400_000;
   const roots = new Map<number, RootDto>();
   const cards = new Map<WorkId, WorkCard>();
-  const tags = new Map(tagCatalog.map((tag) => [tag.id, { ...tag }]));
+  const tags = new Map(
+    [...tagCatalog, ...tagSettingsSamples].map((tag) => [tag.id, { ...tag }]),
+  );
+  const aliases = new Map<number, TagAliasDto>([
+    [1, { id: 1, pattern: "示例原作旧称", namespace: "ip", name: "示例原作" }],
+    [2, { id: 2, pattern: "合成忽略标记", namespace: null, name: null }],
+  ]);
+  let nextAliasId = aliases.size;
   const workTags = new Map<WorkId, WorkTagDto[]>();
   const sources = new Map<WorkId, RatingSource>();
   const vetoes = new Map<WorkId, Set<TagDto["id"]>>();
@@ -361,7 +379,7 @@ export function createLibraryMock(
     const custom = workTags.get(id);
     if (custom) return custom;
     return [1, ...(id % 2 ? [2] : [])]
-      .filter((tagId) => !vetoes.get(id)?.has(tagId))
+      .filter((tagId) => tags.has(tagId) && !vetoes.get(id)?.has(tagId))
       .map((tagId) => ({
         tag: required(tags.get(tagId), "找不到示例标签"),
         source: tagId === 1 ? "folder" : "rule",
@@ -633,7 +651,10 @@ export function createLibraryMock(
       (tag) => tag.namespace === namespace && normalizeTag(tag.name) === normal,
     );
     if (!tag) {
-      tag = { id: ++tagId, namespace, name: name.trim(), workCount: 0 };
+      do {
+        tagId += 1;
+      } while (tags.has(tagId));
+      tag = { id: tagId, namespace, name: name.trim(), workCount: 0 };
       tags.set(tag.id, tag);
     }
     return tag;
@@ -792,16 +813,102 @@ export function createLibraryMock(
     void emitMockEvent(EVENTS.jobsSummary, jobs());
     schedule(() => {
       for (const [workId, items] of suggestions) {
-        suggestions.set(
-          workId,
-          items.map((item) => ({ ...item, id: ++nextSuggestionId })),
-        );
+        const next = items.flatMap((item) => {
+          const alias = aliasFor(item.name);
+          if (alias?.namespace === null) return [];
+          return [
+            {
+              ...item,
+              id: ++nextSuggestionId,
+              namespace: alias?.namespace ?? item.namespace,
+              name: alias?.name ?? item.name,
+            },
+          ];
+        });
+        if (next.length) suggestions.set(workId, next);
+        else suggestions.delete(workId);
       }
+      decideSuggestionItems(true, (item) =>
+        settings.suggestAutoAccept.includes(item.namespace),
+      );
       suggestionsChanged();
       runningSuggestions = false;
       suggestionJob = undefined;
       void emitMockEvent(EVENTS.jobsSummary, jobs());
     }, 350);
+  }
+
+  function queueSuggestionJob() {
+    const id = suggestionJob ?? ++jobId;
+    suggestionJob = id;
+    void emitMockEvent(EVENTS.jobsSummary, jobs());
+    startSuggestionJob();
+    return id;
+  }
+
+  function aliasFor(pattern: string) {
+    return [...aliases.values()].find(
+      (alias) => normalizeTag(alias.pattern) === normalizeTag(pattern),
+    );
+  }
+
+  function rememberTagName(pattern: string, target: TagDto) {
+    const id = aliasFor(pattern)?.id ?? ++nextAliasId;
+    aliases.set(id, {
+      id,
+      pattern,
+      namespace: target.namespace,
+      name: target.name,
+    });
+    queueSuggestionJob();
+  }
+
+  function countTags(matches: TagDto[]) {
+    const counts = new Map(matches.map((tag) => [tag.id, 0]));
+    for (const id of cards.keys()) {
+      for (const { tag } of getWorkTags(id)) {
+        const count = counts.get(tag.id);
+        if (count !== undefined) counts.set(tag.id, count + 1);
+      }
+    }
+    return matches.map((tag) => ({
+      ...tag,
+      workCount: counts.get(tag.id) ?? 0,
+    }));
+  }
+
+  function mergeTags(fromTagId: number, toTagId: number) {
+    const from = required(tags.get(fromTagId), "找不到源标签");
+    const target = required(tags.get(toTagId), "找不到目标标签");
+    if (from === target) return 0;
+    const changed: WorkId[] = [];
+    for (const id of cards.keys()) {
+      const entries = getWorkTags(id);
+      const previous = entries.find((entry) => entry.tag.id === fromTagId);
+      if (!previous) continue;
+      const current = entries.find((entry) => entry.tag.id === toTagId);
+      const priority = ["filename", "folder", "rule", "plugin", "manual"];
+      const chosen =
+        current &&
+        priority.indexOf(current.source) >= priority.indexOf(previous.source)
+          ? current
+          : previous;
+      workTags.set(id, [
+        ...entries.filter(
+          (entry) => entry.tag.id !== fromTagId && entry.tag.id !== toTagId,
+        ),
+        {
+          ...chosen,
+          tag: target,
+          confirmed: previous.confirmed || (current?.confirmed ?? false),
+        },
+      ]);
+      changed.push(id);
+    }
+    tags.delete(fromTagId);
+    rememberTagName(from.name, target);
+    update(changed);
+    return changed.length;
   }
 
   return (name, payload) => {
@@ -936,29 +1043,87 @@ export function createLibraryMock(
               (namespace === null || tag.namespace === namespace) &&
               normalizeTag(tag.name).startsWith(start),
           )
+          .sort((left, right) => {
+            const a = normalizeTag(left.name);
+            const b = normalizeTag(right.name);
+            if (a === b) return left.id - right.id;
+            return a < b ? -1 : 1;
+          })
           .slice(0, limit);
-        const counts = new Map(matches.map((tag) => [tag.id, 0]));
-        for (const [id] of cards) {
-          const entries = workTags.get(id);
-          const ids = entries
-            ? entries.map((entry) => entry.tag.id)
-            : id % 2
-              ? [1, 2]
-              : [1];
-          for (const tagId of ids) {
-            const count = counts.get(tagId);
-            if (count !== undefined) counts.set(tagId, count + 1);
-          }
-        }
-        return matches.map((tag) => ({
-          ...tag,
-          workCount: counts.get(tag.id) ?? 0,
-        }));
+        return countTags(matches);
       }
       case "tag_aliases_list":
-        return [];
-      case "tags_usage":
-        return { items: [], next: null };
+        return [...aliases.values()];
+      case "tag_aliases_upsert": {
+        const { id, pattern, namespace, name } = args as TagAliasUpsertArgs;
+        const existing = aliasFor(pattern);
+        if (existing && existing.id !== id)
+          fail("conflict", "这个写法已经有别名了");
+        const alias = { id: id ?? ++nextAliasId, pattern, namespace, name };
+        aliases.set(alias.id, alias);
+        queueSuggestionJob();
+        return alias;
+      }
+      case "tag_aliases_delete": {
+        aliases.delete((args as TagAliasDeleteArgs).id);
+        queueSuggestionJob();
+        return null;
+      }
+      case "tags_usage": {
+        const { namespace, query, cursor, limit } = args as TagsUsageArgs;
+        const search = normalizeTag(query ?? "");
+        const sorted = countTags(
+          [...tags.values()].filter(
+            (tag) =>
+              (namespace === null || tag.namespace === namespace) &&
+              normalizeTag(tag.name).includes(search),
+          ),
+        ).sort((a, b) => b.workCount - a.workCount || a.id - b.id);
+        const start = cursor ?? 0;
+        const end = start + Math.min(200, limit);
+        return {
+          items: sorted.slice(start, end).map((tag) => {
+            const alias = aliasFor(tag.name);
+            return {
+              tag,
+              works: tag.workCount,
+              aliasOf:
+                alias &&
+                (alias.name !== tag.name || alias.namespace !== tag.namespace)
+                  ? alias.name
+                  : null,
+            };
+          }),
+          next: sorted.length > end ? end : null,
+        } satisfies TagUsagePage;
+      }
+      case "tags_merge": {
+        const { fromTagId, toTagId } = args as TagsMergeArgs;
+        return mergeTags(fromTagId, toTagId);
+      }
+      case "tags_rename": {
+        const { tagId, name } = args as TagsRenameArgs;
+        const tag = required(tags.get(tagId), "找不到示例标签");
+        const target = [...tags.values()].find(
+          (other) =>
+            other.id !== tagId &&
+            other.namespace === tag.namespace &&
+            normalizeTag(other.name) === normalizeTag(name),
+        );
+        if (target) {
+          mergeTags(tagId, target.id);
+          return target;
+        }
+        const old = tag.name;
+        tag.name = name.trim();
+        rememberTagName(old, tag);
+        update(
+          [...cards.keys()].filter((id) =>
+            getWorkTags(id).some((entry) => entry.tag.id === tagId),
+          ),
+        );
+        return tag;
+      }
       case "folders_list": {
         const { rootId, parent } = args as FoldersArgs;
         const root = required(roots.get(rootId), "找不到示例根目录");
@@ -1042,13 +1207,8 @@ export function createLibraryMock(
         return decideSuggestionItems(true, (item) =>
           matchesSuggestion(args as SuggestionsFilterArgs, item),
         );
-      case "suggestions_rebuild": {
-        const id = suggestionJob ?? ++jobId;
-        suggestionJob = id;
-        void emitMockEvent(EVENTS.jobsSummary, jobs());
-        startSuggestionJob();
-        return id;
-      }
+      case "suggestions_rebuild":
+        return queueSuggestionJob();
       case "page_probe":
         return null;
       case "covers_set_viewport": {
