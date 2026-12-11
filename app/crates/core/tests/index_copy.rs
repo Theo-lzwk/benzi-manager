@@ -64,6 +64,87 @@ fn number(db: &LibraryDb, query: &str) -> i64 {
     db.read(|c| Ok(c.query_row(query, [], |r| r.get(0))?))
         .unwrap()
 }
+
+#[test]
+fn root_folder_copy_restores_after_mtime_changes_without_rehashing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("合成单本根");
+    let data = temp.path().join("data");
+    page(&root, "", b"synthetic page");
+    let source = db_at(&data);
+    scan(&source, &root, ScanMode::Incremental);
+    sql(&source, "UPDATE works SET rating=16,rating_source='manual';
+        INSERT INTO tags(id,namespace,name,name_norm,created_at) VALUES(1,'ip','合成标签','合成标签',0);
+        INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at) VALUES(1,1,'manual',1,0);
+        UPDATE editions SET fp_at=42");
+    let fingerprint = |db: &LibraryDb| {
+        db.read(|c| {
+            Ok(
+                c.query_row("SELECT fp FROM editions WHERE rel_path=''", [], |r| {
+                    r.get::<_, Vec<u8>>(0)
+                })?,
+            )
+        })
+        .unwrap()
+    };
+    let saved_fp = fingerprint(&source);
+    let saved_mtime = number(&source, "SELECT mtime_ns FROM editions WHERE rel_path=''");
+    set_enabled(&source, true);
+    index_copy::save(&source, ROOT, &root).unwrap();
+    scan(&source, &root, ScanMode::Incremental);
+    assert_ne!(
+        number(&source, "SELECT mtime_ns FROM dirs WHERE rel_path=''"),
+        saved_mtime
+    );
+    assert_eq!(
+        number(&source, "SELECT fp_at FROM editions WHERE rel_path=''"),
+        42
+    );
+    assert_eq!(
+        number(
+            &source,
+            "SELECT count(*) FROM jobs WHERE kind='fingerprint'"
+        ),
+        0
+    );
+    assert_eq!(fingerprint(&source), saved_fp);
+
+    drop(source);
+    fs::remove_dir_all(&data).unwrap();
+    let db = db_at(&data);
+    let copy = index_copy::load(&root).unwrap().unwrap();
+    db.write(|tx| index_copy::hold_registration(tx, ROOT))
+        .unwrap();
+    scan(&db, &root, ScanMode::Full);
+    assert_ne!(
+        number(&db, "SELECT mtime_ns FROM editions WHERE rel_path=''"),
+        saved_mtime
+    );
+    assert_eq!(number(&db, "SELECT count(fp) FROM editions"), 0);
+    assert_eq!(
+        db.write(move |tx| index_copy::restore(tx, ROOT, &copy))
+            .unwrap(),
+        (1, 1)
+    );
+    assert_eq!(fingerprint(&db), saved_fp);
+    assert_eq!(
+        number(&db, "SELECT count(*) FROM jobs WHERE kind='fingerprint'"),
+        0
+    );
+    assert_eq!(
+        number(&db, "SELECT rating FROM works WHERE rating_source='manual'"),
+        16
+    );
+    assert_eq!(
+        number(
+            &db,
+            "SELECT count(*) FROM work_tags JOIN tags ON tags.id=tag_id
+        WHERE tags.name='合成标签' AND source='manual' AND confirmed=1"
+        ),
+        1
+    );
+}
+
 fn page(root: &Path, book: &str, bytes: &[u8]) {
     let path = root.join(book);
     fs::create_dir_all(&path).unwrap();

@@ -697,21 +697,6 @@ impl Service {
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
-        let previous_copy = self
-            .db
-            .read(settings::get)
-            .map_err(database)?
-            .library_index_copy;
-        let gate = if !keep_index_copy && previous_copy != opts.library_index_copy {
-            Some(
-                self.copies
-                    .publishing
-                    .lock()
-                    .map_err(|_| error(ErrorCode::Internal))?,
-            )
-        } else {
-            None
-        };
         let (opts, previous) = self
             .db
             .write(move |tx| {
@@ -727,9 +712,8 @@ impl Service {
                 Ok((opts, previous))
             })
             .map_err(database)?;
-        drop(gate);
         if opts.library_index_copy != previous.library_index_copy {
-            self.copies.changed();
+            self.copies.set_enabled(opts.library_index_copy);
         }
         crate::logging::set_level(opts.log_level);
         if opts.thumb_threads != previous.thumb_threads {

@@ -529,8 +529,9 @@ fn pending_suggestions_leave_existing_query_payloads_unchanged() {
 fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("synthetic");
-    fs::create_dir_all(library.join("合成作品")).unwrap();
-    fs::write(library.join("合成作品/page.bmp"), synthetic_bmp()).unwrap();
+    let group = library.join("评分样本");
+    fs::create_dir_all(group.join("合成作品")).unwrap();
+    fs::write(group.join("合成作品/page.bmp"), synthetic_bmp()).unwrap();
     let data = temp.path().join("initial");
     {
         let (app, window) = open_app(&data);
@@ -557,10 +558,22 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
         wait_for(|| library.join(".benzi/index.json.gz").is_file());
         service
             .db
-            .write(|tx| Ok(tx.execute_batch("UPDATE works SET rating=14,rating_source='manual'")?))
+            .write(|tx| {
+                Ok(tx.execute_batch(
+                    "UPDATE works SET rating=14,rating_source='manual';
+                     INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
+                     SELECT id,'评分样本','rating','16','manual',0 FROM roots;
+                     INSERT INTO tags(id,namespace,name,name_norm,created_at)
+                     VALUES(987,'ip','合成确认标签','合成确认标签',0);
+                     INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at)
+                     SELECT id,987,'folder',1,0 FROM works;",
+                )?)
+            })
             .unwrap();
         state.shutdown();
     }
+    fs::create_dir(group.join("新合成作品")).unwrap();
+    fs::write(group.join("新合成作品/page.bmp"), synthetic_bmp()).unwrap();
     for restore in [true, false] {
         let (app, window) = open_app(&temp.path().join(format!("fresh-{restore}")));
         let state = app.state::<AppState>();
@@ -571,6 +584,16 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
         let args = if restore {
             json!({"rootId":root.id})
         } else {
+            // 用本地规则确认释放待决时也会补排。直接入库避免规则编辑命令提前排任务。
+            service
+                .db
+                .write(|tx| {
+                    Ok(tx.execute_batch(
+                        "INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
+                     SELECT id,'评分样本','rating','18','manual',0 FROM roots",
+                    )?)
+                })
+                .unwrap();
             json!({"rootId":root.id,"restore":false})
         };
         let job: JobId = call(&window, "roots_restore_index", json!({"args":args}));
@@ -586,10 +609,82 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
                 })
                 .unwrap()
         });
-        let (rated,hashed)=service.db.read(|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM works WHERE rating=14), EXISTS(SELECT 1 FROM jobs WHERE kind='fingerprint')",[],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?)))?)).unwrap();
-        assert_eq!((rated, hashed), (restore, !restore));
+        let new_rating = if restore { 16 } else { 18 };
+        wait_for(|| {
+            service.db.read(|c| Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM works w JOIN editions e ON e.work_id=w.id
+                               WHERE e.name='新合成作品' AND w.rating=?1 AND w.rating_source='folder')",
+                [new_rating], |r| r.get(0),
+            )?)).unwrap()
+        });
+        let (rated, hashed, confirmed) = service
+            .db
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM works WHERE rating=14 AND rating_source='manual'),
+                    EXISTS(SELECT 1 FROM jobs j JOIN editions e ON j.target_id=e.id
+                           WHERE j.kind='fingerprint' AND e.name='合成作品'),
+                    EXISTS(SELECT 1 FROM work_tags t JOIN tags ON t.tag_id=tags.id
+                           WHERE tags.name='合成确认标签' AND t.source='folder' AND t.confirmed=1)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((rated, hashed, confirmed), (restore, !restore, restore));
         state.shutdown();
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn disabling_index_copy_returns_while_writer_is_blocked_and_discards_temp() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic");
+    fs::create_dir(&library).unwrap();
+    let (app, window) = open_app(&temp.path().join("data"));
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    call::<RootDto>(&window, "roots_add", json!({"args":{"path":library}}));
+
+    let temporary = library.join(".benzi/index.json.gz.tmp");
+    let pending_file = temporary.clone();
+    let (blocked, blocked_rx) = mpsc::channel();
+    let (resume, resume_rx) = mpsc::channel();
+    let resume_rx = std::sync::Mutex::new(resume_rx);
+    assert!(service
+        .copies
+        .publish_hook
+        .set(Box::new(move || {
+            if pending_file.is_file() {
+                blocked.send(()).unwrap();
+                resume_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(BACKGROUND_TIMEOUT)
+                    .unwrap();
+            }
+        }))
+        .is_ok());
+
+    let mut settings: Settings = call(&window, "settings_get", json!({}));
+    settings.library_index_copy = Some(true);
+    call::<Settings>(&window, "settings_set", json!({"args":settings}));
+    blocked_rx.recv_timeout(BACKGROUND_TIMEOUT).unwrap();
+    settings.library_index_copy = Some(false);
+    let (closed, closed_rx) = mpsc::channel();
+    let close = thread::spawn(move || {
+        closed.send(service.settings_set(settings, false)).unwrap();
+    });
+    let closed_before_resume = closed_rx.recv_timeout(Duration::from_secs(3));
+    resume.send(()).unwrap();
+    close.join().unwrap();
+    let disabled = closed_before_resume.unwrap().unwrap();
+    assert_eq!(disabled.library_index_copy, Some(false));
+    state.shutdown();
+    assert!(!temporary.exists());
+    assert!(!library.join(".benzi/index.json.gz").exists());
 }
 
 #[cfg(windows)]
