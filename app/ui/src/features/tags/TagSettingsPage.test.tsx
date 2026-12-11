@@ -202,6 +202,25 @@ test("已有标签按命名空间和搜索词筛选，按后端游标继续加�
   });
 });
 
+test("合并建议缺少目标命名空间时先选择目标", async () => {
+  const invoke = openTagSettings(
+    (mock) => (name, payload) =>
+      name === "tag_aliases_list" ? [] : mock(name, payload),
+  );
+  await screen.findByText("还没有别名");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "合并 示例原作旧称" }),
+  );
+  const chooser = within(
+    screen.getByRole("dialog", { name: "选择要合并到的标签" }),
+  );
+  expect(chooser.getByRole("searchbox", { name: "搜索标签" })).toHaveProperty(
+    "value",
+    "示例原作",
+  );
+  expect(invoke.mock.calls.some(([name]) => name === "tags_merge")).toBe(false);
+});
+
 test("改成同命名空间已有标签名时先确认，普通改名后刷新旧名别名", async () => {
   const invoke = openTagSettings();
   fireEvent.click(
@@ -233,4 +252,20 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   await waitFor(() =>
     expect(alias.closest("li")?.textContent).toContain("IP：合成新原作"),
   );
+
+  click(screen, "改名 合成新原作");
+  enterName("示例原作");
+  click(editor(), "保存");
+  click(
+    within(await screen.findByRole("dialog", { name: "合并标签" })),
+    "合并",
+  );
+  await waitFor(() =>
+    expect(invoke.mock.calls.filter(([name]) => name === "tags_merge")).toEqual(
+      [["tags_merge", { args: { fromTagId: 1001, toTagId: 1002 } }]],
+    ),
+  );
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "tags_rename"),
+  ).toHaveLength(1);
 });
