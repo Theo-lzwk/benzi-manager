@@ -58,6 +58,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
         StatsArgs,
         StatsOverview,
         AddRootArgs,
+        RestoreIndexArgs,
         RemoveRootArgs,
         RescanArgs,
         CardsArgs,
