@@ -2072,6 +2072,7 @@ dialog::backdrop {
 .confirm-dialog p {
   margin: 12px 0 18px;
   color: var(--text-dim);
+  overflow-wrap: anywhere;
 }
 .close-remember {
   display: flex;

@@ -21,6 +21,7 @@ export function IndexCopyPrompt({
     roots?.find((root) => root.pendingIndexCopy && !answered.has(root.id));
   const copy = root?.pendingIndexCopy;
   if (!root || !copy) return null;
+  const path = root.path ?? root.lastKnownPath;
 
   async function decide(selected: RootDto, restore: boolean) {
     setDeciding(selected);
@@ -43,7 +44,13 @@ export function IndexCopyPrompt({
     <ConfirmDialog
       key={root.id}
       title="恢复资料库索引"
-      message={`这个文件夹里有之前保存的索引（${copy.works.toLocaleString("zh-CN")} 件作品，保存于 ${displayDate(copy.writtenAt)}），要恢复吗？`}
+      message={
+        <>
+          {path}
+          <br />
+          {`这个文件夹里有之前保存的索引（${copy.works.toLocaleString("zh-CN")} 件作品，保存于 ${displayDate(copy.writtenAt)}），要恢复吗？`}
+        </>
+      }
       action="恢复"
       cancelAction="不恢复"
       actionClass="primary"

@@ -13,7 +13,7 @@ import type { IpcError, RootDto, RestoreIndexArgs } from "../ipc";
 import { createLibraryMock } from "../mocks/libraryMock";
 import { AppFrame } from "./AppFrame";
 
-const path = "X:/合成根目录";
+const path = "Z:\\" + "合成路径\\".repeat(60) + "合成根目录";
 const indexCopy = {
   works: 23,
   writtenAt: new Date(2025, 4, 19, 10, 35).getTime(),
@@ -109,6 +109,8 @@ test.each([
   await addFrom(name);
 
   const dialog = await screen.findByRole("dialog", { name: promptName });
+  expect(invoke).toHaveBeenCalledWith("roots_add", { args: { path } });
+  expect(dialog.textContent).toContain(path);
   expect(dialog.textContent).toContain(
     "这个文件夹里有之前保存的索引（23 件作品，保存于 2025/05/19 10:35），要恢复吗？",
   );
@@ -162,18 +164,24 @@ test("添加响应前切页，恢复提示仍出现且回答后不再弹出", as
   expect(screen.queryByRole("dialog", { name: promptName })).toBeNull();
 });
 
-test("已有待决副本在应用启动时逐个提示", async () => {
+test("根目录列表中的待决副本按完整路径逐个提示", async () => {
+  const secondPath = "Z:\\另一处\\合成根目录";
   const second = {
     ...root,
     id: 2,
-    pendingIndexCopy: { ...indexCopy, works: 51 },
+    path: null,
+    lastKnownPath: secondPath,
+    online: false,
   };
   const invoke = setup({ existing: [root, second] });
   const first = await screen.findByRole("dialog", { name: promptName });
-  expect(first.textContent).toContain("23 件作品");
+  expect(first.textContent).toContain(path);
   fireEvent.click(within(first).getByRole("button", { name: "不恢复" }));
-  await screen.findByText(/51 件作品/);
-  const last = screen.getByRole("dialog", { name: promptName });
+  const last = await waitFor(() => {
+    const dialog = screen.getByRole("dialog", { name: promptName });
+    expect(dialog.textContent).toContain(secondPath);
+    return dialog;
+  });
   fireEvent.click(within(last).getByRole("button", { name: "恢复" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: promptName })).toBeNull(),
