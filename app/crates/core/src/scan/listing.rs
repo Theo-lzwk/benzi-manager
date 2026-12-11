@@ -28,7 +28,7 @@ pub(super) fn within(path: &str, prefix: &str) -> bool {
             .strip_prefix(prefix)
             .is_some_and(|s| s.starts_with('/'))
 }
-pub(super) fn valid(path: &str) -> bool {
+pub(crate) fn valid(path: &str) -> bool {
     path.is_empty()
         || (!path.contains(['\\', ':', '\0'])
             && !path.split('/').any(|p| matches!(p, "" | "." | "..")))
@@ -95,12 +95,12 @@ pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     }
 }
 
-pub(super) fn archive(path: &Path, mut found: Found) -> Found {
+pub(super) fn archive(path: &Path, mut found: Found, defer: bool) -> Found {
     match zip_index(path) {
         Ok(idx) => {
             found.pages = idx.pages.len() as i64;
             found.bytes = idx.file_size as i64;
-            found.fp = Some(index_fp(&idx));
+            found.fp = (!defer).then(|| index_fp(&idx));
         }
         Err(e) => found.error = Some(e.code()),
     }
@@ -108,7 +108,7 @@ pub(super) fn archive(path: &Path, mut found: Found) -> Found {
 }
 
 /// 任一枚举或元数据读取错误都会丢弃整份清单，防止用不完整清单判定删除。
-pub(super) fn list(root: &Path, rel: &str) -> Result<Listing, ScanError> {
+pub(super) fn list(root: &Path, rel: &str, defer: bool) -> Result<Listing, ScanError> {
     let dir = root.join(rel);
     let meta = fs::symlink_metadata(&dir)?;
     if linked(&meta) || !meta.is_dir() {
@@ -188,6 +188,7 @@ pub(super) fn list(root: &Path, rel: &str) -> Result<Listing, ScanError> {
                 fp: None,
                 error: None,
             },
+            defer,
         );
         if let Some(code) = found.error {
             let mut problem = issue(&found.path, code);

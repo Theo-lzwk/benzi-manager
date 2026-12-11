@@ -61,6 +61,8 @@ export type HistoryPage = { entries: Array<HistoryEntry>, next: HistoryCursor | 
 
 export type HistoryUnavailable = "volume_offline" | "root_missing" | "missing";
 
+export type IndexCopyInfo = { writtenAt: number, works: number, editions: number, };
+
 export type IpcError = { code: ErrorCode, message: string, detail: string | null, retryable: boolean, };
 
 export type JobId = number;
@@ -99,9 +101,11 @@ export type RemoveTagArgs = { workId: WorkId, tagId: TagId, };
 
 export type RescanArgs = { rootId: RootId, mode: ScanMode, };
 
+export type RestoreIndexArgs = { rootId: RootId, restore?: boolean, };
+
 export type RootCount = { rootId: RootId, count: number, };
 
-export type RootDto = { id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
+export type RootDto = { indexCopy?: IndexCopyInfo | null, id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
 
 export type RootId = number;
 
@@ -129,7 +133,7 @@ export type SetFullscreenArgs = { fullscreen: boolean, };
 
 export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
-export type Settings = { scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
+export type Settings = { libraryIndexCopy?: boolean, scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
 
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
 
@@ -249,6 +253,7 @@ export const commands = {
   windowIsFullscreen: (): Promise<boolean> => call("window_is_fullscreen"),
   rootsList: (): Promise<Array<RootDto>> => call("roots_list"),
   rootsAdd: (args: AddRootArgs): Promise<RootDto> => call("roots_add", { args }),
+  rootsRestoreIndex: (args: RestoreIndexArgs): Promise<JobId> => call("roots_restore_index", { args }),
   rootsRemove: (args: RemoveRootArgs): Promise<null> => call("roots_remove", { args }),
   rootsRescan: (args: RescanArgs): Promise<JobId> => call("roots_rescan", { args }),
   volumesList: (): Promise<Array<VolumeDto>> => call("volumes_list"),

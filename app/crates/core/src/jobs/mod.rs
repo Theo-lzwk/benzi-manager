@@ -115,6 +115,31 @@ impl JobContext {
         &self.cancelled
     }
 
+    /// 在写线程开启事务前检查取消；开启后完成事务，即使随后收到取消。
+    pub fn write_unless_cancelled<R: Send + 'static>(
+        &self,
+        write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<R, DbError> + Send + 'static,
+    ) -> Result<R, JobError> {
+        let id = self.id;
+        let cancelled = self.cancelled.clone();
+        let stopping = self.stopping.clone();
+        self.db
+            .write_if(
+                move |conn| {
+                    // 持久取消可能已提交，而调度线程还没来得及更新取消标记。
+                    let active = repo::get(conn, id)?.is_some_and(|job| {
+                        job.state == repo::JobState::Running
+                            && job.last_error != Some(ErrorCode::Cancelled)
+                    });
+                    Ok(active
+                        && !cancelled.load(Ordering::Acquire)
+                        && !stopping.load(Ordering::Acquire))
+                },
+                write,
+            )?
+            .ok_or(JobError::Code(ErrorCode::Cancelled))
+    }
+
     /// 记录一次已经提交的封面或封面失败标记更新。
     pub fn record_cover_relabel(&self) {
         self.cover_relabels.fetch_add(1, Ordering::Relaxed);

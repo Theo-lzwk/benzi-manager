@@ -4,7 +4,7 @@ mod error;
 mod ingest;
 mod listing;
 mod reconcile;
-pub(crate) use listing::linked;
+pub(crate) use listing::{linked, valid as valid_relative};
 
 pub use crate::db::repo::scans::{ScanMode, ScanOutcome, ScanStats};
 use crate::{
@@ -75,6 +75,7 @@ fn issue(path: &str, code: ErrorCode) -> ScanIssue {
 }
 
 struct Session<'a> {
+    defer_fingerprints: bool,
     db: &'a LibraryDb,
     req: &'a ScanRequest,
     cancel: &'a AtomicBool,
@@ -298,6 +299,7 @@ fn run_scan_inner(
         scans::start(tx, root, mode, threads, now())
     })?;
     let mut s = Session {
+        defer_fingerprints: db.read(|c| crate::index_copy::pending(c, root))?,
         db,
         req,
         cancel,
