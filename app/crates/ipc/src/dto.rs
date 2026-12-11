@@ -322,6 +322,8 @@ wire_structs! {
         thumb_quality: u8,
         heart_ratings: (u8, u8, u8),
         log_level: LogLevel,
+        #[serde(default)]
+        suggest_auto_accept: Vec<TagNamespace>,
     }
 
     StatsArgs { utc_offset_minutes: i32 }
@@ -419,6 +421,49 @@ wire_structs! {
         #[serde(deserialize_with = "Deserialize::deserialize")]
         prefix: Option<String>,
         limit: u32,
+    }
+    TagsUsageArgs {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        namespace: Option<TagNamespace>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        query: Option<String>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[ts(type = "number | null")]
+        cursor: Option<i64>,
+        limit: u32,
+    }
+    TagUsageDto {
+        tag: TagDto,
+        #[ts(type = "number")]
+        works: u64,
+        alias_of: Option<String>,
+    }
+    TagUsagePage {
+        items: Vec<TagUsageDto>,
+        #[ts(type = "number | null")]
+        next: Option<i64>,
+    }
+    TagsMergeArgs { from_tag_id: TagId, to_tag_id: TagId }
+    TagsRenameArgs { tag_id: TagId, name: String }
+    TagAliasDto {
+        #[ts(type = "number")]
+        id: i64,
+        pattern: String,
+        namespace: Option<TagNamespace>,
+        name: Option<String>,
+    }
+    TagAliasUpsertArgs {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[ts(type = "number | null")]
+        id: Option<i64>,
+        pattern: String,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        namespace: Option<TagNamespace>,
+        name: Option<String>,
+    }
+    TagAliasDeleteArgs {
+        #[ts(type = "number")]
+        id: i64,
     }
     FoldersArgs {
         root_id: RootId,

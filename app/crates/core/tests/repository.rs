@@ -101,6 +101,7 @@ fn settings_and_meta_round_trip_and_invalid_keys_fall_back_individually() {
         thumb_quality: 99,
         heart_ratings: [1, 2, 3],
         log_level: settings::LogLevel::Info,
+        suggest_auto_accept: vec![],
     };
     let input = saved.clone();
     db.write(move |tx| settings::set(tx, &input, 7)).unwrap();
@@ -169,6 +170,7 @@ fn settings_accept_inclusive_bounds_and_reject_out_of_range_values() {
         thumb_quality: 1,
         heart_ratings: [0; 3],
         log_level: settings::LogLevel::Info,
+        suggest_auto_accept: vec![],
     };
     let upper = Settings {
         scan_threads: Some(64),
@@ -178,6 +180,7 @@ fn settings_accept_inclusive_bounds_and_reject_out_of_range_values() {
         thumb_quality: 100,
         heart_ratings: [20; 3],
         log_level: settings::LogLevel::Debug,
+        suggest_auto_accept: vec![],
     };
     for settings in [defaults.clone(), lower, upper.clone()] {
         settings::validate(&settings).unwrap();
