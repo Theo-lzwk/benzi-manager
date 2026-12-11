@@ -586,6 +586,27 @@ fn bus_type(bus: STORAGE_BUS_TYPE) -> BusType {
     }
 }
 
+/// 给已存在的路径加上隐藏属性（`FILE_ATTRIBUTE_HIDDEN`），保留其他属性。
+pub(crate) fn set_hidden(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+    let attributes = std::fs::metadata(path)?.file_attributes();
+    if attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0 {
+        return Ok(());
+    }
+    // canonicalize 在 Windows 上返回 \\?\ 扩展路径，系统接口不受 260 字符限制。
+    let full = std::fs::canonicalize(path)?;
+    let wide: Vec<u16> = full.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide 以 0 结尾，调用期间一直存活；SetFileAttributesW 只读取这段内存。
+    unsafe {
+        SetFileAttributesW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(attributes | FILE_ATTRIBUTE_HIDDEN.0),
+        )
+    }
+    .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
