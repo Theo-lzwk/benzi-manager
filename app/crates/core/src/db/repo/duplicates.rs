@@ -68,13 +68,53 @@ fn normalize(title: &str, suffixes: &[String]) -> String {
             .find_map(|suffix| s.strip_suffix(suffix.as_str()))
         {
             s = prefix.trim_end();
-        } else if let Some((prefix, _)) = s.strip_suffix(')').and_then(|s| s.rsplit_once('(')) {
+        } else if let Some((prefix, _)) = s
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once('('))
+            .filter(|(_, inner)| !volume_number(inner))
+        {
             s = prefix.trim_end();
         } else {
             break;
         }
     }
-    search_fold(s)
+    let folded = search_fold(s);
+    // 「第1话」「Vol.2」「上」这类章节名在不同系列里经常重名，不能单凭标题判为疑似。
+    if distinctive(&folded) {
+        folded
+    } else {
+        String::new()
+    }
+}
+
+/// 末尾的「(7)」「(上)」「(vol.2)」是卷号，不是原作名，不能去掉。
+fn volume_number(inner: &str) -> bool {
+    let mut rest = inner.trim().to_owned();
+    for word in ["vol.", "vol", "第", "卷", "巻", "话", "話", "#"] {
+        rest = rest.replace(word, "");
+    }
+    let rest = rest.trim();
+    !rest.is_empty()
+        && (rest
+            .chars()
+            .all(|c| c.is_numeric() || c == '.' || c == '-' || c == ' ')
+            || ["上", "中", "下", "前編", "後編", "前篇", "后篇", "後篇"].contains(&rest))
+}
+
+fn distinctive(title: &str) -> bool {
+    const CHAPTER_WORDS: [&str; 27] = [
+        "chapter", "part", "vol", "ep", "第", "话", "話", "章", "回", "卷", "巻", "上", "中", "下",
+        "前编", "前編", "后编", "後編", "前篇", "后篇", "後篇", "番外", "编", "編", "篇", "总集",
+        "集",
+    ];
+    let mut rest = title.to_owned();
+    for word in CHAPTER_WORDS {
+        rest = rest.replace(word, "");
+    }
+    rest.chars()
+        .filter(|c| c.is_alphanumeric() && !c.is_numeric())
+        .count()
+        >= 2
 }
 
 type Ignores = HashMap<(String, String), Vec<i64>>;
