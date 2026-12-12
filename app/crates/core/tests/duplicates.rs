@@ -243,3 +243,32 @@ fn undo_split_suspected_group_only_restores_that_card() {
         .unwrap();
     assert_eq!(f.list().len(), 2);
 }
+
+#[test]
+fn chapter_titles_alone_are_not_suspected() {
+    let f = Fixture::new(6);
+    f.sql(
+        "UPDATE works SET title='第2话' WHERE id IN (1,2);
+         UPDATE works SET title='[社团] Vol.3' WHERE id IN (3,4);
+         UPDATE works SET title='催眠' WHERE id IN (5,6);",
+    );
+    let groups = f.list();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(ids(&groups[0]), [5, 6]);
+}
+
+#[test]
+fn trailing_volume_numbers_are_kept() {
+    let f = Fixture::new(6);
+    f.sql(
+        "UPDATE works SET title='[作者] 合成故事 (7)' WHERE id=1;
+         UPDATE works SET title='[作者] 合成故事 (9)' WHERE id=2;
+         UPDATE works SET title='[作者] 合成另一篇 (原作甲)' WHERE id=3;
+         UPDATE works SET title='[汉化组] 合成另一篇 (原作甲) [中国翻訳]' WHERE id=4;
+         UPDATE works SET title='合成第三篇 (上)' WHERE id=5;
+         UPDATE works SET title='合成第三篇 (下)' WHERE id=6;",
+    );
+    let groups = f.list();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(ids(&groups[0]), [3, 4]);
+}
