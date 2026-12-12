@@ -40,13 +40,25 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "page_favorites",
         sql: include_str!("../../migrations/library/0006_page_favorites.sql"),
     },
+    Migration {
+        version: 7,
+        name: "duplicate_ignores",
+        sql: include_str!("../../migrations/library/0007_duplicate_ignores.sql"),
+    },
 ];
 
-const THUMBS_MIGRATIONS: &[Migration<'static>] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("../../migrations/thumbs/0001_init.sql"),
-}];
+const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("../../migrations/thumbs/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "dhash",
+        sql: include_str!("../../migrations/thumbs/0002_dhash.sql"),
+    },
+];
 
 /// 一条连续编号的数据库迁移。
 #[derive(Clone, Copy)]

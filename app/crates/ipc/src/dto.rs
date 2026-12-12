@@ -52,6 +52,7 @@ macro_rules! wire_enums {
 }
 
 wire_enums! {
+    DuplicateKind { Exact, Versions, Suspected }
     PageFormat { Jpeg, Png, Webp, Gif, Avif, Bmp, Unknown }
     BusType { Usb, Sata, Nvme, Sas, Scsi, Virtual, Unknown }
     ScanMode { Incremental, Full, Verify }
@@ -366,6 +367,34 @@ wire_structs! {
         suggest_auto_accept: Vec<TagNamespace>,
     }
 
+    DuplicatesListArgs { kind: Option<DuplicateKind>, include_ignored: bool }
+    DuplicatesIgnoreArgs { kind: DuplicateKind, key: String, members: Vec<EditionId> }
+    DuplicatesUnignoreArgs { kind: DuplicateKind, key: String }
+    DuplicateGroup {
+        kind: DuplicateKind,
+        key: String,
+        ignored: bool,
+        suggested: EditionId,
+        member_ids: Vec<EditionId>,
+        members: Vec<DuplicateMember>,
+    }
+    DuplicateMember {
+        edition_id: EditionId,
+        work_id: WorkId,
+        title: String,
+        format: EditionFormat,
+        page_count: u32,
+        #[ts(type = "number")]
+        size_bytes: i64,
+        languages: Vec<String>,
+        attributes: Vec<String>,
+        root_name: String,
+        rel_path: String,
+        #[ts(type = "number")]
+        added_at: i64,
+        rating: Option<f64>,
+        cover_rev: String,
+    }
     StatsArgs { utc_offset_minutes: i32 }
     StatsOverview {
         #[ts(type = "number")]
