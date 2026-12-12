@@ -1,6 +1,6 @@
 {
   "productName": "本子管理器",
-  "version": "0.2.32",
+  "version": "0.2.33",
   "identifier": "com.benzi.manager",
   "build": {
     "beforeDevCommand": "pnpm dev",
