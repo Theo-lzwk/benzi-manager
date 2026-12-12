@@ -176,6 +176,49 @@ fn files(root: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
 }
 
 #[test]
+fn restore_prunes_pending_alias_and_veto_but_keeps_other_suggestions() {
+    use benzi_core::db::repo::{suggestions, tag_aliases, tags::TagNamespace as Ns, WorkId};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("合成根");
+    page(&root, "[合成作者] 合成标题 (合成旧原作) [AI生成]", b"one");
+    let source = db_at(&temp.path().join("source"));
+    scan(&source, &root, ScanMode::Full);
+    sql(&source, "INSERT INTO tags(namespace,name,name_norm,created_at)
+        VALUES('ip','合成旧原作','合成旧原作',0),('author','合成作者','合成作者',0);
+        INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at) VALUES(1,1,'filename',1,0);
+        INSERT INTO tag_vetoes VALUES(1,2,0)");
+    set_enabled(&source, true);
+    index_copy::save(&source, ROOT, &root).unwrap();
+    let copy = index_copy::load(&root).unwrap().unwrap();
+
+    let db = db_at(&temp.path().join("target"));
+    db.write(|tx| {
+        tag_aliases::upsert(tx, None, "合成旧原作", Some((Ns::Ip, "合成新原作")), 1)?;
+        index_copy::hold_registration(tx, ROOT, COPY_SUMMARY)
+    })
+    .unwrap();
+    scan(&db, &root, ScanMode::Full);
+    benzi_core::suggestions::generate(&db, &[], || false, |_| {}).unwrap();
+    let pending = || {
+        db.read(|conn| suggestions::for_work(conn, WorkId(1)))
+            .unwrap()
+    };
+    let mut expected = pending();
+    assert!(expected
+        .iter()
+        .any(|s| s.namespace == Ns::Ip && s.name == "合成新原作"));
+    assert!(expected
+        .iter()
+        .any(|s| s.namespace == Ns::Author && s.name == "合成作者"));
+    expected.retain(|s| !matches!(s.namespace, Ns::Ip | Ns::Author));
+    assert!(!expected.is_empty());
+    db.write(move |tx| index_copy::restore(tx, ROOT, &copy))
+        .unwrap();
+    assert_eq!(pending(), expected);
+}
+
+#[test]
 fn synthetic_round_trip_and_merge() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("合成根");

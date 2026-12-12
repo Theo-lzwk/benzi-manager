@@ -173,9 +173,13 @@ test("根目录列表中的待决副本按完整路径逐个提示", async () =>
     lastKnownPath: secondPath,
     online: false,
   };
-  const invoke = setup({ existing: [root, second] });
+  const prefix = "\\\\?\\";
+  const invoke = setup({
+    existing: [{ ...root, path: prefix + path }, second],
+  });
   const first = await screen.findByRole("dialog", { name: promptName });
   expect(first.textContent).toContain(path);
+  expect(first.textContent).not.toContain(prefix);
   fireEvent.click(within(first).getByRole("button", { name: "不恢复" }));
   const last = await waitFor(() => {
     const dialog = screen.getByRole("dialog", { name: promptName });

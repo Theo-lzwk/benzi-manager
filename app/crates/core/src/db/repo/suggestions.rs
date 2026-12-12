@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{error::DbError, naming, thumbs};
 use rusqlite::{params, Connection, Row, Transaction};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// 线上建议的 ID、名称、来源和置信度。
 #[derive(Debug, PartialEq)]
@@ -215,16 +215,56 @@ fn comparison_key(namespace: TagNamespace, name: &str) -> String {
     }
 }
 
-fn remove_blocked(
-    candidates: &mut HashMap<(&'static str, String), naming::Suggestion>,
-    aliases: &Aliases,
-    namespace: TagNamespace,
-    name: &str,
-) {
-    candidates.remove(&(namespace.as_str(), comparison_key(namespace, name)));
+type TagKey = (&'static str, String);
+
+fn block_tag(keys: &mut HashSet<TagKey>, aliases: &Aliases, namespace: TagNamespace, name: &str) {
+    keys.insert((namespace.as_str(), comparison_key(namespace, name)));
     if let Some((target_ns, target)) = aliases.resolve_tag(namespace, name) {
-        candidates.remove(&(target_ns.as_str(), comparison_key(target_ns, target)));
+        keys.insert((target_ns.as_str(), comparison_key(target_ns, target)));
     }
+}
+
+fn blocked_keys(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    aliases: &Aliases,
+) -> Result<HashSet<TagKey>, DbError> {
+    let mut keys = HashSet::new();
+    let mut blocked = tx.prepare_cached(
+        "SELECT namespace,name FROM tags JOIN (
+           SELECT tag_id FROM work_tags WHERE work_id=?1 UNION
+           SELECT tag_id FROM tag_vetoes WHERE work_id=?1
+         ) used ON tags.id=used.tag_id",
+    )?;
+    for tag in blocked.query_map([work], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))? {
+        let (namespace, name) = tag?;
+        block_tag(&mut keys, aliases, namespace, &name);
+    }
+    Ok(keys)
+}
+
+/// 首扫可能已生成建议，恢复后只清理与标签或否决冲突的待确认项。
+pub(crate) fn prune_blocked(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    aliases: &Aliases,
+) -> Result<(), DbError> {
+    let pending = for_work(tx, work)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let blocked = blocked_keys(tx, work, aliases)?;
+    let mut delete =
+        tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1 AND state='pending'")?;
+    for item in pending {
+        if blocked.contains(&(
+            item.namespace.as_str(),
+            comparison_key(item.namespace, &item.name),
+        )) {
+            delete.execute([item.id])?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn ip_names(conn: &Connection) -> Result<HashMap<String, String>, DbError> {
@@ -279,17 +319,7 @@ pub(crate) fn replace(
             Entry::Occupied(_) => {}
         }
     }
-    let mut blocked = tx.prepare_cached(
-        "SELECT namespace,name FROM tags JOIN (
-           SELECT tag_id FROM work_tags WHERE work_id=?1 UNION
-           SELECT tag_id FROM tag_vetoes WHERE work_id=?1
-         ) used ON tags.id=used.tag_id",
-    )?;
-    for tag in blocked.query_map([work], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))? {
-        let (namespace, name): (TagNamespace, _) = tag?;
-        remove_blocked(&mut merged, options.aliases, namespace, &name);
-    }
-
+    let mut blocked = blocked_keys(tx, work, options.aliases)?;
     let mut pending = Vec::new();
     let mut existing = tx.prepare_cached(
         "SELECT id,namespace,name,state='rejected' FROM tag_suggestions WHERE work_id=?1 ORDER BY id",
@@ -299,13 +329,16 @@ pub(crate) fn replace(
         let namespace: TagNamespace = row.get(1)?;
         let name: String = row.get(2)?;
         if row.get(3)? {
-            remove_blocked(&mut merged, options.aliases, namespace, &name);
+            block_tag(&mut blocked, options.aliases, namespace, &name);
         } else {
             pending.push((
                 row.get::<_, i64>(0)?,
                 (namespace.as_str(), comparison_key(namespace, &name)),
             ));
         }
+    }
+    for key in blocked {
+        merged.remove(&key);
     }
     let mut changes = 0;
     let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
