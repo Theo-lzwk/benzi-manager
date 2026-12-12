@@ -333,6 +333,20 @@ test.each([
   });
 });
 
+test("封面尺寸保存尚未返回时改回原值，仍确认并按顺序保存", async () => {
+  const set = vi.fn((args: Settings) => args);
+  mount(set);
+  await screen.findByLabelText("封面尺寸");
+  for (const value of ["512", "256"]) {
+    change("封面尺寸", value);
+    enter("封面尺寸");
+    click("继续");
+  }
+  await screen.findByText("已保存");
+  expect(set.mock.calls.map(([args]) => args.thumbSize)).toEqual([512, 256]);
+  expect(inputValue("封面尺寸")).toBe("256");
+});
+
 test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.ui.*", async () => {
   writeUiPref("theme", "light");
   localStorage.setItem("benzi.ui.listColumns", '["title"]');
