@@ -273,3 +273,24 @@ fn renamed_ip_and_case_only_aliases_follow_display_name() {
     })
     .unwrap();
 }
+
+#[test]
+fn inferred_ip_alias_does_not_capture_same_named_author() {
+    // 用户把日文原作改成中文显示名后，推导出的英文规范名只对原作字段生效。
+    let aliases = tag_aliases::Aliases::from_list(&[tag_aliases::TagAlias {
+        id: 1,
+        pattern: "ブルーアーカイブ".into(),
+        target: Some((Ns::Ip, "蔚蓝档案".into())),
+    }]);
+    let items = crate::naming::suggest_with(
+        "[Blue Archive] 合成 (ブルーアーカイブ)",
+        |pattern, ip| aliases.get(pattern, ip),
+    );
+    let pairs: Vec<_> = items
+        .iter()
+        .map(|s| (s.namespace, s.name.as_str()))
+        .collect();
+    assert!(pairs.contains(&(Ns::Author, "Blue Archive")), "{pairs:?}");
+    assert!(pairs.contains(&(Ns::Ip, "蔚蓝档案")), "{pairs:?}");
+    assert!(!pairs.contains(&(Ns::Ip, "Blue Archive")), "{pairs:?}");
+}

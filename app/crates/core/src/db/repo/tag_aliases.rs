@@ -227,8 +227,10 @@ impl Aliases {
         Ok(Self::from_list(&list(conn)?))
     }
 
-    pub(crate) fn get(&self, pattern: &str) -> Option<Option<(TagNamespace, &str)>> {
-        self.lookup(pattern, true)
+    /// 文件名解析用的别名查找。`ip` 为 false 时不用原作推导映射，
+    /// 避免同名作者或社团被转成原作。
+    pub(crate) fn get(&self, pattern: &str, ip: bool) -> Option<Option<(TagNamespace, &str)>> {
+        self.lookup(pattern, ip)
     }
 
     fn lookup(&self, pattern: &str, ip: bool) -> Option<Option<(TagNamespace, &str)>> {
