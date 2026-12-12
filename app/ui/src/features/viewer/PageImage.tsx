@@ -32,6 +32,7 @@ export function usePageCache(
       const cached = images.get(index);
       if (cached) return cached.pending;
       const image = new Image();
+      image.crossOrigin = "anonymous";
       image.src = pageUrl(edition.editionId, index, edition.rev);
       const entry = {
         image,

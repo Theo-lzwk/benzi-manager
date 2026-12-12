@@ -15,7 +15,7 @@ pub(crate) const LAUNCHER: Option<Launcher> = Some(launch);
 pub(crate) const LAUNCHER: Option<Launcher> = None;
 
 /// 通过数据库中的版本定位信息启动资源管理器。
-pub(crate) fn edition(
+pub(crate) fn edition_reveal(
     service: &Service,
     args: EditionArgs,
     launch: Launcher,
@@ -123,4 +123,21 @@ pub(crate) fn data_dir(path: &Path) -> Result<(), IpcError> {
     }
     #[cfg(not(windows))]
     Err(error(ErrorCode::NotImplemented))
+}
+
+pub(crate) fn pages_reveal(
+    service: &Service,
+    args: benzi_ipc::ProgressArgs,
+    launch: Launcher,
+) -> Result<(), IpcError> {
+    reveal_page(
+        &service.raw_page(args, benzi_core::pages::PageRead::Location)?,
+        launch,
+    )
+}
+pub(crate) fn reveal_page(
+    page: &benzi_core::pages::RawPage,
+    launch: Launcher,
+) -> Result<(), IpcError> {
+    launch(&explorer_argument(&page.reveal_path)?).map_err(io_error)
 }

@@ -494,6 +494,32 @@ pub(crate) struct RootsManifest {
 }
 
 impl RootsManifest {
+    pub(crate) fn copy_roots(
+        &self,
+        db: &LibraryDb,
+        probe: &dyn VolumeProbe,
+    ) -> Result<Vec<PathBuf>, IpcError> {
+        let (locations, volumes) = db
+            .read(|conn| Ok((roots::list_locations(conn)?, roots::list_volumes(conn)?)))
+            .map_err(database)?;
+        let mounts = probe.mounted_volumes().map_err(platform)?;
+        let mut paths: Vec<_> = self.entries.iter().map(|r| r.path.clone()).collect();
+        for (_, id, rel) in locations {
+            let info = &volumes
+                .iter()
+                .find(|v| v.id == id)
+                .ok_or_else(|| error(ErrorCode::Database))?
+                .info;
+            if let Some(last) = &info.last_mount {
+                paths.push(benzi_platform::volume_path(Path::new(last), &rel).map_err(platform)?);
+            }
+            for volume in mounts.volumes.iter().filter(|v| v.serial == info.serial) {
+                paths.push(benzi_platform::volume_path(&volume.mount, &rel).map_err(platform)?);
+            }
+        }
+        Ok(paths)
+    }
+
     pub(crate) fn new(entries: Vec<RegisteredRoot>) -> Self {
         Self {
             entries,

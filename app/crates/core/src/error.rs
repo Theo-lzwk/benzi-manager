@@ -34,6 +34,7 @@ error_codes! {
     NotFound => "not_found",
     AlreadyExists => "already_exists",
     Conflict => "conflict",
+    TargetInLibrary => "target_in_library",
     PathNotAllowed => "path_not_allowed",
     LibraryOffline => "library_offline",
     RootMissing => "root_missing",

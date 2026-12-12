@@ -16,6 +16,7 @@ pub struct ZipEntry {
     pub size: u64,
     pub local_header_offset: u64,
     pub crc32: u32,
+    pub modified_at: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -75,6 +76,35 @@ fn wide(value: u32, extra: &mut &[u8]) -> Result<u64, ScanError> {
     Ok(v)
 }
 
+// 优先使用扩展时间戳；传统 ZIP 的 DOS 日期按本地时区解释。
+fn modified_at(mut extra: &[u8], date: u16, time: u16) -> Option<i64> {
+    use chrono::TimeZone;
+    while extra.len() >= 4 {
+        let len = usize::from(u16le(extra, 2).ok()?);
+        let Some(field) = extra.get(4..4 + len) else {
+            break;
+        };
+        if u16le(extra, 0).ok()? == 0x5455 && field.len() >= 5 && field[0] & 1 != 0 {
+            return Some(i64::from(u32le(field, 1).ok()? as i32) * 1000);
+        }
+        extra = &extra[4 + len..];
+    }
+    let date = chrono::NaiveDate::from_ymd_opt(
+        1980 + i32::from(date >> 9),
+        u32::from(date >> 5 & 15),
+        u32::from(date & 31),
+    )?;
+    let dt = date.and_hms_opt(
+        u32::from(time >> 11),
+        u32::from(time >> 5 & 63),
+        u32::from(time & 31) * 2,
+    )?;
+    chrono::Local
+        .from_local_datetime(&dt)
+        .earliest()
+        .map(|v| v.timestamp_millis())
+}
+
 fn entry(s: &[u8], central: u64) -> Result<(ZipEntry, usize), ScanError> {
     if u32le(s, 0)? != 0x02014b50 {
         return Err(Corrupt);
@@ -116,6 +146,7 @@ fn entry(s: &[u8], central: u64) -> Result<(ZipEntry, usize), ScanError> {
             name,
             is_directory,
             method: u16le(s, 10)?,
+            modified_at: modified_at(&s[name_end..extra_end], u16le(s, 14)?, u16le(s, 12)?),
             crc32: u32le(s, 16)?,
             size,
             compressed_size,

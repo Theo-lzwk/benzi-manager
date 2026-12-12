@@ -21,6 +21,9 @@ export function ReaderViewport({
   first,
   rtl,
   ready,
+  zoom,
+  rotate,
+  onZoom,
   move,
   children,
 }: {
@@ -29,9 +32,13 @@ export function ReaderViewport({
   first: number;
   rtl: boolean;
   ready: boolean;
+  zoom?: number;
+  rotate: number;
+  onZoom: (step: number) => void;
   move: (direction: -1 | 1) => void;
   children: ReactNode;
 }) {
+  const moved = useRef(false);
   const drag = useRef<{
     id: number;
     x: number;
@@ -41,16 +48,15 @@ export function ReaderViewport({
   }>(null);
   const wheel = useEffectEvent((event: WheelEvent) => {
     const viewport = stage.current;
-    if (
-      !ready ||
-      !viewport ||
-      !event.deltaY ||
-      event.ctrlKey ||
-      fit === "original"
-    )
+    if (!ready || !viewport || !event.deltaY) return;
+    if (event.ctrlKey) {
+      event.preventDefault();
+      onZoom(event.deltaY > 0 ? -1 : 1);
       return;
+    }
+    if (!zoom && fit === "original") return;
     const direction = event.deltaY > 0 ? 1 : -1;
-    if (fit === "width") {
+    if (zoom || fit === "width") {
       // 解码前的占位区域不能用来判断是否滚到了页边。
       if (viewport.querySelector('.viewer-page[data-loading="true"]')) {
         event.preventDefault();
@@ -75,6 +81,18 @@ export function ReaderViewport({
     stage.current?.scrollTo(0, 0);
   }, [first, fit, rtl, stage]);
 
+  // 外框参与滚动布局，内层围绕中心旋转，避免负坐标区域无法滚到。
+  useLayoutEffect(() => {
+    const el = stage.current!;
+    const layout = () => layoutSpread(el, rotate, fit, zoom);
+    const resize = new ResizeObserver(layout);
+    resize.observe(el);
+    const spread = el.querySelector(".viewer-spread");
+    if (spread) resize.observe(spread);
+    layout();
+    return () => resize.disconnect();
+  }, [fit, zoom, rotate, stage, first, ready, children]);
+
   function turn(direction: -1 | 1) {
     move(direction);
     stage.current?.focus({ preventScroll: true });
@@ -83,7 +101,7 @@ export function ReaderViewport({
   return (
     <div className="viewer-body">
       <div
-        className={`viewer-stage viewer-fit-${fit}`}
+        className={`viewer-stage viewer-fit-${zoom ? "manual" : fit}`}
         dir={rtl ? "rtl" : "ltr"}
         role="region"
         aria-label="阅读页面"
@@ -92,7 +110,8 @@ export function ReaderViewport({
         onClick={(event) => {
           if (
             !ready ||
-            fit !== "window" ||
+            moved.current ||
+            (!zoom && fit !== "window") ||
             (event.target instanceof Element && event.target.closest("button"))
           )
             return;
@@ -101,8 +120,9 @@ export function ReaderViewport({
           turn(left === rtl ? 1 : -1);
         }}
         onPointerDown={(event) => {
+          moved.current = false;
           if (
-            fit !== "original" ||
+            (!zoom && fit !== "original") ||
             event.pointerType === "touch" ||
             event.button !== 0 ||
             (event.target instanceof Element && event.target.closest("button"))
@@ -122,6 +142,10 @@ export function ReaderViewport({
         onPointerMove={(event) => {
           const origin = drag.current;
           if (!origin || origin.id !== event.pointerId) return;
+          if (
+            Math.hypot(origin.x - event.clientX, origin.y - event.clientY) > 3
+          )
+            moved.current = true;
           event.currentTarget.scrollLeft =
             origin.left + origin.x - event.clientX;
           event.currentTarget.scrollTop = origin.top + origin.y - event.clientY;
@@ -132,26 +156,33 @@ export function ReaderViewport({
       >
         {children}
       </div>
-      {ready && (
-        <>
-          <button
-            type="button"
-            className="viewer-zone viewer-left"
-            aria-label={rtl ? "下一页" : "上一页"}
-            onClick={() => turn(rtl ? 1 : -1)}
-          >
-            ‹
-          </button>
-          <button
-            type="button"
-            className="viewer-zone viewer-right"
-            aria-label={rtl ? "上一页" : "下一页"}
-            onClick={() => turn(rtl ? -1 : 1)}
-          >
-            ›
-          </button>
-        </>
-      )}
     </div>
   );
+}
+
+function layoutSpread(
+  el: HTMLElement,
+  rotate: number,
+  fit: ReaderFit,
+  zoom?: number,
+) {
+  const spread = el.querySelector<HTMLElement>(".viewer-spread");
+  const frame = spread?.parentElement;
+  if (!spread || !frame) return;
+  const width = spread.offsetWidth,
+    height = spread.offsetHeight;
+  if (!width || !height || !el.clientWidth || !el.clientHeight) return;
+  const [w, h] = rotate % 180 ? [height, width] : [width, height];
+  const scale = zoom
+    ? zoom / 100
+    : fit === "original"
+      ? 1
+      : fit === "width"
+        ? el.clientWidth / w
+        : Math.min(el.clientWidth / w, el.clientHeight / h);
+  el.dataset.scale = String(scale * 100);
+  frame.style.width = Math.ceil(w * scale) + "px";
+  frame.style.height = Math.ceil(h * scale) + "px";
+  spread.style.transform =
+    "translate(-50%, -50%) rotate(" + rotate + "deg) scale(" + scale + ")";
 }
