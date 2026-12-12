@@ -187,14 +187,6 @@
   max-height: calc(100vh - 64px);
   overflow: auto;
 }
-.viewer-menu {
-  min-width: 164px;
-}
-.viewer-menu button {
-  width: 100%;
-  justify-content: flex-start;
-  border-radius: 8px;
-}
 .viewer-menu [aria-checked]::before {
   content: "";
   width: 18px;
@@ -357,7 +349,7 @@
   .viewer-progress button {
     padding: 0 4px;
   }
-  .viewer-group button:nth-child(2):has(svg):not(:last-child) svg {
+  .viewer-group .viewer-fit-button svg {
     display: none;
   }
 }
@@ -366,4 +358,201 @@
 .viewer-fit-button {
   min-width: 6.5em;
   justify-content: center;
+}
+
+.viewer-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  pointer-events: none;
+}
+.viewer-page-error {
+  pointer-events: auto;
+  background: var(--panel);
+  border-radius: 12px;
+}
+.viewer-loading,
+.viewer-page-error,
+.viewer-stage > p {
+  font-size: 14px;
+  line-height: 20px;
+}
+.viewer-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+  background: var(--reader-bg);
+  padding: 8px 12px;
+  border-radius: 10px;
+}
+.viewer-loading::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 2px solid var(--border);
+  border-top-color: var(--text-dim);
+  border-radius: 50%;
+  animation: reader-spin 0.8s linear infinite;
+}
+@keyframes reader-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.viewer :is(.viewer-menu, .context-menu) {
+  padding: 6px;
+  min-width: 190px;
+  border-radius: 12px;
+  scrollbar-width: thin;
+}
+.viewer .context-menu {
+  z-index: 6;
+  max-height: calc(100vh - 8px);
+  min-width: 246px;
+  display: block;
+}
+.viewer :is(.viewer-menu, .context-menu) button {
+  display: flex;
+  width: 100%;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 10px;
+  height: 32px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.viewer :is(.viewer-menu, .context-menu) small {
+  display: block;
+  padding: 4px 10px;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 20px;
+}
+.viewer .context-menu small {
+  margin: 4px 10px 0;
+  padding: 4px 0 0 24px;
+  border-top: 1px solid var(--border);
+}
+.viewer .context-menu button:not([aria-checked]) {
+  padding-left: 34px;
+}
+.viewer .menu-check {
+  width: 18px;
+}
+.viewer .viewer-menu hr {
+  margin: 4px 10px;
+}
+.shortcut {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: auto;
+  padding-left: 12px;
+}
+.shortcut kbd {
+  font: 12px/18px var(--font-mono);
+  min-width: 18px;
+  text-align: center;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--panel), black 10%);
+}
+.viewer .favorite-star,
+.viewer .viewer-favorite[aria-pressed="true"]:enabled {
+  color: var(--accent);
+  filter: drop-shadow(0 0 1px #755900);
+}
+.viewer .viewer-favorite[aria-pressed="true"]:enabled {
+  background: transparent;
+}
+.viewer-layout:is([data-panel="rating"], [data-panel="bottomView"])
+  .viewer-progress {
+  z-index: 4;
+}
+.viewer-progress :is(.viewer-menu, .viewer-rating) {
+  top: auto;
+  bottom: 46px;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  max-height: calc(100vh - 100px);
+}
+.viewer-rating {
+  padding: 12px;
+  border-radius: 14px;
+  width: max-content;
+}
+.viewer .viewer-rating button {
+  padding: 0 2px;
+}
+.viewer button:has(> .viewer-hint) {
+  position: relative;
+}
+.viewer-hint {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  pointer-events: none;
+  display: none;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 2px 12px #0003;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.viewer-progress .viewer-hint {
+  top: auto;
+  bottom: calc(100% + 14px);
+  left: 0;
+  right: auto;
+}
+.viewer-layout:not([data-panel])
+  button:is(:hover, :focus-visible)
+  > .viewer-hint {
+  display: flex;
+}
+.viewer-toolbar [data-tauri-drag-region] > * {
+  pointer-events: none;
+}
+@media (max-width: 740px) {
+  .viewer-progress button {
+    padding: 0 4px;
+  }
+  .viewer-progress {
+    padding: 4px;
+    gap: 1px;
+  }
+  .viewer-progress .viewer-fit-button {
+    min-width: 4.5em;
+  }
+  .viewer-fit-button > svg {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .viewer-detail .detail-drawer {
+    animation: reader-detail-in 180ms ease-out;
+  }
+}
+@keyframes reader-detail-in {
+  from {
+    transform: translateX(100%);
+  }
 }

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
@@ -8,7 +9,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-type MenuItem = {
+import { Kbd } from "./Kbd";
+export type MenuItem = {
+  group?: string;
+  shortcut?: string;
+  disabled?: boolean;
   label: string;
   run: () => void;
   disabledReason?: string;
@@ -60,6 +65,11 @@ export function ContextMenu({
 
   useEffect(() => {
     function outside(event: Event) {
+      if (
+        event instanceof MouseEvent &&
+        (event.button === 3 || event.button === 4)
+      )
+        return;
       if (event.target instanceof Node && menu.current?.contains(event.target))
         return;
       onClose();
@@ -88,7 +98,7 @@ export function ContextMenu({
   }
 
   function choose(item: MenuItem | undefined) {
-    if (!item || item.disabledReason) return;
+    if (!item || item.disabled || item.disabledReason) return;
     dismiss();
     item.run();
   }
@@ -133,33 +143,38 @@ export function ContextMenu({
       onContextMenu={(event) => event.preventDefault()}
     >
       {items.map((item, index) => (
-        <button
-          key={item.label}
-          type="button"
-          role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-          aria-checked={item.checked}
-          tabIndex={index === active ? 0 : -1}
-          aria-label={item.label}
-          aria-disabled={item.disabledReason ? true : undefined}
-          aria-describedby={item.disabledReason ? id + index : undefined}
-          ref={(button) => {
-            buttons.current[index] = button;
-          }}
-          onFocus={() => setActive(index)}
-          onClick={() => choose(item)}
-        >
-          {item.checked !== undefined && (
-            <span className="menu-check" aria-hidden="true">
-              {item.checked ? "✓" : ""}
-            </span>
-          )}
-          {item.label}
-          {item.disabledReason && (
-            <span id={id + index}>{item.disabledReason}</span>
-          )}
-        </button>
+        <Fragment key={item.label}>
+          {item.group && <small>{item.group}</small>}
+          <button
+            type="button"
+            role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+            aria-checked={item.checked}
+            tabIndex={index === active ? 0 : -1}
+            aria-label={item.label}
+            aria-disabled={
+              item.disabled || item.disabledReason ? true : undefined
+            }
+            aria-describedby={item.disabledReason ? id + index : undefined}
+            ref={(button) => {
+              buttons.current[index] = button;
+            }}
+            onFocus={() => setActive(index)}
+            onClick={() => choose(item)}
+          >
+            {item.checked !== undefined && (
+              <span className="menu-check" aria-hidden="true">
+                {item.checked ? "✓" : ""}
+              </span>
+            )}
+            {item.label}
+            {item.shortcut && <Kbd keys={item.shortcut} />}
+            {item.disabledReason && (
+              <span id={id + index}>{item.disabledReason}</span>
+            )}
+          </button>
+        </Fragment>
       ))}
     </div>,
-    document.body,
+    anchor.trigger?.closest("dialog") ?? document.body,
   );
 }

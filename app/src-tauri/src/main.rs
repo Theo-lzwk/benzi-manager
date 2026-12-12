@@ -118,6 +118,9 @@ fn main() -> anyhow::Result<()> {
             )
         })?;
     app.run(move |app, event| {
+        if matches!(event, RunEvent::ExitRequested { .. }) {
+            window::restore_on_exit(app);
+        }
         if matches!(event, RunEvent::Exit) {
             app.state::<AppState>().shutdown();
             log::info!("应用退出 运行时长={:.3}s", started.elapsed().as_secs_f64());
