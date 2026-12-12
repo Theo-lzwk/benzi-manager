@@ -41,6 +41,7 @@ map_codes! {
     NotFound => "找不到指定的项目",
     AlreadyExists => "目录已经在资料库中",
     Conflict => "数据存在冲突",
+    TargetInLibrary => "不能复制到资料库里面",
     PathNotAllowed => "目录与运行数据或已有根目录重叠，或不在允许访问的范围内",
     LibraryOffline => "资料库所在卷当前不可用",
     RootMissing => "找不到资料库根目录：磁盘已连接，但这个目录被移动或改名了",
