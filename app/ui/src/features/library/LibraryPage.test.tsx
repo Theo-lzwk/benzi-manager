@@ -881,6 +881,13 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
     expect(lookup).not.toHaveBeenCalled();
     expect(wall.querySelector("ruby")).toBeNull();
     act(() => writeUiPref("display.katakanaGloss", "true"));
+    // 批次发出前关闭，已卸载的标题不再请求。
+    act(() => writeUiPref("display.katakanaGloss", "false"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    act(() => writeUiPref("display.katakanaGloss", "true"));
     const check = (selector: string) =>
       waitFor(() =>
         expect(
@@ -898,6 +905,9 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
     const detail = screen.getByRole("dialog", { name: "作品详情" });
     fireEvent.click(within(detail).getByRole("button", { name: "打开" }));
     await check(".viewer-toolbar h2");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
     expect(lookup).toHaveBeenCalledTimes(1);
   } finally {
     lookup.mockRestore();
