@@ -48,6 +48,7 @@ import {
   type SuggestionsSummaryDto,
   type TagAliasDto,
   type TagAliasDeleteArgs,
+  type BackupSettings,
   type OnlineSettings,
   type GalleryFetchArgs,
   type GallerySearchArgs,
@@ -185,6 +186,12 @@ export function createLibraryMock(
   let jobId = 0;
   let paused = false;
   let nextCover: (() => void) | undefined;
+  let backup: BackupSettings = {
+    directory: mockDataDir + "/backups/manual",
+    intervalDays: 0,
+    keep: 7,
+    thumbnails: false,
+  };
   let online: OnlineSettings = {
     enabled: false,
     newTagName: "zh",
@@ -1211,6 +1218,25 @@ export function createLibraryMock(
           ]);
         return true;
       }
+      case "backup_settings":
+        return backup;
+      case "backup_configure":
+        backup = args as BackupSettings;
+        return backup;
+      case "backup_create":
+        return { path: backup.directory + "/sample-manual.bzbak", bytes: 4096 };
+      case "backup_preview":
+        return {
+          createdAt: new Date().toISOString(),
+          version: __APP_VERSION__,
+          works: count,
+          token: "preview",
+        };
+      case "backup_restore":
+      case "backup_preferences":
+        return null;
+      case "backup_startup":
+        return { failed: false, preferences: null };
       case "online_settings_get":
         return online;
       case "online_settings_set":

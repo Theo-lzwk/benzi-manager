@@ -381,7 +381,7 @@ fn check_root(data: &Path, root: &Path, manifest_path: Option<&Path>) -> Result<
     }
 }
 
-fn check_registered_roots(
+pub(crate) fn check_registered_roots(
     data: &Path,
     roots: &[RegisteredRoot],
     probe: &dyn VolumeProbe,
@@ -407,7 +407,7 @@ fn check_registered_roots(
     Ok(())
 }
 
-fn registered_roots(
+pub(crate) fn registered_roots(
     conn: &Connection,
     probe: &dyn VolumeProbe,
     known: &[RegisteredRoot],

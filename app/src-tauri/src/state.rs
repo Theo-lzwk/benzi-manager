@@ -138,7 +138,7 @@ impl AppState {
         info.data_dir = paths::resolve(&info.data_dir)
             .map_err(io_error)
             .inspect_err(|e| report_error("规范化数据目录", e))?;
-        let entries =
+        let mut entries =
             match paths::check_data_dir(&info.data_dir, info.library.as_deref(), probe.as_ref())
                 .inspect_err(|e| report_error("主库与根目录清单预检", e))?
             {
@@ -156,6 +156,17 @@ impl AppState {
             .inspect_err(|e| report_error("创建数据目录", e))?;
         data_ready(&info.data_dir);
         let lock = paths::lock(&info.data_dir).inspect_err(|e| report_error("锁定数据目录", e))?;
+        let restore_failed = match crate::backup::apply_pending(&info.data_dir, probe.as_ref()) {
+            Ok(Some(restored)) => {
+                entries = restored;
+                false
+            }
+            Ok(None) => false,
+            Err(e) => {
+                report_error("恢复备份", &e);
+                true
+            }
+        };
         let library = LibraryDb::open(&info.data_dir)
             .map(Arc::new)
             .map_err(database)
@@ -183,9 +194,12 @@ impl AppState {
             let events = Events::start(sink)
                 .map_err(io_error)
                 .inspect_err(|e| report_error("启动事件服务", e))?;
-            Ok(Service::new(
-                library, thumbs, &info, events, probe, manifest, started,
-            ))
+            let service = Service::new(library, thumbs, &info, events, probe, manifest, started);
+            service
+                .backups
+                .failed
+                .store(restore_failed, Ordering::Release);
+            Ok(service)
         });
         Ok(Self {
             info,
@@ -252,6 +266,7 @@ fn failed_services(error: IpcError) -> ServicesStatus {
 }
 
 pub(crate) struct Service {
+    pub(crate) backups: crate::backup::Backups,
     pub(crate) vocabulary: Mutex<crate::online::Vocabulary>,
     pub(crate) copies: crate::index_copies::Copies,
     pub(crate) db: Arc<LibraryDb>,
@@ -352,6 +367,7 @@ impl Service {
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
+            backups: Default::default(),
             vocabulary: Default::default(),
             copies: Default::default(),
             watchers: Mutex::new(Watchers::new(RealWatchFactory {
@@ -489,12 +505,21 @@ impl Service {
         crate::index_copies::Copies::start(&self);
         drop(gate);
         self.publish_services(scheduler.map(drop));
+        let mut next_backup = Instant::now();
         while !self.stopping.load(Ordering::Acquire) {
-            let deadline = self.watchers.lock().ok().and_then(|w| w.deadline());
-            let result = match deadline {
-                Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
-                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            };
+            if Instant::now() >= next_backup {
+                if self.schedule_backup().is_err() {
+                    log::warn!("检查自动备份失败");
+                }
+                next_backup = Instant::now() + Duration::from_secs(3600);
+            }
+            let deadline = self
+                .watchers
+                .lock()
+                .ok()
+                .and_then(|w| w.deadline())
+                .map_or(next_backup, |d| d.min(next_backup));
+            let result = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
             if self.stopping.load(Ordering::Acquire) {
                 break;
             }

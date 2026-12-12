@@ -19,6 +19,7 @@ import {
   type PrefValue,
 } from "../state/uiPrefs";
 import { useResource } from "../state/useResource";
+import { BackupSettingsGroup } from "./BackupSettingsGroup";
 import { OnlineSettingsGroup } from "./OnlineSettingsGroup";
 import { BackendSettings } from "./BackendSettings";
 import { readSettings } from "./settingsStorage";
@@ -256,6 +257,7 @@ export function SettingsPage({
         />
       </SettingsGroup>
       <OnlineSettingsGroup />
+      <BackupSettingsGroup />
       {settings.value ? (
         <BackendSettings initial={settings.value} logs={logs} />
       ) : settings.error ? (

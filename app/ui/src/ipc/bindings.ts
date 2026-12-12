@@ -13,6 +13,16 @@ export type AppLogArgs = { level: AppLogLevel, message: string, };
 
 export type AppLogLevel = "error" | "warn" | "info";
 
+export type BackupFile = { path: string, bytes: number, };
+
+export type BackupPath = { path: string, };
+
+export type BackupPreview = { createdAt: string, version: string, works: number, token: string, };
+
+export type BackupSettings = { directory: string, thumbnails: boolean, intervalDays: number, keep: number, };
+
+export type BackupStartup = { preferences: UiPreferences | null, failed: boolean, };
+
 export type BusType = "usb" | "sata" | "nvme" | "sas" | "scsi" | "virtual" | "unknown";
 
 export type CardsArgs = { ids: Array<WorkId>, };
@@ -151,6 +161,8 @@ export type RemoveTagArgs = { workId: WorkId, tagId: TagId, };
 
 export type RescanArgs = { rootId: RootId, mode: ScanMode, };
 
+export type RestoreBackupArgs = { token: string, preferences: UiPreferences, };
+
 export type RestoreIndexArgs = { rootId: RootId, restore?: boolean, };
 
 export type RootCount = { rootId: RootId, count: number, };
@@ -271,6 +283,8 @@ export type ThumbReady = { items: Array<ThumbReadyItem>, };
 
 export type ThumbReadyItem = { editionId: EditionId, rev: string, };
 
+export type UiPreferences = { entries: Array<[string, string]>, };
+
 export type ViewportArgs = { editionIds: Array<EditionId>, };
 
 export type VolumeDto = { id: VolumeId, serialHex: string, label: string | null, mountPath: string | null, online: boolean, busType: BusType, seekPenalty: boolean | null, };
@@ -376,6 +390,13 @@ export const commands = {
   coversSetViewport: (args: ViewportArgs): Promise<null> => call("covers_set_viewport", { args }),
   jobsSummary: (): Promise<JobsSummary> => call("jobs_summary"),
   jobsSetPaused: (args: PauseArgs): Promise<null> => call("jobs_set_paused", { args }),
+  backupSettings: (): Promise<BackupSettings> => call("backup_settings"),
+  backupConfigure: (args: BackupSettings): Promise<BackupSettings> => call("backup_configure", { args }),
+  backupCreate: (args: UiPreferences): Promise<BackupFile> => call("backup_create", { args }),
+  backupPreview: (args: BackupPath): Promise<BackupPreview> => call("backup_preview", { args }),
+  backupRestore: (args: RestoreBackupArgs): Promise<null> => call("backup_restore", { args }),
+  backupStartup: (): Promise<BackupStartup> => call("backup_startup"),
+  backupPreferences: (args: UiPreferences): Promise<null> => call("backup_preferences", { args }),
   settingsGet: (): Promise<Settings> => call("settings_get"),
   settingsSet: (args: Settings): Promise<Settings> => call("settings_set", { args }),
   duplicatesList: (args: DuplicatesListArgs): Promise<Array<DuplicateGroup>> => call("duplicates_list", { args }),

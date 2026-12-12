@@ -1,4 +1,11 @@
 {
+  "BackupSettings": {"directory":"synthetic","thumbnails":false,"intervalDays":0,"keep":7},
+  "UiPreferences": {"entries":[["benzi.ui.a","b"]]},
+  "BackupFile": {"path":"a.bzbak","bytes":42},
+  "BackupPath": {"path":"a.bzbak"},
+  "BackupPreview": {"createdAt":"2026-01-01T00:00:00Z","version":"1","works":2,"token":"1"},
+  "RestoreBackupArgs": {"token":"1","preferences":{"entries":[]}},
+  "BackupStartup": {"preferences":null,"failed":false},
   "OnlineTag": { "namespace": "artist", "raw": "synthetic blue", "zh": null, "encounters": 0, "target": null, "pref": null },
   "EhtagStatus": { "version": null, "downloadedAt": null, "failed": false },
   "OnlineSettings": { "enabled": false, "newTagName": "zh", "contentLimit": 10 },
