@@ -152,6 +152,7 @@ export function BackendSettings({
   const [saved, setSaved] = useState<Feedback["saved"]>({});
   const feedback = { errors, saved };
   const versions = useRef(new Map<Field, number>());
+  const pending = useRef(new Map<Field, number>());
   const dirty = useRef(new Set<Field>());
   const [confirm, setConfirm] = useState<{
     name: "thumbSize" | "thumbQuality";
@@ -188,7 +189,8 @@ export function BackendSettings({
   }
 
   async function save(name: Field, edit: (current: Settings) => Settings) {
-    const version = versions.current.get(name);
+    const version = versions.current.get(name) ?? 0;
+    pending.current.set(name, version);
     try {
       const applied = await updateSettings(edit);
       setEffective(applied);
@@ -213,6 +215,8 @@ export function BackendSettings({
         expandSettingsGroups([groupFor(name)]);
         setErrors((old) => ({ ...old, [name]: message }));
       } else report(failure);
+    } finally {
+      if (pending.current.get(name) === version) pending.current.delete(name);
     }
   }
 
@@ -237,7 +241,9 @@ export function BackendSettings({
         return;
       }
       if (name === "thumbSize" || name === "thumbQuality") {
-        if (value === effective[name]) discard(name);
+        // 同一项还有写入排队时，当前生效值可能马上被替换。
+        if (!pending.current.has(name) && value === effective[name])
+          discard(name);
         else setConfirm({ name, value });
         return;
       }
