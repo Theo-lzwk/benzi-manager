@@ -1,4 +1,4 @@
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   EVENTS,
   type AddRootArgs,
@@ -130,6 +130,7 @@ function pathsOverlap(left: string, right: string) {
 }
 
 export function installLibraryMock(count: number) {
+  mockWindows("main");
   mockIPC(createLibraryMock(count), { shouldMockEvents: true });
 }
 
@@ -953,6 +954,11 @@ export function createLibraryMock(
       case "app_open_logs":
       case "app_open_data_dir":
       case "app_window_close":
+      case "plugin:window|is_maximized":
+        return false;
+      case "plugin:window|minimize":
+      case "plugin:window|toggle_maximize":
+      case "app_window_decorations":
       case "window_set_fullscreen":
         return null;
       case "window_is_fullscreen":
@@ -1213,6 +1219,7 @@ export function createLibraryMock(
         return {
           editionId,
           pageCount: card.pageCount,
+          workId: card.id,
           startPage: card.progressPage ?? 0,
           rev: "1",
         } satisfies OpenEditionResult;

@@ -1,7 +1,23 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { Kbd } from "../../components/Kbd";
+export function Hint({ text, keys }: { text: string; keys?: string }) {
+  return (
+    <span className="viewer-hint" aria-hidden="true">
+      {text}
+      {keys && <Kbd keys={keys} />}
+    </span>
+  );
+}
+
 export function Menu({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => ref.current?.querySelector("button")?.focus(), []);
+  useLayoutEffect(
+    () =>
+      ref.current
+        ?.querySelector<HTMLButtonElement>("button:not([disabled])")
+        ?.focus(),
+    [],
+  );
   return (
     <div
       ref={ref}
