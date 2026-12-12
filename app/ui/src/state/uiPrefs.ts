@@ -283,6 +283,16 @@ export const closeActionLabels: Record<PrefValue<"closeAction">, string> = {
 const listeners = new Set<() => void>();
 const unsaved = new Map<PrefName, string>();
 
+export function copyDirectory(dir?: string) {
+  const key = prefix + "reader.copyDir";
+  try {
+    if (dir !== undefined) localStorage.setItem(key, dir);
+    return localStorage.getItem(key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function resetUiPrefs() {
   try {
     for (let index = localStorage.length - 1; index >= 0; index--) {

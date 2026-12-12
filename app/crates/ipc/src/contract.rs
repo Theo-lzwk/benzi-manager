@@ -41,6 +41,10 @@ macro_rules! ipc_commands {
             async folder_rule_set(FolderRuleArgs) -> JobId;
             async edition_open(EditionArgs) -> OpenEditionResult;
             reveal_command edition_reveal(EditionArgs) -> ();
+            reveal_command pages_reveal(ProgressArgs) -> ();
+            async pages_info(ProgressArgs) -> PageInfo;
+            async pages_copy_to(PageCopyArgs) -> PageCopyResult;
+            async pages_open_copy_dir(PageCopyResult) -> ();
             async progress_set(ProgressArgs) -> ();
             async history_list(HistoryArgs) -> HistoryPage;
             async history_delete(HistoryDeleteArgs) -> ();

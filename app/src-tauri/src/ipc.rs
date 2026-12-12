@@ -62,7 +62,7 @@ macro_rules! tauri_command {
                 .explorer_launcher
                 .ok_or_else(|| error(CoreCode::NotImplemented))?;
             background(state.service()?, move |service| {
-                reveal::edition(service, args, launch)
+                reveal::$name(service, args, launch)
             })
             .await
         }

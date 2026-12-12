@@ -31,7 +31,7 @@ export type EditionId = number;
 
 export type EditionStatus = "ok" | "missing" | "unreadable" | "offline";
 
-export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "internal";
+export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "internal";
 
 export type FacetStatus = "ok" | "missing";
 
@@ -82,6 +82,14 @@ export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 export type LogLevel = "info" | "debug";
 
 export type OpenEditionResult = { editionId: EditionId, pageCount: number, startPage: number, rev: string, };
+
+export type PageCopyArgs = { editionId: EditionId, page: number, dir: string, };
+
+export type PageCopyResult = { path: string, };
+
+export type PageFormat = "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp" | "unknown";
+
+export type PageInfo = { name: string, bytes: number, format: PageFormat, modifiedAt: number | null, };
 
 export type PageProbeArgs = { editionId: EditionId, index: number, };
 
@@ -241,7 +249,7 @@ export type WorksTagArgs = { workIds: Array<WorkId>, namespace: TagNamespace, na
 
 export type WorksUntagArgs = { workIds: Array<WorkId>, tagId: TagId, };
 
-export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","internal"];
+export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","internal"];
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
@@ -279,6 +287,10 @@ export const commands = {
   folderRuleSet: (args: FolderRuleArgs): Promise<JobId> => call("folder_rule_set", { args }),
   editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),
   editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
+  pagesReveal: (args: ProgressArgs): Promise<null> => call("pages_reveal", { args }),
+  pagesInfo: (args: ProgressArgs): Promise<PageInfo> => call("pages_info", { args }),
+  pagesCopyTo: (args: PageCopyArgs): Promise<PageCopyResult> => call("pages_copy_to", { args }),
+  pagesOpenCopyDir: (args: PageCopyResult): Promise<null> => call("pages_open_copy_dir", { args }),
   progressSet: (args: ProgressArgs): Promise<null> => call("progress_set", { args }),
   historyList: (args: HistoryArgs): Promise<HistoryPage> => call("history_list", { args }),
   historyDelete: (args: HistoryDeleteArgs): Promise<null> => call("history_delete", { args }),

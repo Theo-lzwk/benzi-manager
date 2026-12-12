@@ -11,6 +11,7 @@ mod ipc;
 mod jobs;
 mod library;
 mod logging;
+mod page_actions;
 mod paths;
 mod protocol;
 mod reveal;
