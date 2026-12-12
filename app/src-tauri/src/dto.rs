@@ -269,6 +269,7 @@ pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary) -> JobsSummary {
                 CorePhase::Fingerprint => JobPhase::Fingerprint,
                 CorePhase::Verify => JobPhase::Verify,
                 CorePhase::FolderRules => JobPhase::FolderRules,
+                CorePhase::AdCheck => JobPhase::AdCheck,
                 CorePhase::ThumbsGc => JobPhase::ThumbsGc,
                 CorePhase::RestoreIndex => JobPhase::RestoreIndex,
             },

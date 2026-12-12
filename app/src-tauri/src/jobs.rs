@@ -216,6 +216,16 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
                 Ok(JobOutcome::Done)
             }),
         ),
+        wrap(
+            "ad_check",
+            Box::new(|service, job, ctx| {
+                let Some(JobTarget::Edition(id)) = job.task.target else {
+                    return Err(JobError::Code(ErrorCode::InvalidArgument));
+                };
+                service.check_ads(id, Some(ctx))?;
+                Ok(JobOutcome::Done)
+            }),
+        ),
         wrap("thumbs_gc", Box::new(move |_, job, ctx| gc.run(job, ctx))),
         wrap(
             "apply_folder_rules",

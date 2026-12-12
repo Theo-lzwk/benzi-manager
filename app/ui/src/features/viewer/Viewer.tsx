@@ -92,7 +92,40 @@ export function Viewer({
   const { report } = useFeedback();
   const [edition, setEdition] = useState<OpenEditionResult>();
   const [error, setError] = useState<IpcError>();
-  const [page, setPage] = useState(0);
+  const [rawPage, setPage] = useState(0);
+  const [showAds, setShowAds] = useUiPref("reader.showAds");
+  const [ads, setAds] = useState<ReadonlySet<number>>(new Set());
+  const [marking, setMarking] = useState(false);
+  const adRevision = useRef(0);
+  // 检查和手工操作可能交错完成。发生交错时重读已提交的标记，
+  // 避免迟到的响应覆盖用户决定或遗漏其他页的新命中。
+  const applyAds = useCallback(
+    async (started: number, pages: number[]) => {
+      const revision = ++adRevision.current;
+      const latest =
+        started === revision - 1
+          ? pages
+          : await commands.adsPages({ editionId });
+      if (revision === adRevision.current) setAds(new Set(latest));
+    },
+    [editionId],
+  );
+  useEffect(() => {
+    if (!edition) return;
+    let active = true;
+    const started = adRevision.current;
+    void commands
+      .adsCheck({ editionId })
+      .then((pages) => {
+        if (active) return applyAds(started, pages);
+      })
+      .catch((error) => {
+        if (active) report(error);
+      });
+    return () => {
+      active = false;
+    };
+  }, [edition, editionId, report, applyAds]);
   const [direction, setDirection] = useUiPref("reader.direction");
   const [fit, setFit] = useUiPref("reader.fit");
   const [spread, setSpread] = useUiPref("reader.spread");
@@ -180,13 +213,18 @@ export function Viewer({
       try {
         await previousSave;
         if (!active) return;
-        const result = await commands.editionOpen({ editionId });
+        // 先应用已有标记，不等后台解码才隐藏已知广告。
+        const [result, known] = await Promise.all([
+          commands.editionOpen({ editionId }),
+          commands.adsPages({ editionId }).catch(() => []),
+        ]);
         if (!active) return;
         currentPage.current = Math.max(
           0,
           Math.min(startPage ?? result.startPage, result.pageCount - 1),
         );
         setPage(currentPage.current);
+        setAds(new Set(known));
         setEdition(result);
       } catch (failure) {
         if (active) setError(toIpcError(failure));
@@ -311,7 +349,34 @@ export function Viewer({
   }
 
   const rtl = direction === "rtl";
-  const count = edition?.pageCount ?? 0;
+  // 仅导航和布局用连续页码，所有 IPC、缓存和收藏都保留原始索引。
+  const visible = useMemo(
+    () =>
+      Array.from({ length: edition?.pageCount ?? 0 }, (_, i) => i).filter(
+        (i) => showAds === "true" || !ads.has(i),
+      ),
+    [edition, showAds, ads],
+  );
+  const count = visible.length;
+  const indexOfPage = useCallback(
+    (raw: number) => {
+      const i = visible.findIndex((n) => n >= raw);
+      return i < 0 ? Math.max(0, count - 1) : i;
+    },
+    [visible, count],
+  );
+  const page = useMemo(() => indexOfPage(rawPage), [indexOfPage, rawPage]);
+  const actual = visible[page] ?? rawPage;
+  if (actual !== rawPage) setPage(actual);
+  useEffect(() => {
+    currentPage.current = actual;
+  }, [actual]);
+  const displayLandscapes = useMemo(
+    () =>
+      new Set(visible.flatMap((raw, i) => (landscapes.has(raw) ? [i] : []))),
+    [visible, landscapes],
+  );
+
   const locate = useCallback(
     (index: number) =>
       screenAt(
@@ -319,17 +384,41 @@ export function Viewer({
         count,
         spread === "double",
         coverAlone === "true",
-        landscapes,
+        displayLandscapes,
       ),
-    [count, coverAlone, landscapes, spread],
+    [count, coverAlone, displayLandscapes, spread],
   );
   const screen = locate(page);
+  const firstPage = visible[screen.first] ?? 0;
+  async function toggleAd() {
+    if (!count || marking) return;
+    dismiss();
+    setMarking(true);
+    const started = adRevision.current;
+    try {
+      const change = ads.has(firstPage) ? commands.adsUnmark : commands.adsMark;
+      await applyAds(started, await change({ editionId, page: firstPage }));
+    } catch (error) {
+      report(error);
+    } finally {
+      setMarking(false);
+    }
+  }
+  function goOriginal(raw: number) {
+    if (showAds === "false" && ads.has(raw)) {
+      setShowAds("true");
+      currentPage.current = raw;
+      setPage(raw);
+      clearTimeout(debounce.current);
+      debounce.current = setTimeout(saveProgress, 500);
+    } else go(indexOfPage(raw));
+  }
   const loadBookmarks = useCallback(
     () => commands.favoritesOfEdition({ editionId }),
     [editionId],
   );
   const bookmarks = useResource(loadBookmarks, favoritesRevision);
-  const selected = bookmarks.value?.find((item) => item.page === screen.first);
+  const selected = bookmarks.value?.find((item) => item.page === firstPage);
   const [savingBookmark, setSavingBookmark] = useState(false);
   async function toggleBookmark() {
     if (savingBookmark || !count || !bookmarks.value) return;
@@ -344,12 +433,12 @@ export function Viewer({
       } else {
         const { id } = await commands.favoritesAdd({
           editionId,
-          page: screen.first,
+          page: firstPage,
         });
         bookmarks.update((items) =>
           items.some((item) => item.id === id)
             ? items
-            : [...items, { id, page: screen.first }],
+            : [...items, { id, page: firstPage }],
         );
       }
       actions.notify(selected ? "已取消收藏" : "已收藏这一页");
@@ -360,12 +449,12 @@ export function Viewer({
       setSavingBookmark(false);
     }
   }
-  const result = usePageInfo(editionId, screen.first, !!count);
+  const result = usePageInfo(editionId, firstPage, !!count);
   const image = () =>
     stage.current?.querySelector<HTMLImageElement>(
       ".viewer-page:first-child img",
     ) ?? null;
-  const actions = usePageActions({ editionId, page: screen.first }, image);
+  const actions = usePageActions({ editionId, page: firstPage }, image);
   function changeZoom(step: number) {
     const scale = Number(stage.current?.dataset.scale) || 100;
     setZoom((value) => {
@@ -394,12 +483,16 @@ export function Viewer({
       known.has(index) ? known : new Set([...known, index]),
     );
   }, []);
-  const load = usePageCache(edition, wanted, confirmLandscape);
+  const rawWanted = useMemo(
+    () => wanted.map((i) => visible[i]),
+    [wanted, visible],
+  );
+  const load = usePageCache(edition, rawWanted, confirmLandscape);
 
   function go(target: number) {
     if (!count) return;
     const next = Math.max(0, Math.min(count - 1, target));
-    const previous = currentPage.current;
+    const previous = indexOfPage(currentPage.current);
     if (next === previous) return;
     const { first } = locate(next);
     setSlide(
@@ -410,14 +503,14 @@ export function Viewer({
             side: next > previous !== rtl ? "right" : "left",
           },
     );
-    currentPage.current = next;
-    setPage(next);
+    currentPage.current = visible[next];
+    setPage(visible[next]);
     clearTimeout(debounce.current);
     debounce.current = setTimeout(saveProgress, 500);
   }
 
   function move(offset: -1 | 1) {
-    const { first, last } = locate(currentPage.current);
+    const { first, last } = locate(indexOfPage(currentPage.current));
     const target = offset > 0 ? last + 1 : first - 1;
     if (target >= 0 && target < count) go(locate(target).first);
   }
@@ -494,6 +587,9 @@ export function Viewer({
       case "f11":
         if (!event.repeat && !closing.current)
           void setWindowFullscreen(!fullscreen);
+        break;
+      case "a":
+        if (!event.repeat) void toggleAd();
         break;
       case "b":
         if (!event.repeat) void toggleBookmark();
@@ -576,6 +672,7 @@ export function Viewer({
   const frameless = useReaderWindow(fullscreen, escape, (offset) =>
     move(rtl ? (offset === 1 ? -1 : 1) : offset),
   );
+  const adLabel = ads.has(firstPage) ? "取消广告标记" : "标记为广告页";
   const fileItems: MenuItem[] = [
     {
       group: "文件",
@@ -617,6 +714,11 @@ export function Viewer({
       label: "从右到左",
       checked: rtl,
       run: () => setDirection("rtl"),
+    },
+    {
+      label: "显示广告页",
+      checked: showAds === "true",
+      run: () => setShowAds(showAds === "true" ? "false" : "true"),
     },
     {
       label: "翻页动画",
@@ -702,6 +804,7 @@ export function Viewer({
         : item,
     ),
     ...fileItems,
+    { label: adLabel, shortcut: "A", run: () => void toggleAd() },
     { label: "图像信息", shortcut: "I", run: () => toggle("info") },
     {
       group: "窗口",
@@ -831,6 +934,15 @@ export function Viewer({
                           {item.label}
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label={adLabel}
+                        onClick={() => void toggleAd()}
+                      >
+                        {adLabel}
+                        <Kbd keys="A" />
+                      </button>
                     </Menu>
                   )}
                 </div>
@@ -886,7 +998,7 @@ export function Viewer({
                             key={item.id}
                             onClick={() => {
                               dismiss();
-                              go(item.page);
+                              goOriginal(item.page);
                             }}
                           >
                             第 {item.page + 1} 页
@@ -977,7 +1089,14 @@ export function Viewer({
             ) : !edition ? (
               <p role="status">正在打开版本…</p>
             ) : count === 0 ? (
-              <p role="status">这个版本没有可显示的页面</p>
+              edition.pageCount ? (
+                <p role="status">
+                  已隐藏全部广告页{" "}
+                  <button onClick={() => setShowAds("true")}>显示广告页</button>
+                </p>
+              ) : (
+                <p role="status">这个版本没有可显示的页面</p>
+              )
             ) : (
               <div
                 key={screen.first}
@@ -987,9 +1106,10 @@ export function Viewer({
                 <div className="viewer-spread">
                   {pagesIn(screen).map((index) => (
                     <PageImage
-                      key={index}
+                      key={visible[index]}
                       editionId={editionId}
-                      page={index}
+                      page={visible[index]}
+                      ad={ads.has(visible[index])}
                       load={load}
                       overlay={overlay}
                       loading={loading}
@@ -1035,10 +1155,11 @@ export function Viewer({
               {panel === "list" && (
                 <PageList
                   edition={edition}
-                  page={page}
-                  jump={jump ?? String(page + 1)}
+                  page={actual}
+                  ads={ads}
+                  jump={jump ?? String(actual + 1)}
                   select={(index) => {
-                    go(index);
+                    goOriginal(index);
                     dismiss();
                   }}
                 />
@@ -1241,6 +1362,12 @@ export function Viewer({
         >
           <DetailDrawer
             {...drawer}
+            onAdsChanged={(id, pages) => {
+              if (id === editionId) {
+                adRevision.current++;
+                setAds(new Set(pages));
+              }
+            }}
             workId={workId}
             close={dismiss}
             onChanged={(id) => {

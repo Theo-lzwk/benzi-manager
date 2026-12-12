@@ -6,4 +6,4 @@ pub use jobs::{
     cover_job, cover_rev, enqueue_covers, has_current_cover_failure, relabel_cover,
     CoverJobHandler, CoverRelabel, ThumbsGcHandler,
 };
-pub use render::{render_cover, RenderedCover, ThumbError};
+pub use render::{page_hash, render_cover, RenderedCover, ThumbError};
