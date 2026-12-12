@@ -31,7 +31,7 @@ export type DuplicatesIgnoreArgs = { kind: DuplicateKind, key: string, members: 
 
 export type DuplicatesListArgs = { kind: DuplicateKind | null, includeIgnored: boolean, };
 
-export type DuplicatesUnignoreArgs = { kind: DuplicateKind, key: string, };
+export type DuplicatesUnignoreArgs = { kind: DuplicateKind, key: string, members: Array<EditionId>, };
 
 export type EditionArgs = { editionId: EditionId, };
 
