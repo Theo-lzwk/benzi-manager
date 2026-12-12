@@ -1,5 +1,16 @@
+import {
+  ContextMenu,
+  type MenuAnchor,
+  type MenuItem,
+} from "../../components/ContextMenu";
+import { Kbd } from "../../components/Kbd";
+import { Rating } from "../../components/Rating";
+import { DetailDrawer } from "../detail/DetailDrawer";
+import { useReaderWindow, WindowButtons } from "./ReaderWindow";
 import { GlossTitle } from "../../components/GlossTitle";
 import {
+  Fragment,
+  type ComponentProps,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -34,7 +45,7 @@ import "./viewer.css";
 import { useControls } from "./useControls";
 import { ImageInfo, usePageInfo, usePageActions } from "./PageActions";
 import { PageList } from "./PageList";
-import { Menu } from "./Menus";
+import { Hint, Menu } from "./Menus";
 const levels = [
   25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
 ];
@@ -61,6 +72,7 @@ export function Viewer({
   startPage,
   favoritesRevision,
   openFavorites,
+  drawer,
   onClose,
   ref,
 }: {
@@ -69,6 +81,10 @@ export function Viewer({
   previousSave?: Promise<void>;
   startPage?: number;
   favoritesRevision?: number;
+  drawer?: Omit<
+    ComponentProps<typeof DetailDrawer>,
+    "workId" | "close" | "openViewer"
+  >;
   openFavorites?: () => void;
   onClose: (save?: Promise<void>) => void;
   ref?: Ref<ViewerHandle>;
@@ -92,8 +108,58 @@ export function Viewer({
   const [fullscreen, setFullscreen] = useState(false);
   const controls = useControls(pinned === "true");
   const [panel, setPanel] = useState<
-    "file" | "info" | "view" | "list" | "bookmarks"
+    | "file"
+    | "info"
+    | "view"
+    | "list"
+    | "bookmarks"
+    | "bottomView"
+    | "rating"
+    | "detail"
+    | "context"
   >();
+  const [anchor, setAnchor] = useState<MenuAnchor>();
+  const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
+  const [pending, setPending] = useState<number[]>([]);
+  const loading = useCallback((index: number, active: boolean) => {
+    setPending((old) =>
+      active
+        ? [...old, index]
+        : old.includes(index)
+          ? old.filter((p) => p !== index)
+          : old,
+    );
+  }, []);
+  const workId = edition?.workId;
+  const readWork = useCallback(
+    async () =>
+      workId === undefined ? undefined : commands.workGet({ workId }),
+    [workId],
+  );
+  const work = useResource(readWork, drawer?.refresh);
+  const rating = work.value?.card.rating ?? null;
+  const [savingRating, setSavingRating] = useState(false);
+  async function rate(value: number | null) {
+    if (workId === undefined || savingRating) return;
+    setSavingRating(true);
+    try {
+      await commands.workSetRating({ workId, rating: value });
+      work.update(
+        (detail) =>
+          detail && {
+            ...detail,
+            card: { ...detail.card, rating: value },
+            ratingSource: value === null ? null : "manual",
+          },
+      );
+      drawer?.onChanged(workId);
+      if (value === null) work.reload();
+    } catch (error) {
+      report(error);
+    } finally {
+      setSavingRating(false);
+    }
+  }
   const [zoom, setZoom] = useState<number>();
   const [rotate, setRotate] = useState(0);
   const [landscapes, setLandscapes] = useState<ReadonlySet<number>>(
@@ -261,8 +327,23 @@ export function Viewer({
     dismiss();
     setSavingBookmark(true);
     try {
-      if (selected) await commands.favoritesRemove({ id: selected.id });
-      else await commands.favoritesAdd({ editionId, page: screen.first });
+      if (selected) {
+        await commands.favoritesRemove({ id: selected.id });
+        bookmarks.update((items) =>
+          items.filter((item) => item.id !== selected.id),
+        );
+      } else {
+        const { id } = await commands.favoritesAdd({
+          editionId,
+          page: screen.first,
+        });
+        bookmarks.update((items) =>
+          items.some((item) => item.id === id)
+            ? items
+            : [...items, { id, page: screen.first }],
+        );
+      }
+      actions.notify(selected ? "已取消收藏" : "已收藏这一页");
       bookmarks.reload();
     } catch (error) {
       report(error);
@@ -350,6 +431,7 @@ export function Viewer({
   }
 
   function keyDown(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
     const target = event.target;
     if (event.key === "Escape" && panel) {
       event.preventDefault();
@@ -463,6 +545,7 @@ export function Viewer({
     checked: boolean,
     action: () => void,
     disabled = false,
+    shortcut?: string,
   ) {
     return (
       <button
@@ -477,408 +560,676 @@ export function Viewer({
         }}
       >
         {text}
+        {shortcut && <Kbd keys={shortcut} />}
       </button>
     );
   }
+  const frameless = useReaderWindow(fullscreen, escape, (offset) =>
+    move(rtl ? (offset === 1 ? -1 : 1) : offset),
+  );
+  const fileItems: MenuItem[] = [
+    {
+      group: "文件",
+      label: "打开所在位置",
+      run: () => void actions.run("reveal"),
+    },
+    { label: "复制图片", run: () => void actions.run("clipboard") },
+    { label: "复制到…", run: () => void actions.run("copy") },
+  ];
+  const viewItems: (MenuItem & { checked: boolean })[] = [
+    {
+      group: "视图",
+      label: "单页",
+      checked: spread === "single",
+      shortcut: "D",
+      run: () => setSpread("single"),
+    },
+    {
+      label: "双页",
+      checked: spread === "double",
+      shortcut: "D",
+      run: () => setSpread("double"),
+    },
+    {
+      label: "封面单独",
+      checked: coverAlone === "true",
+      disabled: spread === "single",
+      run: () => {
+        setSlide(undefined);
+        setCoverAlone(coverAlone === "true" ? "false" : "true");
+      },
+    },
+    {
+      label: "从左到右",
+      checked: !rtl,
+      run: () => setDirection("ltr"),
+    },
+    {
+      label: "从右到左",
+      checked: rtl,
+      run: () => setDirection("rtl"),
+    },
+    {
+      label: "翻页动画",
+      checked: animation === "true",
+      run: () => {
+        setSlide(undefined);
+        setAnimation(animation === "true" ? "false" : "true");
+      },
+    },
+  ];
+  const viewMenu = (
+    <Menu>
+      {fits.map((mode) =>
+        option(fitLabels[mode], fit === mode && !zoom, () => {
+          setFit(mode);
+          setZoom(undefined);
+        }),
+      )}
+      <hr />
+      {viewItems.map((item) => (
+        <Fragment key={item.label}>
+          {item.label === "从左到右" && <hr />}
+          {option(
+            item.label,
+            item.checked,
+            item.run,
+            item.disabled,
+            item.shortcut,
+          )}
+        </Fragment>
+      ))}
+    </Menu>
+  );
   const fullscreenLabel = fullscreen ? "退出全屏" : "全屏";
   const pinLabel = pinned === "true" ? "取消固定" : "固定工具栏";
 
+  const favoriteLabel = selected ? "取消收藏" : "收藏这一页";
+  const previousKey = rtl ? "→" : "←";
+  const nextKey = rtl ? "←" : "→";
+  const togglePin = () => setPinned(pinned === "true" ? "false" : "true");
+  const contextItems: MenuItem[] = [
+    { label: "上一页", shortcut: previousKey, run: () => move(-1) },
+    { label: "下一页", shortcut: nextKey, run: () => move(1) },
+    { label: "跳到第一页", shortcut: "Home", run: () => go(0) },
+    { label: "跳到最后一页", shortcut: "End", run: () => go(count - 1) },
+    { label: "页面列表", shortcut: "G", run: () => toggle("list") },
+    {
+      group: "收藏与评分",
+      label: favoriteLabel,
+      shortcut: "B",
+      disabled: savingBookmark || !bookmarks.value,
+      run: () => void toggleBookmark(),
+    },
+    { label: "评分…", run: () => toggle("rating") },
+    {
+      label: "作品详情",
+      disabled: !drawer || workId === undefined,
+      run: () => toggle("detail"),
+    },
+    {
+      group: "缩放",
+      label: "放大",
+      shortcut: "Ctrl +",
+      run: () => changeZoom(1),
+      disabled: zoom === 400,
+    },
+    {
+      label: "缩小",
+      shortcut: "Ctrl -",
+      run: () => changeZoom(-1),
+      disabled: zoom === 25,
+    },
+    { label: "回到适应", shortcut: "Ctrl 0", run: () => setZoom(undefined) },
+    { label: "切换适应方式", shortcut: "F", run: cycleFit },
+    {
+      label: "旋转",
+      shortcut: "R",
+      run: () => setRotate((v) => (v + 90) % 360),
+    },
+    ...viewItems.map((item) =>
+      item.label === "从左到右" || item.label === "从右到左"
+        ? { ...item, label: "阅读方向：" + item.label }
+        : item,
+    ),
+    ...fileItems,
+    { label: "图像信息", shortcut: "I", run: () => toggle("info") },
+    {
+      group: "窗口",
+      label: "固定控件",
+      checked: pinned === "true",
+      run: togglePin,
+    },
+    {
+      label: fullscreenLabel,
+      shortcut: "F11",
+      run: () => void setWindowFullscreen(!fullscreen),
+    },
+    { label: "关闭阅读器", shortcut: "Esc", run: () => void close() },
+  ];
   return (
-    <Modal
-      title="查看器"
-      className="viewer"
-      onClose={() => {
-        if (
-          !hasEditingMenu(document.activeElement) &&
-          !(document.activeElement instanceof HTMLInputElement)
-        )
-          escape();
-      }}
-    >
-      <div
-        className="viewer-layout"
-        data-pinned={pinned}
-        data-panel={panel}
-        data-hidden={controls.cursorHidden && !panel}
-        onKeyDown={keyDown}
-        onMouseMove={controls.move}
-        onMouseLeave={controls.leave}
-        onMouseDown={(e) => {
-          if (e.target instanceof Element && e.target.closest("button"))
-            e.preventDefault();
-        }}
-        onClickCapture={(e) => {
+    <>
+      <Modal
+        title="查看器"
+        className="viewer"
+        onClose={() => {
           if (
-            e.target instanceof Element &&
-            e.target.closest("button") &&
-            e.detail > 0
+            !hasEditingMenu(document.activeElement) &&
+            !(document.activeElement instanceof HTMLInputElement)
           )
-            focusStage();
+            escape();
         }}
       >
-        {panel && <div className="viewer-dismiss" onClick={dismiss} />}
-        <header
-          className="viewer-toolbar viewer-glass"
-          {...controls.control("top", !!panel && panel !== "list")}
+        <div
+          className="viewer-layout"
+          data-pinned={pinned}
+          data-panel={panel}
+          data-hidden={controls.cursorHidden && !panel}
+          onContextMenu={(event) => {
+            if (
+              !count ||
+              !(event.target instanceof Element) ||
+              !event.target.closest(".viewer-body")
+            )
+              return;
+            event.preventDefault();
+            setAnchor({
+              x: event.clientX,
+              y: event.clientY,
+              trigger: stage.current,
+            });
+            setPanel("context");
+          }}
+          onKeyDown={keyDown}
+          onMouseMove={controls.move}
+          onMouseLeave={controls.leave}
+          onMouseDown={(e) => {
+            if (e.target instanceof Element && e.target.closest("button"))
+              e.preventDefault();
+          }}
+          onClickCapture={(e) => {
+            if (
+              e.target instanceof Element &&
+              e.target.closest("button") &&
+              e.detail > 0
+            )
+              focusStage();
+          }}
         >
-          <h2 title={count ? `${title} › ${name} [${label(page)}]` : title}>
-            <span>
-              <GlossTitle text={title} />
-            </span>
-            {selected && (
-              <Icon
-                name="bookmark"
-                fill="currentColor"
-                role="img"
-                aria-hidden={false}
-                aria-label="已收藏"
-                style={{ flexShrink: 0 }}
-              />
-            )}
+          {panel && <div className="viewer-dismiss" onClick={dismiss} />}
+          <header
+            data-tauri-drag-region={frameless ? "" : undefined}
+            className="viewer-toolbar viewer-glass"
+            {...controls.control("top", !!panel && panel !== "list")}
+          >
+            <h2
+              data-tauri-drag-region={frameless ? "" : undefined}
+              title={count ? `${title} › ${name} [${label(page)}]` : title}
+            >
+              <span>
+                <GlossTitle text={title} />
+              </span>
+              {selected && (
+                <Icon
+                  name="star"
+                  className="favorite-star"
+                  fill="currentColor"
+                  role="img"
+                  aria-hidden={false}
+                  aria-label="已收藏"
+                  style={{ flexShrink: 0 }}
+                />
+              )}
+              {!!count && (
+                <>
+                  {" "}
+                  › <span>{name}</span>
+                  <b>[{label(page)}]</b>
+                </>
+              )}
+            </h2>
             {!!count && (
               <>
-                {" "}
-                › <span>{name}</span>
-                <b>[{label(page)}]</b>
-              </>
-            )}
-          </h2>
-          {!!count && (
-            <>
-              <div className="viewer-anchor">
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={panel === "file"}
-                  onClick={() => toggle("file")}
-                >
-                  文件
-                </button>
-                {panel === "file" && (
-                  <Menu>
-                    {(["reveal", "clipboard", "copy"] as const).map(
-                      (action, i) => (
+                <div className="viewer-anchor">
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={panel === "file"}
+                    onClick={() => toggle("file")}
+                  >
+                    文件
+                  </button>
+                  {panel === "file" && (
+                    <Menu>
+                      {fileItems.map((item) => (
                         <button
-                          key={action}
+                          key={item.label}
                           type="button"
                           role="menuitem"
                           onClick={() => {
                             dismiss();
-                            void actions.run(action);
+                            item.run();
                           }}
                         >
-                          {["打开所在位置", "复制图片", "复制到…"][i]}
-                        </button>
-                      ),
-                    )}
-                  </Menu>
-                )}
-              </div>
-              <div className="viewer-anchor">
-                <button
-                  type="button"
-                  title="图像信息 (I)"
-                  aria-expanded={panel === "info"}
-                  onClick={() => toggle("info")}
-                >
-                  信息
-                </button>
-                {panel === "info" && (
-                  <ImageInfo result={result} stage={stage} />
-                )}
-              </div>
-              <div className="viewer-anchor">
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={panel === "bookmarks"}
-                  onClick={() => toggle("bookmarks")}
-                >
-                  书签
-                </button>
-                {panel === "bookmarks" && (
-                  <Menu>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-keyshortcuts="B"
-                      disabled={savingBookmark || !bookmarks.value}
-                      onClick={() => void toggleBookmark()}
-                    >
-                      {selected ? "取消收藏" : "收藏这一页"} <kbd>B</kbd>
-                    </button>
-                    <hr />
-                    <div role="group" aria-label="本作品的收藏">
-                      <small>本作品的收藏</small>
-                      {bookmarks.error && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={bookmarks.reload}
-                        >
-                          重试
-                        </button>
-                      )}
-                      {bookmarks.value?.map((item) => (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          key={item.id}
-                          onClick={() => {
-                            dismiss();
-                            go(item.page);
-                          }}
-                        >
-                          第 {item.page + 1} 页
+                          {item.label}
                         </button>
                       ))}
-                    </div>
-                    <hr />
+                    </Menu>
+                  )}
+                </div>
+                <div className="viewer-anchor">
+                  <button
+                    type="button"
+                    aria-expanded={panel === "info"}
+                    onClick={() => toggle("info")}
+                  >
+                    信息
+                    <Hint text="图像信息" keys="I" />
+                  </button>
+                  {panel === "info" && (
+                    <ImageInfo result={result} stage={stage} />
+                  )}
+                </div>
+                <div className="viewer-anchor">
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={panel === "bookmarks"}
+                    onClick={() => toggle("bookmarks")}
+                  >
+                    收藏
+                  </button>
+                  {panel === "bookmarks" && (
+                    <Menu>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-keyshortcuts="B"
+                        disabled={savingBookmark || !bookmarks.value}
+                        onClick={() => void toggleBookmark()}
+                      >
+                        {selected ? "取消收藏" : "收藏这一页"} <Kbd keys="B" />
+                      </button>
+                      <hr />
+                      <div role="group" aria-label="本作品的收藏">
+                        <small>本作品的收藏</small>
+                        {bookmarks.error && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={bookmarks.reload}
+                          >
+                            重试
+                          </button>
+                        )}
+                        {bookmarks.value?.map((item) => (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            key={item.id}
+                            onClick={() => {
+                              dismiss();
+                              go(item.page);
+                            }}
+                          >
+                            第 {item.page + 1} 页
+                          </button>
+                        ))}
+                      </div>
+                      <hr />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void close(openFavorites)}
+                      >
+                        打开收藏页
+                      </button>
+                    </Menu>
+                  )}
+                </div>
+                <div className="viewer-anchor">
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={panel === "view"}
+                    onClick={() => toggle("view")}
+                  >
+                    视图
+                  </button>
+                  {panel === "view" && viewMenu}
+                </div>
+              </>
+            )}
+            {count > 0 && (
+              <button
+                type="button"
+                disabled={!drawer || workId === undefined}
+                onClick={() => toggle("detail")}
+              >
+                详情
+              </button>
+            )}
+            {frameless && <WindowButtons />}
+            <button
+              type="button"
+              aria-label={pinLabel}
+              aria-pressed={pinned === "true"}
+              onClick={togglePin}
+            >
+              <Icon name="pin" />
+              <Hint text={pinLabel} />
+            </button>
+            <button
+              type="button"
+              aria-label={fullscreenLabel}
+              onClick={() => void setWindowFullscreen(!fullscreen)}
+            >
+              <Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} />
+              <Hint text={fullscreenLabel} keys="F11" />
+            </button>
+            <button
+              type="button"
+              aria-label="关闭"
+              onClick={() => void close()}
+            >
+              <Icon name="close" />
+              <Hint text="关闭" keys="Esc" />
+            </button>
+          </header>
+          {panel === "context" && anchor && (
+            <ContextMenu
+              label="阅读器菜单"
+              anchor={anchor}
+              items={contextItems}
+              onClose={dismiss}
+            />
+          )}
+          <ReaderViewport
+            zoom={zoom}
+            rotate={rotate}
+            onZoom={changeZoom}
+            stage={stage}
+            fit={fit}
+            first={screen.first}
+            rtl={rtl}
+            ready={!!count}
+            move={move}
+          >
+            {error ? (
+              <p role="alert">{error.message}</p>
+            ) : !edition ? (
+              <p role="status">正在打开版本…</p>
+            ) : count === 0 ? (
+              <p role="status">这个版本没有可显示的页面</p>
+            ) : (
+              <div
+                key={screen.first}
+                className={`viewer-frame${slideClass}`}
+                data-rotation={rotate}
+              >
+                <div className="viewer-spread">
+                  {pagesIn(screen).map((index) => (
+                    <PageImage
+                      key={index}
+                      editionId={editionId}
+                      page={index}
+                      load={load}
+                      overlay={overlay}
+                      loading={loading}
+                      focusStage={focusStage}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </ReaderViewport>
+          <div className="viewer-overlay" ref={setOverlay}>
+            {pending.length > 0 && (
+              <p role="status" className="viewer-loading">
+                正在加载页面…
+              </p>
+            )}
+          </div>
+          {!!count && edition && (
+            <>
+              {(["left", "right"] as const).map((side) => {
+                const next = (side === "left") === rtl;
+                const text = next ? "下一页" : "上一页";
+                return (
+                  <button
+                    type="button"
+                    key={side}
+                    {...controls.control(
+                      side,
+                      panel === "context" || panel === "detail",
+                    )}
+                    className={"viewer-glass viewer-zone viewer-" + side}
+                    title={text}
+                    aria-label={(side === "left" ? "左侧" : "右侧") + text}
+                    onClick={() => {
+                      move(next ? 1 : -1);
+                      focusStage();
+                    }}
+                  >
+                    <Icon name={side === "left" ? "previous" : "next"} />
+                  </button>
+                );
+              })}
+              {panel === "list" && (
+                <PageList
+                  edition={edition}
+                  page={page}
+                  jump={jump ?? String(page + 1)}
+                  select={(index) => {
+                    go(index);
+                    dismiss();
+                  }}
+                />
+              )}
+              <footer
+                className="viewer-progress viewer-glass"
+                {...controls.control(
+                  "bottom",
+                  panel === "list" ||
+                    panel === "rating" ||
+                    panel === "bottomView" ||
+                    panel === "context" ||
+                    panel === "detail",
+                )}
+              >
+                <button
+                  type="button"
+                  aria-label="打开所在位置"
+                  onClick={() => void actions.run("reveal")}
+                >
+                  <Icon name="folder" />
+                  <Hint text="打开所在位置" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="页面列表"
+                  aria-expanded={panel === "list"}
+                  onClick={() => toggle("list")}
+                >
+                  <Icon name="list" />
+                  <Hint text="页面列表" keys="G" />
+                </button>
+                <div className="viewer-group">
+                  <button
+                    type="button"
+                    aria-label="缩小"
+
+                    disabled={zoom === 25}
+                    onClick={() => changeZoom(-1)}
+                  >
+                    <Icon name="minus" />
+                    <Hint text="缩小" keys="Ctrl -" />
+                  </button>
+                  <button
+                    type="button"
+                    className="viewer-fit-button"
+                    aria-label={"切换适应方式，当前" + fitText}
+
+                    onClick={cycleFit}
+                  >
+                    <Icon name="search" />
+                    {fitText}
+                    <Hint text="切换适应方式" keys="F" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="放大"
+
+                    disabled={zoom === 400}
+                    onClick={() => changeZoom(1)}
+                  >
+                    <Icon name="plus" />
+                    <Hint text="放大" keys="Ctrl =" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  aria-label="旋转"
+                  onClick={() => setRotate((v) => (v + 90) % 360)}
+                >
+                  <Icon name="rotate" />
+                  <Hint text="旋转" keys="R" />
+                </button>
+
+                <div className="viewer-group">
+                  <div className="viewer-anchor">
                     <button
                       type="button"
-                      role="menuitem"
-                      onClick={() => void close(openFavorites)}
+                      aria-label="视图"
+                      aria-haspopup="menu"
+                      aria-expanded={panel === "bottomView"}
+                      onClick={() => toggle("bottomView")}
                     >
-                      打开收藏页
+                      <Icon
+                        name={spread === "double" ? "doublePage" : "singlePage"}
+                      />
+                      <Hint text="视图" />
                     </button>
-                  </Menu>
-                )}
-              </div>
-              <div className="viewer-anchor">
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={panel === "view"}
-                  onClick={() => toggle("view")}
-                >
-                  视图
-                </button>
-                {panel === "view" && (
-                  <Menu>
-                    {fits.map((mode) =>
-                      option(fitLabels[mode], fit === mode && !zoom, () => {
-                        setFit(mode);
-                        setZoom(undefined);
-                      }),
+                    {panel === "bottomView" && viewMenu}
+                  </div>
+                  <button
+                    type="button"
+                    className="viewer-favorite"
+                    aria-label={favoriteLabel}
+                    aria-pressed={!!selected}
+                    disabled={savingBookmark || !bookmarks.value}
+                    onClick={() => void toggleBookmark()}
+                  >
+                    <Icon
+                      name="star"
+                      fill={selected ? "currentColor" : "none"}
+                    />
+                    <Hint text={favoriteLabel} keys="B" />
+                  </button>
+                  <div className="viewer-anchor">
+                    <button
+                      type="button"
+                      aria-label="评分"
+                      aria-expanded={panel === "rating"}
+                      onClick={() => toggle("rating")}
+                    >
+                      <Icon
+                        name="heart"
+                        fill={rating !== null ? "var(--heart)" : "none"}
+                        stroke={
+                          rating !== null ? "var(--heart)" : "currentColor"
+                        }
+                      />
+                      {rating}
+                      <Hint text="评分" />
+                    </button>
+                    {panel === "rating" && (
+                      <div
+                        className="viewer-rating viewer-glass"
+                        ref={(node) => {
+                          if (node && !node.contains(document.activeElement))
+                            node.querySelector("button")?.focus();
+                        }}
+                      >
+                        <Rating
+                          value={rating}
+                          disabled={savingRating || !work.value}
+                          fromFolder={work.value?.ratingSource === "folder"}
+                          onChange={(value) => void rate(value)}
+                        />
+                      </div>
                     )}
-                    <hr />
-                    {option("单页", spread === "single", () =>
-                      setSpread("single"),
-                    )}
-                    {option("双页", spread === "double", () =>
-                      setSpread("double"),
-                    )}
-                    {option(
-                      "封面单独",
-                      coverAlone === "true",
-                      () => {
-                        setSlide(undefined);
-                        setCoverAlone(coverAlone === "true" ? "false" : "true");
-                      },
-                      spread === "single",
-                    )}
-                    <hr />
-                    {option("从左到右", !rtl, () => setDirection("ltr"))}
-                    {option("从右到左", rtl, () => setDirection("rtl"))}
-                    {option("翻页动画", animation === "true", () => {
-                      setSlide(undefined);
-                      setAnimation(animation === "true" ? "false" : "true");
-                    })}
-                  </Menu>
-                )}
-              </div>
-            </>
-          )}
-          <button
-            type="button"
-            title={fullscreenLabel + " (F11)"}
-            aria-label={fullscreenLabel}
-            onClick={() => void setWindowFullscreen(!fullscreen)}
-          >
-            <Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} />
-          </button>
-          <button
-            type="button"
-            title="关闭 (Esc)"
-            aria-label="关闭"
-            onClick={() => void close()}
-          >
-            <Icon name="close" />
-          </button>
-        </header>
-        <ReaderViewport
-          zoom={zoom}
-          rotate={rotate}
-          onZoom={changeZoom}
-          stage={stage}
-          fit={fit}
-          first={screen.first}
-          rtl={rtl}
-          ready={!!count}
-          move={move}
-        >
-          {error ? (
-            <p role="alert">{error.message}</p>
-          ) : !edition ? (
-            <p role="status">正在打开版本…</p>
-          ) : count === 0 ? (
-            <p role="status">这个版本没有可显示的页面</p>
-          ) : (
-            <div
-              key={screen.first}
-              className={`viewer-frame${slideClass}`}
-              data-rotation={rotate}
-            >
-              <div className="viewer-spread">
-                {pagesIn(screen).map((index) => (
-                  <PageImage
-                    key={index}
-                    editionId={editionId}
-                    page={index}
-                    load={load}
-                    focusStage={focusStage}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-        </ReaderViewport>
-        {!!count && edition && (
-          <>
-            {(["left", "right"] as const).map((side) => {
-              const next = (side === "left") === rtl;
-              const text = next ? "下一页" : "上一页";
-              return (
-                <button
-                  type="button"
-                  key={side}
-                  {...controls.control(side)}
-                  className={"viewer-glass viewer-zone viewer-" + side}
-                  title={text}
-                  aria-label={(side === "left" ? "左侧" : "右侧") + text}
-                  onClick={() => {
-                    move(next ? 1 : -1);
+                  </div>
+                </div>
+                <div className="viewer-group">
+                  <button
+                    type="button"
+                    aria-label="上一页"
+                    onClick={() => move(-1)}
+                  >
+                    <Icon name={rtl ? "next" : "previous"} />
+                    <Hint text="上一页" keys={previousKey} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="下一页"
+                    onClick={() => move(1)}
+                  >
+                    <Icon name={rtl ? "previous" : "next"} />
+                    <Hint text="下一页" keys={nextKey} />
+                  </button>
+                </div>
+                <ReaderProgress
+                  label={label}
+                  onDragStart={() => controls.setDragging(true)}
+                  onDragEnd={() => {
+                    controls.setDragging(false);
                     focusStage();
                   }}
-                >
-                  <Icon name={side === "left" ? "previous" : "next"} />
-                </button>
-              );
-            })}
-            {panel === "list" && (
-              <PageList
-                edition={edition}
-                page={page}
-                jump={jump ?? String(page + 1)}
-                select={(index) => {
-                  go(index);
-                  dismiss();
-                }}
-              />
-            )}
-            <footer
-              className="viewer-progress viewer-glass"
-              {...controls.control("bottom", panel === "list")}
-            >
-              <button
-                type="button"
-                title="打开所在位置"
-                aria-label="打开所在位置"
-                onClick={() => void actions.run("reveal")}
-              >
-                <Icon name="folder" />
-              </button>
-              <button
-                type="button"
-                title="页面列表 (G)"
-                aria-label="页面列表"
-                aria-expanded={panel === "list"}
-                onClick={() => toggle("list")}
-              >
-                <Icon name="list" />
-              </button>
-              <div className="viewer-group">
-                <button
-                  type="button"
-                  aria-label="缩小"
-                  title="缩小 (Ctrl+-)"
-                  disabled={zoom === 25}
-                  onClick={() => changeZoom(-1)}
-                >
-                  <Icon name="minus" />
-                </button>
-                <button
-                  type="button"
-                  className="viewer-fit-button"
-                  aria-label={"切换适应方式，当前" + fitText}
-                  title="切换适应方式 (F)"
-                  onClick={cycleFit}
-                >
-                  <Icon name="search" />
-                  {fitText}
-                </button>
-                <button
-                  type="button"
-                  aria-label="放大"
-                  title="放大 (Ctrl+=)"
-                  disabled={zoom === 400}
-                  onClick={() => changeZoom(1)}
-                >
-                  <Icon name="plus" />
-                </button>
-              </div>
-              <button
-                type="button"
-                title="旋转 (R)"
-                aria-label="旋转"
-                onClick={() => setRotate((v) => (v + 90) % 360)}
-              >
-                <Icon name="rotate" />
-              </button>
-              <div className="viewer-group">
-                <button
-                  type="button"
-                  title="上一页"
-                  aria-label="上一页"
-                  onClick={() => move(-1)}
-                >
-                  <Icon name={rtl ? "next" : "previous"} />
-                </button>
-                <button
-                  type="button"
-                  title="下一页"
-                  aria-label="下一页"
-                  onClick={() => move(1)}
-                >
-                  <Icon name={rtl ? "previous" : "next"} />
-                </button>
-              </div>
-              <ReaderProgress
-                label={label}
-                onDragStart={() => controls.setDragging(true)}
-                onDragEnd={() => {
-                  controls.setDragging(false);
-                  focusStage();
-                }}
-                page={page}
-                count={count}
-                rtl={rtl}
-                go={go}
-              />
-              <button
-                type="button"
-                title={pinLabel}
-                aria-label={pinLabel}
-                aria-pressed={pinned === "true"}
-                onClick={() => setPinned(pinned === "true" ? "false" : "true")}
-              >
-                <Icon name="pin" />
-              </button>
-            </footer>
-          </>
-        )}
-        {actions.notice}
-      </div>
-    </Modal>
+                  page={page}
+                  count={count}
+                  rtl={rtl}
+                  go={go}
+                />
+              </footer>
+            </>
+          )}
+          {actions.notice}
+        </div>
+      </Modal>
+      {panel === "detail" && drawer && workId !== undefined && (
+        <div
+          className="viewer-detail"
+          onKeyDown={(event) => {
+            if (
+              event.key === "Escape" &&
+              !event.defaultPrevented &&
+              event.target instanceof Element &&
+              event.target
+                .closest("dialog")
+                ?.classList.contains("detail-drawer")
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              dismiss();
+            }
+          }}
+        >
+          <DetailDrawer
+            {...drawer}
+            workId={workId}
+            close={dismiss}
+            onChanged={(id) => {
+              drawer.onChanged(id);
+              work.reload();
+            }}
+            onFilterTag={(tag) => void close(() => drawer.onFilterTag(tag))}
+            onFilterSeries={(series) =>
+              void close(() => drawer.onFilterSeries(series))
+            }
+          />
+        </div>
+      )}
+    </>
   );
 }

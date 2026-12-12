@@ -11,6 +11,7 @@ macro_rules! ipc_commands {
             open_logs_command app_open_logs() -> ();
             open_data_dir_command app_open_data_dir() -> ();
             window_command app_window_close(WindowCloseArgs) -> ();
+            window_command app_window_decorations(WindowDecorationsArgs) -> ();
             window_command window_set_fullscreen(SetFullscreenArgs) -> ();
             window_command window_is_fullscreen() -> bool;
             async roots_list() -> Vec<RootDto>;

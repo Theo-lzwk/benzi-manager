@@ -1,10 +1,11 @@
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
@@ -14,6 +15,7 @@ import {
   type ProgressArgs,
 } from "../../ipc";
 import { writeUiPref } from "../../state/uiPrefs";
+import { LibraryStore } from "../../state/libraryStore";
 import { Viewer } from "./Viewer";
 
 const editionId = 17;
@@ -46,14 +48,58 @@ async function open(
   probe: ErrorCode | null = null,
   pageCount = 8,
   allowCopy = false,
+  failFavorite = false,
 ) {
   const onClose = vi.fn();
+  let rating: number | null = null;
+  const drawer = {
+    store: new LibraryStore(vi.fn()),
+    refresh: 0,
+    suggestionsRevision: 0,
+    refreshSuggestions: vi.fn(),
+    onChanged: vi.fn(),
+    onFilterTag: vi.fn(),
+    onFilterSeries: vi.fn(),
+  };
   const writes: ProgressArgs[] = [];
   let saved: number | undefined;
   const invoke = vi.fn((name, payload) => {
+    if (name === "app_window_decorations") return null;
+    if (name === "plugin:window|is_maximized") return false;
+    if (name === "work_get")
+      return {
+        card: {
+          id: 71,
+          title: "合成作品",
+          coverRev: "ab",
+          primaryEditionId: editionId,
+          format: "folder",
+          status: "ok",
+          pageCount,
+          addedAt: 0,
+          lastReadAt: null,
+          rating,
+        },
+        editions: [],
+        tags: [
+          {
+            tag: { id: 10, name: "示例", namespace: "author" },
+            source: "manual",
+          },
+        ],
+        series: [],
+        folderPath: [],
+      };
+    if (name === "suggestions_for_work") return [];
+    if (name === "work_set_rating") {
+      rating = (payload as { args: import("../../ipc").SetRatingArgs }).args
+        .rating;
+      return null;
+    }
     if (name === "favorites_of_edition")
       return saved === undefined ? [] : [{ id: 1, page: saved }];
     if (name === "favorites_add") {
+      if (failFavorite) throw new Error("保存失败");
       saved = (payload as { args: ProgressArgs }).args.page;
       return { id: 1, page: saved };
     }
@@ -63,7 +109,7 @@ async function open(
     }
     if (name === "edition_open") {
       expect(payload).toEqual({ args: { editionId } });
-      return { editionId, pageCount, startPage, rev };
+      return { editionId, workId: 71, pageCount, startPage, rev };
     }
     if (name === "progress_set") {
       writes.push((payload as { args: ProgressArgs }).args);
@@ -96,15 +142,18 @@ async function open(
     if (name === "window_set_fullscreen") return null;
     throw new Error(name);
   });
+  mockWindows("main");
   mockIPC(invoke);
-  const viewer = render(<Viewer editionId={editionId} onClose={onClose} />);
+  const viewer = render(
+    <Viewer drawer={drawer} editionId={editionId} onClose={onClose} />,
+  );
   await act(async () => {});
-  return { ...viewer, writes, onClose, invoke };
+  return { ...viewer, writes, onClose, invoke, drawer };
 }
 
-test("书签菜单和 B 切换收藏、显示实心图标并从本作品收藏跳页", async () => {
+test("收藏菜单和 B 切换收藏、显示实心图标并从本作品收藏跳页", async () => {
   const { invoke } = await open();
-  fireEvent.click(button("书签"));
+  fireEvent.click(button("收藏"));
   fireEvent.click(screen.getByRole("menuitem", { name: /收藏这一页/ }));
   const mark = await screen.findByRole("img", { name: "已收藏" });
   expect(mark.getAttribute("fill")).toBe("currentColor");
@@ -113,10 +162,10 @@ test("书签菜单和 B 切换收藏、显示实心图标并从本作品收藏�
   });
   press("End");
   expectPage(8);
-  fireEvent.click(button("书签"));
+  fireEvent.click(button("收藏"));
   fireEvent.click(screen.getByRole("menuitem", { name: "第 4 页" }));
   expectPage(4);
-  fireEvent.click(button("书签"));
+  fireEvent.click(button("收藏"));
   fireEvent.click(screen.getByRole("menuitem", { name: /取消收藏/ }));
   await act(async () => {});
   expect(screen.queryByRole("img", { name: "已收藏" })).toBeNull();
@@ -134,7 +183,7 @@ function button(name: string) {
   return screen.getByRole("button", { name });
 }
 function viewOption(name: string) {
-  fireEvent.click(button("视图"));
+  fireEvent.click(screen.getAllByRole("button", { name: "视图" })[0]);
   return screen.getByRole("menuitemcheckbox", { name });
 }
 function expectPage(page: number) {
@@ -238,6 +287,7 @@ test("F 轮换三种适应方式，适应宽度到页底再翻，输入框保留
 });
 
 test("适宽模式等待当前屏解码，滚轮才可翻页", async () => {
+  vi.useFakeTimers();
   writeUiPref("reader.fit", "width");
   let finish!: () => void;
   vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
@@ -252,6 +302,7 @@ test("适宽模式等待当前屏解码，滚轮才可翻页", async () => {
   const stage = viewport();
   await act(async () => fireEvent.wheel(stage, { deltaY: 100 }));
   expectPage(5);
+  await act(() => vi.advanceTimersByTimeAsync(300));
   expect(screen.getByRole("status").textContent).toBe("正在加载页面…");
   fireEvent.wheel(stage, { deltaY: 100 });
   expectPage(5);
@@ -426,10 +477,12 @@ test("底栏顺序、实际比例缩放、滚轮、旋转和拖动不翻页", as
     "切换适应方式，当前适应窗口",
     "放大",
     "旋转",
+    "视图",
+    "收藏这一页",
+    "评分",
     "上一页",
     "下一页",
     "阅读进度",
-    "固定工具栏",
   ]);
   const stage = viewport();
   stage.dataset.scale = "72";
@@ -490,7 +543,7 @@ test("页名、双页首图、菜单键盘选择、信息、复制拒绝", async
     args: { editionId, page: 3 },
   });
   press("i");
-  expect(screen.getByText("图像信息")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "图像信息" })).toBeTruthy();
   expect(screen.getByText("jpeg")).toBeTruthy();
   press("Escape");
   fireEvent.click(button("文件"));
@@ -512,10 +565,10 @@ test("固定工具栏后两处控件保持显示，图标按钮均有提示和�
   const iconButtons = Array.from(
     layout?.querySelectorAll("button") ?? [],
   ).filter((button) => button.querySelector("svg"));
-  expect(iconButtons).toHaveLength(13);
+  expect(iconButtons).toHaveLength(16);
   for (const button of iconButtons) {
     expect(button.getAttribute("aria-label")).toBeTruthy();
-    expect(button.title).toBeTruthy();
+    expect(button.title || button.querySelector(".viewer-hint")).toBeTruthy();
   }
   const pin = screen.getByRole("button", { name: "固定工具栏" });
   expect(pin.getAttribute("aria-pressed")).toBe("false");
@@ -883,4 +936,236 @@ test("双页复制首图为 PNG，复制到目录后能打开并记住位置", a
   expect(invoke).toHaveBeenCalledWith("pages_open_copy_dir", {
     args: { path: "synthetic/4.jpg" },
   });
+});
+
+test("双页等待 300 ms 才显示一个加载提示", async () => {
+  vi.useFakeTimers();
+  writeUiPref("reader.spread", "double");
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(
+    () => new Promise(() => {}),
+  );
+  const { container } = await open();
+  expect(container.querySelectorAll(".viewer-page")).toHaveLength(2);
+  await act(() => vi.advanceTimersByTimeAsync(299));
+  expect(screen.queryByText("正在加载页面…")).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getAllByText("正在加载页面…")).toHaveLength(1);
+});
+
+test("图钉在顶栏，底部视图与顶栏共用选项和快捷键", async () => {
+  const { container } = await open();
+  expect(button("固定工具栏").closest("header")).toBeTruthy();
+  fireEvent.click(
+    within(container.querySelector("footer")!).getByRole("button", {
+      name: "视图",
+    }),
+  );
+  const double = screen.getByRole("menuitemcheckbox", { name: "双页" });
+  expect(double.querySelector("kbd")?.textContent).toBe("D");
+  fireEvent.click(double);
+  expect(range("4-5")).toBeTruthy();
+});
+
+test("星形收藏成功、取消和两秒提示", async () => {
+  vi.useFakeTimers();
+  const { invoke } = await open();
+  await act(async () => fireEvent.click(button("收藏这一页")));
+  expect(invoke).toHaveBeenCalledWith("favorites_add", {
+    args: { editionId, page: 3 },
+  });
+  expect(button("取消收藏").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("已收藏这一页")).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(screen.queryByText("已收藏这一页")).toBeNull();
+  await act(async () => fireEvent.click(button("取消收藏")));
+  expect(screen.getByText("已取消收藏")).toBeTruthy();
+  expect(button("收藏这一页").getAttribute("aria-pressed")).toBe("false");
+});
+test("收藏失败恢复空心星形", async () => {
+  const { invoke } = await open(3, null, 8, false, true);
+  await act(async () => fireEvent.click(button("收藏这一页")));
+  expect(invoke).toHaveBeenCalledWith("favorites_add", {
+    args: { editionId, page: 3 },
+  });
+  expect(button("收藏这一页").getAttribute("aria-pressed")).toBe("false");
+  expect(screen.queryByText("已收藏这一页")).toBeNull();
+});
+
+test("工具栏立即保存作品评分，详情中修改也同步，Esc 逐层关闭", async () => {
+  const { invoke, onClose } = await open();
+  fireEvent.click(button("评分"));
+  await act(async () => fireEvent.click(button("4 颗心")));
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 8 },
+  });
+  expect(button("评分").textContent).toContain("8");
+  press("Escape");
+  await act(async () => fireEvent.click(button("详情")));
+  const detail = screen.getByRole("dialog", { name: "作品详情" });
+  expect(within(detail).queryByRole("button", { name: "打开" })).toBeNull();
+  await act(async () => fireEvent.click(button("3 颗心")));
+  expect(button("评分").textContent).toContain("6");
+  fireEvent.keyDown(button("关闭详情"), { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+  press("Escape");
+  expect(onClose).toHaveBeenCalledOnce();
+});
+test("详情筛选标签先关闭阅读器", async () => {
+  const { drawer, onClose } = await open();
+  await act(async () => fireEvent.click(button("详情")));
+  fireEvent.click(button("筛选标签 示例"));
+  expect(onClose).toHaveBeenCalledBefore(drawer.onFilterTag);
+  expect(drawer.onFilterTag).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 10 }),
+  );
+});
+
+function context() {
+  fireEvent.contextMenu(viewport(), { clientX: 900, clientY: 600 });
+  return within(screen.getByRole("menu", { name: "阅读器菜单" }));
+}
+test("右键菜单完整、组合键分开显示、键盘选择与执行", async () => {
+  const { onClose, invoke } = await open();
+  const menu = context();
+  const names = [
+    "上一页",
+    "下一页",
+    "跳到第一页",
+    "跳到最后一页",
+    "页面列表",
+    "收藏这一页",
+    "评分…",
+    "作品详情",
+    "放大",
+    "缩小",
+    "回到适应",
+    "切换适应方式",
+    "旋转",
+    "单页",
+    "双页",
+    "封面单独",
+    "阅读方向：从左到右",
+    "阅读方向：从右到左",
+    "翻页动画",
+    "打开所在位置",
+    "复制图片",
+    "复制到…",
+    "图像信息",
+    "固定控件",
+    "全屏",
+    "关闭阅读器",
+  ];
+  expect(
+    Array.from(screen.getByRole("menu").querySelectorAll("button")).map(
+      (node) => node.getAttribute("aria-label"),
+    ),
+  ).toEqual(names);
+  expect(
+    menu.getByRole("menuitemcheckbox", { name: "单页" }).textContent,
+  ).toContain("✓");
+  expect(
+    Array.from(
+      menu.getByRole("menuitem", { name: "回到适应" }).querySelectorAll("kbd"),
+      (k) => k.textContent,
+    ),
+  ).toEqual(["Ctrl", "0"]);
+  press("ArrowDown");
+  press("Enter");
+  expectPage(5);
+  const favorite = context().getByRole("menuitem", { name: "收藏这一页" });
+  await act(async () => fireEvent.click(favorite));
+  expect(invoke).toHaveBeenCalledWith("favorites_add", {
+    args: { editionId, page: 4 },
+  });
+  fireEvent.click(context().getByRole("menuitemcheckbox", { name: "双页" }));
+  expect(range("4-5")).toBeTruthy();
+  fireEvent.click(context().getByRole("menuitemcheckbox", { name: "单页" }));
+  expectPage(5);
+  fireEvent.click(context().getByRole("menuitem", { name: "评分…" }));
+  expect(button("4 颗心")).toBeTruthy();
+  press("Escape");
+  context();
+  press("Escape");
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(context().getByRole("menuitem", { name: "关闭阅读器" }));
+  expect(onClose).toHaveBeenCalledOnce();
+});
+function sideButton(button: number) {
+  for (const type of ["mousedown", "mouseup", "auxclick"]) {
+    const event = new MouseEvent(type, {
+      button,
+      cancelable: true,
+      bubbles: true,
+    });
+    fireEvent(document, event);
+    expect(event.defaultPrevented).toBe(true);
+  }
+}
+test("侧键阻止默认导航，后退逐层关闭，前进忽略", async () => {
+  const { onClose } = await open();
+  context();
+  fireEvent.pointerDown(document, { button: 3 });
+  sideButton(3);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(button("评分"));
+  sideButton(3);
+  expect(screen.queryByRole("group", { name: "评分" })).toBeNull();
+  await act(async () => fireEvent.click(button("详情")));
+  sideButton(3);
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  sideButton(4);
+  expectPage(4);
+  expect(onClose).not.toHaveBeenCalled();
+  sideButton(3);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+test.each(["ltr", "rtl"] as const)(
+  "侧键依阅读方向 %s 翻页",
+  async (direction) => {
+    writeUiPref("reader.sideButtons", "page");
+    writeUiPref("reader.direction", direction);
+    const { onClose } = await open();
+    sideButton(3);
+    expectPage(direction === "ltr" ? 3 : 5);
+    sideButton(4);
+    expectPage(4);
+    expect(onClose).not.toHaveBeenCalled();
+  },
+);
+test.each(["true", "false"] as const)(
+  "阅读时隐藏窗口标题栏 %s",
+  async (hidden) => {
+    writeUiPref("reader.hideTitleBar", hidden);
+    const { invoke, unmount, container } = await open();
+    expect(
+      container.querySelector("header")?.hasAttribute("data-tauri-drag-region"),
+    ).toBe(hidden === "true");
+    if (hidden === "true") expect(button("最小化")).toBeTruthy();
+    unmount();
+    expect(
+      invoke.mock.calls
+        .filter(([name]) => name === "app_window_decorations")
+        .map(([, payload]) => payload),
+    ).toEqual(
+      hidden === "true"
+        ? [{ args: { decorated: false } }, { args: { decorated: true } }]
+        : [],
+    );
+  },
+);
+
+test("后退按下即卸载后仍然拦截松开和辅助点击", async () => {
+  const { unmount } = await open();
+  fireEvent.mouseDown(document, { button: 3 });
+  unmount();
+  for (const type of ["mouseup", "auxclick"]) {
+    const event = new MouseEvent(type, {
+      button: 3,
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(document, event);
+    expect(event.defaultPrevented).toBe(true);
+  }
 });
