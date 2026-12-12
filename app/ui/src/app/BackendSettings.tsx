@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import { Heart } from "../components/Rating";
 import {
@@ -55,30 +55,18 @@ const scanFields = [
 ] as const;
 const threadCounts = Array.from({ length: 64 }, (_, index) => index + 1);
 
-const settingKeys = {
-  "library.index_copy": "libraryIndexCopy",
-  "scan.threads": "scanThreads",
-  "thumbs.threads": "thumbThreads",
-  "scan.watch_quiet_secs": "watchQuietSecs",
-  "thumbs.size": "thumbSize",
-  "thumbs.quality": "thumbQuality",
-  "folders.heart_ratings": "heartRatings",
-  "log.level": "logLevel",
-} as const satisfies Record<string, keyof Settings>;
-
-type ScanField = (typeof scanFields)[number]["name"];
 const hearts = [0, 1, 2] as const;
 const heartFields = ["heart-1", "heart-2", "heart-3"] as const;
-type Field = keyof Settings | (typeof heartFields)[number];
+type Field = keyof ReturnType<typeof makeDraft>;
 type FieldErrors = Partial<Record<Field, string>>;
-type BackendDraft = Omit<Settings, "suggestAutoAccept">;
+type Feedback = { errors: FieldErrors; saved: Partial<Record<Field, number>> };
 const indexCopyLabel = "在资料库中保存索引副本";
 const indexCopyDescription = "library-index-copy-description";
 
 function groupFor(field: Field) {
   if (field === "libraryIndexCopy") return "library-storage";
   if (field === "logLevel") return "logs";
-  if (field === "heartRatings" || field.startsWith("heart-")) return "ratings";
+  if (field.startsWith("heart-")) return "ratings";
   return "scan";
 }
 
@@ -90,19 +78,35 @@ function makeDraft(settings: Settings) {
     watchQuietSecs: String(settings.watchQuietSecs),
     thumbSize: String(settings.thumbSize),
     thumbQuality: String(settings.thumbQuality),
-    heartRatings: settings.heartRatings.map((score) => String(score / 2)),
+    "heart-1": String(settings.heartRatings[0] / 2),
+    "heart-2": String(settings.heartRatings[1] / 2),
+    "heart-3": String(settings.heartRatings[2] / 2),
     logLevel: settings.logLevel,
   };
 }
 
-function fieldError(field: Field, errors: FieldErrors) {
-  return (
-    errors[field] && (
+function Saved() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(false), 1500);
+    return () => clearTimeout(timer);
+  }, []);
+  return visible ? (
+    <span className="setting-saved" role="status">
+      已保存
+    </span>
+  ) : null;
+}
+
+function feedbackFor(field: Field, { errors, saved }: Feedback) {
+  if (errors[field])
+    return (
       <p role="alert" className="text-danger" id={field + "-error"}>
         {errors[field]}
       </p>
-    )
-  );
+    );
+  if (saved[field]) return <Saved key={saved[field]} />;
+  return null;
 }
 
 function inputError(field: Field, errors: FieldErrors) {
@@ -116,19 +120,19 @@ function SettingField({
   name,
   label,
   description,
-  errors,
+  feedback,
   children,
 }: {
   name: Field;
   label: ReactNode;
   description: string;
-  errors: FieldErrors;
+  feedback: Feedback;
   children: ReactNode;
 }) {
   return (
     <SettingsRow title={label} description={description} htmlFor={name}>
       {children}
-      {fieldError(name, errors)}
+      {feedbackFor(name, feedback)}
     </SettingsRow>
   );
 }
@@ -141,12 +145,18 @@ export function BackendSettings({
   logs: ReactNode;
 }) {
   const [effective, setEffective] = useState(initial);
-  const [draft, setDraft] = useState(() => makeDraft(initial));
+  // 暂存每项输入。较早的请求完成时只同步已生效值，不覆盖更新的输入。
+  const [edits, setEdits] = useState<Partial<ReturnType<typeof makeDraft>>>({});
+  const draft = { ...makeDraft(effective), ...edits };
   const [errors, setErrors] = useState<FieldErrors>({});
-  const [failure, setFailure] = useState<string>();
-  const [saved, setSaved] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [confirm, setConfirm] = useState<BackendDraft>();
+  const [saved, setSaved] = useState<Feedback["saved"]>({});
+  const feedback = { errors, saved };
+  const versions = useRef(new Map<Field, number>());
+  const dirty = useRef(new Set<Field>());
+  const [confirm, setConfirm] = useState<{
+    name: "thumbSize" | "thumbQuality";
+    value: number;
+  }>();
   const [rebuilding, setRebuilding] = useState(false);
   const { notify, report } = useFeedback();
 
@@ -162,320 +172,291 @@ export function BackendSettings({
     }
   }
 
-  function clearError(field: Field) {
-    setSaved(false);
-    setFailure(undefined);
-    setErrors((errors) => ({ ...errors, [field]: undefined }));
+  function change<K extends Field>(name: K, value: (typeof draft)[K]) {
+    versions.current.set(name, (versions.current.get(name) ?? 0) + 1);
+    setEdits((old) => ({ ...old, [name]: value }));
+    setErrors((old) => ({ ...old, [name]: undefined }));
+    setSaved((old) => ({ ...old, [name]: undefined }));
   }
 
-  function changeScanField(name: ScanField, value: string) {
-    setDraft((current) => ({ ...current, [name]: value }));
-    clearError(name);
+  function discard(name: Field) {
+    setEdits((old) => {
+      const next = { ...old };
+      delete next[name];
+      return next;
+    });
   }
 
-  function restore() {
-    setDraft(makeDraft(effective));
-    setErrors({});
-    setFailure(undefined);
-    setSaved(false);
-  }
-
-  async function save(args: BackendDraft) {
-    setConfirm(undefined);
-    setSaving(true);
+  async function save(name: Field, edit: (current: Settings) => Settings) {
+    const version = versions.current.get(name);
     try {
-      const applied = await updateSettings((current) => ({
-        ...args,
-        suggestAutoAccept: current.suggestAutoAccept,
-      }));
+      const applied = await updateSettings(edit);
       setEffective(applied);
-      setDraft(makeDraft(applied));
-      setSaved(true);
+      if (versions.current.get(name) === version) {
+        discard(name);
+        setSaved((old) => ({ ...old, [name]: version }));
+      }
     } catch (failure) {
       const error = toIpcError(failure);
-      const key = error.detail?.trim();
-      const field =
-        key && Object.hasOwn(settingKeys, key)
-          ? settingKeys[key as keyof typeof settingKeys]
-          : undefined;
-      const message = field ? undefined : errorMessage(error);
-      if (field) {
-        expandSettingsGroups([groupFor(field)]);
-        setErrors({ [field]: error.message });
-      } else setFailure(message);
+      let message = errorMessage(error);
+      // 后端可能已写盘，随后才报告服务更新失败。
       try {
-        // 只更新「还原」的依据，保留用户输入，错误提示才能对上那一项的值。
         setEffective(await readSettings());
       } catch (refreshError) {
-        const refreshMessage = `重新读取设置失败（${errorMessage(toIpcError(refreshError))}）`;
-        setFailure(message ? `${message}。${refreshMessage}` : refreshMessage);
+        message +=
+          "。重新读取设置失败（" +
+          errorMessage(toIpcError(refreshError)) +
+          "）";
       }
-    } finally {
-      setSaving(false);
+      if (versions.current.get(name) === version) {
+        discard(name);
+        expandSettingsGroups([groupFor(name)]);
+        setErrors((old) => ({ ...old, [name]: message }));
+      } else report(failure);
     }
   }
 
-  function submit() {
-    setSaved(false);
-    setFailure(undefined);
-    const errors: FieldErrors = {};
-    const numbers: Record<ScanField, number> = {
-      scanThreads: 0,
-      thumbThreads: 0,
-      watchQuietSecs: 0,
-      thumbSize: 0,
-      thumbQuality: 0,
-    };
-    for (const { name, min, max, auto } of scanFields) {
+  function numberInput(name: Field, min: number, max: number, heart?: number) {
+    function commit() {
+      if (!dirty.current.delete(name)) return;
       const raw = draft[name];
       const value = Number(raw);
-      numbers[name] = value;
-      if (auto && raw === "") continue;
-      if (!raw || !Number.isInteger(value) || value < min || value > max)
-        errors[name] = `请输入 ${min}–${max} 的整数`;
+      if (
+        !raw ||
+        !Number.isInteger(heart === undefined ? value : value * 2) ||
+        value < min ||
+        value > max
+      ) {
+        setErrors((old) => ({
+          ...old,
+          [name]:
+            heart === undefined
+              ? `请输入 ${min}–${max} 的整数`
+              : "请输入 0–10 分，步长为 0.5 分",
+        }));
+        return;
+      }
+      if (name === "thumbSize" || name === "thumbQuality") {
+        if (value === effective[name]) discard(name);
+        else setConfirm({ name, value });
+        return;
+      }
+      void save(name, (current) => {
+        if (heart === undefined) return { ...current, [name]: value };
+        const heartRatings: Settings["heartRatings"] = [
+          ...current.heartRatings,
+        ];
+        heartRatings[heart] = value * 2;
+        return { ...current, heartRatings };
+      });
     }
-    const heartRatings: Settings["heartRatings"] = [0, 0, 0];
-    for (const index of hearts) {
-      const raw = draft.heartRatings[index];
-      const units = Number(raw) * 2;
-      heartRatings[index] = units;
-      if (!raw || !Number.isInteger(units) || units < 0 || units > 20)
-        errors[heartFields[index]] = "请输入 0–10 分，步长为 0.5 分";
-    }
-    setErrors(errors);
-    const invalid = Object.keys(errors) as Field[];
-    if (invalid.length) {
-      expandSettingsGroups(invalid.map(groupFor));
-      return;
-    }
-    const args: BackendDraft = {
-      ...numbers,
-      libraryIndexCopy: draft.libraryIndexCopy,
-      scanThreads: draft.scanThreads === "" ? null : numbers.scanThreads,
-      thumbThreads: draft.thumbThreads === "" ? null : numbers.thumbThreads,
-      heartRatings,
-      logLevel: draft.logLevel,
+    return {
+      ...inputError(name, errors),
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+        dirty.current.add(name);
+        change(name, event.currentTarget.value);
+      },
+      onBlur: commit,
+      onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          commit();
+        }
+      },
     };
-    if (
-      args.thumbSize !== effective.thumbSize ||
-      args.thumbQuality !== effective.thumbQuality
-    )
-      setConfirm(args);
-    else void save(args);
   }
-
   return (
     <>
-      <form
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!saving && !confirm) submit();
-        }}
+      <SettingsGroup
+        id="library-storage"
+        icon="folder"
+        title="资料库"
+        toggleLabel="资料库设置"
+        description="索引副本"
       >
-        <SettingsGroup
-          id="library-storage"
-          icon="folder"
-          title="资料库"
-          toggleLabel="资料库设置"
-          description="索引副本"
+        <SettingsRow
+          title={indexCopyLabel}
+          description={
+            <>
+              在每个根目录下建隐藏文件夹 .benzi
+              保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。
+              <br />
+              打开后会立即写入，可以在『根目录』页看到每个根目录的保存时间。
+            </>
+          }
+          descriptionId={indexCopyDescription}
         >
-          <SettingsRow
-            title={indexCopyLabel}
-            description="在每个根目录下建隐藏文件夹 .benzi 保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。"
-            descriptionId={indexCopyDescription}
-          >
-            <SettingsSwitch
-              label={indexCopyLabel}
-              checked={draft.libraryIndexCopy}
-              disabled={saving}
-              aria-invalid={errors.libraryIndexCopy ? true : undefined}
-              aria-describedby={
-                errors.libraryIndexCopy
-                  ? `${indexCopyDescription} libraryIndexCopy-error`
-                  : indexCopyDescription
-              }
-              onChange={(libraryIndexCopy) => {
-                setDraft((current) => ({ ...current, libraryIndexCopy }));
-                clearError("libraryIndexCopy");
-              }}
-            />
-            {fieldError("libraryIndexCopy", errors)}
-          </SettingsRow>
-        </SettingsGroup>
-        <SettingsGroup
-          id="ratings"
-          icon="folder"
-          title="文件夹评分"
-          description="设置心形标记对应的作品评分"
-        >
-          {hearts.map((index) => {
-            const name = heartFields[index];
-            return (
-              <SettingField
-                key={name}
-                name={name}
-                errors={errors}
-                description={`文件夹标有 ${index + 1} 颗心时使用的分数`}
-                label={
-                  <span className="settings-hearts">
-                    <span className="visually-hidden">
-                      {index + 1} 颗心对应分数
-                    </span>
-                    {hearts.slice(0, index + 1).map((heart) => (
-                      <Heart key={heart} fill={1} />
-                    ))}
-                  </span>
-                }
-              >
-                <input
-                  id={name}
-                  type="number"
-                  min={0}
-                  max={10}
-                  step={0.5}
-                  value={draft.heartRatings[index]}
-                  disabled={saving}
-                  {...inputError(
-                    errors.heartRatings ? "heartRatings" : name,
-                    errors,
-                  )}
-                  onChange={(event) => {
-                    const value = event.currentTarget.value;
-                    setDraft((current) => ({
-                      ...current,
-                      heartRatings: current.heartRatings.map((score, i) =>
-                        i === index ? value : score,
-                      ),
-                    }));
-                    clearError(name);
-                    setErrors((errors) => ({
-                      ...errors,
-                      heartRatings: undefined,
-                    }));
-                  }}
-                />
-              </SettingField>
-            );
-          })}
-          {fieldError("heartRatings", errors)}
-        </SettingsGroup>
-        <SettingsGroup
-          id="scan"
-          icon="search"
-          title="扫描与封面"
-          description="扫描性能、封面生成和标签识别"
-        >
-          {scanFields.map(({ name, label, description, min, max, auto }) => (
+          <SettingsSwitch
+            label={indexCopyLabel}
+            checked={draft.libraryIndexCopy}
+
+            aria-invalid={errors.libraryIndexCopy ? true : undefined}
+            aria-describedby={
+              errors.libraryIndexCopy
+                ? `${indexCopyDescription} libraryIndexCopy-error`
+                : indexCopyDescription
+            }
+            onChange={(libraryIndexCopy) => {
+              change("libraryIndexCopy", libraryIndexCopy);
+              void save("libraryIndexCopy", (current) => ({
+                ...current,
+                libraryIndexCopy,
+              }));
+            }}
+          />
+          {feedbackFor("libraryIndexCopy", feedback)}
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup
+        id="ratings"
+        icon="folder"
+        title="文件夹评分"
+        description="设置心形标记对应的作品评分"
+      >
+        {hearts.map((index) => {
+          const name = heartFields[index];
+          return (
             <SettingField
               key={name}
               name={name}
-              label={label}
-              description={description}
-              errors={errors}
-            >
-              {auto ? (
-                <select
-                  id={name}
-                  value={draft[name]}
-                  disabled={saving}
-                  {...inputError(name, errors)}
-                  onChange={(event) =>
-                    changeScanField(name, event.currentTarget.value)
-                  }
-                >
-                  <option value="">自动</option>
-                  {threadCounts.map((count) => (
-                    <option key={count} value={count}>
-                      {count}
-                    </option>
+              feedback={feedback}
+              description={`文件夹标有 ${index + 1} 颗心时使用的分数`}
+              label={
+                <span className="settings-hearts">
+                  <span className="visually-hidden">
+                    {index + 1} 颗心对应分数
+                  </span>
+                  {hearts.slice(0, index + 1).map((heart) => (
+                    <Heart key={heart} fill={1} />
                   ))}
-                </select>
-              ) : (
-                <input
-                  id={name}
-                  type="number"
-                  min={min}
-                  max={max}
-                  step={1}
-                  value={draft[name]}
-                  disabled={saving}
-                  {...inputError(name, errors)}
-                  onChange={(event) =>
-                    changeScanField(name, event.currentTarget.value)
-                  }
-                />
-              )}
+                </span>
+              }
+            >
+              <input
+                id={name}
+                type="number"
+                min={0}
+                max={10}
+                step={0.5}
+                value={draft[name]}
+                {...numberInput(name, 0, 10, index)}
+              />
             </SettingField>
-          ))}
-          <SettingsRow
-            title="重新识别标签"
-            description="按内置词典重新识别全部作品的标签建议，已拒绝的不会再出现"
-            descriptionId="rebuild-suggestions-description"
-          >
-            <button
-              type="button"
-              aria-describedby="rebuild-suggestions-description"
-              disabled={rebuilding}
-              onClick={() => void rebuildSuggestions()}
-            >
-              重新识别标签
-            </button>
-          </SettingsRow>
-        </SettingsGroup>
-        <SettingsGroup
-          id="logs"
-          icon="file"
-          title="日志"
-          description="日志详细程度和存放位置"
-        >
+          );
+        })}
+      </SettingsGroup>
+      <SettingsGroup
+        id="scan"
+        icon="search"
+        title="扫描与封面"
+        description="扫描性能、封面生成和标签识别"
+      >
+        {scanFields.map(({ name, label, description, min, max, auto }) => (
           <SettingField
-            name="logLevel"
-            label="日志级别"
-            description="详细级别会记录更多诊断信息"
-            errors={errors}
+            key={name}
+            name={name}
+            label={label}
+            description={description}
+            feedback={feedback}
           >
-            <select
-              id="logLevel"
-              value={draft.logLevel}
-              disabled={saving}
-              {...inputError("logLevel", errors)}
-              onChange={(event) => {
-                const logLevel =
-                  event.currentTarget.value === "debug" ? "debug" : "info";
-                setDraft((current) => ({ ...current, logLevel }));
-                clearError("logLevel");
-              }}
-            >
-              <option value="info">普通</option>
-              <option value="debug">详细</option>
-            </select>
+            {auto ? (
+              <select
+                id={name}
+                value={draft[name]}
+
+                {...inputError(name, errors)}
+                onChange={(event) => {
+                  const raw = event.currentTarget.value;
+                  change(name, raw);
+                  void save(name, (current) => ({
+                    ...current,
+                    [name]: raw === "" ? null : Number(raw),
+                  }));
+                }}
+              >
+                <option value="">自动</option>
+                {threadCounts.map((count) => (
+                  <option key={count} value={count}>
+                    {count}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id={name}
+                type="number"
+                min={min}
+                max={max}
+                step={1}
+                value={draft[name]}
+
+                {...numberInput(name, min, max)}
+              />
+            )}
           </SettingField>
-          {logs}
-        </SettingsGroup>
-        <div className="settings-actions">
-          <button type="submit" className="primary" disabled={saving}>
-            保存
+        ))}
+        <SettingsRow
+          title="重新识别标签"
+          description="按内置词典重新识别全部作品的标签建议，已拒绝的不会再出现"
+          descriptionId="rebuild-suggestions-description"
+        >
+          <button
+            type="button"
+            aria-describedby="rebuild-suggestions-description"
+            disabled={rebuilding}
+            onClick={() => void rebuildSuggestions()}
+          >
+            重新识别标签
           </button>
-          <button type="button" disabled={saving} onClick={restore}>
-            还原
-          </button>
-          {saving && <span role="status">正在保存…</span>}
-          {saved && <span role="status">设置已保存</span>}
-          {failure && (
-            <span role="alert" className="text-danger">
-              {failure}
-            </span>
-          )}
-        </div>
-      </form>
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup
+        id="logs"
+        icon="file"
+        title="日志"
+        description="日志详细程度和存放位置"
+      >
+        <SettingField
+          name="logLevel"
+          label="日志级别"
+          description="详细级别会记录更多诊断信息"
+          feedback={feedback}
+        >
+          <select
+            id="logLevel"
+            value={draft.logLevel}
+
+            {...inputError("logLevel", errors)}
+            onChange={(event) => {
+              const logLevel =
+                event.currentTarget.value === "debug" ? "debug" : "info";
+              change("logLevel", logLevel);
+              void save("logLevel", (current) => ({ ...current, logLevel }));
+            }}
+          >
+            <option value="info">普通</option>
+            <option value="debug">详细</option>
+          </select>
+        </SettingField>
+        {logs}
+      </SettingsGroup>
+
       {confirm && (
         <ConfirmDialog
           title="重新生成封面"
           message="所有封面会重新生成，可能需要几分钟。继续吗？"
           action="继续"
-          onCancel={() => setConfirm(undefined)}
-          onConfirm={() => void save(confirm)}
+          onCancel={() => {
+            discard(confirm.name);
+            setConfirm(undefined);
+          }}
+          onConfirm={() => {
+            setConfirm(undefined);
+            void save(confirm.name, (current) => ({
+              ...current,
+              [confirm.name]: confirm.value,
+            }));
+          }}
         />
       )}
     </>

@@ -105,7 +105,7 @@ export type RestoreIndexArgs = { rootId: RootId, restore?: boolean, };
 
 export type RootCount = { rootId: RootId, count: number, };
 
-export type RootDto = { indexCopy?: IndexCopyInfo | null, pendingIndexCopy?: IndexCopyInfo | null, id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
+export type RootDto = { indexCopy?: IndexCopyInfo | null, pendingIndexCopy?: IndexCopyInfo | null, id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, indexCopyAt?: number | null, scanning: boolean, };
 
 export type RootId = number;
 

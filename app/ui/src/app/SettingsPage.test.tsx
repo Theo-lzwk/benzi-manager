@@ -170,8 +170,8 @@ function inputValue(name: string) {
   return screen.getByLabelText<HTMLInputElement>(name).value;
 }
 
-async function saveSettled() {
-  await waitFor(() => expect(screen.queryByText("正在保存…")).toBeNull());
+function enter(name: string) {
+  fireEvent.keyDown(screen.getByLabelText(name), { key: "Enter" });
 }
 
 test("读取设置失败时仍可打开日志文件夹", async () => {
@@ -201,14 +201,14 @@ test("资料库索引副本开关默认关闭，可保存开启和关闭", async
     document.getElementById(toggle.getAttribute("aria-describedby")!)
       ?.textContent,
   ).toBe(
-    "在每个根目录下建隐藏文件夹 .benzi 保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。",
+    "在每个根目录下建隐藏文件夹 .benzi 保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。打开后会立即写入，可以在『根目录』页看到每个根目录的保存时间。",
   );
 
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
   for (const libraryIndexCopy of [true, false]) {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-checked")).toBe(String(libraryIndexCopy));
-    click("保存");
-    await screen.findByText("设置已保存");
+    await screen.findByText("已保存");
     expect(invoke).toHaveBeenLastCalledWith("settings_set", {
       args: { ...initial, libraryIndexCopy },
     });
@@ -222,16 +222,20 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
   change("扫描线程数", "8");
   change("封面线程数", "");
   change("监控静默秒数", "5");
+  enter("监控静默秒数");
   change("1 颗心对应分数", "7.5");
+  fireEvent.blur(screen.getByLabelText("1 颗心对应分数"));
   change("日志级别", "debug");
-  click("保存");
-  await screen.findByText("设置已保存");
+  await waitFor(() => expect(set).toHaveBeenCalledTimes(5));
+  expect(set.mock.calls[1]?.[0]).toMatchObject({
+    scanThreads: 8,
+    thumbThreads: null,
+  });
   expect(invoke).toHaveBeenCalledWith("settings_set", {
     args: {
       ...initial,
-      libraryIndexCopy: false,
       scanThreads: 8,
-      thumbThreads: null,
+      thumbThreads: 6,
       watchQuietSecs: 5,
       heartRatings: [15, 16, 20],
       logLevel: "debug",
@@ -247,9 +251,7 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
     } satisfies IpcError;
   });
   change("封面线程数", "7");
-  click("保存");
-  await saveSettled();
-  expect(inputValue("封面线程数")).toBe("7");
+  await screen.findByText("示例设置拒绝");
   expect(inputValue("扫描线程数")).toBe("8");
   expect(
     screen.getByLabelText("封面线程数").getAttribute("aria-describedby"),
@@ -260,19 +262,13 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
   expect(
     screen.getByLabelText("扫描线程数").getAttribute("aria-invalid"),
   ).toBeNull();
-  click("还原");
   expect(inputValue("封面线程数")).toBe("6");
-  expect(inputValue("扫描线程数")).toBe("8");
+  change("封面线程数", "9");
   expect(screen.queryByRole("alert")).toBeNull();
-  change("监控静默秒数", "61");
-  click("保存");
-  expect(
-    screen.getByLabelText("监控静默秒数").getAttribute("aria-invalid"),
-  ).toBe("true");
-  expect(set).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(set).toHaveBeenCalledTimes(7));
 });
 
-test("保存写入后返回错误时，保留用户输入和对应项错误，还原到重读的实际值", async () => {
+test("保存写入后返回错误时，显示对应项错误并同步重读的实际值", async () => {
   let effective = initial;
   const invoke = vi.fn((name: string) => {
     if (name === "settings_get") return effective;
@@ -290,27 +286,24 @@ test("保存写入后返回错误时，保留用户输入和对应项错误，�
   render(<SettingsPage onReset={() => {}} />);
   await screen.findByLabelText("监控静默秒数");
   change("监控静默秒数", "5");
-  click("保存");
-  await saveSettled();
+  enter("监控静默秒数");
+  await screen.findByText("示例监控更新失败");
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "settings_get",
     "settings_get",
     "settings_set",
     "settings_get",
   ]);
-  expect(inputValue("监控静默秒数")).toBe("5");
-  expect(inputValue("扫描线程数")).toBe("");
+  expect(inputValue("监控静默秒数")).toBe("7");
+  expect(inputValue("扫描线程数")).toBe("8");
   expect(
     screen.getByLabelText("监控静默秒数").getAttribute("aria-describedby"),
   ).toBe("watchQuietSecs-error");
   expect(document.getElementById("watchQuietSecs-error")?.textContent).toBe(
     "示例监控更新失败",
   );
-  expect(screen.queryByText("设置已保存")).toBeNull();
+  expect(screen.queryByText("已保存")).toBeNull();
   change("监控静默秒数", "9");
-  click("还原");
-  expect(inputValue("监控静默秒数")).toBe("7");
-  expect(inputValue("扫描线程数")).toBe("8");
   expect(document.getElementById("watchQuietSecs-error")).toBeNull();
 });
 
@@ -322,20 +315,20 @@ test.each([
   mount(set);
   await screen.findByLabelText(field);
   change(field, value);
-  click("保存");
+  enter(field);
   expect(
     screen.getByRole("dialog", { name: "重新生成封面" }).textContent,
   ).toContain("所有封面会重新生成，可能需要几分钟。继续吗？");
   expect(set).not.toHaveBeenCalled();
   click("取消");
   expect(set).not.toHaveBeenCalled();
-  expect(inputValue(field)).toBe(value);
-  click("保存");
+  expect(inputValue(field)).toBe(String(field === "封面尺寸" ? 256 : 80));
+  change(field, value);
+  fireEvent.blur(screen.getByLabelText(field));
   click("继续");
-  await screen.findByText("设置已保存");
+  await screen.findByText("已保存");
   expect(set).toHaveBeenCalledExactlyOnceWith({
     ...initial,
-    libraryIndexCopy: false,
     ...patch,
   });
 });
@@ -367,4 +360,27 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
     ).getByRole<HTMLInputElement>("radio", { name: "深色" }).checked,
   ).toBe(true);
   expect(invoke.mock.calls.map(([name]) => name)).toEqual(["settings_get"]);
+});
+
+test("数字编辑仅提交合法值，回车后失焦不重复提交", async () => {
+  const set = vi.fn((args: Settings) => args);
+  mount(set);
+  const input = await screen.findByLabelText("监控静默秒数");
+  change("监控静默秒数", "61");
+  enter("监控静默秒数");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("1–60");
+  change("监控静默秒数", "6");
+  expect(set).not.toHaveBeenCalled();
+  enter("监控静默秒数");
+  fireEvent.blur(input);
+  await screen.findByText("已保存");
+  expect(set).toHaveBeenCalledExactlyOnceWith({
+    ...initial,
+    watchQuietSecs: 6,
+  });
+  change("1 颗心对应分数", "2.1");
+  enter("1 颗心对应分数");
+  expect(screen.getByRole("alert").textContent).toContain("0.5");
+  expect(set).toHaveBeenCalledTimes(1);
 });
