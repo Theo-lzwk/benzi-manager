@@ -595,6 +595,7 @@ button.icon-button {
 .view-switch button + button {
   margin-inline-start: -1px;
 }
+.library-toolbar > button[aria-expanded="true"],
 .view-switch button[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
