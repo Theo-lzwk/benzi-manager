@@ -74,6 +74,7 @@ function PrefSwitch({
   description,
 }: {
   name:
+    | "duplicates.confirmDelete"
     | "display.fullTitles"
     | "search.expandIp"
     | "display.katakanaGloss"
@@ -163,6 +164,17 @@ export function SettingsPage({
         title="资料库显示"
         description="封面墙和列表的显示选项"
       >
+        <PrefSwitch
+          name="duplicates.confirmDelete"
+          label="删除重复作品前确认"
+          description="移到 Windows 回收站前显示版本信息并请求确认。"
+        />
+        <PrefControl
+          name="duplicates.size"
+          label="对比缩略图大小"
+          description="重复作品对比视图的页面缩略图大小"
+          labels={{ small: "小", medium: "中", large: "大" }}
+        />
         <PrefControl
           name="coverFit"
           label="封面显示方式"

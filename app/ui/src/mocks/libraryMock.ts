@@ -1403,7 +1403,20 @@ export function createLibraryMock(
         });
         return ++jobId;
       }
+      case "edition_trash": {
+        const { editionId } = args as EditionArgs;
+        const card = required(cards.get(editionId), "找不到示例版本");
+        cards.delete(card.id);
+        void emitMockEvent(EVENTS.libraryChanged, {
+          added: [],
+          updated: [],
+          removed: [card.id],
+          reset: false,
+        });
+        return null;
+      }
       case "edition_open":
+      case "edition_preview":
       case "edition_reveal": {
         const { editionId } = args as EditionArgs;
         const card = required(cards.get(editionId), "找不到示例版本");
@@ -1564,7 +1577,9 @@ export function createLibraryMock(
         for (const [index, category] of (
           ["exact", "versions", "suspected"] as const
         ).entries()) {
-          const pair = samples.slice(index * 2, index * 2 + 2);
+          const pair = samples.filter(
+            (c) => c.id > index * 2 && c.id <= index * 2 + 2,
+          );
           const ignored = ignoredDuplicates.has(category);
           if (
             pair.length < 2 ||

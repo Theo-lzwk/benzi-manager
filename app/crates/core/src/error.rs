@@ -37,6 +37,7 @@ error_codes! {
     TargetInLibrary => "target_in_library",
     PathNotAllowed => "path_not_allowed",
     LibraryOffline => "library_offline",
+    RootOffline => "root_offline",
     RootMissing => "root_missing",
     PermissionDenied => "permission_denied",
     Io => "io",
@@ -68,6 +69,7 @@ impl ErrorCode {
                 | Self::Busy
                 | Self::Timeout
                 | Self::LibraryOffline
+                | Self::RootOffline
                 | Self::RootMissing
         )
     }
@@ -76,6 +78,8 @@ impl ErrorCode {
 /// 打开数据库或执行数据库操作时发生的错误。
 #[derive(Debug, Error)]
 pub enum DbError {
+    #[error("{1}")]
+    Recycle(ErrorCode, &'static str),
     #[error("数据库操作失败")]
     Sqlite(#[from] rusqlite::Error),
     #[error("无法访问数据库文件")]
@@ -110,6 +114,7 @@ impl DbError {
     /// 将数据库错误映射到接口错误码。
     pub fn code(&self) -> ErrorCode {
         match self {
+            Self::Recycle(code, _) => *code,
             Self::Sqlite(rusqlite::Error::SqliteFailure(error, _)) => match error.code {
                 rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked => {
                     ErrorCode::Busy

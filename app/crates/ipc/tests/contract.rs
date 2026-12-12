@@ -179,6 +179,7 @@ fn error_shape_and_retryability_match_the_contract() {
         "conflict",
         "path_not_allowed",
         "library_offline",
+        "root_offline",
         "root_missing",
         "permission_denied",
         "io",
@@ -207,6 +208,7 @@ fn error_shape_and_retryability_match_the_contract() {
                 | "busy"
                 | "timeout"
                 | "library_offline"
+                | "root_offline"
                 | "root_missing"
         );
         let error = IpcError::new(variant, "操作失败").with_detail("测试详情");
@@ -224,7 +226,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 76);
+    assert_eq!(COMMANDS.len(), 78);
     assert_eq!(EVENTS.len(), 10);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -277,6 +279,7 @@ fn command_and_event_names_are_unique() {
     ] {
         assert!(names.contains(name), "命令缺失：{name}");
     }
+    assert!(names.contains("edition_trash"));
     assert!(names.contains("edition_reveal"));
     names.clear();
     for event in EVENTS {

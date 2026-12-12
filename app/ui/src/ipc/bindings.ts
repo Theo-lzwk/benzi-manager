@@ -45,7 +45,7 @@ export type EditionStatus = "ok" | "missing" | "unreadable" | "offline";
 
 export type EhtagStatus = { version: string | null, downloadedAt: number | null, failed: boolean, };
 
-export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "network" | "rate_limited" | "parse_failed" | "online_disabled" | "internal";
+export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "network" | "rate_limited" | "parse_failed" | "online_disabled" | "internal";
 
 export type FacetStatus = "ok" | "missing";
 
@@ -303,7 +303,7 @@ export type WorksTagArgs = { workIds: Array<WorkId>, namespace: TagNamespace, na
 
 export type WorksUntagArgs = { workIds: Array<WorkId>, tagId: TagId, };
 
-export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","network","rate_limited","parse_failed","online_disabled","internal"];
+export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","network","rate_limited","parse_failed","online_disabled","internal"];
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
@@ -350,7 +350,9 @@ export const commands = {
   tagAliasesDelete: (args: TagAliasDeleteArgs): Promise<null> => call("tag_aliases_delete", { args }),
   foldersList: (args: FoldersArgs): Promise<Array<FolderNodeDto>> => call("folders_list", { args }),
   folderRuleSet: (args: FolderRuleArgs): Promise<JobId> => call("folder_rule_set", { args }),
+  editionTrash: (args: EditionArgs): Promise<null> => call("edition_trash", { args }),
   editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),
+  editionPreview: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_preview", { args }),
   editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
   pagesReveal: (args: ProgressArgs): Promise<null> => call("pages_reveal", { args }),
   pagesInfo: (args: ProgressArgs): Promise<PageInfo> => call("pages_info", { args }),
