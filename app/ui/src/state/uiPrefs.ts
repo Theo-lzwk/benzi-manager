@@ -13,6 +13,8 @@ export const uiPrefValues = {
   "reader.spread": ["single", "double"],
   "reader.coverAlone": ["true", "false"],
   "reader.animation": ["true", "false"],
+  "reader.sideButtons": ["back", "page"],
+  "reader.hideTitleBar": ["false", "true"],
   "reader.pinned": ["false", "true"],
 } as const;
 
