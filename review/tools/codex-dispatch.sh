@@ -31,7 +31,7 @@ case "$KIND" in impl|review) ;; *) die "不允许的 -k: $KIND（impl 或 review
 [[ "$KIND" == "review" && -n "$SELFREVIEW" ]] && die "-s 只能和 -k impl 一起用"
 
 # 只允许 S001 附录 C 中的型号和档位
-case "$MODEL" in gpt-6.2-astra|gpt-6.2-sol|gpt-6.1-terra|gpt-6-luna) ;; *) die "不允许的型号: $MODEL" ;; esac
+case "$MODEL" in gpt-6.3-astra|gpt-6.2-astra|gpt-6.2-sol|gpt-6.1-terra|gpt-6-luna) ;; *) die "不允许的型号: $MODEL" ;; esac
 case "$EFFORT" in low|medium|high|xhigh) ;; *) die "不允许的推理档位: $EFFORT" ;; esac
 [[ "$ROUND" =~ ^[0-9]+$ ]] || usage
 
@@ -47,8 +47,13 @@ export BENZI_DATA_DIR="${BENZI_DATA_DIR:-$(winenv BENZI_DATA_DIR User)}"
 WINPATH="$(winenv Path User);$(winenv Path Machine)"
 export PATH="$(cygpath -p "$WINPATH" 2>/dev/null):$PATH"
 
-# 找 Codex 命令行：优先 PATH，其次 VS Code 扩展自带的版本（取最新）
-CODEX="$(command -v codex 2>/dev/null || true)"
+# 找 Codex 命令行：CODEX_BIN 环境变量 → PATH → Codex 桌面版自带的（较新，支持新型号）→ VS Code 扩展自带的（取最新）
+CODEX="${CODEX_BIN:-}"
+[[ -n "$CODEX" ]] || CODEX="$(command -v codex 2>/dev/null || true)"
+if [[ -z "$CODEX" ]]; then
+  app_dir="$(powershell.exe -NoProfile -Command '(Get-AppxPackage OpenAI.Codex | Sort-Object Version | Select-Object -Last 1).InstallLocation' 2>/dev/null | tr -d '\r' || true)"
+  if [[ -n "$app_dir" && -f "$app_dir/app/resources/codex.exe" ]]; then CODEX="$app_dir/app/resources/codex.exe"; fi
+fi
 if [[ -z "$CODEX" ]]; then
   CODEX="$(ls -t "$HOME"/.vscode/extensions/openai.chatgpt-*/bin/windows-x86_64/codex.exe 2>/dev/null | head -n 1 || true)"
 fi
