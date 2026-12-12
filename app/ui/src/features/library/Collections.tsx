@@ -31,6 +31,9 @@ export function useCollections(
   const [open, toggle] = useSidebarGroup("collections");
   const [items, setItems] = useState<SmartCollection[]>([]);
   const [reload, setReload] = useState(0);
+  const [loaded, setLoaded] = useState<{ revision: number; reload: number }>();
+  // 刷新期间保留侧栏布局，但不能应用可能含有已删除标签的快照。
+  const stale = loaded?.revision !== revision || loaded.reload !== reload;
   const [menu, setMenu] = useState<{
     anchor: MenuAnchor;
     item: SmartCollection;
@@ -51,7 +54,10 @@ export function useCollections(
     let active = true;
     void commands.collectionsList().then(
       (rows) => {
-        if (active) setItems(rows);
+        if (active) {
+          setItems(rows);
+          setLoaded({ revision, reload });
+        }
       },
       (failure: unknown) => {
         if (active) report(failure);
@@ -167,10 +173,12 @@ export function useCollections(
                 type="button"
                 key={item.id}
                 title={item.name}
+                disabled={stale}
                 aria-current={highlighted === item.id ? "page" : undefined}
                 onClick={() => choose(item)}
                 onContextMenu={(event) => {
                   event.preventDefault();
+                  if (stale || busy) return;
                   setMenu({
                     item,
                     anchor: {

@@ -1144,9 +1144,37 @@ test("打开合集提示失效的标签并保留其余筛选", async () => {
   );
 });
 
+test("更新合集返回时不覆盖后来选择的合集", async () => {
+  let finish: () => void = () => undefined;
+  const pending = new Promise<null>((resolve) => {
+    finish = () => resolve(null);
+  });
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({ unrated: true }),
+  );
+  setup({
+    invoke: (name) => (name === "collections_update" ? pending : undefined),
+  });
+  await screen.findByText("保存为合集");
+  saveCollection("甲集");
+  await screen.findByTitle("甲集");
+  saveCollection("乙集");
+  await screen.findByTitle("乙集");
+  collectionMenu("乙集", "用当前筛选更新");
+  fireEvent.click(screen.getByTitle("甲集"));
+  await act(async () => finish());
+  await screen.findByText("合集已更新");
+  expect(screen.getByTitle("甲集").getAttribute("aria-current")).toBe("page");
+});
+
 test("展开合集才计算数量，资料库变化后刷新", async () => {
   let count = 1;
   let calls = 0;
+  let finish: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
   localStorage.setItem(
     "benzi.ui.sidebar.groups",
     JSON.stringify({ collections: false }),
@@ -1155,7 +1183,7 @@ test("展开合集才计算数量，资料库变化后刷新", async () => {
     invoke(name) {
       if (name === "collections_list") {
         calls++;
-        return [
+        const rows = [
           {
             id: 4,
             name: "新作集",
@@ -1166,6 +1194,7 @@ test("展开合集才计算数量，资料库变化后刷新", async () => {
             seriesName: null,
           },
         ];
+        return calls === 1 ? rows : pending.then(() => rows);
       }
     },
   });
@@ -1181,7 +1210,14 @@ test("展开合集才计算数量，资料库变化后刷新", async () => {
       reset: true,
     });
   });
+  expect((screen.getByTitle("新作集") as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  await act(async () => finish());
   await waitFor(() =>
     expect(screen.getByTitle("新作集").textContent).toBe("新作集5"),
+  );
+  expect((screen.getByTitle("新作集") as HTMLButtonElement).disabled).toBe(
+    false,
   );
 });
