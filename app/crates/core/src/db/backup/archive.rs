@@ -6,6 +6,8 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
+const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
+
 fn invalid(_: zip::result::ZipError) -> BackupError {
     BackupError::Invalid
 }
@@ -14,9 +16,13 @@ pub(super) fn pack(stage: &Path, contents: &[String], out: &mut File) -> Result<
     let mut zip = ZipWriter::new(out);
     for name in std::iter::once("manifest.json").chain(contents.iter().map(String::as_str)) {
         let mut source = File::open(stage.join(name))?;
+        let size = source.metadata()?.len();
+        if name.ends_with(".json") && size > MAX_JSON_BYTES {
+            return Err(BackupError::Invalid);
+        }
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Stored)
-            .large_file(source.metadata()?.len() >= u32::MAX as u64);
+            .large_file(size >= u32::MAX as u64);
         zip.start_file(name, options).map_err(invalid)?;
         io::copy(&mut source, &mut zip)?;
     }
@@ -36,7 +42,7 @@ pub(super) fn unpack(path: &Path, stage: &Path) -> Result<Vec<String>, BackupErr
         let size = entry.size();
         match name.as_str() {
             "library.db" | "thumbs.db" => (),
-            "manifest.json" | "roots.json" | "ui-prefs.json" if size <= 32 * 1024 * 1024 => (),
+            "manifest.json" | "roots.json" | "ui-prefs.json" if size <= MAX_JSON_BYTES => (),
             _ => return Err(BackupError::Invalid),
         }
         let mut out = File::create_new(stage.join(&name))?;
@@ -47,4 +53,23 @@ pub(super) fn unpack(path: &Path, stage: &Path) -> Result<Vec<String>, BackupErr
         names.push(name);
     }
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_json_larger_than_restore_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        File::create(dir.path().join("manifest.json"))
+            .unwrap()
+            .set_len(MAX_JSON_BYTES + 1)
+            .unwrap();
+        let mut out = tempfile::tempfile().unwrap();
+        assert!(matches!(
+            pack(dir.path(), &[], &mut out),
+            Err(BackupError::Invalid)
+        ));
+    }
 }
