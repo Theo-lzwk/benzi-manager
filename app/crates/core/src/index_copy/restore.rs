@@ -139,6 +139,7 @@ pub fn restore(
             let disposable=tx.prepare_cached("SELECT (SELECT count(*) FROM editions WHERE work_id=?1)=?2 AND rating_source IS NOT 'manual'
                 AND NOT EXISTS(SELECT 1 FROM work_tags WHERE work_id=?1 AND (confirmed=1 OR source='manual'))
                 AND acquired_at IS NULL AND EXISTS(SELECT 1 FROM editions WHERE work_id=?1 AND name=works.title)
+                AND NOT EXISTS(SELECT 1 FROM page_favorites WHERE work_id=?1)
                 AND NOT EXISTS(SELECT 1 FROM tag_vetoes WHERE work_id=?1)
                 AND NOT EXISTS(SELECT 1 FROM work_series WHERE work_id=?1 AND source='manual') FROM works WHERE id=?1")?
                 .query_row(params![work,n],|r|r.get::<_,bool>(0))?;
@@ -154,14 +155,30 @@ pub fn restore(
                 }
             }
         }
-        for id in matches
+        let work_ids = matches
             .values()
             .map(|m| m.1)
-            .collect::<std::collections::BTreeSet<_>>()
-        {
+            .collect::<std::collections::BTreeSet<_>>();
+        for &id in &work_ids {
             restore_work(tx, id, w, now)?;
             suggestions::prune_blocked(tx, id, &aliases)?;
             restored += 1;
+        }
+        for f in &w.favorites {
+            // 原版本丢失时，只要能唯一确定作品，仍可按页名找回收藏。
+            let (work, edition) = match matches.get(&f.rel_path) {
+                Some(&(edition, work, _)) => (work, Some(edition)),
+                None if work_ids.len() == 1 => (primary, None),
+                None => continue,
+            };
+            crate::db::repo::favorites::insert(
+                tx,
+                work,
+                edition,
+                &f.page_name,
+                f.page_index,
+                f.created_at,
+            )?;
         }
         for p in &w.progress {
             if let Some((id, _, _)) = matches.get(&p.rel_path) {

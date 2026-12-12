@@ -14,6 +14,7 @@ import { Icon } from "../components/Icon";
 import { WorkCountWidth } from "../components/WorkCount";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
+import { FavoritesPage } from "../features/favorites/FavoritesPage";
 import { HistoryPage } from "../features/history/HistoryPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
@@ -104,6 +105,7 @@ type Page =
   | "tags"
   | "roots"
   | "folders"
+  | "favorites"
   | "history"
   | "stats"
   | "settings";
@@ -124,6 +126,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [detail, setDetail] = useState<WorkId>();
   const [reading, setReading] = useState<{
     editionId: EditionId;
+    startPage?: number;
     title: string;
   }>();
   const viewer = useRef<ViewerHandle>(null);
@@ -143,8 +146,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   );
   const suggestionTotal = suggestions.value?.total ?? 0;
 
-  function openViewer(editionId: EditionId, title: string) {
-    setReading({ editionId, title });
+  const [favoritesRevision, setFavoritesRevision] = useState(0);
+  useIpcEvent(EVENTS.favoritesChanged, () =>
+    setFavoritesRevision((n) => n + 1),
+  );
+  function openViewer(editionId: EditionId, title: string, startPage?: number) {
+    setReading({ editionId, title, startPage });
   }
 
   useLayoutEffect(() => {
@@ -295,7 +302,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           <nav aria-label="主导航">
             {link("library", "资料库", "library")}
             {link("history", "阅读历史", "history")}
-            {/* T-P2-026 在此加入收藏 */}
+            {link("favorites", "收藏", "bookmark")}
             <button
               type="button"
               aria-expanded={tagsOpen}
@@ -438,6 +445,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               {page === "folders" && (
                 <FoldersPage roots={roots.value} revision={foldersRevision} />
               )}
+              {page === "favorites" && (
+                <FavoritesPage
+                  revision={favoritesRevision + libraryRefresh}
+                  openViewer={openViewer}
+                  openDetail={setDetail}
+                />
+              )}
               {page === "history" && (
                 <HistoryPage
                   key={historyRefresh}
@@ -499,6 +513,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           ref={viewer}
           editionId={reading.editionId}
           title={reading.title}
+          startPage={reading.startPage}
+          favoritesRevision={favoritesRevision}
+          openFavorites={() => {
+            setDetail(undefined);
+            setPage("favorites");
+          }}
           previousSave={lastSave}
           onClose={(save) => {
             if (save) setLastSave(save);

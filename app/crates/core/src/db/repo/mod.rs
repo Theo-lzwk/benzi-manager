@@ -2,6 +2,7 @@
 //! 将写操作的错误传回事务调用方，由调用方回滚整个事务。
 
 pub mod editions;
+pub mod favorites;
 pub mod folders;
 pub mod history;
 pub mod jobs;

@@ -47,6 +47,11 @@ macro_rules! ipc_commands {
             async pages_copy_to(PageCopyArgs) -> PageCopyResult;
             async pages_open_copy_dir(PageCopyResult) -> ();
             async progress_set(ProgressArgs) -> ();
+            async favorites_add(ProgressArgs) -> FavoriteDto;
+            async favorites_remove(FavoriteArgs) -> ();
+            async favorites_list(FavoritesListArgs) -> FavoritesPage;
+            async favorites_of_edition(EditionArgs) -> Vec<FavoritePage>;
+            async favorites_open(FavoriteArgs) -> Option<FavoriteTarget>;
             async history_list(HistoryArgs) -> HistoryPage;
             async history_delete(HistoryDeleteArgs) -> ();
             async history_clear() -> ();
@@ -143,6 +148,7 @@ macro_rules! event_table {
 event_table! {
     "scan:progress" => ScanProgress,
     "scan:finished" => ScanSummary,
+    "favorites:changed" => (),
     "library:changed" => LibraryChanged,
     "suggestions:changed" => SuggestionsChanged,
     "thumb:ready" => ThumbReady,
