@@ -12,9 +12,16 @@ fn check_reveal(page: &RawPage, expected: &Path) {
     LAST.with(|last| {
         assert_eq!(
             *last.borrow(),
-            format!("/select,\"{}\"", paths::display_path(expected))
+            // CI 的临时目录可能是 8.3 短路径，程序会规范化成长路径。
+            format!(
+                "/select,\"{}\"",
+                paths::display_path(&expected.canonicalize().unwrap())
+            )
         )
     });
+}
+fn canonical_temp(temp: &tempfile::TempDir) -> PathBuf {
+    temp.path().canonicalize().unwrap()
 }
 fn folder(dir: &Path) -> EditionLocation {
     EditionLocation {
@@ -65,7 +72,10 @@ fn folder_copy_reveal_and_protect_roots() {
     assert_eq!(snapshot(&root), before);
     for name in ["2.png", "2 (2).png", "2 (3).png"] {
         let result = copy_to(&page, temp.path(), &roots).unwrap();
-        assert_eq!(Path::new(&result.path), temp.path().join(name));
+        assert_eq!(
+            result.path,
+            paths::display_path(&canonical_temp(&temp).join(name))
+        );
         assert_eq!(fs::read(result.path).unwrap(), b"second");
     }
     assert_eq!(
@@ -137,7 +147,10 @@ fn zip_copy_info_and_reveal() {
     .unwrap();
     check_reveal(&page, &path);
     let result = copy_to(&page, temp.path(), &[]).unwrap();
-    assert_eq!(Path::new(&result.path), temp.path().join("a.png"));
+    assert_eq!(
+        result.path,
+        paths::display_path(&canonical_temp(&temp).join("a.png"))
+    );
     assert_eq!(fs::read(result.path).unwrap(), b"123456789");
     let result = info(page);
     assert_eq!(result.name, "dir/a.png");
