@@ -35,14 +35,22 @@ fn check_rev(rev: &str) -> Result<(), DbError> {
 
 /// 在缩略图库写事务中插入或替换封面，并清除旧的失败记录。
 pub fn put(tx: &Transaction<'_>, cover: &NewCover) -> Result<(), DbError> {
+    put_hashed(tx, cover, None)
+}
+
+pub(crate) fn put_hashed(
+    tx: &Transaction<'_>,
+    cover: &NewCover,
+    dhash: Option<i64>,
+) -> Result<(), DbError> {
     check_rev(&cover.cover.rev)?;
     tx.execute(
-        "INSERT INTO covers(edition_id,rev,page_index,width,height,bytes,created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(edition_id) DO UPDATE SET
+        "INSERT INTO covers(edition_id,rev,page_index,width,height,bytes,created_at,dhash)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(edition_id) DO UPDATE SET
          rev=excluded.rev,page_index=excluded.page_index,width=excluded.width,height=excluded.height,
-         bytes=excluded.bytes,created_at=excluded.created_at",
+         bytes=excluded.bytes,dhash=excluded.dhash,created_at=excluded.created_at",
         params![cover.edition_id, cover.cover.rev, cover.page_index, cover.width, cover.height,
-            cover.cover.bytes, cover.created_at],
+            cover.cover.bytes, cover.created_at,dhash],
     )?;
     tx.execute(
         "DELETE FROM cover_failures WHERE edition_id=?1",
