@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { PreviewCover } from "../../components/Cover";
+import { CoverPicture, type PreviewCover } from "../../components/Cover";
+import type { LibraryStore } from "../../state/libraryStore";
 import {
   displayDate,
   displayPath,
@@ -7,10 +8,8 @@ import {
   formatLabels,
 } from "../../components/displays";
 import { EmptyState, errorMessage } from "../../components/Feedback";
-import { Icon } from "../../components/Icon";
 import {
   commands,
-  coverUrl,
   type DuplicateGroup,
   type DuplicateKind,
   type EditionId,
@@ -29,6 +28,7 @@ const kinds = Object.keys(labels) as DuplicateKind[];
 
 export function DuplicatesPage({
   groups,
+  store,
   error,
   reload,
   openViewer,
@@ -36,6 +36,7 @@ export function DuplicatesPage({
   preview,
 }: {
   groups?: DuplicateGroup[];
+  store: LibraryStore;
   error?: IpcError;
   reload: () => void;
   openViewer: (id: EditionId, title: string) => void;
@@ -89,16 +90,14 @@ export function DuplicatesPage({
         {group.members.map((m) => (
           <div key={m.editionId} className="duplicate-member">
             <div className="suggestion-cover">
-              <Icon name="file" />
-              <img
-                alt=""
-                loading="lazy"
-                decoding="async"
+              <CoverPicture
                 key={m.coverRev}
-                src={(preview ?? coverUrl)(m.editionId, m.coverRev)}
-                onError={(event) => {
-                  event.currentTarget.hidden = true;
-                }}
+                id={m.editionId}
+                rev={m.coverRev}
+                title={m.title}
+                format={m.format}
+                store={store}
+                preview={preview}
               />
             </div>
             <div>
