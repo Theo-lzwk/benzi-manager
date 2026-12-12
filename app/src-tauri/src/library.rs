@@ -5,8 +5,8 @@ use crate::{
 };
 use benzi_core::{
     db::repo::{
-        editions, history, settings, tag_aliases, tags, works, EditionId, RootId, SeriesId, TagId,
-        WorkId,
+        duplicates, editions, history, settings, tag_aliases, tags, works, EditionId, RootId,
+        SeriesId, TagId, WorkId,
     },
     error::{DbError, ErrorCode},
     pages::{self, EditionLocation, EditionSource},
@@ -17,7 +17,89 @@ use benzi_ipc::IpcError;
 use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
+fn duplicate_kind(kind: wire::DuplicateKind) -> duplicates::Kind {
+    match kind {
+        wire::DuplicateKind::Exact => duplicates::Kind::Exact,
+        wire::DuplicateKind::Versions => duplicates::Kind::Versions,
+        wire::DuplicateKind::Suspected => duplicates::Kind::Suspected,
+    }
+}
+
 impl Service {
+    pub(crate) fn duplicates_list(
+        &self,
+        args: wire::DuplicatesListArgs,
+    ) -> Result<Vec<wire::DuplicateGroup>, IpcError> {
+        duplicates::list(
+            &self.db,
+            &self.thumbs,
+            args.kind.map(duplicate_kind),
+            args.include_ignored,
+        )
+        .map_err(database)?
+        .into_iter()
+        .map(|group| {
+            Ok(wire::DuplicateGroup {
+                kind: dto::enum_value(group.kind.as_str())?,
+                key: group.key,
+                member_ids: group.member_ids.into_iter().map(wire::EditionId).collect(),
+                ignored: group.ignored,
+                suggested: wire::EditionId(group.suggested.0),
+                members: group
+                    .members
+                    .into_iter()
+                    .map(|m| {
+                        Ok(wire::DuplicateMember {
+                            edition_id: wire::EditionId(m.id.0),
+                            work_id: wire::WorkId(m.work.0),
+                            title: m.title,
+                            format: dto::enum_value(m.format.as_str())?,
+                            page_count: m.pages,
+                            size_bytes: m.size,
+                            languages: m.languages,
+                            attributes: m.attributes,
+                            root_name: m.root,
+                            rel_path: m.path,
+                            added_at: m.added,
+                            rating: m.rating.map(|n| n as f64 / 2.0),
+                            cover_rev: m.rev,
+                        })
+                    })
+                    .collect::<Result<_, IpcError>>()?,
+            })
+        })
+        .collect()
+    }
+
+    pub(crate) fn duplicates_ignore(
+        &self,
+        args: wire::DuplicatesIgnoreArgs,
+    ) -> Result<(), IpcError> {
+        self.db
+            .write(move |tx| {
+                duplicates::ignore(
+                    tx,
+                    duplicate_kind(args.kind),
+                    &args.key,
+                    args.members.into_iter().map(|id| id.0).collect(),
+                    now_ms(),
+                )
+            })
+            .map_err(database)
+    }
+
+    pub(crate) fn duplicates_unignore(
+        &self,
+        args: wire::DuplicatesUnignoreArgs,
+    ) -> Result<(), IpcError> {
+        self.db
+            .write(move |tx| {
+                let members = args.members.iter().map(|id| id.0).collect::<Vec<_>>();
+                duplicates::unignore(tx, duplicate_kind(args.kind), &args.key, &members)
+            })
+            .map_err(database)
+    }
+
     pub(crate) fn stats_overview(
         &self,
         args: wire::StatsArgs,

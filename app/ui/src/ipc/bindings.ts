@@ -21,6 +21,18 @@ export type CloseAction = "tray" | "exit" | "cancel";
 
 export type DirKind = "book" | "category" | "multivolume" | "other";
 
+export type DuplicateGroup = { kind: DuplicateKind, key: string, ignored: boolean, suggested: EditionId, memberIds: Array<EditionId>, members: Array<DuplicateMember>, };
+
+export type DuplicateKind = "exact" | "versions" | "suspected";
+
+export type DuplicateMember = { editionId: EditionId, workId: WorkId, title: string, format: EditionFormat, pageCount: number, sizeBytes: number, languages: Array<string>, attributes: Array<string>, rootName: string, relPath: string, addedAt: number, rating: number | null, coverRev: string, };
+
+export type DuplicatesIgnoreArgs = { kind: DuplicateKind, key: string, members: Array<EditionId>, };
+
+export type DuplicatesListArgs = { kind: DuplicateKind | null, includeIgnored: boolean, };
+
+export type DuplicatesUnignoreArgs = { kind: DuplicateKind, key: string, members: Array<EditionId>, };
+
 export type EditionArgs = { editionId: EditionId, };
 
 export type EditionDto = { id: EditionId, rootId: RootId, relPath: string, format: EditionFormat, sizeBytes: number, pageCount: number, status: EditionStatus, fingerprint: string | null, addedAt: number, missingSince: number | null, };
@@ -342,6 +354,9 @@ export const commands = {
   jobsSetPaused: (args: PauseArgs): Promise<null> => call("jobs_set_paused", { args }),
   settingsGet: (): Promise<Settings> => call("settings_get"),
   settingsSet: (args: Settings): Promise<Settings> => call("settings_set", { args }),
+  duplicatesList: (args: DuplicatesListArgs): Promise<Array<DuplicateGroup>> => call("duplicates_list", { args }),
+  duplicatesIgnore: (args: DuplicatesIgnoreArgs): Promise<null> => call("duplicates_ignore", { args }),
+  duplicatesUnignore: (args: DuplicatesUnignoreArgs): Promise<null> => call("duplicates_unignore", { args }),
   statsOverview: (args: StatsArgs): Promise<StatsOverview> => call("stats_overview", { args }),
 };
 

@@ -437,7 +437,25 @@ impl Service {
             if gate.is_err() {
                 return Err(error(ErrorCode::Internal));
             }
-            self.db.write(prepare_jobs).map_err(database)?;
+            let needs_hash = self
+                .thumbs
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM covers WHERE dhash IS NULL)",
+                        [],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .map_err(database)?;
+            self.db
+                .write(move |tx| {
+                    prepare_jobs(tx)?;
+                    if needs_hash {
+                        repo_jobs::enqueue(tx, &jobs::gc_job(), now_ms())?;
+                    }
+                    Ok(())
+                })
+                .map_err(database)?;
             let (opts, log_level_configured) = self
                 .db
                 .read(|conn| {

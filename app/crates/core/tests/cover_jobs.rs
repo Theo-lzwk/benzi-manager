@@ -252,7 +252,6 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
             )
         })
         .unwrap();
-    db.write(move |tx| roots::delete(tx, root_id)).unwrap();
     let cleanup = JobSpec {
         kind: JobKind::ThumbsGc,
         priority: 3,
@@ -263,6 +262,30 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
         max_attempts: 3,
         not_before: None,
     };
+    let hash = || {
+        cache
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT dhash FROM covers WHERE edition_id=?1",
+                    [good.id],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .unwrap()
+    };
+    let generated = hash();
+    cache
+        .write(|tx| {
+            tx.execute("UPDATE covers SET dhash=NULL", [])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        scheduler.enqueue_and_wait(cleanup.clone(), LIMIT).unwrap(),
+        WaitResult::Done
+    );
+    assert_eq!(hash(), generated);
+    db.write(move |tx| roots::delete(tx, root_id)).unwrap();
     assert_eq!(
         scheduler.enqueue_and_wait(cleanup, LIMIT).unwrap(),
         WaitResult::Done

@@ -20,6 +20,7 @@ import { HistoryPage } from "../features/history/HistoryPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
+import { DuplicatesPage } from "../features/duplicates/DuplicatesPage";
 import { StatsPage } from "../features/stats/StatsPage";
 import { SuggestionsPage } from "../features/suggestions/SuggestionsPage";
 import { TagSettingsPage } from "../features/tags/TagSettingsPage";
@@ -131,6 +132,7 @@ type Page =
   | "folders"
   | "favorites"
   | "history"
+  | "duplicates"
   | "stats"
   | "settings";
 
@@ -168,6 +170,15 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     () => setSuggestionsRevision((revision) => revision + 1),
     [],
   );
+  const showDuplicates = page === "duplicates";
+  const loadDuplicates = useCallback(
+    () =>
+      commands.duplicatesList({ kind: null, includeIgnored: showDuplicates }),
+    [showDuplicates],
+  );
+  const duplicates = useResource(loadDuplicates);
+  const duplicateCount =
+    duplicates.value?.filter((group) => !group.ignored).length ?? 0;
   const suggestionTotal = suggestions.value?.total ?? 0;
 
   const [favoritesRevision, setFavoritesRevision] = useState(0);
@@ -237,6 +248,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     setScans((current) => new Map(current).set(scan.jobId, scan));
   });
   useIpcEvent(EVENTS.scanFinished, (scan) => {
+    duplicates.reload();
     setScans((current) => {
       const next = new Map(current);
       next.delete(scan.jobId);
@@ -344,6 +356,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         <Icon name={icon} />
         {label}
         {id === "suggestions" && count}
+        {id === "duplicates" && duplicateCount > 0 && (
+          <span className="sidebar-count">{duplicateCount}</span>
+        )}
       </button>
     );
   }
@@ -414,6 +429,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               </div>
             )}
             {link("stats", "数据统计", "stats")}
+            {link("duplicates", "重复作品", "duplicates")}
           </nav>
           <div className="sidebar-actions">
             <button
@@ -534,6 +550,17 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {page === "stats" && (
                 <StatsPage filterTag={showOnly} openViewer={openViewer} />
+              )}
+              {showDuplicates && (
+                <DuplicatesPage
+                  store={store}
+                  groups={duplicates.value}
+                  error={duplicates.error}
+                  reload={duplicates.reload}
+                  openViewer={openViewer}
+                  openDetail={setDetail}
+                  preview={preview}
+                />
               )}
               {page === "settings" && (
                 <SettingsPage info={info.value} onReset={resetFilters} />
