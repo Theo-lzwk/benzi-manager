@@ -894,7 +894,7 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
     expect(lookup).not.toHaveBeenCalled();
-    expect(wall.querySelector("ruby")).toBeNull();
+    expect(wall.querySelector(".title-gloss")).toBeNull();
     act(() => writeUiPref("display.katakanaGloss", "true"));
     // 批次发出前关闭，已卸载的标题不再请求。
     act(() => writeUiPref("display.katakanaGloss", "false"));
@@ -906,7 +906,7 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
     const check = (selector: string) =>
       waitFor(() =>
         expect(
-          document.querySelector(selector + " ruby rt")?.textContent,
+          document.querySelector(selector + " .gloss-note")?.textContent,
           selector,
         ).toBe("sample"),
       );
@@ -1012,7 +1012,7 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
     document.querySelectorAll<HTMLElement>(".cover-tile")[5].style.transform;
   expect(secondLine()).toBe("translate(0px, 394px)");
   act(() => writeUiPref("display.katakanaGloss", "true"));
-  expect(secondLine()).toBe("translate(0px, 466px)");
+  expect(secondLine()).toBe("translate(0px, 446px)");
   act(() => writeUiPref("display.katakanaGloss", "false"));
   toggle(false);
   check(".tile-title", false);
@@ -1026,8 +1026,8 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
     document.querySelectorAll<HTMLElement>(".work-row:not(.work-head)")[1];
   expect(second().style.transform).toBe("translateY(64px)");
   act(() => writeUiPref("display.katakanaGloss", "true"));
-  expect(second().style.height).toBe("100px");
-  expect(space()).toBe("2000px");
+  expect(second().style.height).toBe("92px");
+  expect(space()).toBe("1840px");
   toggle(false);
   check(".row-title", false);
   expect(second().style.transform).toBe("translateY(52px)");
