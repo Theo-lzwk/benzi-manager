@@ -261,7 +261,7 @@ impl Service {
         }
         let stage = TempDir::new_in(&self.data_dir).map_err(io)?;
         let mut file = NamedTempFile::new_in(&dir).map_err(io)?;
-        let roots = fs::read(self.data_dir.join("roots.json")).map_err(io)?;
+        let roots = gate.backup_roots(&self.data_dir)?;
         backup::create(
             &self.db,
             settings.thumbnails.then_some(&self.thumbs),
@@ -620,9 +620,27 @@ mod tests {
             benzi_ipc::ErrorCode::PathNotAllowed
         );
         assert!(!root.exists());
+        fs::write(data.join("roots.json"), b"{").unwrap();
+        assert!(s.backup_create(prefs()).is_err());
         fs::remove_file(data.join("roots.json")).unwrap();
         assert!(s.backup_create(prefs()).is_err());
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn round_trip_long_unicode_backup_path() {
+        let tmp = TempDir::new().unwrap();
+        let data = tmp.path().join("数据");
+        let state = open(&data);
+        let s = state.service().unwrap();
+        let mut settings = s.backup_settings().unwrap();
+        let mut dir = tmp.path().join("手動バックアップ");
+        for _ in 0..10 {
+            dir.push("備份－全角".repeat(6));
+        }
+        settings.directory = dir.to_string_lossy().into_owned();
+        s.backup_configure(settings).unwrap();
+        queue_restore(&s);
     }
 
     #[test]
