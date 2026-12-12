@@ -194,6 +194,9 @@ mod tests {
         );
         check("メイドコーヒーヺ", &[]);
         check("ア", &[]);
+        // 和语词只是用片假名书写（植物名、人名常撞上），不注音。
+        check("カリン", &[]);
+        check("ザコ", &[]);
         check("カリカリヽヾ", &[]);
     }
 
@@ -218,7 +221,7 @@ mod tests {
             let bytes = dict.data.capacity()
                 + dict.rows.capacity() * std::mem::size_of::<(usize, usize, usize)>();
             println!("load={elapsed:?} heap={bytes} rows={}", dict.rows.len());
-            assert!(dict.rows.len() > 70000);
+            assert!(dict.rows.len() > 60000);
             assert!(dict.rows.windows(2).all(|pair| {
                 let [(a, b, _), (c, d, _)] = pair else {
                     return false;

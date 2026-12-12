@@ -2147,16 +2147,24 @@ button.danger {
 }
 
 .title-gloss {
-  ruby-overhang: none;
-  padding-inline: 1px;
+  position: relative;
+  white-space: nowrap;
 }
-.title-gloss rt {
-  font-size: max(0.6em, 11px);
-  font-weight: 500;
+.gloss-note {
+  /* 小字号用更粗的字重和正文颜色保证清晰；不占位置，不拉开原文。 */
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  font-weight: 600;
   line-height: 1;
-  padding-bottom: 1px;
-  color: color-mix(in srgb, var(--text) 80%, transparent);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: var(--text);
+  opacity: 0.85;
   pointer-events: none;
+  user-select: none;
 }
 .library-page .tile-title {
   line-height: var(--title-line);
@@ -2174,8 +2182,24 @@ button.danger {
   overflow-wrap: anywhere;
   line-height: var(--title-line);
 }
-.row-title:has(.title-gloss),
-.detail-overview h3:has(.title-gloss),
-.viewer-toolbar h2 span:has(.title-gloss) {
+/* 只有带注音的标题加大行距，首行上方留 4px 给注音，其他标题不变。 */
+.library-page .tile-title:has(.title-gloss),
+.library-page[data-full-titles="true"] .row-title:has(.title-gloss) {
+  line-height: var(--title-line);
+  padding-top: 4px;
+  /* 被截掉的下一行的注音会伸进最后一行的下行距，裁掉这 4px。 */
+  clip-path: inset(0 0 4px 0);
+}
+.library-page .tile-title:not(:has(.title-gloss)),
+.library-page[data-full-titles="true"] .row-title:not(:has(.title-gloss)) {
+  line-height: 16px;
+}
+.row-title:has(.title-gloss) {
+  padding-top: 8px;
+}
+.detail-overview h3:has(.title-gloss) {
   line-height: 1.8;
+}
+.viewer-toolbar h2 span:has(.title-gloss) {
+  padding-top: 10px;
 }

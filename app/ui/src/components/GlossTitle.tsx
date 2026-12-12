@@ -50,10 +50,13 @@ function AnnotatedTitle({ text }: { text: string }) {
   return (
     parts?.map(({ text, gloss }, i) =>
       gloss ? (
-        <ruby key={i} className="title-gloss">
+        // 注音浮在原文上方，不参与排版，原文字距和行距不变。
+        <span key={i} className="title-gloss">
           {text}
-          <rt>{gloss}</rt>
-        </ruby>
+          <span className="gloss-note" aria-hidden="true">
+            {gloss}
+          </span>
+        </span>
       ) : (
         text
       ),
