@@ -238,3 +238,38 @@ fn expansion_timing() {
     })
     .unwrap();
 }
+
+#[test]
+fn renamed_ip_and_case_only_aliases_follow_display_name() {
+    let (_dir, db) = seed(4);
+    let id = db
+        .write(|tx| {
+            let id = tags::get_or_create(tx, Ns::Ip, "ブルーアーカイブ", 0)?;
+            tags::rename(tx, id, "蔚蓝档案")?;
+            tags::get_or_create(tx, Ns::Author, "Blue Archive", 0)?;
+            Ok(id)
+        })
+        .unwrap();
+    db.read(|conn| {
+        let page = tags::usage(conn, Some(Ns::Ip), Some("蔚蓝档案"), None, 5)?;
+        assert_eq!(page.items[0].tag.id, id);
+        assert_eq!(page.items[0].alias_of, None);
+        let authors = tags::usage(conn, Some(Ns::Author), Some("Blue Archive"), None, 5)?;
+        assert_eq!(authors.items[0].alias_of, None);
+        Ok(())
+    })
+    .unwrap();
+    db.write(|tx| {
+        let author = tags::get_or_create(tx, Ns::Author, "Sample", 0)?;
+        tag_aliases::upsert(tx, None, "SAMPLE", Some((Ns::Author, "Sample")), 1)?;
+        tag_aliases::upsert(tx, None, "笔名", Some((Ns::Author, "Sample")), 2)?;
+        tags::rename(tx, author, "SAMPLE")?;
+        let aliases = tag_aliases::list(tx)?;
+        assert!(!aliases.iter().any(|a| a.pattern == "SAMPLE"));
+        assert!(aliases
+            .iter()
+            .any(|a| a.pattern == "笔名" && a.target == Some((Ns::Author, "SAMPLE".into()))));
+        Ok(())
+    })
+    .unwrap();
+}
