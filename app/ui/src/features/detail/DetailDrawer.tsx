@@ -51,7 +51,7 @@ export function DetailDrawer({
   onFilterSeries: (series: { seriesId: number; name: string }) => void;
   onFilterTag: (tag: TagDto) => void;
   onChanged: (id: WorkId) => void;
-  openViewer: (id: EditionId, title: string) => void;
+  openViewer?: (id: EditionId, title: string) => void;
   refresh: number;
   suggestionsRevision: number;
   refreshSuggestions: () => void;
@@ -224,14 +224,16 @@ export function DetailDrawer({
                 <dt>上次阅读</dt>
                 <dd>{displayDate(card.lastReadAt)}</dd>
               </dl>
-              <button
-                type="button"
-                className="primary"
-                disabled={card.status !== "ok"}
-                onClick={() => openViewer(card.primaryEditionId, card.title)}
-              >
-                打开 <Icon name="arrow" />
-              </button>
+              {openViewer && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={card.status !== "ok"}
+                  onClick={() => openViewer(card.primaryEditionId, card.title)}
+                >
+                  打开 <Icon name="arrow" />
+                </button>
+              )}
               {card.status === "offline" && <p className="muted">请接上硬盘</p>}
               {card.status !== "offline" && card.status !== "ok" && (
                 <p className="muted">{statusLabels[card.status]}</p>

@@ -577,17 +577,18 @@ impl Service {
             Err(e) => return Err(e),
         };
         let scheduler = self.scheduler()?;
-        let (start_page, rev) = self
+        let (start_page, rev, work_id) = self
             .db
             .write(move |tx| {
                 let current = check_reader_edition(tx, &edition, &source)?;
                 let start_page = history::open(tx, id, count, now_ms())?;
                 let rev = dto::rev(&current.file, current.fingerprint, &settings::get(tx)?);
-                Ok((start_page, rev))
+                Ok((start_page, rev, wire::WorkId(current.work_id.0)))
             })
             .map_err(database)?;
         scheduler.set_reader_active(true);
         Ok(wire::OpenEditionResult {
+            work_id: Some(work_id),
             edition_id: args.edition_id,
             page_count: count,
             start_page,

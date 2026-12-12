@@ -95,7 +95,7 @@ export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 
 export type LogLevel = "info" | "debug";
 
-export type OpenEditionResult = { editionId: EditionId, pageCount: number, startPage: number, rev: string, };
+export type OpenEditionResult = { workId?: WorkId, editionId: EditionId, pageCount: number, startPage: number, rev: string, };
 
 export type PageCopyArgs = { editionId: EditionId, page: number, dir: string, };
 
@@ -251,6 +251,8 @@ export type VolumeId = number;
 
 export type WindowCloseArgs = { action: CloseAction, };
 
+export type WindowDecorationsArgs = { decorated: boolean, };
+
 export type WorkArgs = { workId: WorkId, };
 
 export type WorkCard = { id: WorkId, title: string, rating: number | null, primaryEditionId: EditionId, format: EditionFormat, pageCount: number, status: EditionStatus, coverRev: string, tags: Array<TagChip>, addedAt: number, lastReadAt: number | null, progressPage: number | null, };
@@ -281,6 +283,7 @@ export const commands = {
   appOpenLogs: (): Promise<null> => call("app_open_logs"),
   appOpenDataDir: (): Promise<null> => call("app_open_data_dir"),
   appWindowClose: (args: WindowCloseArgs): Promise<null> => call("app_window_close", { args }),
+  appWindowDecorations: (args: WindowDecorationsArgs): Promise<null> => call("app_window_decorations", { args }),
   windowSetFullscreen: (args: SetFullscreenArgs): Promise<null> => call("window_set_fullscreen", { args }),
   windowIsFullscreen: (): Promise<boolean> => call("window_is_fullscreen"),
   rootsList: (): Promise<Array<RootDto>> => call("roots_list"),

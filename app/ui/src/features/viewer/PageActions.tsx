@@ -103,7 +103,7 @@ async function copyImage(image: HTMLImageElement | null) {
   );
   await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 }
-type Notice = { message: string; copy?: PageCopyResult };
+type Notice = { message: string; duration?: number; copy?: PageCopyResult };
 export function usePageActions(
   args: ProgressArgs,
   image: () => HTMLImageElement | null,
@@ -111,7 +111,10 @@ export function usePageActions(
   const [notice, setNotice] = useState<Notice>();
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(undefined), 5000);
+    const timer = setTimeout(
+      () => setNotice(undefined),
+      notice.duration ?? 5000,
+    );
     return () => clearTimeout(timer);
   }, [notice]);
   function failure(e: unknown) {
@@ -151,6 +154,7 @@ export function usePageActions(
   const copy = notice?.copy;
   return {
     run,
+    notify: (message: string) => setNotice({ message, duration: 2000 }),
     notice: notice && (
       <div className="viewer-notice viewer-glass" role="status">
         {notice.message}

@@ -27,6 +27,10 @@ fn round_trip<T: Debug + PartialEq + DeserializeOwned + Serialize>(name: &str, e
 
 #[test]
 fn dto_json_round_trips_match_wire_fixtures() {
+    round_trip::<WindowDecorationsArgs>(
+        "WindowDecorationsArgs",
+        &serde_json::json!({"decorated": false}),
+    );
     let mut fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
     // 保留旧请求样本以验证缺省行为，再补齐当前响应字段做完整往返校验。
     let legacy: LibraryQuery = serde_json::from_value(fixtures["LibraryQuery"].clone()).unwrap();
@@ -199,7 +203,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 64);
+    assert_eq!(COMMANDS.len(), 65);
     assert_eq!(EVENTS.len(), 10);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -227,6 +231,7 @@ fn command_and_event_names_are_unique() {
         "tag_aliases_upsert",
         "tag_aliases_delete",
         "app_window_close",
+        "app_window_decorations",
         "window_set_fullscreen",
         "window_is_fullscreen",
         "history_list",
