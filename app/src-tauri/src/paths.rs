@@ -381,7 +381,7 @@ fn check_root(data: &Path, root: &Path, manifest_path: Option<&Path>) -> Result<
     }
 }
 
-fn check_registered_roots(
+pub(crate) fn check_registered_roots(
     data: &Path,
     roots: &[RegisteredRoot],
     probe: &dyn VolumeProbe,
@@ -407,7 +407,7 @@ fn check_registered_roots(
     Ok(())
 }
 
-fn registered_roots(
+pub(crate) fn registered_roots(
     conn: &Connection,
     probe: &dyn VolumeProbe,
     known: &[RegisteredRoot],
@@ -494,6 +494,18 @@ pub(crate) struct RootsManifest {
 }
 
 impl RootsManifest {
+    pub(crate) fn backup_roots(&self, data: &Path) -> Result<Vec<u8>, IpcError> {
+        let path = data.join(ROOTS_FILE);
+        check_file_destination(&path)?;
+        let bytes = fs::read(path).map_err(io_error)?;
+        if !serde_json::from_slice::<Vec<RegisteredRoot>>(&bytes)
+            .is_ok_and(|entries| entries == self.entries)
+        {
+            return Err(error(ErrorCode::Database).with_detail("根目录清单损坏或与登记信息不一致"));
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn copy_roots(
         &self,
         db: &LibraryDb,

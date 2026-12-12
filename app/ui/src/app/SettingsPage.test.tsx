@@ -144,6 +144,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "资料库显示",
     "阅读器",
     "在线标签",
+    "备份",
     "资料库",
     "文件夹评分",
     "扫描与封面",
@@ -155,6 +156,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   );
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "backup_settings",
     "gloss_settings_get",
     "settings_get",
     "gloss_settings_set",
@@ -382,6 +384,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
   await screen.findByText("示例监控更新失败");
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "backup_settings",
     "gloss_settings_get",
     "settings_get",
     "settings_get",
@@ -469,6 +472,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   ).toBe(true);
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "backup_settings",
     "gloss_settings_get",
     "settings_get",
   ]);

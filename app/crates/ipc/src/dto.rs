@@ -371,6 +371,13 @@ wire_structs! {
     GallerySearchArgs { query: String }
     GalleryCandidate { title: String, gid: u32, token: String, pages: u32, language: String, uploaded: String }
     GalleryFetchArgs { work_id: WorkId, link: Option<String> }
+    BackupSettings { directory: String, thumbnails: bool, interval_days: u8, keep: u32 }
+    UiPreferences { entries: Vec<(String, String)> }
+    BackupFile { path: String, #[ts(type = "number")] bytes: u64 }
+    BackupPath { path: String }
+    BackupPreview { created_at: String, version: String, #[ts(type = "number")] works: u64, token: String }
+    RestoreBackupArgs { token: String, preferences: UiPreferences }
+    BackupStartup { preferences: Option<UiPreferences>, failed: bool }
     OnlineSettings { enabled: bool, new_tag_name: String, content_limit: u8 }
     EhtagStatus { version: Option<String>, downloaded_at: Option<f64>, failed: bool }
     OnlineListArgs { search: Option<String>, unmapped: bool }

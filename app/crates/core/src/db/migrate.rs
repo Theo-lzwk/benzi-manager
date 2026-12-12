@@ -261,6 +261,15 @@ pub(super) fn timestamp(time: OffsetDateTime) -> String {
     )
 }
 
+pub(super) fn snapshot(source: &Connection, pending: &Path) -> Result<(), DbError> {
+    let mut target = super::open_sqlite(pending, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let backup = Backup::new(source, &mut target)?;
+    if backup.step(-1)? != StepResult::Done {
+        return Err(DbError::BackupIncomplete);
+    }
+    Ok(())
+}
+
 fn backup(source: &Connection, data_dir: &Path, version: i32) -> Result<(), DbError> {
     let directory = data_dir.join("backups");
     fs::create_dir_all(&directory)?;
@@ -292,13 +301,7 @@ fn backup(source: &Connection, data_dir: &Path, version: i32) -> Result<(), DbEr
 
     // 备份完成后才发布，避免中断留下的文件挤掉可用备份。
     let copy = || -> Result<(), DbError> {
-        {
-            let mut target = super::open_sqlite(&pending, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let backup = Backup::new(source, &mut target)?;
-            if backup.step(-1)? != StepResult::Done {
-                return Err(DbError::BackupIncomplete);
-            }
-        }
+        snapshot(source, &pending)?;
         fs::rename(&pending, &destination)?;
         Ok(())
     };

@@ -1,5 +1,6 @@
 //! 主库与缩略图库的连接管理。
 
+pub mod backup;
 pub mod migrate;
 pub mod repo;
 mod search;
