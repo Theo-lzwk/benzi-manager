@@ -36,6 +36,7 @@ export function DetailDrawer({
   workId,
   close,
   onFilterTag,
+  onFilterSeries,
   onChanged,
   openViewer,
   refresh,
@@ -46,6 +47,7 @@ export function DetailDrawer({
 }: {
   workId: WorkId;
   close: () => void;
+  onFilterSeries: (series: { seriesId: number; name: string }) => void;
   onFilterTag: (tag: TagDto) => void;
   onChanged: (id: WorkId) => void;
   openViewer: (id: EditionId, title: string) => void;
@@ -332,7 +334,13 @@ export function DetailDrawer({
               <ul className="detail-entries">
                 {detail.series.map((series) => (
                   <li key={series.seriesId}>
-                    {series.name}
+                    <button
+                      type="button"
+                      className="library-link"
+                      onClick={() => onFilterSeries(series)}
+                    >
+                      {series.name}
+                    </button>
                     {series.ordinal !== null && (
                       <span className="muted"> #{series.ordinal}</span>
                     )}

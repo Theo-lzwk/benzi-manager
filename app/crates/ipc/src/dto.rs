@@ -75,6 +75,13 @@ wire_enums! {
     SuggestionOrigin { Filename, Title }
 }
 
+// 兼容旧版 RootDto 往返。外层 None 仅表示旧数据缺字段，内层 None 表示显式 null。
+fn present_copy_time<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<i64>>, D::Error> {
+    Option::<i64>::deserialize(deserializer).map(Some)
+}
+
 macro_rules! wire_structs {
     ($($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),+ $(,)? })+) => {$(
         #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
@@ -137,6 +144,9 @@ wire_structs! {
         last_full_scan_at: Option<i64>,
         #[ts(type = "number | null")]
         last_check_at: Option<i64>,
+        #[serde(default, deserialize_with = "present_copy_time", skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable, type = "number | null")]
+        index_copy_at: Option<Option<i64>>,
         scanning: bool,
     }
     LibraryQuery {

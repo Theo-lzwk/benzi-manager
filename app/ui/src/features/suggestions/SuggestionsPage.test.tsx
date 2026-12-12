@@ -69,8 +69,8 @@ test("侧栏显示初始建议数，并在建议变更和作品移除时重新�
   });
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
   const pending = await nav.findByRole("button", { name: "待确认 4" });
-  expect(pending.previousElementSibling).toBe(
-    nav.getByRole("button", { name: "资料库" }),
+  expect(pending.parentElement?.previousElementSibling).toBe(
+    nav.getByRole("button", { name: "标签" }),
   );
   expect(pending.nextElementSibling).toBe(
     nav.getByRole("button", { name: "标签设置" }),
