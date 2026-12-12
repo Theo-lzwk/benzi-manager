@@ -68,6 +68,52 @@ pub(super) fn app_window_close<R: Runtime>(
     )
 }
 
+#[derive(Default)]
+pub(crate) struct WindowMode(Mutex<bool>);
+
+impl WindowMode {
+    fn decorate<E>(
+        &self,
+        decorated: bool,
+        apply: impl FnOnce(bool) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut hidden = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        apply(decorated)?;
+        *hidden = !decorated;
+        Ok(())
+    }
+
+    fn restore<E>(&self, apply: impl FnOnce(bool) -> Result<(), E>) -> Result<(), E> {
+        self.decorate(true, apply)
+    }
+}
+
+pub(super) fn restore_on_exit<R: Runtime>(app: &AppHandle<R>) {
+    if let (Some(window), Some(mode)) = (
+        app.get_webview_window("main"),
+        app.try_state::<WindowMode>(),
+    ) {
+        if let Err(err) = mode.restore(|value| window.set_decorations(value)) {
+            log::warn!("退出时无法恢复标题栏：{err}");
+        }
+    }
+}
+
+pub(super) fn app_window_decorations<R: Runtime>(
+    app: AppHandle<R>,
+    args: benzi_ipc::WindowDecorationsArgs,
+) -> Result<(), IpcError> {
+    let window = main_window(&app)?;
+    app.state::<WindowMode>()
+        .decorate(args.decorated, |value| {
+            if !window.is_fullscreen()? {
+                window.set_decorations(value)?;
+            }
+            Ok(())
+        })
+        .map_err(ipc_error)
+}
+
 pub(super) fn window_set_fullscreen<R: Runtime>(
     app: AppHandle<R>,
     args: benzi_ipc::SetFullscreenArgs,
@@ -75,6 +121,7 @@ pub(super) fn window_set_fullscreen<R: Runtime>(
     let window = main_window(&app)?;
     #[cfg(windows)]
     let result = set_windows_fullscreen(
+        &app.state::<WindowMode>(),
         args.fullscreen,
         |fullscreen| window.set_fullscreen(fullscreen),
         |decorated| window.set_decorations(decorated),
@@ -86,11 +133,13 @@ pub(super) fn window_set_fullscreen<R: Runtime>(
 
 #[cfg(any(windows, test))]
 fn set_windows_fullscreen<E>(
+    mode: &WindowMode,
     fullscreen: bool,
     set_fullscreen: impl Fn(bool) -> Result<(), E>,
     set_decorations: impl Fn(bool) -> Result<(), E>,
 ) -> Result<(), E> {
-    // 保留窗口有装饰时的原生 placement，退出时先恢复装饰再还原它。
+    // 全屏期间保留进入前的装饰偏好，退出时先恢复装饰再还原窗口位置。
+    let hidden = mode.0.lock().unwrap_or_else(|err| err.into_inner());
     if fullscreen {
         set_fullscreen(true)?;
         if let Err(error) = set_decorations(false) {
@@ -98,7 +147,7 @@ fn set_windows_fullscreen<E>(
             return Err(error);
         }
     } else {
-        set_decorations(true)?;
+        set_decorations(!*hidden)?;
         if let Err(error) = set_fullscreen(false) {
             let _ = set_decorations(false);
             return Err(error);
@@ -126,6 +175,9 @@ pub(super) fn show_main<R: Runtime>(app: &AppHandle<R>) {
 
 pub(super) fn install<R: Runtime>(window: &WebviewWindow<R>) -> anyhow::Result<()> {
     let app = window.app_handle();
+    let mode = WindowMode::default();
+    mode.restore(|value| window.set_decorations(value))?;
+    app.manage(mode);
     app.manage(CloseRequests::default());
     let handle = app.clone();
     window.on_window_event(move |event| {
@@ -181,6 +233,7 @@ mod tests {
         let calls = RefCell::new(Vec::new());
         for fullscreen in [true, false] {
             set_windows_fullscreen(
+                &WindowMode::default(),
                 fullscreen,
                 |value| {
                     calls.borrow_mut().push(("fullscreen", value));
@@ -200,6 +253,43 @@ mod tests {
                 ("decorations", false),
                 ("decorations", true),
                 ("fullscreen", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn startup_and_reader_restore_decorations_around_fullscreen() {
+        let calls = RefCell::new(Vec::new());
+        let decorate = |value| {
+            calls.borrow_mut().push(("decorations", value));
+            Ok::<(), ()>(())
+        };
+        let mode = WindowMode::default();
+        mode.restore(decorate).unwrap();
+        mode.decorate(false, decorate).unwrap();
+        for fullscreen in [true, false] {
+            set_windows_fullscreen(
+                &mode,
+                fullscreen,
+                |value| {
+                    calls.borrow_mut().push(("fullscreen", value));
+                    Ok(())
+                },
+                decorate,
+            )
+            .unwrap();
+        }
+        mode.decorate(true, decorate).unwrap();
+        assert_eq!(
+            *calls.borrow(),
+            [
+                ("decorations", true),
+                ("decorations", false),
+                ("fullscreen", true),
+                ("decorations", false),
+                ("decorations", false),
+                ("fullscreen", false),
+                ("decorations", true)
             ]
         );
     }

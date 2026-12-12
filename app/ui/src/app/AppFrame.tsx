@@ -302,7 +302,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           <nav aria-label="主导航">
             {link("library", "资料库", "library")}
             {link("history", "阅读历史", "history")}
-            {link("favorites", "收藏", "bookmark")}
+            {link("favorites", "收藏", "star")}
             <button
               type="button"
               aria-expanded={tagsOpen}
@@ -511,6 +511,22 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         <Viewer
           key={`viewer-${reading.editionId}`}
           ref={viewer}
+          drawer={{
+            store,
+            preview,
+            refresh: detailRefresh,
+            suggestionsRevision,
+            refreshSuggestions,
+            onFilterTag: showOnly,
+            onFilterSeries: showOnly,
+            onChanged: (id) =>
+              changeLibrary({
+                added: [],
+                removed: [],
+                updated: [id],
+                reset: false,
+              }),
+          }}
           editionId={reading.editionId}
           title={reading.title}
           startPage={reading.startPage}

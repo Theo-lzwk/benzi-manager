@@ -179,7 +179,7 @@ function Card({
         <span className="favorite-preview">
           {missing ? (
             <>
-              <Icon name="bookmark" />
+              <Icon name="star" fill="var(--accent)" />
               找不到这一页
             </>
           ) : near && preview ? (
