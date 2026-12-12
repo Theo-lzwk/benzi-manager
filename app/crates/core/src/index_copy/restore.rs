@@ -1,6 +1,8 @@
 use super::{CopySummary, IndexCopy, Work};
 use crate::{
-    db::repo::{jobs, normalize, roots, tags, EditionId, RootId, WorkId},
+    db::repo::{
+        jobs, normalize, roots, suggestions, tag_aliases::Aliases, tags, EditionId, RootId, WorkId,
+    },
     error::DbError,
     jobs::now_ms,
     query::search_fold,
@@ -120,6 +122,7 @@ pub fn restore(
         }
     }
     let mut count = 0;
+    let aliases = Aliases::load(tx)?;
     let mut restored = 0;
     for w in &copy.works {
         let Some(mut matches) = groups.remove(&w.key) else {
@@ -157,6 +160,7 @@ pub fn restore(
             .collect::<std::collections::BTreeSet<_>>()
         {
             restore_work(tx, id, w, now)?;
+            suggestions::prune_blocked(tx, id, &aliases)?;
             restored += 1;
         }
         for p in &w.progress {
