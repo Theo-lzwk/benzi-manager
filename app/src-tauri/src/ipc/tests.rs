@@ -1315,7 +1315,10 @@ fn edition_reveal_passes_verified_folder_and_archive_to_explorer() {
     call::<()>(&window, "pages_reveal", page.clone());
     assert_eq!(
         ARGUMENTS.lock().unwrap().pop().unwrap(),
-        format!("/select,\"{}\"", crate::paths::display_path(&image))
+        format!(
+            "/select,\"{}\"",
+            crate::paths::display_path(&image.canonicalize().unwrap())
+        )
     );
     let info = call::<benzi_ipc::PageInfo>(&window, "pages_info", page);
     assert_eq!(info.format, benzi_ipc::PageFormat::Bmp);
