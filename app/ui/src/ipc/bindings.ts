@@ -129,6 +129,8 @@ export type ScanStatus = "ok" | "partial" | "failed" | "cancelled";
 
 export type ScanSummary = { jobId: JobId, rootId: RootId, mode: ScanMode, status: ScanStatus, durationMs: number, added: number, updated: number, missing: number, relinked: number, issues: number, };
 
+export type Segment = { text: string, gloss: string | null, };
+
 export type SeriesCount = { seriesId: number, name: string, count: number, };
 
 export type SeriesSource = "manual" | "folder" | "rule";
@@ -215,6 +217,8 @@ export type TagsRenameArgs = { tagId: TagId, name: string, };
 
 export type TagsUsageArgs = { namespace: TagNamespace | null, query: string | null, cursor: number | null, limit: number, };
 
+export type TextGlossArgs = { texts: Array<string>, };
+
 export type ThumbReady = { items: Array<ThumbReadyItem>, };
 
 export type ThumbReadyItem = { editionId: EditionId, rev: string, };
@@ -267,6 +271,7 @@ export const commands = {
   volumesList: (): Promise<Array<VolumeDto>> => call("volumes_list"),
   libraryQuery: (args: LibraryQuery): Promise<LibraryQueryResult> => call("library_query", { args }),
   libraryFacets: (args: LibraryQuery): Promise<LibraryFacets> => call("library_facets", { args }),
+  textGloss: (args: TextGlossArgs): Promise<Array<Array<Segment>>> => call("text_gloss", { args }),
   libraryCards: (args: CardsArgs): Promise<Array<WorkCard>> => call("library_cards", { args }),
   workGet: (args: WorkArgs): Promise<WorkDetail> => call("work_get", { args }),
   workSetRating: (args: SetRatingArgs): Promise<null> => call("work_set_rating", { args }),

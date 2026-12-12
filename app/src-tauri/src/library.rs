@@ -152,6 +152,28 @@ impl Service {
         self.db.read(|conn| read(conn, &query)).map_err(database)
     }
 
+    pub(crate) fn text_gloss(
+        &self,
+        args: wire::TextGlossArgs,
+    ) -> Result<Vec<Vec<wire::Segment>>, IpcError> {
+        if args.texts.len() > 500 {
+            return Err(error(ErrorCode::InvalidArgument).with_detail("每次最多请求 500 条注音"));
+        }
+        Ok(args
+            .texts
+            .iter()
+            .map(|text| {
+                benzi_core::gloss::annotate(text)
+                    .into_iter()
+                    .map(|part| wire::Segment {
+                        text: part.text,
+                        gloss: part.gloss,
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
     pub(crate) fn library_cards(
         &self,
         args: wire::CardsArgs,

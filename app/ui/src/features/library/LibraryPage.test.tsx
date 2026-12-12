@@ -10,9 +10,11 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { writeUiPref } from "../../state/uiPrefs";
 import { App } from "../../App";
 import { TILE_HEIGHT } from "../../components/VirtualGrid";
 import {
+  commands,
   EVENTS,
   type CardsArgs,
   type IpcError,
@@ -864,4 +866,50 @@ test("筛选失败后收起旧结果，重试使用当前筛选", async () => {
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await screen.findByText("サンプル作品 00019");
   expect(screen.queryByText("サンプル作品 00001")).toBeNull();
+});
+
+test("默认不查词，打开后封面墙批量注音，列表、详情和阅读器复用结果", async () => {
+  mockIPC(createLibraryMock(6, lifetime.signal), { shouldMockEvents: true });
+  const lookup = vi.spyOn(commands, "textGloss");
+  try {
+    render(<App preview={previewCover} />);
+    const wall = await screen.findByRole("listbox", { name: "封面墙" });
+    await within(wall).findByText("サンプル作品 00006");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(wall.querySelector("ruby")).toBeNull();
+    act(() => writeUiPref("display.katakanaGloss", "true"));
+    // 批次发出前关闭，已卸载的标题不再请求。
+    act(() => writeUiPref("display.katakanaGloss", "false"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    act(() => writeUiPref("display.katakanaGloss", "true"));
+    const check = (selector: string) =>
+      waitFor(() =>
+        expect(
+          document.querySelector(selector + " ruby rt")?.textContent,
+          selector,
+        ).toBe("sample"),
+      );
+    await check(".tile-title");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(lookup.mock.calls[0][0].texts).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+    await check(".row-title");
+    fireEvent.keyDown(screen.getByRole("rowgroup"), { key: "Enter" });
+    await check(".detail-overview h3");
+    const detail = screen.getByRole("dialog", { name: "作品详情" });
+    fireEvent.click(within(detail).getByRole("button", { name: "打开" }));
+    await check(".viewer-toolbar h2");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
+  } finally {
+    lookup.mockRestore();
+  }
 });
