@@ -12,6 +12,7 @@ const TABLES:&[(&str,&str)]=&[
     ("work_series","SELECT root_id FROM editions WHERE work_id=ROW.work_id"),
     ("tags","SELECT e.root_id FROM editions e JOIN work_tags t ON t.work_id=e.work_id WHERE t.tag_id=ROW.id UNION SELECT e.root_id FROM editions e JOIN tag_vetoes t ON t.work_id=e.work_id WHERE t.tag_id=ROW.id"),
     ("series","SELECT e.root_id FROM editions e JOIN work_series s ON s.work_id=e.work_id WHERE s.series_id=ROW.id"),
+    ("page_favorites","SELECT root_id FROM editions WHERE work_id=ROW.work_id"),
     ("progress","SELECT root_id FROM editions WHERE id=ROW.edition_id"),
     ("reading_sessions","SELECT root_id FROM editions WHERE id=ROW.edition_id"),
     ("folder_rules","SELECT ROW.root_id"),

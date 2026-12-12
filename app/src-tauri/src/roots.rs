@@ -240,6 +240,14 @@ impl Service {
                     "DELETE FROM settings WHERE key='index.pending.'||?1",
                     [root],
                 )?;
+                let has_favorites: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM page_favorites f JOIN editions e
+                     ON e.work_id=f.work_id WHERE e.root_id=?1 AND
+                     (e.id=f.edition_id OR NOT EXISTS(SELECT 1 FROM editions other
+                      WHERE other.work_id=f.work_id AND other.root_id<>?1)))",
+                    [root],
+                    |row| row.get(0),
+                )?;
                 if !roots::delete(tx, root)? {
                     return Err(DbError::NotFound);
                 }
@@ -255,15 +263,18 @@ impl Service {
                     let kept = exists.query_row([work], |r| r.get::<_, bool>(0))?;
                     if kept { &mut updated } else { &mut removed }.push(wire::WorkId(work.0));
                 }
-                Ok((updated, removed))
+                Ok((updated, removed, has_favorites))
             })
         })();
         drop(removal);
         match changes {
-            Ok((updated, removed)) => {
+            Ok((updated, removed, has_favorites)) => {
                 log::info!("删除根目录 root={} serial={serial:08x}", root.0);
                 manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
                 self.events.changes(vec![], updated, removed);
+                if has_favorites {
+                    self.events.send(crate::events::Event::Favorites);
+                }
                 self.refresh_volume_status();
                 self.wake();
                 Ok(())

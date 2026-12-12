@@ -64,6 +64,8 @@ struct Work {
     vetoes: Vec<TagName>,
     series: Vec<Series>,
     progress: Vec<Progress>,
+    #[serde(default)]
+    favorites: Vec<Favorite>,
     sessions: Vec<Session>,
 }
 #[derive(Deserialize)]
@@ -82,6 +84,14 @@ struct Tag {
 struct Series {
     name: String,
     index: Option<f64>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Favorite {
+    rel_path: String,
+    page_name: String,
+    page_index: u32,
+    created_at: i64,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,6 +171,9 @@ impl IndexCopy {
                     && w.progress.iter().all(|p| {
                         paths.get(p.rel_path.as_str()) == Some(&w.key)
                             && (0..p.page_count).contains(&p.page)
+                    })
+                    && w.favorites.iter().all(|f| {
+                        paths.get(f.rel_path.as_str()) == Some(&w.key) && !f.page_name.is_empty()
                     })
                     && w.sessions.iter().all(|s| {
                         paths.get(s.rel_path.as_str()) == Some(&w.key) && s.pages_turned >= 0

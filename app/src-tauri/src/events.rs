@@ -13,6 +13,7 @@ use std::{
 pub(crate) enum Event {
     Progress(ScanProgress),
     Finished(ScanSummary),
+    Favorites,
     Library(LibraryChanged),
     Suggestions(SuggestionsChanged),
     Thumbs(ThumbReady),
@@ -212,7 +213,7 @@ impl Pending {
                 self.last_suggestions = Some(now);
                 Some(Event::Suggestions(changed))
             }
-            Event::Volume(_) | Event::Services(_) => Some(event),
+            Event::Favorites | Event::Volume(_) | Event::Services(_) => Some(event),
         }
     }
 
