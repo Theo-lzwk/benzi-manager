@@ -1,3 +1,4 @@
+import { GlossTitle } from "../../components/GlossTitle";
 import {
   memo,
   useCallback,
@@ -81,7 +82,7 @@ const Tile = memo(function Tile({
       <Cover card={card} store={store} preview={preview} />
       <div className="tile-label">
         <span className="tile-title" title={card.title}>
-          {card.title}
+          <GlossTitle text={card.title} />
         </span>
         <span className="tile-meta">
           <span>
@@ -278,11 +279,12 @@ export function LibraryPage({
   const { cancel: cancelClick } = clicks;
   useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);
   const grid = view === "grid";
+  const [gloss] = useUiPref("display.katakanaGloss");
   const [density] = useUiPref("gridDensity");
   const [visibleColumns, setColumns] = useListColumns();
   const window = useVirtualWindow(
     ids.length,
-    grid ? TILE_HEIGHT : LIST_ROW_HEIGHT,
+    grid ? TILE_HEIGHT + (gloss === "true" ? 10 : 0) : LIST_ROW_HEIGHT,
     grid ? TILE_WIDTH : undefined,
     TILE_GAP,
     grid && density !== "auto" ? Number(density) : undefined,
@@ -511,7 +513,7 @@ export function LibraryPage({
                     type="button"
                     title={card.title}
                   >
-                    {card.title}
+                    <GlossTitle text={card.title} />
                   </button>
                 ),
                 rating:
