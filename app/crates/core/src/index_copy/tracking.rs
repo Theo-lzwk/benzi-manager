@@ -57,10 +57,21 @@ pub fn due_roots(tx: &Transaction<'_>, cutoff: i64) -> Result<Vec<RootId>, DbErr
     Ok(ids)
 }
 
-/// 在取快照前重新检查并领取到期的根。领取后遇到写入错误，等下次变化再试。
+/// 在取快照前重新检查并领取到期的根。领取后遇到写入错误，等下次变化再试；
+/// 暂时性的共享冲突由调用方用 [`requeue`] 放回。
 pub fn claim_due(tx: &Transaction<'_>, root: RootId, cutoff: i64) -> Result<bool, DbError> {
     Ok(tx.execute(
         "DELETE FROM copy_dirty WHERE root=?1 AND changed<=?2",
         (root, cutoff),
     )? != 0)
+}
+
+/// 把领取后暂时写不成的根放回，`changed` 之后按正常防抖到期。
+/// 期间已有新的变化时保留那条标记。
+pub fn requeue(tx: &Transaction<'_>, root: RootId, changed: i64) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO copy_dirty(root,changed) VALUES(?1,?2) ON CONFLICT(root) DO NOTHING",
+        (root, changed),
+    )?;
+    Ok(())
 }

@@ -15,6 +15,8 @@ use std::{
 };
 
 const DEBOUNCE_MS: i64 = 30_000;
+/// 共享冲突（别的程序正占用副本文件）时，过这么久再试。
+const BUSY_RETRY_MS: i64 = 5 * 60_000;
 
 enum Note {
     Settings,
@@ -169,9 +171,41 @@ impl Service {
             .write(move |tx| index_copy::tracking::claim_due(tx, id, cutoff(flush)))
             .map_err(|e| e.code())?;
         if claimed {
-            index_copy::save_guarded(&self.db, id, &path?, || self.copies.enter_publish())
-                .map_err(|e| e.code())?;
+            let result =
+                index_copy::save_guarded(&self.db, id, &path?, || self.copies.enter_publish());
+            if let Err(error) = result {
+                if sharing_violation(&error) {
+                    // 暂时性的占用：放回标记，过一段时间再试，不等下一次变化。
+                    let changed = now_ms() + BUSY_RETRY_MS - DEBOUNCE_MS;
+                    if let Err(e) = self
+                        .db
+                        .write(move |tx| index_copy::tracking::requeue(tx, id, changed))
+                    {
+                        log::warn!("放回索引副本标记失败 code={}", e.code().as_str());
+                    }
+                }
+                return Err(error.code());
+            }
         }
         Ok(())
+    }
+}
+
+/// Windows 的共享冲突和锁冲突（32、33）是暂时的，其他错误按原规则等下一次变化。
+fn sharing_violation(error: &DbError) -> bool {
+    matches!(error, DbError::Io(e) if matches!(e.raw_os_error(), Some(32 | 33)))
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::*;
+
+    #[test]
+    fn only_sharing_and_lock_violations_are_retried() {
+        for (code, retry) in [(32, true), (33, true), (5, false), (112, false)] {
+            let error = DbError::Io(std::io::Error::from_raw_os_error(code));
+            assert_eq!(sharing_violation(&error), retry, "os={code}");
+        }
+        assert!(!sharing_violation(&DbError::NotFound));
     }
 }
