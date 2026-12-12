@@ -9,7 +9,7 @@ use crate::{
     query::search_fold,
     thumbs::cover_rev,
 };
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashMap},
@@ -347,11 +347,39 @@ pub fn ignore(
     Ok(())
 }
 
-/// 撤销一组忽略记录。
-pub fn unignore(tx: &Transaction<'_>, kind: Kind, key: &str) -> Result<(), DbError> {
-    tx.execute(
-        "DELETE FROM duplicate_ignores WHERE kind=?1 AND key=?2",
-        params![kind.as_str(), key],
-    )?;
+/// 撤销一张卡片的忽略：从记录里去掉这张卡片的成员，剩下不足两个时删除记录。
+/// 疑似组拆开后多张卡片共用一条记录，这样撤销其中一张不会恢复其他卡片。
+pub fn unignore(
+    tx: &Transaction<'_>,
+    kind: Kind,
+    key: &str,
+    members: &[i64],
+) -> Result<(), DbError> {
+    let saved: Option<String> = tx
+        .query_row(
+            "SELECT members FROM duplicate_ignores WHERE kind=?1 AND key=?2",
+            params![kind.as_str(), key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(saved) = saved else { return Ok(()) };
+    let remaining = serde_json::from_str::<Vec<i64>>(&saved)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| !members.contains(id))
+        .collect::<Vec<_>>();
+    if members.is_empty() || remaining.len() < 2 {
+        tx.execute(
+            "DELETE FROM duplicate_ignores WHERE kind=?1 AND key=?2",
+            params![kind.as_str(), key],
+        )?;
+    } else {
+        let json = serde_json::to_string(&remaining)
+            .map_err(|_| DbError::InvalidArgument("版本列表无效"))?;
+        tx.execute(
+            "UPDATE duplicate_ignores SET members=?3 WHERE kind=?1 AND key=?2",
+            params![kind.as_str(), key, json],
+        )?;
+    }
     Ok(())
 }

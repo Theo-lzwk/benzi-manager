@@ -93,7 +93,10 @@ impl Service {
         args: wire::DuplicatesUnignoreArgs,
     ) -> Result<(), IpcError> {
         self.db
-            .write(move |tx| duplicates::unignore(tx, duplicate_kind(args.kind), &args.key))
+            .write(move |tx| {
+                let members = args.members.iter().map(|id| id.0).collect::<Vec<_>>();
+                duplicates::unignore(tx, duplicate_kind(args.kind), &args.key, &members)
+            })
             .map_err(database)
     }
 
