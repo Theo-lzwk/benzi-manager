@@ -8,7 +8,6 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
-  type MouseEvent,
   type Ref,
 } from "react";
 import { hasEditingMenu } from "../../components/editable";
@@ -29,13 +28,15 @@ import { ReaderViewport, fitLabels } from "./ReaderViewport";
 import { pageLabel, pagesIn, screenAt } from "./spread";
 
 const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
-const fullscreenEdgeHeight = 48;
+import "./viewer.css";
+import { useControls } from "./useControls";
+import { ImageInfo, usePageInfo, usePageActions } from "./PageActions";
+import { PageList } from "./PageList";
+import { Menu } from "./Menus";
+const levels = [
+  25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
+];
 const fits = ["window", "width", "original"] as const;
-const fitIcons = {
-  window: "fitWindow",
-  width: "fitWidth",
-  original: "fitOriginal",
-} as const;
 
 function subscribeMotion(listener: () => void) {
   const media = window.matchMedia(reducedMotionQuery);
@@ -81,23 +82,16 @@ export function Viewer({
   }>();
   const [jump, setJump] = useState<string>();
   const [fullscreen, setFullscreen] = useState(false);
-  const [windowControlsHidden, setWindowControlsHidden] = useState(false);
-  const [hoveredEdge, setHoveredEdge] = useState<"toolbar" | "progress">();
-  const [focusedControls, setFocusedControls] = useState<
-    "toolbar" | "progress"
-  >();
-  const [cursorMoving, setCursorMoving] = useState(false);
-  const [draggingProgress, setDraggingProgress] = useState(false);
+  const controls = useControls(pinned === "true");
+  const [panel, setPanel] = useState<"file" | "info" | "view" | "list">();
+  const [zoom, setZoom] = useState<number>();
+  const [rotate, setRotate] = useState(0);
   const [landscapes, setLandscapes] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
   const fullscreenTouched = useRef(false);
   const fullscreenPending = useRef(false);
   const closing = useRef(false);
-  const toolbar = useRef<HTMLElement>(null);
-  const progressBar = useRef<HTMLElement>(null);
-  const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const cursorTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const stage = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -178,68 +172,13 @@ export function Viewer({
 
   useImperativeHandle(ref, () => ({ saveProgress: flushProgress }));
 
-  const scheduleHide = useCallback(() => {
-    clearTimeout(hideTimer.current);
-    if (fullscreen || pinned === "true" || draggingProgress) return;
-    hideTimer.current = setTimeout(() => {
-      const focused = document.activeElement;
-      if (
-        !toolbar.current?.contains(focused) &&
-        !progressBar.current?.contains(focused)
-      )
-        setWindowControlsHidden(true);
-    }, 2000);
-  }, [draggingProgress, fullscreen, pinned]);
-
-  useEffect(() => {
-    scheduleHide();
-    return () => clearTimeout(hideTimer.current);
-  }, [scheduleHide]);
-
-  useEffect(() => () => clearTimeout(cursorTimer.current), []);
-
-  function wakeToolbar() {
-    if (fullscreen) return;
-    setWindowControlsHidden(false);
-    scheduleHide();
-  }
-
-  function clearPointer() {
-    clearTimeout(cursorTimer.current);
-    setHoveredEdge(undefined);
-    setCursorMoving(false);
-  }
-
-  function movePointer(event: MouseEvent<HTMLDivElement>) {
-    if (!fullscreen) {
-      wakeToolbar();
-      return;
-    }
-    const { top, bottom } = event.currentTarget.getBoundingClientRect();
-    const topHeight = Math.max(
-      fullscreenEdgeHeight,
-      toolbar.current?.offsetHeight ?? 0,
-    );
-    setHoveredEdge(
-      event.clientY - top < topHeight
-        ? "toolbar"
-        : event.clientY >= bottom - fullscreenEdgeHeight
-          ? "progress"
-          : undefined,
-    );
-    clearTimeout(cursorTimer.current);
-    setCursorMoving(true);
-    cursorTimer.current = setTimeout(() => setCursorMoving(false), 1000);
-  }
-
   async function setWindowFullscreen(next: boolean) {
     if (fullscreenPending.current) return false;
     fullscreenPending.current = true;
     fullscreenTouched.current = true;
     try {
       await commands.windowSetFullscreen({ fullscreen: next });
-      clearPointer();
-      setWindowControlsHidden(false);
+      controls.reset();
       setFullscreen(next);
       return true;
     } catch (failure) {
@@ -260,7 +199,23 @@ export function Viewer({
     onClose(flushProgress());
   }
 
+  function dismiss() {
+    setPanel(undefined);
+    setJump(undefined);
+    focusStage();
+  }
+  function toggle(next: NonNullable<typeof panel>) {
+    if (panel === next) dismiss();
+    else {
+      setJump(undefined);
+      setPanel(next);
+    }
+  }
   function escape() {
+    if (panel) {
+      dismiss();
+      return;
+    }
     if (fullscreenPending.current) return;
     if (fullscreen) void setWindowFullscreen(false);
     else void close();
@@ -280,6 +235,22 @@ export function Viewer({
     [count, coverAlone, landscapes, spread],
   );
   const screen = locate(page);
+  const result = usePageInfo(editionId, screen.first, !!count);
+  const image = () =>
+    stage.current?.querySelector<HTMLImageElement>(
+      ".viewer-page:first-child img",
+    ) ?? null;
+  const actions = usePageActions({ editionId, page: screen.first }, image);
+  function changeZoom(step: number) {
+    const scale = Number(stage.current?.dataset.scale) || 100;
+    setZoom((value) => {
+      const current = value ?? scale;
+      return step > 0
+        ? (levels.find((level) => level > current + 0.001) ?? 400)
+        : ([...levels].reverse().find((level) => level < current - 0.001) ??
+            25);
+    });
+  }
   const wanted = useMemo(() => {
     if (!count) return [];
     if (spread === "single")
@@ -327,6 +298,10 @@ export function Viewer({
   }
 
   function cycleFit() {
+    if (zoom) {
+      setZoom(undefined);
+      return;
+    }
     setFit(fits[(fits.indexOf(fit) + 1) % fits.length]);
   }
 
@@ -341,6 +316,26 @@ export function Viewer({
 
   function keyDown(event: KeyboardEvent) {
     const target = event.target;
+    if (event.key === "Escape" && panel) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) dismiss();
+      return;
+    }
+    if (event.key === "Tab") controls.wake();
+    if (
+      event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      ["=", "+", "-", "0"].includes(event.key) &&
+      !(target instanceof HTMLInputElement && target.type !== "range")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "0") setZoom(undefined);
+      else changeZoom(event.key === "-" ? -1 : 1);
+      return;
+    }
     if (
       event.altKey ||
       event.ctrlKey ||
@@ -354,7 +349,7 @@ export function Viewer({
 
     const key = event.key.toLowerCase();
     if (
-      fit === "original" &&
+      (zoom || fit === "original") &&
       event.shiftKey &&
       (key === "arrowleft" || key === "arrowright")
     ) {
@@ -370,6 +365,15 @@ export function Viewer({
       case "f11":
         if (!event.repeat && !closing.current)
           void setWindowFullscreen(!fullscreen);
+        break;
+      case "g":
+        if (count && !event.repeat) toggle("list");
+        break;
+      case "i":
+        if (count && !event.repeat) toggle("info");
+        break;
+      case "r":
+        if (!event.repeat) setRotate((v) => (v + 90) % 360);
         break;
       case "f":
         if (!event.repeat) cycleFit();
@@ -397,8 +401,10 @@ export function Viewer({
         go(count - 1);
         break;
       default:
-        if (count && /^\d$/u.test(event.key)) setJump(event.key);
-        else return;
+        if (count && /^\d$/u.test(event.key)) {
+          setPanel("list");
+          setJump(event.key);
+        } else return;
     }
     event.preventDefault();
     event.stopPropagation();
@@ -408,24 +414,31 @@ export function Viewer({
     animation === "true" && !reduceMotion && slide?.first === screen.first
       ? ` viewer-slide-${slide.side}`
       : "";
-  const unpinned = pinned === "false";
-  const toolbarHidden =
-    unpinned &&
-    (fullscreen
-      ? hoveredEdge !== "toolbar" &&
-        focusedControls !== "toolbar" &&
-        jump === undefined
-      : windowControlsHidden);
-  const progressHidden =
-    unpinned &&
-    (fullscreen
-      ? hoveredEdge !== "progress" &&
-        focusedControls !== "progress" &&
-        !draggingProgress
-      : windowControlsHidden);
-  const cursorHidden = fullscreen
-    ? !hoveredEdge && !cursorMoving && !draggingProgress
-    : unpinned && windowControlsHidden;
+  const label = (index: number) => pageLabel(locate(index), count);
+  const name = result?.info?.name.split(/[\\/]/u).pop() ?? "…";
+  const fitText = zoom ? zoom + "%" : fitLabels[fit];
+  function option(
+    text: string,
+    checked: boolean,
+    action: () => void,
+    disabled = false,
+  ) {
+    return (
+      <button
+        key={text}
+        type="button"
+        role="menuitemcheckbox"
+        aria-checked={checked}
+        disabled={disabled}
+        onClick={() => {
+          action();
+          dismiss();
+        }}
+      >
+        {text}
+      </button>
+    );
+  }
   const fullscreenLabel = fullscreen ? "退出全屏" : "全屏";
   const pinLabel = pinned === "true" ? "取消固定" : "固定工具栏";
 
@@ -444,173 +457,150 @@ export function Viewer({
       <div
         className="viewer-layout"
         data-pinned={pinned}
-        data-hidden={cursorHidden}
-        onKeyDownCapture={wakeToolbar}
+        data-panel={panel}
+        data-hidden={controls.cursorHidden && !panel}
         onKeyDown={keyDown}
-        onMouseMove={movePointer}
-        onMouseLeave={clearPointer}
+        onMouseMove={controls.move}
+        onMouseLeave={controls.leave}
+        onMouseDown={(e) => {
+          if (e.target instanceof Element && e.target.closest("button"))
+            e.preventDefault();
+        }}
+        onClickCapture={(e) => {
+          if (
+            e.target instanceof Element &&
+            e.target.closest("button") &&
+            e.detail > 0
+          )
+            focusStage();
+        }}
       >
+        {panel && <div className="viewer-dismiss" onClick={dismiss} />}
         <header
-          className="viewer-toolbar"
-          ref={toolbar}
-          data-hidden={toolbarHidden}
-          onFocus={() => {
-            setFocusedControls("toolbar");
-            wakeToolbar();
-          }}
-          onMouseDown={(event) => {
-            if (
-              fullscreen &&
-              event.target instanceof Element &&
-              event.target.closest("button")
-            )
-              event.preventDefault();
-          }}
-          onClickCapture={(event) => {
-            if (
-              event.detail > 0 &&
-              event.target instanceof Element &&
-              event.target.closest("button")
-            ) {
-              focusStage();
-              wakeToolbar();
-            }
-          }}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) {
-              setFocusedControls(undefined);
-              scheduleHide();
-            }
-          }}
+          className="viewer-toolbar viewer-glass"
+          {...controls.control("top", !!panel && panel !== "list")}
         >
-          <h2 title={title}>{title}</h2>
+          <h2 title={count ? `${title} › ${name} [${label(page)}]` : title}>
+            <span>{title}</span>
+            {!!count && (
+              <>
+                {" "}
+                › <span>{name}</span>
+                <b>[{label(page)}]</b>
+              </>
+            )}
+          </h2>
           {!!count && (
             <>
-              {jump === undefined ? (
+              <div className="viewer-anchor">
                 <button
                   type="button"
-                  title="跳转页码"
-                  onClick={() => setJump(String(page + 1))}
+                  aria-haspopup="menu"
+                  aria-expanded={panel === "file"}
+                  onClick={() => toggle("file")}
                 >
-                  {pageLabel(screen, count)}
+                  文件
                 </button>
-              ) : (
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const target = Number(jump);
-                    if (
-                      !Number.isInteger(target) ||
-                      target < 1 ||
-                      target > count
-                    )
-                      return;
-                    go(target - 1);
-                    setJump(undefined);
-                    focusStage();
-                  }}
+                {panel === "file" && (
+                  <Menu>
+                    {(["reveal", "clipboard", "copy"] as const).map(
+                      (action, i) => (
+                        <button
+                          key={action}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            dismiss();
+                            void actions.run(action);
+                          }}
+                        >
+                          {["打开所在位置", "复制图片", "复制到…"][i]}
+                        </button>
+                      ),
+                    )}
+                  </Menu>
+                )}
+              </div>
+              <div className="viewer-anchor">
+                <button
+                  type="button"
+                  title="图像信息 (I)"
+                  aria-expanded={panel === "info"}
+                  onClick={() => toggle("info")}
                 >
-                  <input
-                    autoFocus
-                    type="number"
-                    aria-label="跳转页码"
-                    min={1}
-                    max={count}
-                    required
-                    value={jump}
-                    onChange={(event) => setJump(event.currentTarget.value)}
-                    onBlur={() => setJump(undefined)}
-                  />
-                  <span> / {count}</span>
-                </form>
-              )}
-              <button
-                type="button"
-                aria-label={`切换适应方式，当前${fitLabels[fit]}`}
-                title={`切换适应方式 (F) · 当前${fitLabels[fit]}`}
-                onClick={cycleFit}
-              >
-                <Icon name={fitIcons[fit]} />
-              </button>
-              <button
-                type="button"
-                aria-label={spread === "double" ? "双页" : "单页"}
-                title={`切换单页或双页 (D) · 当前${spread === "double" ? "双页" : "单页"}`}
-                onClick={toggleSpread}
-              >
-                <Icon
-                  name={spread === "double" ? "doublePage" : "singlePage"}
-                />
-              </button>
-              <button
-                type="button"
-                title="封面单独"
-                aria-label="封面单独"
-                aria-pressed={coverAlone === "true"}
-                disabled={spread === "single"}
-                onClick={() => {
-                  setSlide(undefined);
-                  setCoverAlone(coverAlone === "true" ? "false" : "true");
-                }}
-              >
-                <Icon name="coverAlone" />
-              </button>
-              <button
-                type="button"
-                aria-label="切换阅读方向"
-                title={`切换阅读方向 · 当前${rtl ? "从右到左" : "从左到右"}`}
-                onClick={() => setDirection(rtl ? "ltr" : "rtl")}
-              >
-                <Icon name={rtl ? "arrowLeft" : "arrow"} />
-              </button>
-              <button
-                type="button"
-                title="翻页动画"
-                aria-label="翻页动画"
-                aria-pressed={animation === "true"}
-                onClick={() => {
-                  setSlide(undefined);
-                  setAnimation(animation === "true" ? "false" : "true");
-                }}
-              >
-                <Icon name="pageAnimation" />
-              </button>
+                  信息
+                </button>
+                {panel === "info" && (
+                  <ImageInfo result={result} stage={stage} />
+                )}
+              </div>
+              {/* 书签菜单由 T-P2-026 接入。 */}
+              <div className="viewer-anchor">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={panel === "view"}
+                  onClick={() => toggle("view")}
+                >
+                  视图
+                </button>
+                {panel === "view" && (
+                  <Menu>
+                    {fits.map((mode) =>
+                      option(fitLabels[mode], fit === mode && !zoom, () => {
+                        setFit(mode);
+                        setZoom(undefined);
+                      }),
+                    )}
+                    <hr />
+                    {option("单页", spread === "single", () =>
+                      setSpread("single"),
+                    )}
+                    {option("双页", spread === "double", () =>
+                      setSpread("double"),
+                    )}
+                    {option(
+                      "封面单独",
+                      coverAlone === "true",
+                      () => {
+                        setSlide(undefined);
+                        setCoverAlone(coverAlone === "true" ? "false" : "true");
+                      },
+                      spread === "single",
+                    )}
+                    <hr />
+                    {option("从左到右", !rtl, () => setDirection("ltr"))}
+                    {option("从右到左", rtl, () => setDirection("rtl"))}
+                    {option("翻页动画", animation === "true", () => {
+                      setSlide(undefined);
+                      setAnimation(animation === "true" ? "false" : "true");
+                    })}
+                  </Menu>
+                )}
+              </div>
             </>
           )}
           <button
             type="button"
-            title={`${fullscreenLabel} (F11)`}
+            title={fullscreenLabel + " (F11)"}
             aria-label={fullscreenLabel}
-            onClick={() => {
-              void setWindowFullscreen(!fullscreen);
-            }}
+            onClick={() => void setWindowFullscreen(!fullscreen)}
           >
             <Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} />
           </button>
           <button
             type="button"
-            title={pinLabel}
-            aria-label={pinLabel}
-            aria-pressed={pinned === "true"}
-            onClick={() => {
-              setWindowControlsHidden(false);
-              setPinned(pinned === "true" ? "false" : "true");
-            }}
-          >
-            <Icon name="pin" />
-          </button>
-          <button
-            type="button"
             title="关闭 (Esc)"
             aria-label="关闭"
-            onClick={() => {
-              void close();
-            }}
+            onClick={() => void close()}
           >
             <Icon name="close" />
           </button>
         </header>
         <ReaderViewport
+          zoom={zoom}
+          rotate={rotate}
+          onZoom={changeZoom}
           stage={stage}
           fit={fit}
           first={screen.first}
@@ -625,47 +615,159 @@ export function Viewer({
           ) : count === 0 ? (
             <p role="status">这个版本没有可显示的页面</p>
           ) : (
-            <div key={screen.first} className={`viewer-spread${slideClass}`}>
-              {pagesIn(screen).map((index) => (
-                <PageImage
-                  key={index}
-                  editionId={editionId}
-                  page={index}
-                  load={load}
-                  focusStage={focusStage}
-                />
-              ))}
+            <div
+              key={screen.first}
+              className={`viewer-frame${slideClass}`}
+              data-rotation={rotate}
+            >
+              <div className="viewer-spread">
+                {pagesIn(screen).map((index) => (
+                  <PageImage
+                    key={index}
+                    editionId={editionId}
+                    page={index}
+                    load={load}
+                    focusStage={focusStage}
+                  />
+                ))}
+              </div>
             </div>
           )}
         </ReaderViewport>
-        {!!count && (
-          <ReaderProgress
-            ref={progressBar}
-            hidden={progressHidden}
-            onFocus={() => {
-              setFocusedControls("progress");
-              wakeToolbar();
-            }}
-            onBlur={() => {
-              setFocusedControls(undefined);
-              scheduleHide();
-            }}
-            onDragStart={() => {
-              setDraggingProgress(true);
-              wakeToolbar();
-            }}
-            onDragEnd={() => {
-              setDraggingProgress(false);
-              if (progressBar.current?.contains(document.activeElement))
-                focusStage();
-              wakeToolbar();
-            }}
-            page={page}
-            count={count}
-            rtl={rtl}
-            go={go}
-          />
+        {!!count && edition && (
+          <>
+            {(["left", "right"] as const).map((side) => {
+              const next = (side === "left") === rtl;
+              const text = next ? "下一页" : "上一页";
+              return (
+                <button
+                  type="button"
+                  key={side}
+                  {...controls.control(side)}
+                  className={"viewer-glass viewer-zone viewer-" + side}
+                  title={text}
+                  aria-label={(side === "left" ? "左侧" : "右侧") + text}
+                  onClick={() => {
+                    move(next ? 1 : -1);
+                    focusStage();
+                  }}
+                >
+                  <Icon name={side === "left" ? "previous" : "next"} />
+                </button>
+              );
+            })}
+            {panel === "list" && (
+              <PageList
+                edition={edition}
+                page={page}
+                jump={jump ?? String(page + 1)}
+                select={(index) => {
+                  go(index);
+                  dismiss();
+                }}
+              />
+            )}
+            <footer
+              className="viewer-progress viewer-glass"
+              {...controls.control("bottom", panel === "list")}
+            >
+              <button
+                type="button"
+                title="打开所在位置"
+                aria-label="打开所在位置"
+                onClick={() => void actions.run("reveal")}
+              >
+                <Icon name="folder" />
+              </button>
+              <button
+                type="button"
+                title="页面列表 (G)"
+                aria-label="页面列表"
+                aria-expanded={panel === "list"}
+                onClick={() => toggle("list")}
+              >
+                <Icon name="list" />
+              </button>
+              <div className="viewer-group">
+                <button
+                  type="button"
+                  aria-label="缩小"
+                  title="缩小 (Ctrl+-)"
+                  disabled={zoom === 25}
+                  onClick={() => changeZoom(-1)}
+                >
+                  <Icon name="minus" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={"切换适应方式，当前" + fitText}
+                  title="切换适应方式 (F)"
+                  onClick={cycleFit}
+                >
+                  <Icon name="search" />
+                  {fitText}
+                </button>
+                <button
+                  type="button"
+                  aria-label="放大"
+                  title="放大 (Ctrl+=)"
+                  disabled={zoom === 400}
+                  onClick={() => changeZoom(1)}
+                >
+                  <Icon name="plus" />
+                </button>
+              </div>
+              <button
+                type="button"
+                title="旋转 (R)"
+                aria-label="旋转"
+                onClick={() => setRotate((v) => (v + 90) % 360)}
+              >
+                <Icon name="rotate" />
+              </button>
+              <div className="viewer-group">
+                <button
+                  type="button"
+                  title="上一页"
+                  aria-label="上一页"
+                  onClick={() => move(-1)}
+                >
+                  <Icon name={rtl ? "next" : "previous"} />
+                </button>
+                <button
+                  type="button"
+                  title="下一页"
+                  aria-label="下一页"
+                  onClick={() => move(1)}
+                >
+                  <Icon name={rtl ? "previous" : "next"} />
+                </button>
+              </div>
+              <ReaderProgress
+                label={label}
+                onDragStart={() => controls.setDragging(true)}
+                onDragEnd={() => {
+                  controls.setDragging(false);
+                  focusStage();
+                }}
+                page={page}
+                count={count}
+                rtl={rtl}
+                go={go}
+              />
+              <button
+                type="button"
+                title={pinLabel}
+                aria-label={pinLabel}
+                aria-pressed={pinned === "true"}
+                onClick={() => setPinned(pinned === "true" ? "false" : "true")}
+              >
+                <Icon name="pin" />
+              </button>
+            </footer>
+          </>
         )}
+        {actions.notice}
       </div>
     </Modal>
   );
