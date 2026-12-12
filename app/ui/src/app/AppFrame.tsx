@@ -35,7 +35,7 @@ import {
 } from "../ipc";
 import { FeedbackContext, useFeedback } from "../state/feedback";
 import { LibraryStore } from "../state/libraryStore";
-import { useUiPref } from "../state/uiPrefs";
+import { useUiPref, useSidebarGroup, writeUiPref } from "../state/uiPrefs";
 import { useIpcEvent } from "../state/useIpcEvent";
 import { useResource } from "../state/useResource";
 import { IndexCopyPrompt } from "./IndexCopyPrompt";
@@ -234,15 +234,40 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     info.error &&
     ["database", "db_too_new", "migration_failed"].includes(info.error.code);
   const startup = services ?? info.value?.services;
-  const nav = [
-    { id: "library", label: "资料库", icon: "library" },
-    { id: "suggestions", label: "待确认", icon: "list" },
-    { id: "tags", label: "标签设置", icon: "tag" },
-    { id: "roots", label: "根目录", icon: "folder" },
-    { id: "folders", label: "文件夹含义", icon: "meaning" },
-    { id: "history", label: "阅读历史", icon: "history" },
-    { id: "stats", label: "数据统计", icon: "stats" },
-  ] as const;
+  const [tagsOpen, toggleTags] = useSidebarGroup("tags");
+  const [foldersOpen, toggleFolders] = useSidebarGroup("folders");
+  const [jump, setJump] = useState(0);
+  function showOnly(target: Parameters<typeof filters.showOnly>[0]) {
+    filters.showOnly(target);
+    writeUiPref("filterBarOpen", "true");
+    // 重新挂载以取消尚未提交的搜索及其防抖计时器。
+    setJump((value) => value + 1);
+    setDetail(undefined);
+    setPage("library");
+  }
+  const count = suggestionTotal > 0 && (
+    <span className="sidebar-count">{suggestionTotal}</span>
+  );
+  function link(
+    id: Page,
+    label: string,
+    icon: React.ComponentProps<typeof Icon>["name"],
+  ) {
+    return (
+      <button
+        type="button"
+        aria-current={page === id ? "page" : undefined}
+        onClick={() => {
+          if (id === "roots") roots.reload();
+          setPage(id);
+        }}
+      >
+        <Icon name={icon} />
+        {label}
+        {id === "suggestions" && count}
+      </button>
+    );
+  }
 
   return (
     <div className="app-frame">
@@ -268,20 +293,48 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       <div className="workspace">
         <aside className="sidebar">
           <nav aria-label="主导航">
-            {nav.map(({ id, label, icon }) => (
-              <button
-                key={id}
-                type="button"
-                aria-current={page === id ? "page" : undefined}
-                onClick={() => setPage(id)}
-              >
-                <Icon name={icon} />
-                {label}
-                {id === "suggestions" && suggestionTotal > 0 && (
-                  <span className="sidebar-count">{suggestionTotal}</span>
-                )}
-              </button>
-            ))}
+            {link("library", "资料库", "library")}
+            {link("history", "阅读历史", "history")}
+            {/* T-P2-026 在此加入收藏 */}
+            <button
+              type="button"
+              aria-expanded={tagsOpen}
+              aria-current={
+                !tagsOpen && (page === "tags" || page === "suggestions")
+                  ? "page"
+                  : undefined
+              }
+              onClick={toggleTags}
+            >
+              <Icon name="chevron" />
+              标签{!tagsOpen && count}
+            </button>
+            {tagsOpen && (
+              <div className="sidebar-children">
+                {link("suggestions", "待确认", "list")}
+                {link("tags", "标签设置", "tag")}
+              </div>
+            )}
+            <button
+              type="button"
+              aria-expanded={foldersOpen}
+              aria-current={
+                !foldersOpen && (page === "roots" || page === "folders")
+                  ? "page"
+                  : undefined
+              }
+              onClick={toggleFolders}
+            >
+              <Icon name="chevron" />
+              文件夹
+            </button>
+            {foldersOpen && (
+              <div className="sidebar-children">
+                {link("roots", "根目录", "folder")}
+                {link("folders", "文件夹含义", "meaning")}
+              </div>
+            )}
+            {link("stats", "数据统计", "stats")}
           </nav>
           <div className="sidebar-actions">
             <button
@@ -344,6 +397,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               {page === "library" && (
                 <WorkCountWidth>
                   <LibraryPage
+                    key={jump}
                     store={store}
                     refresh={libraryRefresh}
                     roots={roots.value}
@@ -376,6 +430,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {page === "tags" && (
                 <TagSettingsPage
+                  onFilterTag={showOnly}
                   libraryRevision={libraryRefresh}
                   refreshSuggestions={refreshSuggestions}
                 />
@@ -423,10 +478,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           suggestionsRevision={suggestionsRevision}
           refreshSuggestions={refreshSuggestions}
           close={() => setDetail(undefined)}
-          onFilterTag={(tag) => {
-            filters.setTag(tag, "include");
-            setDetail(undefined);
-          }}
+          onFilterTag={showOnly}
+          onFilterSeries={showOnly}
           preview={preview}
           openViewer={openViewer}
           onChanged={(id) => {

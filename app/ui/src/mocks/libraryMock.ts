@@ -210,6 +210,7 @@ export function createLibraryMock(
       missingCount: 0,
       lastFullScanAt: null,
       lastCheckAt: null,
+      indexCopyAt: null,
       scanning: false,
     };
     roots.set(root.id, root);
@@ -221,6 +222,7 @@ export function createLibraryMock(
     const online = newRoot("X:/示例资料库");
     const offline = newRoot("Y:/示例归档", false);
     online.lastFullScanAt = now - day;
+    online.indexCopyAt = now - 1800000;
     online.lastCheckAt = now - 3_600_000;
     offline.lastFullScanAt = now - 7 * day;
     for (let id = 1; id <= count; id += 1) {
