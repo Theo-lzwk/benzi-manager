@@ -127,6 +127,8 @@ struct Queue {
     words: VecDeque<String>,
     // 直到写入缓存才移除，飞行中的请求也能合并新标题。
     titles: HashMap<String, BTreeSet<String>>,
+    // 整批译文行数对不上时，这些词改为逐个查询。
+    solo: BTreeSet<String>,
     generation: u64,
     running: bool,
     stopped: bool,
@@ -138,6 +140,7 @@ impl Queue {
         self.generation += 1;
         self.words.clear();
         self.titles.clear();
+        self.solo.clear();
     }
 
     fn enqueue(&mut self, word: &str, text: &str) {
@@ -156,6 +159,14 @@ impl Queue {
             let Some(word) = self.words.pop_front() else {
                 break;
             };
+            if self.solo.contains(&word) {
+                if words.is_empty() {
+                    words.push(word);
+                } else {
+                    self.words.push_front(word);
+                }
+                break;
+            }
             len += word.len() * 3 + if words.is_empty() { 0 } else { 3 };
             if len > MAX_URL {
                 if words.is_empty() {
@@ -293,6 +304,20 @@ impl Translator {
             }
             return;
         }
+        // 单个词也解析不出来时记为没有结果，不再反复请求；多个词时拆开重查。
+        let result = match result {
+            Err(ErrorCode::ParseFailed) if words.len() == 1 => Ok(vec![None]),
+            Err(ErrorCode::ParseFailed) => {
+                log::warn!("注音整批对不上，改为逐个查询 count={}", words.len());
+                q.solo.extend(words.iter().cloned());
+                for word in words.into_iter().rev() {
+                    q.words.push_front(word);
+                }
+                q.throttle(Instant::now(), false);
+                return;
+            }
+            other => other,
+        };
         let result = result.and_then(|values| {
             let rows: Vec<_> = words.iter().cloned().zip(values).collect();
             db.write(move |tx| cache::store(tx, &rows, now_ms()))
@@ -305,6 +330,9 @@ impl Translator {
             return;
         }
         q.throttle(Instant::now(), false);
+        for word in &words {
+            q.solo.remove(word);
+        }
         let texts: BTreeSet<_> = words
             .iter()
             .filter_map(|w| q.titles.remove(w))

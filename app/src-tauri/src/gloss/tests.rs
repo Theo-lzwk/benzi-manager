@@ -168,15 +168,45 @@ fn worker_obeys_deadlines_after_success_and_bad_response() {
     let tick = Duration::from_millis(1);
     assert_eq!(step(next - tick), Some(tick));
     assert_eq!(fake.0.borrow().len(), 1);
-    // 模拟服务返回两行，但本批只有一个词，必须整批退避。
-    let before = Instant::now();
+    // 模拟服务返回两行，但本批只有一个词：记为没有结果，不再反复请求。
     assert_eq!(step(next), Some(Duration::ZERO));
-    let retry = worker.lock().unwrap().next.unwrap();
-    assert!(retry >= before + Duration::from_secs(60));
-    assert_eq!(step(retry - tick), Some(tick));
     assert_eq!(fake.0.borrow().len(), 2);
-    assert_eq!(step(retry), Some(Duration::ZERO));
-    assert_eq!(fake.0.borrow().len(), 3);
+    assert_eq!(db.read(|c| cache::lookup(c, "テスト")).unwrap(), Some(None));
+    let later = worker.lock().unwrap().next.unwrap();
+    assert_eq!(step(later), None);
+    assert_eq!(fake.0.borrow().len(), 2);
+    events.stop();
+}
+
+#[test]
+fn mismatched_batch_is_split_into_single_words() {
+    let data = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(data.path()).unwrap();
+    let events = Events::start(|_| {}).unwrap();
+    let worker = Translator::default();
+    let fake = Fake::default();
+    {
+        let mut q = worker.lock().unwrap();
+        for word in ["メイド", "コーヒー", "テスト"] {
+            q.enqueue(word, "合成");
+        }
+    }
+    // 样例响应只有两行，三个词的整批对不上：拆开后逐个请求，不进入 60 秒退避。
+    let mut now = Instant::now();
+    while let Some(delay) = worker.step(&fake, &db, &events, now) {
+        now += delay.max(Duration::from_millis(1));
+        let next = worker.lock().unwrap().next;
+        assert!(next.is_none_or(|n| n <= now + Duration::from_secs(2)));
+    }
+    let urls = fake.0.borrow();
+    assert_eq!(urls.len(), 4);
+    for url in &urls[1..] {
+        let q = url.query_pairs().find(|(k, _)| k == "q").unwrap().1;
+        assert!(!q.contains('\n'));
+    }
+    for word in ["メイド", "コーヒー", "テスト"] {
+        assert!(db.read(|c| cache::lookup(c, word)).unwrap().is_some());
+    }
     events.stop();
 }
 
