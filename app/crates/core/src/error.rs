@@ -50,6 +50,7 @@ error_codes! {
     Cancelled => "cancelled",
     Timeout => "timeout",
     NotImplemented => "not_implemented",
+    OnlineDisabled => "online_disabled",
     Internal => "internal",
 }
 

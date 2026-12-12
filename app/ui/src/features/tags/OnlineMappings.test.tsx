@@ -1,0 +1,94 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { useState } from "react";
+import { OnlineSettingsGroup } from "../../app/OnlineSettingsGroup";
+import { createLibraryMock } from "../../mocks/libraryMock";
+import { OnlineMappings } from "./OnlineMappings";
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  localStorage.clear();
+});
+
+test("在线标签默认关闭，开启后显示来源、许可、下载与更新状态", async () => {
+  const invoke = vi.fn(createLibraryMock(1));
+  mockIPC(invoke);
+  render(<OnlineSettingsGroup />);
+  const toggle = screen.getByRole("switch", { name: "允许在线查找标签" });
+  await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText(/只在你点按钮时联网/)).toBeTruthy();
+  expect(screen.queryByText("下载")).toBeNull();
+  fireEvent.click(toggle);
+  await screen.findByText("未下载");
+  expect(
+    screen.getByText("标签词表来自 EhTagTranslation 项目（CC BY-NC-SA 3.0）"),
+  ).toBeTruthy();
+  expect(invoke.mock.calls.some(([name]) => name === "ehtag_update")).toBe(
+    false,
+  );
+  fireEvent.click(screen.getByText("下载"));
+  await screen.findByText(/版本 6/);
+  expect(screen.getByText("更新")).toBeTruthy();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(screen.queryByText("更新")).toBeNull());
+});
+
+test("词表下载失败可重试", async () => {
+  mockIPC((name) =>
+    name === "online_settings_get"
+      ? { enabled: true, newTagName: "zh", contentLimit: 10 }
+      : { version: null, downloadedAt: null, failed: true },
+  );
+  render(<OnlineSettingsGroup />);
+  await screen.findByText("下载失败");
+  expect(screen.getByText("下载")).toBeTruthy();
+});
+
+function MappingTest() {
+  const [revision, set] = useState(0);
+  return (
+    <OnlineMappings revision={revision} changed={() => set((v) => v + 1)} />
+  );
+}
+test("从词表添加、常用、不导入、改对应与未对照筛选", async () => {
+  const mock = createLibraryMock(1);
+  await mock("online_settings_set", {
+    args: { enabled: true, newTagName: "zh", contentLimit: 10 },
+  });
+  await mock("ehtag_update");
+  mockIPC(mock);
+  render(<MappingTest />);
+  fireEvent.change(await screen.findByRole("searchbox"), {
+    target: { value: "blue" },
+  });
+  fireEvent.click(screen.getByText("搜索词表"));
+  fireEvent.click(await screen.findByText("添加"));
+  fireEvent.click(await screen.findByText("☆ 常用"));
+  await screen.findByText("★ 常用");
+  fireEvent.click(screen.getByRole("button", { name: "不导入" }));
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "不导入" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  fireEvent.click(screen.getByText("改对应"));
+  fireEvent.change(screen.getByLabelText("对应标签名"), {
+    target: { value: "合成作者" },
+  });
+  fireEvent.click(screen.getByText("保存对应"));
+  await screen.findByText(/作者 · 合成作者/);
+  fireEvent.click(screen.getByRole("checkbox"));
+  await screen.findByText("没有未对照的标签");
+  expect(screen.queryByText(/作者 · 合成作者/)).toBeNull();
+});

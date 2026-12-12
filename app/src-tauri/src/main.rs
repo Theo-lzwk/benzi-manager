@@ -12,6 +12,7 @@ mod ipc;
 mod jobs;
 mod library;
 mod logging;
+mod online;
 mod page_actions;
 mod paths;
 mod protocol;
