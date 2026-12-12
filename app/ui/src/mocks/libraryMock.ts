@@ -48,6 +48,7 @@ import {
   type SuggestionsSummaryDto,
   type TagAliasDto,
   type TagAliasDeleteArgs,
+  type GlossSettings,
   type OnlineSettings,
   type GalleryFetchArgs,
   type GallerySearchArgs,
@@ -185,6 +186,7 @@ export function createLibraryMock(
   let jobId = 0;
   let paused = false;
   let nextCover: (() => void) | undefined;
+  let glossSettings: GlossSettings = { enabled: false, source: "dictionary" };
   let online: OnlineSettings = {
     enabled: false,
     newTagName: "zh",
@@ -1211,6 +1213,13 @@ export function createLibraryMock(
           ]);
         return true;
       }
+      case "gloss_settings_get":
+        return glossSettings;
+      case "gloss_settings_set":
+        glossSettings = args as GlossSettings;
+        return glossSettings;
+      case "gloss_cache_clear":
+        return null;
       case "online_settings_get":
         return online;
       case "online_settings_set":

@@ -50,7 +50,7 @@ impl Transport for Web {
         }
         let response = client.execute(req).map_err(|_| ErrorCode::Network)?;
         let status = response.status().as_u16();
-        if matches!(status, 429 | 503) {
+        if matches!(status, 429 | 451 | 503) {
             return Ok((status, String::new()));
         }
         let mut body = String::new();
@@ -101,6 +101,9 @@ fn request(
     drop(state);
     result
         .and_then(|(status, body)| {
+            if status == 451 {
+                return Err(ErrorCode::RegionBlocked);
+            }
             let lower = body.to_ascii_lowercase();
             let limit_message = lower.contains("too many requests")
                 || lower.contains("temporarily banned")
@@ -444,6 +447,7 @@ mod tests {
     #[test]
     fn disabled_and_failures_never_retry() {
         for (status, body, code) in [
+            (451, "Too Many Requests", ErrorCode::RegionBlocked),
             (429, "", ErrorCode::RateLimited),
             (503, "", ErrorCode::RateLimited),
             (200, "Too Many Requests", ErrorCode::RateLimited),

@@ -191,8 +191,10 @@ function LookupDialog({
     } catch (e) {
       const err = toIpcError(e);
       setError(
-        (err.code === "parse_failed" ? "" : err.message + "。") +
-          "搜索失败，可以改为粘贴画廊链接",
+        err.code === "region_blocked"
+          ? "E-Hentai 在你所在的地区不可用（HTTP 451）。可以改用粘贴画廊链接。"
+          : (err.code === "parse_failed" ? "" : err.message + "。") +
+              "搜索失败，可以改为粘贴画廊链接",
       );
     } finally {
       setBusy(false);

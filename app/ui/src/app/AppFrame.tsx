@@ -39,6 +39,7 @@ import {
 import { FeedbackContext, useFeedback } from "../state/feedback";
 import { LibraryStore } from "../state/libraryStore";
 import { useUiPref, useSidebarGroup, writeUiPref } from "../state/uiPrefs";
+import { refreshGloss } from "../components/GlossTitle";
 import { useIpcEvent } from "../state/useIpcEvent";
 import { useResource } from "../state/useResource";
 import { IndexCopyPrompt } from "./IndexCopyPrompt";
@@ -182,6 +183,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const suggestionTotal = suggestions.value?.total ?? 0;
 
   const [favoritesRevision, setFavoritesRevision] = useState(0);
+  useIpcEvent(EVENTS.glossUpdated, ({ texts }) => refreshGloss(texts));
   useIpcEvent(EVENTS.favoritesChanged, () =>
     setFavoritesRevision((n) => n + 1),
   );

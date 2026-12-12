@@ -243,11 +243,12 @@ impl Service {
         if args.texts.len() > 500 {
             return Err(error(ErrorCode::InvalidArgument).with_detail("每次最多请求 500 条注音"));
         }
-        Ok(args
-            .texts
-            .iter()
-            .map(|text| {
-                benzi_core::gloss::annotate(text)
+        Ok(self
+            .gloss
+            .annotate(&self.db, &self.events, &args.texts)?
+            .into_iter()
+            .map(|parts| {
+                parts
                     .into_iter()
                     .map(|part| wire::Segment {
                         text: part.text,
