@@ -192,6 +192,7 @@
   width: 18px;
 }
 .viewer-menu [aria-checked="true"]::before {
+  color: var(--accent);
   content: "✓";
 }
 .viewer-menu hr {

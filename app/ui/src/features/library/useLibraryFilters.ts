@@ -198,6 +198,11 @@ export function useLibraryFilters() {
   }
 
   return {
+    snapshot: state,
+    restoreSnapshot(snapshot: State) {
+      // 默认对象是重置偏好的哨兵，历史恢复也需要持久化空筛选。
+      setState({ ...snapshot, query: { ...snapshot.query } });
+    },
     query,
     tags,
     seriesName,
