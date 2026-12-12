@@ -231,6 +231,11 @@ test("标签跳回资料库并传入包含条件，重置后清除正在使用�
   fireEvent.click(screen.getByRole("button", { name: "恢复界面偏好默认值" }));
   fireEvent.click(screen.getByRole("button", { name: "恢复默认值" }));
   expect(localStorage.getItem("benzi.ui.libraryQuery")).toBeNull();
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByRole("combobox", { name: "搜索作品" });
+  expect(saved().includeTags ?? []).toEqual([]);
+  fireEvent.mouseDown(window, { button: 4 });
+  await screen.findByRole("heading", { name: "日志" });
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await waitFor(() => {
     const last = invoke.mock.calls

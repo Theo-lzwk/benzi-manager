@@ -272,6 +272,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const back = useRef<Entry[]>([]);
   const forward = useRef<Entry[]>([]);
 
+  function resetFilters() {
+    const initial = filters.reset();
+    // 保留页面顺序，避免前进或后退把已重置的筛选重新写入偏好。
+    for (const entry of [...back.current, ...forward.current]) {
+      entry.snapshot = initial;
+    }
+  }
+
   function setPage(next: Page, force = false) {
     if (next === page && !force) return;
     back.current.push({ page, snapshot: filters.snapshot });
@@ -528,7 +536,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 <StatsPage filterTag={showOnly} openViewer={openViewer} />
               )}
               {page === "settings" && (
-                <SettingsPage info={info.value} onReset={filters.reset} />
+                <SettingsPage info={info.value} onReset={resetFilters} />
               )}
             </>
           )}
