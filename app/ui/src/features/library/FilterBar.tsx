@@ -182,15 +182,10 @@ export function activeConditions(
   const conditions: {
     key: string;
     label: string;
-    fields?: Partial<LibraryQuery>;
+    fields: Partial<LibraryQuery>;
   }[] = [];
   const add = (key: string, label: string, fields: Partial<LibraryQuery>) =>
     conditions.push({ key, label, fields });
-  if (query.text)
-    conditions.push({
-      key: "text",
-      label: "搜索：" + query.text,
-    });
   if (query.ratingMin !== null)
     add("min", "评分 ≥ " + query.ratingMin, { ratingMin: null });
   if (query.ratingMax !== null)
@@ -212,12 +207,12 @@ export function activeConditions(
     }
   }
   for (const format of query.formats) {
-    add(format, formatLabels[format], {
+    add(format, "格式：" + formatLabels[format], {
       formats: query.formats.filter((value) => value !== format),
     });
   }
   if (query.status !== "all")
-    add("status", statuses[query.status], { status: "all" });
+    add("status", "状态：" + statuses[query.status], { status: "all" });
   if (query.seriesId !== null)
     add("series", "系列：" + (seriesName ?? query.seriesId), {
       seriesId: null,
@@ -306,6 +301,59 @@ export function useLibraryFacets(
   return open && facets?.query === query ? facets : undefined;
 }
 
+export function ActiveFilters({
+  conditions,
+  update,
+  open,
+}: {
+  conditions: ReturnType<typeof activeConditions>;
+  update: Update;
+  open: () => void;
+}) {
+  if (!conditions.length) return null;
+  return (
+    <div
+      className="filter-chips active-filters"
+      role="group"
+      aria-label="正在筛选"
+    >
+      正在筛选
+      {conditions.map(({ key, label, fields }) => (
+        <span key={key}>
+          <button type="button" title={label} onClick={open}>
+            {label.replace(/^包含 /, "")}
+          </button>
+          <button
+            type="button"
+            aria-label={"移除条件 " + label}
+            onClick={() => update(fields)}
+          >
+            ×
+          </button>
+        </span>
+      ))}
+      <button
+        type="button"
+        onClick={() =>
+          update({
+            includeTags: [],
+            excludeTags: [],
+            seriesId: null,
+            rootId: null,
+            ratingMin: null,
+            ratingMax: null,
+            unrated: false,
+            formats: [],
+            status: "all",
+          })
+        }
+      >
+        全部清除
+      </button>
+    </div>
+  );
+}
+
 export function FilterBar({
   id,
   query,
@@ -314,7 +362,6 @@ export function FilterBar({
   seriesName,
   facets,
   allStatuses,
-  conditions,
   update,
   setTag,
   setSeries,
@@ -327,7 +374,6 @@ export function FilterBar({
   seriesName?: string;
   facets?: LibraryFacets;
   allStatuses?: number;
-  conditions: ReturnType<typeof activeConditions>;
   update: Update;
   setTag: LibraryFilters["setTag"];
   setSeries: LibraryFilters["setSeries"];
@@ -379,18 +425,15 @@ export function FilterBar({
 
   return (
     <section className="filter-bar" id={id} aria-label="筛选条件">
-      {conditions.length > 0 && (
+      {query.text && (
         <div className="filter-chips" role="group" aria-label="已生效条件">
-          {conditions.map(({ key, label, fields }) => (
-            <button
-              type="button"
-              key={key}
-              aria-label={"移除条件 " + label}
-              onClick={() => (fields ? update(fields) : clearText())}
-            >
-              {label} ×
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={clearText}
+            aria-label={"移除条件 搜索：" + query.text}
+          >
+            搜索：{query.text} ×
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -403,7 +446,7 @@ export function FilterBar({
               });
             }}
           >
-            清除全部
+            清除搜索和筛选
           </button>
         </div>
       )}
