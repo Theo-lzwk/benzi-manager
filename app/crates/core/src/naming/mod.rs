@@ -523,12 +523,13 @@ fn parse_with(name: &str, emit: &mut Metadata<'_>) -> ParsedName {
 
 /// 生成文件名结构及标题关键词对应的待确认标签建议。
 pub fn suggest(name: &str) -> Vec<Suggestion> {
-    suggest_with(name, |_| None)
+    suggest_with(name, |_, _| None)
 }
 
 pub(crate) fn suggest_with<'a>(
     name: &str,
-    alias: impl Fn(&str) -> Option<Option<(TagNamespace, &'a str)>>,
+    // 第二个参数为 true 时允许原作推导映射；作者、社团等字段只认用户写下的别名。
+    alias: impl Fn(&str, bool) -> Option<Option<(TagNamespace, &'a str)>>,
 ) -> Vec<Suggestion> {
     use TagNamespace as Ns;
 
@@ -548,10 +549,14 @@ pub(crate) fn suggest_with<'a>(
             _ => 9,
         };
         let canonical = (namespace == Ns::Ip).then(|| canonical_ip(name)).flatten();
-        let (namespace, name, confidence) = match alias(raw)
-            .or_else(|| if raw == name { None } else { alias(name) })
-            .or_else(|| canonical.filter(|value| *value != name).and_then(&alias))
-        {
+        let ip = namespace == Ns::Ip;
+        let (namespace, name, confidence) = match alias(raw, ip)
+            .or_else(|| if raw == name { None } else { alias(name, ip) })
+            .or_else(|| {
+                canonical
+                    .filter(|value| *value != name)
+                    .and_then(|value| alias(value, true))
+            }) {
             Some(Some((namespace, name))) => (namespace, name, 0.9),
             Some(None) => return,
             None => canonical.map_or((namespace, name, confidence), |name| (namespace, name, 0.8)),
