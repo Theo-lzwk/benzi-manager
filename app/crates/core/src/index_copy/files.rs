@@ -9,6 +9,18 @@ const DIRECTORY: &str = ".benzi";
 const INDEX: &str = "index.json.gz";
 const TEMP: &str = "index.json.gz.tmp";
 
+/// 记录写入失败的步骤和系统错误码（不含路径），便于定位。
+fn step<T>(name: &str, result: io::Result<T>) -> io::Result<T> {
+    if let Err(e) = &result {
+        log::warn!(
+            "索引副本写入步骤失败 步骤={name} kind={:?} os={:?}",
+            e.kind(),
+            e.raw_os_error()
+        );
+    }
+    result
+}
+
 /// 仅读一次副本的元数据，返回 Unix 毫秒时间。
 pub fn modified_at(root: &Path) -> Option<i64> {
     let metadata = fs::symlink_metadata(root.join(DIRECTORY).join(INDEX)).ok()?;
@@ -43,11 +55,13 @@ fn pin(path: &Path, writer: bool) -> io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // 禁止删除/改名；目录写句柄互斥。打开重解析点本身再验属性。
+        // 禁止删除/改名，但允许读：资源管理器、搜索索引和杀毒软件会读这个目录，
+        // 不允许读会让写入报共享冲突。多个写入者之间由独占创建的临时文件互斥。
+        // 打开重解析点本身再验属性。
         options
             .custom_flags(0x02000000 | 0x00200000)
             .access_mode(if writer { 0x81 } else { 0x80 })
-            .share_mode(if writer { 2 } else { 3 });
+            .share_mode(3);
     }
     let f = options.open(path)?;
     let meta = f.metadata()?;
@@ -156,18 +170,18 @@ pub(super) fn replace<'a>(
 ) -> io::Result<()> {
     let (dir, tmp) = {
         let Some(_gate) = enter() else { return Ok(()) };
-        let dir = Directory::acquire(root, true)?;
-        dir.target(INDEX)?;
-        let tmp = dir.target(TEMP)?;
+        let dir = step("acquire", Directory::acquire(root, true))?;
+        step("target", dir.target(INDEX))?;
+        let tmp = step("target", dir.target(TEMP))?;
         #[cfg(windows)]
-        hide(&dir.path)?;
+        step("hide", hide(&dir.path))?;
         (dir, tmp)
     };
     // 不截断已有临时文件，它可能有指向资料文件的硬链接。
     match fs::remove_file(&tmp) {
         Ok(()) => (),
         Err(e) if e.kind() == ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
+        Err(e) => return step("remove_tmp", Err(e)),
     }
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -176,8 +190,8 @@ pub(super) fn replace<'a>(
         use std::os::windows::fs::OpenOptionsExt;
         opts.share_mode(0);
     }
-    let mut file = opts.open(dir.target(TEMP)?)?;
-    let result = write(&mut file)
+    let mut file = step("open_tmp", dir.target(TEMP).and_then(|p| opts.open(p)))?;
+    let result = step("write", write(&mut file))
         .and_then(|_| file.flush())
         .and_then(|_| file.sync_all());
     drop(file);
@@ -187,7 +201,7 @@ pub(super) fn replace<'a>(
         let Some(_gate) = enter() else {
             return Ok(false);
         };
-        fs::rename(tmp, dest).map(|()| true)
+        step("rename", fs::rename(tmp, dest)).map(|()| true)
     });
     if !matches!(result, Ok(true)) {
         if let Err(e) = dir.target(TEMP).and_then(fs::remove_file) {
