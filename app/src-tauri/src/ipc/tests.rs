@@ -1677,6 +1677,20 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         .is_empty());
 
     let open_body = json!({"args": {"editionId": edition}});
+    // 对比视图的预览只取页数，不写阅读会话和阅读记录。
+    let preview: OpenEditionResult = call(&window, "edition_preview", open_body.clone());
+    assert_eq!((preview.page_count, preview.start_page), (1, 0));
+    let sessions = service
+        .db
+        .read(|conn| {
+            Ok(
+                conn.query_row("SELECT COUNT(*) FROM reading_sessions", [], |r| {
+                    r.get::<_, i64>(0)
+                })?,
+            )
+        })
+        .unwrap();
+    assert_eq!(sessions, 0);
     let reading: OpenEditionResult = call(&window, "edition_open", open_body.clone());
     assert_eq!(reading.work_id, Some(work));
     assert_eq!((reading.page_count, reading.start_page), (1, 0));

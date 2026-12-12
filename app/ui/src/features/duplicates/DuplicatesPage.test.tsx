@@ -41,7 +41,7 @@ async function mount(count = 6, fail?: string) {
       group.memberIds.push(7);
     }
     if (
-      args[0] === "edition_open" &&
+      args[0] === "edition_preview" &&
       fail === "second" &&
       (result as { editionId: number }).editionId === 2
     )
@@ -51,7 +51,7 @@ async function mount(count = 6, fail?: string) {
         detail: null,
         retryable: true,
       };
-    if (args[0] === "edition_open")
+    if (args[0] === "edition_preview")
       return { ...(result as object), pageCount: 300 };
     return result;
   });
@@ -166,7 +166,7 @@ test("对比入口、版本信息、虚拟页面、同步滚动与三种返回�
   await waitFor(() =>
     expect(document.querySelectorAll(".comparison-grid")).toHaveLength(2),
   );
-  expect(invoke).toHaveBeenCalledWith("edition_open", {
+  expect(invoke).toHaveBeenCalledWith("edition_preview", {
     args: { editionId: 2 },
   });
   const [a, b] = Array.from(

@@ -1416,6 +1416,7 @@ export function createLibraryMock(
         return null;
       }
       case "edition_open":
+      case "edition_preview":
       case "edition_reveal": {
         const { editionId } = args as EditionArgs;
         const card = required(cards.get(editionId), "找不到示例版本");

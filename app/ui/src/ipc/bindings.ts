@@ -352,6 +352,7 @@ export const commands = {
   folderRuleSet: (args: FolderRuleArgs): Promise<JobId> => call("folder_rule_set", { args }),
   editionTrash: (args: EditionArgs): Promise<null> => call("edition_trash", { args }),
   editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),
+  editionPreview: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_preview", { args }),
   editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
   pagesReveal: (args: ProgressArgs): Promise<null> => call("pages_reveal", { args }),
   pagesInfo: (args: ProgressArgs): Promise<PageInfo> => call("pages_info", { args }),
