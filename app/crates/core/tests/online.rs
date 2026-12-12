@@ -19,7 +19,7 @@ fn dictionary_validation() {
     for bad in [
         "{".to_owned(),
         json.replace("6", "99"),
-        json.replace("name", "absent"),
+        json.replace("\"name\"", "\"absent\""),
         json.replace("namespace", "absent"),
         json.replace("data", "absent"),
     ] {

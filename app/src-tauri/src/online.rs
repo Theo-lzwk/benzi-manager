@@ -46,11 +46,12 @@ impl Http for Github {
         let response = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
-            .timeout(timeout)
             .user_agent("Mozilla/5.0")
             .build()
             .map_err(network)?
             .get(url)
+            // 请求级超时覆盖整个响应体，阻塞客户端的默认超时会按每次读取重新计时。
+            .timeout(timeout)
             .send()
             .map_err(network)?;
         match response.status().as_u16() {
@@ -66,7 +67,11 @@ impl Http for Github {
                     .take(LIMIT + 1)
                     .read_to_end(&mut bytes)
                     .map_err(|e| {
-                        error(if e.kind() == std::io::ErrorKind::TimedOut {
+                        let timed_out = e.kind() == std::io::ErrorKind::TimedOut
+                            || e.get_ref()
+                                .and_then(|cause| cause.downcast_ref::<reqwest::Error>())
+                                .is_some_and(reqwest::Error::is_timeout);
+                        error(if timed_out {
                             ErrorCode::Timeout
                         } else {
                             ErrorCode::Io
@@ -144,6 +149,9 @@ fn download(
                 tmp.as_file().sync_all().map_err(io)?;
                 let dict = Dictionary::parse(&fs::read(tmp.path()).map_err(io)?)
                     .map_err(|_| error(ErrorCode::CorruptFile))?;
+                if !enabled()? {
+                    return Err(error(ErrorCode::OnlineDisabled));
+                }
                 tmp.persist(dir.join("db.text.json"))
                     .map_err(|_| error(ErrorCode::Io))?;
                 return Ok(dict);
@@ -339,6 +347,27 @@ mod tests {
                 Ok(Response::Bytes(self.bytes.into()))
             }
         }
+    }
+    #[test]
+    fn disabled_during_validation_preserves_dictionary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("合成词表");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("db.text.json");
+        fs::write(&path, SAMPLE).unwrap();
+        let updated = std::str::from_utf8(SAMPLE)
+            .unwrap()
+            .replace("合成蓝", "合成绿");
+        let fake = Fake {
+            calls: Cell::new(0),
+            location: "https://release-assets.githubusercontent.com/test",
+            bytes: updated.as_bytes(),
+        };
+        let result = download(&dir, &fake, || Ok(fs::read_dir(&dir).unwrap().count() == 1));
+        assert!(matches!(result, Err(e) if e.code == benzi_ipc::ErrorCode::OnlineDisabled));
+        assert_eq!(fake.calls.get(), 2);
+        assert_eq!(fs::read(path).unwrap(), SAMPLE);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     }
     #[test]
     fn download_is_gated_and_atomic() {

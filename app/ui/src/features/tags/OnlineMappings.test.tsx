@@ -53,6 +53,37 @@ test("词表下载失败可重试", async () => {
   expect(screen.getByText("下载")).toBeTruthy();
 });
 
+test("词表搜索失败时可以重试，不显示空结果", async () => {
+  let retry = false;
+  mockIPC((name, payload) => {
+    if (name === "online_settings_get")
+      return { enabled: true, newTagName: "zh", contentLimit: 10 };
+    if (
+      name === "online_tags_map_list" &&
+      payload &&
+      "args" in payload &&
+      payload.args &&
+      typeof payload.args === "object" &&
+      "search" in payload.args &&
+      payload.args.search === "blue" &&
+      !retry
+    ) {
+      retry = true;
+      throw new Error("读取失败");
+    }
+    return [];
+  });
+  render(<MappingTest />);
+  fireEvent.change(await screen.findByRole("searchbox"), {
+    target: { value: "blue" },
+  });
+  fireEvent.click(screen.getByText("搜索词表"));
+  const button = await screen.findByText("搜索失败，重试搜索词表");
+  expect(screen.queryByText(/没有可添加的标签/)).toBeNull();
+  fireEvent.click(button);
+  await screen.findByText(/没有可添加的标签/);
+});
+
 function MappingTest() {
   const [revision, set] = useState(0);
   return (

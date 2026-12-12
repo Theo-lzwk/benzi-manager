@@ -75,12 +75,17 @@ function Panel({
           未对照
         </label>
       </form>
-      {term && (
+      {term && results.error && (
+        <button onClick={results.reload}>搜索失败，重试搜索词表</button>
+      )}
+      {term && !results.error && (
         <div>
           <p className="tag-settings-hint">
-            {results.value?.length
-              ? "可添加的标签（最多显示 50 条）"
-              : "没有可添加的标签，请确认已下载词表。"}
+            {!results.value
+              ? "正在搜索词表…"
+              : results.value.length
+                ? "可添加的标签（最多显示 50 条）"
+                : "没有可添加的标签，请确认已下载词表。"}
           </p>
           {results.value?.map((row) => (
             <Row
