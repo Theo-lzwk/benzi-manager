@@ -139,8 +139,9 @@ export function VirtualList({
                 }}
                 onDoubleClick={(event) => work.doubleClick(event, id)}
                 style={{
+                  height: window.rowHeight,
                   gridTemplateColumns,
-                  transform: "translateY(" + index * LIST_ROW_HEIGHT + "px)",
+                  transform: "translateY(" + index * window.rowHeight + "px)",
                 }}
               >
                 {renderRow(id)}

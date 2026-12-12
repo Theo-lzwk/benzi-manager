@@ -73,6 +73,8 @@ function PrefSwitch({
   description,
 }: {
   name:
+    | "display.fullTitles"
+    | "search.expandIp"
     | "display.katakanaGloss"
     | "reader.coverAlone"
     | "reader.animation"
@@ -173,9 +175,19 @@ export function SettingsPage({
           labels={{ auto: "自动", "5": "5", "6": "6", "8": "8" }}
         />
         <PrefSwitch
+          name="display.fullTitles"
+          label="显示完整标题"
+          description="封面墙标题最多显示 6 行，列表标题最多显示 3 行。"
+        />
+        <PrefSwitch
+          name="search.expandIp"
+          label="搜索包括关联原作"
+          description="例如搜『明日方舟』也会找到 Arknights、アークナイツ、Arknights: Endfield，以及你给标签加的其他名字。"
+        />
+        <PrefSwitch
           name="display.katakanaGloss"
-          label="片假名上方标注英文"
-          description="用词典给标题里的片假名标出英文意思，仅供参考。"
+          label="片假名终结者"
+          description="在标题里的片假名上方用小字标出英文意思（JMdict 词典），只用于显示，不影响标签和搜索。"
         />
         <SettingsRow
           title="列表列"

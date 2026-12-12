@@ -4,6 +4,8 @@ import type { LibraryQuery, TagDto } from "../ipc";
 export const uiPrefValues = {
   theme: ["dark", "light"],
   coverFit: ["crop", "contain"],
+  "display.fullTitles": ["false", "true"],
+  "search.expandIp": ["true", "false"],
   "display.katakanaGloss": ["false", "true"],
   gridDensity: ["auto", "5", "6", "8"],
   filterBarOpen: ["false", "true"],
@@ -278,14 +280,8 @@ export function writeLibraryQuery(query: LibraryQuery, tags: TagDto[]) {
   }
 }
 
-// 设置页按 uiPrefValues 枚举已有控件。搜索开关由 T-P2-031 接入该页。
-const storedPrefs = {
-  ...uiPrefValues,
-  "search.expandIp": ["true", "false"],
-} as const;
 export type PrefName = keyof typeof uiPrefValues;
-type StoredName = keyof typeof storedPrefs;
-export type PrefValue<K extends StoredName> = (typeof storedPrefs)[K][number];
+export type PrefValue<K extends PrefName> = (typeof uiPrefValues)[K][number];
 
 export const closeActionLabels: Record<PrefValue<"closeAction">, string> = {
   ask: "每次询问",
@@ -293,7 +289,7 @@ export const closeActionLabels: Record<PrefValue<"closeAction">, string> = {
   exit: "退出",
 };
 const listeners = new Set<() => void>();
-const unsaved = new Map<StoredName, string>();
+const unsaved = new Map<PrefName, string>();
 
 export function copyDirectory(dir?: string) {
   const key = prefix + "reader.copyDir";
@@ -325,15 +321,15 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-function isPrefValue<K extends StoredName>(
+function isPrefValue<K extends PrefName>(
   name: K,
   value: string | null,
 ): value is PrefValue<K> {
-  return (storedPrefs[name] as readonly (string | null)[]).includes(value);
+  return (uiPrefValues[name] as readonly (string | null)[]).includes(value);
 }
 
-export function readUiPref<K extends StoredName>(name: K): PrefValue<K> {
-  const fallback = storedPrefs[name][0];
+export function readUiPref<K extends PrefName>(name: K): PrefValue<K> {
+  const fallback = uiPrefValues[name][0];
   try {
     const saved = localStorage.getItem(prefix + name);
     const value = unsaved.get(name) ?? saved;
@@ -358,10 +354,7 @@ export function readUiPref<K extends StoredName>(name: K): PrefValue<K> {
   }
 }
 
-export function writeUiPref<K extends StoredName>(
-  name: K,
-  value: PrefValue<K>,
-) {
+export function writeUiPref<K extends PrefName>(name: K, value: PrefValue<K>) {
   try {
     localStorage.setItem(prefix + name, value);
     unsaved.delete(name);
@@ -372,7 +365,7 @@ export function writeUiPref<K extends StoredName>(
   listeners.forEach((listener) => listener());
 }
 
-export function useUiPref<K extends StoredName>(name: K) {
+export function useUiPref<K extends PrefName>(name: K) {
   const value = useSyncExternalStore(subscribe, () => readUiPref(name));
   return [value, (next: PrefValue<K>) => writeUiPref(name, next)] as const;
 }

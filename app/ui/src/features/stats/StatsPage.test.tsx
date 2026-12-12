@@ -171,6 +171,14 @@ test("格式和评分图表的每根柱子都显示类别和数值，包括全�
 });
 
 test("标签跳回资料库并传入包含条件，重置后清除正在使用的条件", async () => {
+  const previous = {
+    text: "合成搜索",
+    includeTags: [3],
+    ratingMin: 8,
+    sort: "title",
+    descending: false,
+  };
+  localStorage.setItem("benzi.ui.libraryQuery", JSON.stringify(previous));
   const tag = {
     id: 1,
     namespace: "personal",
@@ -185,17 +193,49 @@ test("标签跳回资料库并传入包含条件，重置后清除正在使用�
   fireEvent.click(await screen.findByRole("button", { name: "示例标签 2" }));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("library_query", {
-      args: expect.objectContaining({ includeTags: [tag.id], excludeTags: [] }),
+      args: expect.objectContaining({
+        includeTags: [tag.id],
+        excludeTags: [],
+        text: null,
+        ratingMin: null,
+        sort: "title",
+        descending: false,
+      }),
     }),
   );
   expect(
     screen.getByRole("button", { name: "资料库" }).getAttribute("aria-current"),
   ).toBe("page");
+  const saved = () =>
+    JSON.parse(localStorage.getItem("benzi.ui.libraryQuery") ?? "{}");
+  fireEvent.mouseDown(window, { button: 3 });
+  expect(
+    screen
+      .getByRole("button", { name: "数据统计" })
+      .getAttribute("aria-current"),
+  ).toBe("page");
+  await waitFor(() => expect(saved()).toMatchObject(previous));
+  fireEvent.mouseDown(window, { button: 4 });
+  expect(
+    screen.getByRole("button", { name: "资料库" }).getAttribute("aria-current"),
+  ).toBe("page");
+  await waitFor(() =>
+    expect(saved()).toMatchObject({
+      text: null,
+      ratingMin: null,
+      includeTags: [tag.id],
+    }),
+  );
   fireEvent.click(screen.getByRole("button", { name: "设置" }));
   await screen.findByRole("heading", { name: "日志" });
   fireEvent.click(screen.getByRole("button", { name: "恢复界面偏好默认值" }));
   fireEvent.click(screen.getByRole("button", { name: "恢复默认值" }));
   expect(localStorage.getItem("benzi.ui.libraryQuery")).toBeNull();
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByRole("combobox", { name: "搜索作品" });
+  expect(saved().includeTags ?? []).toEqual([]);
+  fireEvent.mouseDown(window, { button: 4 });
+  await screen.findByRole("heading", { name: "日志" });
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await waitFor(() => {
     const last = invoke.mock.calls
