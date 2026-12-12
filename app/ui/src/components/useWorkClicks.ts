@@ -12,6 +12,8 @@ type WorkClickHandlers = {
 // 与 Windows 默认双击间隔和判定范围一致。
 const DOUBLE_CLICK_MS = 500;
 const DOUBLE_CLICK_PX = 4;
+// 单击后稍等再开详情：快速双击直接进阅读器、详情不闪；这么短的等待察觉不到。
+const OPEN_DELAY_MS = 200;
 
 export function useWorkClicks({
   open,
@@ -50,10 +52,15 @@ export function useWorkClicks({
       cancel();
       activate(id, event);
       if (event.ctrlKey || event.shiftKey || event.detail >= 2) return;
-      // 单击立即打开详情；第二次按下若落在刚打开的详情上，仍按双击打开查看器。
-      open(id);
-      if (event.detail !== 1) return;
+      if (event.detail !== 1) {
+        open(id);
+        return;
+      }
+      // 200 ms 后打开详情；500 ms 内在原位置再按一次（落在详情上也算），按双击打开查看器。
       pending.current = id;
+      const opening = setTimeout(() => {
+        if (pending.current === id) open(id);
+      }, OPEN_DELAY_MS);
       const swallow = (next: globalThis.MouseEvent) => {
         next.preventDefault();
         next.stopPropagation();
@@ -81,10 +88,14 @@ export function useWorkClicks({
         setTimeout(stop, DOUBLE_CLICK_MS);
       };
       window.addEventListener("mousedown", second, true);
-      const timer = setTimeout(cancel, DOUBLE_CLICK_MS);
+      const timer = setTimeout(() => {
+        clearTimeout(opening);
+        cancel();
+      }, DOUBLE_CLICK_MS);
       detach.current = () => {
         window.removeEventListener("mousedown", second, true);
         clearTimeout(timer);
+        clearTimeout(opening);
       };
     },
     doubleClick(event: MouseEvent, id: WorkId) {
