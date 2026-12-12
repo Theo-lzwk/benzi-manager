@@ -46,6 +46,7 @@ macro_rules! wire_enums {
 }
 
 wire_enums! {
+    PageFormat { Jpeg, Png, Webp, Gif, Avif, Bmp, Unknown }
     BusType { Usb, Sata, Nvme, Sas, Scsi, Virtual, Unknown }
     ScanMode { Incremental, Full, Verify }
     SortKey { Added, Title, Rating, LastRead, PageCount, Random }
@@ -493,6 +494,16 @@ wire_structs! {
         value: Option<String>,
     }
     EditionArgs { edition_id: EditionId }
+    PageCopyArgs { edition_id: EditionId, page: u32, dir: String }
+    PageCopyResult { path: String }
+    PageInfo {
+        name: String,
+        #[ts(type = "number")]
+        bytes: u64,
+        format: PageFormat,
+        #[ts(type = "number | null")]
+        modified_at: Option<i64>,
+    }
     ProgressArgs { edition_id: EditionId, page: u32 }
     HistoryCursor {
         #[ts(type = "number")]

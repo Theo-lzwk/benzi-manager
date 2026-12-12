@@ -18,7 +18,7 @@ macro_rules! error_codes {
 }
 
 error_codes! {
-    InvalidArgument, NotFound, AlreadyExists, Conflict, PathNotAllowed,
+    InvalidArgument, NotFound, AlreadyExists, Conflict, PathNotAllowed, TargetInLibrary,
     LibraryOffline, RootMissing, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
     PathNotUnicode, Database, DbTooNew, MigrationFailed, Busy, Cancelled,
     Timeout, NotImplemented, Internal,

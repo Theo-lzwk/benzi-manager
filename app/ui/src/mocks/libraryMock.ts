@@ -21,6 +21,7 @@ import {
   type LibraryQueryResult,
   type OpenEditionResult,
   type PauseArgs,
+  type PageCopyArgs,
   type ProgressArgs,
   type RatingSource,
   type RemoveRootArgs,
@@ -1216,6 +1217,21 @@ export function createLibraryMock(
         );
       case "suggestions_rebuild":
         return queueSuggestionJob();
+      case "pages_info": {
+        const { page } = args as ProgressArgs;
+        return {
+          name: `${page + 1}.jpg`,
+          bytes: 123456,
+          format: "jpeg",
+          modifiedAt: null,
+        };
+      }
+      case "pages_copy_to": {
+        const { dir, page } = args as PageCopyArgs;
+        return { path: `${dir}/${page + 1}.jpg` };
+      }
+      case "pages_reveal":
+      case "pages_open_copy_dir":
       case "page_probe":
         return null;
       case "covers_set_viewport": {

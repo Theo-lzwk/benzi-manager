@@ -21,8 +21,8 @@ export function screenAt(
 }
 
 export function pageLabel({ first, last }: Screen, count: number) {
-  const range = first === last ? `${first + 1}` : `${first + 1}–${last + 1}`;
-  return `${range} / ${count}`;
+  const range = first === last ? `${first + 1}` : `${first + 1}-${last + 1}`;
+  return `${range}/${count}`;
 }
 
 export function pagesIn({ first, last }: Screen) {
