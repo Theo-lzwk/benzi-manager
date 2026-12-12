@@ -21,7 +21,7 @@ error_codes! {
     InvalidArgument, NotFound, AlreadyExists, Conflict, PathNotAllowed, TargetInLibrary,
     LibraryOffline, RootMissing, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
     PathNotUnicode, Database, DbTooNew, MigrationFailed, Busy, Cancelled,
-    Timeout, NotImplemented, Internal,
+    Timeout, NotImplemented, OnlineDisabled, Internal,
 }
 
 impl ErrorCode {

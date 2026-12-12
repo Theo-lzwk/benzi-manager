@@ -3,6 +3,7 @@ import { commands, type TagDto } from "../../ipc";
 import { useResource } from "../../state/useResource";
 import { AutoAcceptSettings } from "./AutoAcceptSettings";
 import { ExistingTags } from "./ExistingTags";
+import { OnlineMappings } from "./OnlineMappings";
 import { TagAliases } from "./TagAliases";
 
 export function TagSettingsPage({
@@ -25,6 +26,7 @@ export function TagSettingsPage({
         <h2>标签设置</h2>
       </div>
       <AutoAcceptSettings refresh={refreshSuggestions} />
+      <OnlineMappings revision={revision + libraryRevision} changed={changed} />
       <TagAliases
         aliases={aliases.value}
         failed={!!aliases.error}

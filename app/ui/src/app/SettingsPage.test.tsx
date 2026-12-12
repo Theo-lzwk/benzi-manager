@@ -129,6 +129,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "常规",
     "资料库显示",
     "阅读器",
+    "在线标签",
     "资料库",
     "文件夹评分",
     "扫描与封面",
@@ -138,7 +139,10 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   expect(screen.getAllByRole("heading", { level: 3 })).toEqual(
     groups.map((name) => screen.getByRole("heading", { name, level: 3 })),
   );
-  expect(invoke.mock.calls.map(([name]) => name)).toEqual(["settings_get"]);
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "online_settings_get",
+    "settings_get",
+  ]);
 });
 
 test("设置组收起和展开写入偏好，重新挂载后保留，开关显示开或关", async () => {
@@ -298,6 +302,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
   enter("监控静默秒数");
   await screen.findByText("示例监控更新失败");
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "online_settings_get",
     "settings_get",
     "settings_get",
     "settings_set",
@@ -382,7 +387,10 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
       screen.getByRole("group", { name: "主题" }),
     ).getByRole<HTMLInputElement>("radio", { name: "深色" }).checked,
   ).toBe(true);
-  expect(invoke.mock.calls.map(([name]) => name)).toEqual(["settings_get"]);
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "online_settings_get",
+    "settings_get",
+  ]);
 });
 
 test("数字编辑仅提交合法值，回车后失焦不重复提交", async () => {

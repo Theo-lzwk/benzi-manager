@@ -257,6 +257,16 @@ pub(super) static CONTENT: LazyLock<ContentDictionary> = LazyLock::new(|| {
     }
 });
 
+/// 只接受完整的内容标签写法。
+pub(crate) fn canonical_content(name: &str) -> Option<&'static str> {
+    let key = content_key(name);
+    CONTENT
+        .tags
+        .iter()
+        .find(|(_, aliases)| aliases.iter().any(|a| a.text == key))
+        .map(|(name, _)| name.as_str())
+}
+
 /// 匹配标题中的内置内容标签，每个规范名保留最强的命中。
 pub fn content_tags(title: &str) -> Vec<(String, f32)> {
     let title = content_key(title);

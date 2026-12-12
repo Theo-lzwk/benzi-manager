@@ -224,6 +224,28 @@ fn builtin_variant_veto_and_rejection_block_the_user_alias_target() {
 }
 
 #[test]
+fn online_mapping_changes_filename_suggestions() {
+    let f = Fixture::new();
+    f.seed(1, "[synthetic blue] 合成标题");
+    f.db.write(|tx| {
+        benzi_core::online::set(
+            tx,
+            "artist",
+            "synthetic blue",
+            "map",
+            Some((Ns::Author, "新作者")),
+            1,
+        )
+    })
+    .unwrap();
+    generate(&f.db, &[], || false, |_| {}).unwrap();
+    assert!(f
+        .items(1)
+        .iter()
+        .any(|s| s.namespace == Ns::Author && s.name == "新作者"));
+}
+
+#[test]
 fn user_alias_changes_rebuild_all_works_and_respect_raw_fields_and_whole_values() {
     let f = Fixture::new();
     f.seed(1, "[合成蓝图] 合成蓝图エルフ (蓝图%3A月) [AI生成]");

@@ -37,6 +37,12 @@ macro_rules! ipc_commands {
             async tags_usage(TagsUsageArgs) -> TagUsagePage;
             async tags_merge(TagsMergeArgs) -> u32;
             async tags_rename(TagsRenameArgs) -> TagDto;
+            async online_settings_get() -> OnlineSettings;
+            async online_settings_set(OnlineSettings) -> OnlineSettings;
+            async ehtag_status() -> EhtagStatus;
+            async ehtag_update() -> EhtagStatus;
+            async online_tags_map_list(OnlineListArgs) -> Vec<OnlineTag>;
+            async online_tags_map_set(OnlineMapArgs) -> ();
             async tag_aliases_list() -> Vec<TagAliasDto>;
             async tag_aliases_upsert(TagAliasUpsertArgs) -> TagAliasDto;
             async tag_aliases_delete(TagAliasDeleteArgs) -> ();

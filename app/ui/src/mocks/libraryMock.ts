@@ -48,6 +48,11 @@ import {
   type SuggestionsSummaryDto,
   type TagAliasDto,
   type TagAliasDeleteArgs,
+  type OnlineSettings,
+  type OnlineTag,
+  type OnlineMapArgs,
+  type OnlineListArgs,
+  type EhtagStatus,
   type TagAliasUpsertArgs,
   type TagDto,
   type TagCount,
@@ -178,6 +183,17 @@ export function createLibraryMock(
   let jobId = 0;
   let paused = false;
   let nextCover: (() => void) | undefined;
+  let online: OnlineSettings = {
+    enabled: false,
+    newTagName: "zh",
+    contentLimit: 10,
+  };
+  let status: EhtagStatus = {
+    version: null,
+    downloadedAt: null,
+    failed: false,
+  };
+  const mappings: OnlineTag[] = [];
   let settings: Settings = {
     scanThreads: 4,
     watchQuietSecs: 3,
@@ -1152,6 +1168,73 @@ export function createLibraryMock(
           })
           .slice(0, limit);
         return countTags(matches);
+      }
+      case "online_settings_get":
+        return online;
+      case "online_settings_set":
+        online = args as OnlineSettings;
+        return online;
+      case "ehtag_status":
+        return status;
+      case "ehtag_update":
+        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        status = { version: "6", downloadedAt: Date.now(), failed: false };
+        return status;
+      case "online_tags_map_list": {
+        const { search, unmapped } = args as OnlineListArgs;
+        if (search)
+          return status.version
+            ? ["synthetic blue", "synthetic green"]
+                .filter(
+                  (raw) =>
+                    raw.includes(search) &&
+                    !mappings.some((m) => m.raw === raw),
+                )
+                .map(
+                  (raw) =>
+                    ({
+                      namespace: "artist",
+                      raw,
+                      zh: "合成译名",
+                      encounters: 0,
+                      target: null,
+                      pref: null,
+                    }) satisfies OnlineTag,
+                )
+            : [];
+        return mappings
+          .filter((m) => !unmapped || (!m.target && m.pref !== "skip"))
+          .map((m) => ({ ...m }));
+      }
+      case "online_tags_map_set": {
+        const a = args as OnlineMapArgs;
+        const row = mappings.find(
+          (m) => m.raw === a.raw && m.namespace === a.namespace,
+        );
+        if (!row)
+          mappings.push({
+            namespace: a.namespace,
+            raw: a.raw,
+            zh: "合成译名",
+            encounters: 0,
+            target: null,
+            pref: null,
+          });
+        else if (a.action === "map" && a.target) {
+          row.target = findOrCreateTag({
+            namespace: a.namespaceOverride ?? "author",
+            name: a.target,
+          });
+          const id = aliasFor(a.raw)?.id ?? ++nextAliasId;
+          aliases.set(id, {
+            id,
+            pattern: a.raw,
+            namespace: row.target.namespace,
+            name: row.target.name,
+          });
+          if (row.pref === "skip") row.pref = null;
+        } else row.pref = a.action === "clear" ? null : a.action;
+        return;
       }
       case "tag_aliases_list":
         return [...aliases.values()];

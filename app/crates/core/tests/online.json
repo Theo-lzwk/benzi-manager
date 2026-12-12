@@ -1,0 +1,27 @@
+{
+  "version": 6,
+  "data": [
+    {
+      "namespace": "artist",
+      "data": {
+        "synthetic blue": {
+          "name": "合成蓝"
+        },
+        "unlisted": {
+          "name": "未收录"
+        }
+      }
+    },
+    {
+      "namespace": "female",
+      "data": {
+        "lolicon": {
+          "name": "禁用项"
+        },
+        "elf": {
+          "name": "合成译名"
+        }
+      }
+    }
+  ]
+}

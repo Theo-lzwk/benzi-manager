@@ -19,6 +19,7 @@ import {
   type PrefValue,
 } from "../state/uiPrefs";
 import { useResource } from "../state/useResource";
+import { OnlineSettingsGroup } from "./OnlineSettingsGroup";
 import { BackendSettings } from "./BackendSettings";
 import { readSettings } from "./settingsStorage";
 
@@ -254,6 +255,7 @@ export function SettingsPage({
           description="非全屏阅读时使用阅读器顶栏控制窗口"
         />
       </SettingsGroup>
+      <OnlineSettingsGroup />
       {settings.value ? (
         <BackendSettings initial={settings.value} logs={logs} />
       ) : settings.error ? (
