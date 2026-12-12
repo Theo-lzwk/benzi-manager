@@ -53,6 +53,17 @@ macro_rules! ipc_commands {
             async edition_open(EditionArgs) -> OpenEditionResult;
             reveal_command edition_reveal(EditionArgs) -> ();
             reveal_command pages_reveal(ProgressArgs) -> ();
+            async ads_pages(EditionArgs) -> Vec<u32>;
+            async ads_check(EditionArgs) -> Vec<u32>;
+            async ads_mark(ProgressArgs) -> Vec<u32>;
+            async ads_unmark(ProgressArgs) -> Vec<u32>;
+            async ads_settings() -> AdSettings;
+            async ads_enable(AdEnableArgs) -> ();
+            async ads_delete(AdDeleteArgs) -> ();
+            async ads_export() -> String;
+            async ads_import(AdImportArgs) -> ();
+            async ads_scan() -> ();
+            async ads_cancel() -> ();
             async pages_info(ProgressArgs) -> PageInfo;
             async pages_copy_to(PageCopyArgs) -> PageCopyResult;
             async pages_open_copy_dir(PageCopyResult) -> ();

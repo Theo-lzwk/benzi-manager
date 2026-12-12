@@ -58,6 +58,19 @@
   transform: translate(-50%, -50%);
   width: max-content;
 }
+.viewer-page {
+  position: relative;
+}
+.viewer-ad {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  color: white;
+  background: #952e16;
+  padding: 3px 8px;
+  border-radius: 4px;
+  pointer-events: none;
+}
 .viewer-picture img {
   display: block;
   max-width: none;

@@ -1,4 +1,9 @@
 {
+  "AdSignature": {"id":1,"group":null,"sampleEditionId":1,"samplePage":0,"createdAt":1,"hits":2},
+  "AdSettings": {"enabled":true,"signatures":[]},
+  "AdEnableArgs": {"enabled":false},
+  "AdDeleteArgs": {"id":1},
+  "AdImportArgs": {"json":"{}"},
   "OnlineTag": { "namespace": "artist", "raw": "synthetic blue", "zh": null, "encounters": 0, "target": null, "pref": null },
   "EhtagStatus": { "version": null, "downloadedAt": null, "failed": false },
   "OnlineSettings": { "enabled": false, "newTagName": "zh", "contentLimit": 10 },

@@ -1,3 +1,9 @@
+import type {
+  AdSettings,
+  AdEnableArgs,
+  AdDeleteArgs,
+  AdImportArgs,
+} from "../ipc";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   EVENTS,
@@ -152,6 +158,9 @@ export function createLibraryMock(
   const now = Date.now();
   const day = 86_400_000;
   const roots = new Map<number, RootDto>();
+  const adPages = new Map<number, number[]>();
+  const ads: AdSettings = { enabled: true, signatures: [] };
+  let signatureId = 0;
   const ignoredDuplicates = new Set<string>();
   const cards = new Map<WorkId, WorkCard>();
   const tags = new Map(
@@ -1510,6 +1519,63 @@ export function createLibraryMock(
         );
       case "suggestions_rebuild":
         return queueSuggestionJob();
+      case "ads_pages":
+      case "ads_check":
+        return adPages.get((args as EditionArgs).editionId) ?? [];
+      case "ads_mark":
+      case "ads_unmark": {
+        const { editionId, page } = args as ProgressArgs;
+        const pages = (adPages.get(editionId) ?? []).filter((p) => p !== page);
+        if (name === "ads_mark") {
+          pages.push(page);
+          ads.signatures.push({
+            id: ++signatureId,
+            group: null,
+            sampleEditionId: editionId,
+            samplePage: page,
+            hits: 0,
+            createdAt: Date.now(),
+          });
+        }
+        adPages.set(editionId, pages);
+        return pages;
+      }
+      case "ads_settings":
+        return { ...ads };
+      case "ads_enable":
+        ads.enabled = (args as AdEnableArgs).enabled;
+        return null;
+      case "ads_delete":
+        ads.signatures = ads.signatures.filter(
+          (s) => s.id !== (args as AdDeleteArgs).id,
+        );
+        return null;
+      case "ads_export":
+        return JSON.stringify({
+          version: 1,
+          signatures: ads.signatures.map((s) => ({
+            hash: s.id,
+            group: s.group,
+          })),
+        });
+      case "ads_import": {
+        const data = JSON.parse((args as AdImportArgs).json) as {
+          signatures: { group: string | null }[];
+        };
+        for (const entry of data.signatures)
+          ads.signatures.push({
+            id: ++signatureId,
+            group: entry.group,
+            sampleEditionId: null,
+            samplePage: null,
+            hits: 0,
+            createdAt: Date.now(),
+          });
+        return null;
+      }
+      case "ads_scan":
+      case "ads_cancel":
+        return null;
       case "pages_info": {
         const { page } = args as ProgressArgs;
         return {

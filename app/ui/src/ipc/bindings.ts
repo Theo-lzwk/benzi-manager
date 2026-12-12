@@ -3,6 +3,16 @@
 
 import { call, listenRaw } from "./runtime";
 
+export type AdDeleteArgs = { id: number, };
+
+export type AdEnableArgs = { enabled: boolean, };
+
+export type AdImportArgs = { json: string, };
+
+export type AdSettings = { enabled: boolean, signatures: Array<AdSignature>, };
+
+export type AdSignature = { id: number, group: string | null, sampleEditionId: EditionId | null, samplePage: number | null, createdAt: number, hits: number, };
+
 export type AddRootArgs = { path: string, };
 
 export type AddTagArgs = { workId: WorkId, namespace: TagNamespace, name: string, };
@@ -101,7 +111,7 @@ export type IpcError = { code: ErrorCode, message: string, detail: string | null
 
 export type JobId = number;
 
-export type JobPhase = "scan" | "cover" | "fingerprint" | "verify" | "folder_rules" | "thumbs_gc" | "restore_index";
+export type JobPhase = "scan" | "cover" | "fingerprint" | "verify" | "folder_rules" | "thumbs_gc" | "restore_index" | "ad_check";
 
 export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, applyingFolderRules: boolean, phases: Array<PhaseProgress>, };
 
@@ -353,6 +363,17 @@ export const commands = {
   editionOpen: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_open", { args }),
   editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
   pagesReveal: (args: ProgressArgs): Promise<null> => call("pages_reveal", { args }),
+  adsPages: (args: EditionArgs): Promise<Array<number>> => call("ads_pages", { args }),
+  adsCheck: (args: EditionArgs): Promise<Array<number>> => call("ads_check", { args }),
+  adsMark: (args: ProgressArgs): Promise<Array<number>> => call("ads_mark", { args }),
+  adsUnmark: (args: ProgressArgs): Promise<Array<number>> => call("ads_unmark", { args }),
+  adsSettings: (): Promise<AdSettings> => call("ads_settings"),
+  adsEnable: (args: AdEnableArgs): Promise<null> => call("ads_enable", { args }),
+  adsDelete: (args: AdDeleteArgs): Promise<null> => call("ads_delete", { args }),
+  adsExport: (): Promise<string> => call("ads_export"),
+  adsImport: (args: AdImportArgs): Promise<null> => call("ads_import", { args }),
+  adsScan: (): Promise<null> => call("ads_scan"),
+  adsCancel: (): Promise<null> => call("ads_cancel"),
   pagesInfo: (args: ProgressArgs): Promise<PageInfo> => call("pages_info", { args }),
   pagesCopyTo: (args: PageCopyArgs): Promise<PageCopyResult> => call("pages_copy_to", { args }),
   pagesOpenCopyDir: (args: PageCopyResult): Promise<null> => call("pages_open_copy_dir", { args }),

@@ -1,12 +1,37 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 import { commands, type JobPhase, type JobsSummary } from "../ipc";
 import { StatusBar } from "./StatusBar";
 
 afterEach(() => {
   cleanup();
   clearMocks();
+});
+
+test("广告检查显示完成量并可暂停和继续后台任务", () => {
+  const invoke = vi.fn(() => null);
+  mockIPC(invoke);
+  const jobs: JobsSummary = {
+    queued: [0, 0, 0, 3],
+    running: 1,
+    failed: 0,
+    paused: false,
+    applyingFolderRules: false,
+    phases: [{ phase: "ad_check", queued: 3, running: 1, done: 6, failed: 0 }],
+  };
+  const { rerender } = render(<StatusBar scans={[]} jobs={jobs} />);
+  const bar = screen.getByRole("progressbar", { name: "检查广告页 6 / 10" });
+  expect(bar.getAttribute("value")).toBe("6");
+  fireEvent.click(screen.getByRole("button", { name: "暂停后台任务" }));
+  expect(invoke).toHaveBeenCalledWith("jobs_set_paused", {
+    args: { paused: true },
+  });
+  rerender(<StatusBar scans={[]} jobs={{ ...jobs, paused: true }} />);
+  fireEvent.click(screen.getByRole("button", { name: "继续后台任务" }));
+  expect(invoke).toHaveBeenCalledWith("jobs_set_paused", {
+    args: { paused: false },
+  });
 });
 
 test("恢复阶段排队或运行时显示正在恢复索引，扫描阶段不显示", async () => {

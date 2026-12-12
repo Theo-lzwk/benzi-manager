@@ -1,0 +1,202 @@
+import { useCallback, useRef, useState } from "react";
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsSwitch,
+} from "../../components/SettingsCards";
+import { commands, pageUrl, type EditionId } from "../../ipc";
+import { useFeedback } from "../../state/feedback";
+import { useResource } from "../../state/useResource";
+import { useSettingsGroup } from "../../state/uiPrefs";
+
+export function HiddenAds({
+  editionId,
+  rev,
+  onChange,
+}: {
+  editionId: EditionId;
+  rev: string;
+  onChange?: (id: EditionId, pages: number[]) => void;
+}) {
+  const { report } = useFeedback();
+  const load = useCallback(() => commands.adsPages({ editionId }), [editionId]);
+  const pages = useResource(load);
+  if (!pages.value?.length) return null;
+  async function reject(page: number) {
+    try {
+      const remaining = await commands.adsUnmark({ editionId, page });
+      pages.update(() => remaining);
+      onChange?.(editionId, remaining);
+    } catch (error) {
+      report(error);
+    }
+  }
+  return (
+    <details>
+      <summary>已隐藏 {pages.value.length} 页广告</summary>
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+        {pages.value.map((page) => (
+          <div key={page}>
+            <img
+              loading="lazy"
+              width={96}
+              height={128}
+              style={{ objectFit: "contain", display: "block" }}
+              src={pageUrl(editionId, page, rev)}
+              alt={`第 ${page + 1} 页`}
+            />
+            <button type="button" onClick={() => void reject(page)}>
+              不是广告
+            </button>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+export function AdPreferences() {
+  const [expanded] = useSettingsGroup("ads");
+  return (
+    <SettingsGroup
+      id="ads"
+      icon="singlePage"
+      title="广告页"
+      description="自动识别、检查作品和管理指纹库"
+    >
+      {expanded && <AdControls />}
+    </SettingsGroup>
+  );
+}
+
+export function AdControls() {
+  const settings = useResource(commands.adsSettings);
+  const { report, notify } = useFeedback();
+  const file = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  async function run(task: () => Promise<unknown>, message?: string) {
+    setBusy(true);
+    try {
+      await task();
+      settings.reload();
+      if (message) notify(message);
+    } catch (error) {
+      report(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function download() {
+    const json = await commands.adsExport();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      new Blob([json], { type: "application/json" }),
+    );
+    a.download = "ad-signatures.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  if (!settings.value)
+    return <p role="status">{settings.error?.message ?? "正在读取指纹库…"}</p>;
+  const { enabled, signatures } = settings.value;
+  return (
+    <>
+      <SettingsRow
+        title="自动识别广告页"
+        description="打开作品时检查前 3 页和后 5 页。隐藏广告页不会修改文件。"
+      >
+        <SettingsSwitch
+          label="自动识别广告页"
+          checked={enabled}
+          disabled={busy}
+          onChange={(enabled) =>
+            void run(() => commands.adsEnable({ enabled }))
+          }
+        />
+      </SettingsRow>
+      <SettingsRow
+        title="检查全部作品"
+        description="可在状态栏暂停或继续后台任务。"
+      >
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void run(commands.adsScan, "已安排检查")}
+        >
+          检查全部作品
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void run(commands.adsCancel, "已取消检查")}
+        >
+          取消检查
+        </button>
+      </SettingsRow>
+      <SettingsRow
+        title={`指纹库（${signatures.length}）`}
+        description="导入时按汉化组名称匹配，删除指纹不会取消手工标记。"
+      >
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void run(download)}
+        >
+          导出指纹库
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => file.current?.click()}
+        >
+          导入指纹库
+        </button>
+        <input
+          hidden
+          ref={file}
+          aria-label="指纹库 JSON"
+          type="file"
+          accept=".json,application/json"
+          onChange={(event) => {
+            const selected = event.target.files?.[0];
+            event.target.value = "";
+            if (selected)
+              void run(
+                async () => commands.adsImport({ json: await selected.text() }),
+                "已导入指纹库",
+              );
+          }}
+        />
+      </SettingsRow>
+      {signatures.map((s) => (
+        <SettingsRow
+          key={s.id}
+          title={s.group ?? "未关联汉化组"}
+          description={`命中 ${s.hits} 次 · ${new Date(s.createdAt).toLocaleString()}`}
+        >
+          {s.sampleEditionId !== null && s.samplePage !== null && (
+            <img
+              loading="lazy"
+              width={60}
+              height={80}
+              style={{ objectFit: "contain" }}
+              alt="样例页"
+              src={pageUrl(
+                s.sampleEditionId,
+                s.samplePage,
+                s.createdAt.toString(16),
+              )}
+            />
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(() => commands.adsDelete({ id: s.id }))}
+          >
+            删除
+          </button>
+        </SettingsRow>
+      ))}
+    </>
+  );
+}

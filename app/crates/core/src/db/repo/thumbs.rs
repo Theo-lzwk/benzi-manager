@@ -172,5 +172,9 @@ pub fn prune_orphans(tx: &Transaction<'_>, live: &[EditionId]) -> Result<Orphans
         "DELETE FROM cover_failures WHERE edition_id NOT IN (SELECT value FROM json_each(?1))",
         [&ids],
     )?;
+    tx.execute(
+        "DELETE FROM page_hashes WHERE edition_id NOT IN (SELECT value FROM json_each(?1))",
+        [&ids],
+    )?;
     Ok(OrphansRemoved { covers, failures })
 }

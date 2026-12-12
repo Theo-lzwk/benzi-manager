@@ -1,3 +1,4 @@
+import { AdPreferences } from "../features/ads/Ads";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import { Heart } from "../components/Rating";
@@ -273,6 +274,7 @@ export function BackendSettings({
   }
   return (
     <>
+      <AdPreferences />
       <SettingsGroup
         id="library-storage"
         icon="folder"

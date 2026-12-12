@@ -14,11 +14,13 @@ function Thumbnail({ src }: { src: string }) {
 export function PageList({
   edition,
   page,
+  ads,
   jump,
   select,
 }: {
   edition: OpenEditionResult;
   page: number;
+  ads: ReadonlySet<number>;
   jump: string;
   select: (page: number) => void;
 }) {
@@ -87,11 +89,16 @@ export function PageList({
             <button
               key={index}
               type="button"
-              style={{ left: step * index, width: step }}
+              style={{
+                left: step * index,
+                width: step,
+                opacity: ads.has(index) ? 0.55 : 1,
+              }}
               aria-current={index === page ? "page" : undefined}
               onClick={() => select(index)}
             >
               <Thumbnail src={pageUrl(edition.editionId, index, edition.rev)} />
+              {ads.has(index) && <b>广告</b>}
               {index + 1}
             </button>
           ))}

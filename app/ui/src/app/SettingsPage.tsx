@@ -80,6 +80,7 @@ function PrefSwitch({
     | "reader.coverAlone"
     | "reader.animation"
     | "reader.hideTitleBar"
+    | "reader.showAds"
     | "reader.pinned";
   label: string;
   description: string;
@@ -237,6 +238,11 @@ export function SettingsPage({
           name="reader.animation"
           label="翻页动画"
           description="翻页时显示过渡动画"
+        />
+        <PrefSwitch
+          name="reader.showAds"
+          label="显示广告页"
+          description="翻页和页数统计包含标为广告的页面"
         />
         <PrefSwitch
           name="reader.pinned"
