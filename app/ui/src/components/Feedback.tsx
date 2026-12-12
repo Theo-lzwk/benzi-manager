@@ -125,6 +125,7 @@ export function Modal({
       aria-label={title}
       className={className}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         onClose();
       }}

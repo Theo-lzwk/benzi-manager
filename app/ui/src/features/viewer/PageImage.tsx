@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { unavailableLabels } from "../../components/displays";
 import {
   commands,
@@ -99,11 +100,15 @@ export function PageImage({
   page,
   load,
   focusStage,
+  overlay,
+  loading,
 }: {
   editionId: EditionId;
   page: number;
   load: ReturnType<typeof usePageCache>;
   focusStage: () => void;
+  overlay: HTMLDivElement | null;
+  loading: (page: number, pending: boolean) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
@@ -143,24 +148,34 @@ export function PageImage({
   }, [attempt, editionId, load, page]);
 
   const current = result?.attempt === attempt ? result : undefined;
+  useLayoutEffect(() => {
+    if (current) return;
+    const timer = setTimeout(() => loading(page, true), 300);
+    return () => {
+      clearTimeout(timer);
+      loading(page, false);
+    };
+  }, [current, loading, page]);
   return (
     <div className="viewer-page" data-loading={!current}>
       <div className="viewer-picture" ref={host} />
-      {!current && <p role="status">正在加载页面…</p>}
-      {current?.error && (
-        <div className="viewer-page-error">
-          <p role="alert">这一页无法显示：{current.error}</p>
-          <button
-            type="button"
-            onClick={() => {
-              focusStage();
-              setAttempt(attempt + 1);
-            }}
-          >
-            重试
-          </button>
-        </div>
-      )}
+      {current?.error &&
+        overlay &&
+        createPortal(
+          <div className="viewer-page-error">
+            <p role="alert">这一页无法显示：{current.error}</p>
+            <button
+              type="button"
+              onClick={() => {
+                focusStage();
+                setAttempt(attempt + 1);
+              }}
+            >
+              重试
+            </button>
+          </div>,
+          overlay,
+        )}
     </div>
   );
 }
