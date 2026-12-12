@@ -174,11 +174,40 @@ export function useLibraryFilters() {
     }));
   }
 
+  function showOnly(target: TagDto | { seriesId: number; name: string }) {
+    const { sort, descending, randomSeed } = query;
+    const base = { ...defaultLibraryQuery, sort, descending, randomSeed };
+    setState(
+      "seriesId" in target
+        ? {
+            query: { ...base, seriesId: target.seriesId },
+            seriesName: target.name,
+            tags: [],
+            ready: true,
+          }
+        : {
+            query: { ...base, includeTags: [target.id] },
+            tags: [target],
+            ready: true,
+          },
+    );
+  }
+
   function reset() {
     setState({ query: defaultLibraryQuery, tags: [], ready: true });
   }
 
-  return { query, tags, seriesName, ready, update, setTag, setSeries, reset };
+  return {
+    query,
+    tags,
+    seriesName,
+    ready,
+    update,
+    setTag,
+    setSeries,
+    showOnly,
+    reset,
+  };
 }
 
 export type LibraryFilters = ReturnType<typeof useLibraryFilters>;
