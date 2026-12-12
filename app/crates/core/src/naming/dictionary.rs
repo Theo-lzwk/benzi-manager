@@ -116,11 +116,27 @@ pub(crate) fn is_folder_event(name: &str) -> bool {
 
 #[derive(Default, Deserialize)]
 struct IpFile {
+    names: BTreeMap<String, Official>,
     version: u32,
     aliases: BTreeMap<String, Vec<String>>,
 }
 
+#[derive(Deserialize)]
+struct Official {
+    zh: String,
+    ja: String,
+}
+
+/// 内置原作的三种官方名字。
+#[derive(Clone, Debug)]
+pub struct IpNames {
+    pub en: String,
+    pub zh: String,
+    pub ja: String,
+}
+
 pub(super) struct IpDictionary {
+    pub(super) entries: Vec<(IpNames, Vec<String>)>,
     pub(super) version: u32,
     pub(super) names: HashMap<String, String>,
 }
@@ -129,12 +145,25 @@ pub(super) static IP: LazyLock<IpDictionary> = LazyLock::new(|| {
     let file: IpFile =
         serde_json::from_str(include_str!("../../../../dictionaries/ip.json")).unwrap_or_default();
     let mut names = HashMap::new();
-    for (canonical, aliases) in file.aliases {
+    let mut entries = Vec::new();
+    for (canonical, mut aliases) in file.aliases {
+        if let Some(pair) = file.names.get(&canonical) {
+            aliases.extend([pair.zh.clone(), pair.ja.clone()]);
+            entries.push((
+                IpNames {
+                    en: canonical.clone(),
+                    zh: pair.zh.clone(),
+                    ja: pair.ja.clone(),
+                },
+                aliases.clone(),
+            ));
+        }
         for alias in std::iter::once(&canonical).chain(&aliases) {
             names.insert(super::ip_key(alias), canonical.clone());
         }
     }
     IpDictionary {
+        entries,
         version: file.version,
         names,
     }
