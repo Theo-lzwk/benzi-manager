@@ -2116,3 +2116,20 @@ button.danger {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+.title-gloss rt {
+  font-size: 0.5em;
+  line-height: 1;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.tile-title:has(.title-gloss) {
+  line-height: 21px;
+  min-height: 42px;
+  max-height: 42px;
+}
+.row-title:has(.title-gloss),
+.detail-overview h3:has(.title-gloss),
+.viewer-toolbar h2 span:has(.title-gloss) {
+  line-height: 1.8;
+}

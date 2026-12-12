@@ -56,6 +56,7 @@ const fields = [
   ["theme", "主题", "浅色", "light"],
   ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
   ["coverFit", "封面显示方式", "完整", "contain"],
+  ["display.katakanaGloss", "片假名上方标注英文", null, "true"],
   ["gridDensity", "封面密度", "8", "8"],
   ["reader.direction", "阅读方向", "从右到左", "rtl"],
   ["reader.fit", "适应方式", "适应宽度", "width"],
@@ -80,6 +81,8 @@ function SharedControl({ name }: { name: PrefName }) {
 
 test("遍历界面偏好键，设置控件立即写入并与其他使用同一偏好的控件双向同步", async () => {
   const { container, invoke } = mount();
+  screen.getByText("片假名释义来自 JMdict（EDRDG），CC BY-SA 4.0");
+  screen.getByText("用词典给标题里的片假名标出英文意思，仅供参考。");
   const keys = Object.keys(uiPrefValues).filter(
     (key) => key !== "filterBarOpen",
   );
