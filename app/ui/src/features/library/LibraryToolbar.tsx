@@ -2,6 +2,7 @@ import { Icon } from "../../components/Icon";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
 import type { LibraryQuery, SortKey } from "../../ipc";
 import { DisplayOptions } from "./DisplayOptions";
+import type { SearchAssist } from "../../ipc";
 import { LibrarySearch } from "./LibrarySearch";
 
 export const sortLabels: Record<SortKey, string> = {
@@ -18,6 +19,7 @@ export type LibraryView = "grid" | "list";
 export function LibraryToolbar({
   query,
   search,
+  assist,
   setSearch,
   update,
   view,
@@ -29,6 +31,7 @@ export function LibraryToolbar({
 }: {
   query: LibraryQuery;
   search: string;
+  assist?: SearchAssist;
   setSearch: (text: string) => void;
   update: (fields: Partial<LibraryQuery>) => void;
   view: LibraryView;
@@ -40,7 +43,7 @@ export function LibraryToolbar({
 }) {
   return (
     <div className="library-toolbar" role="group" aria-label="资料库工具栏">
-      <LibrarySearch value={search} onChange={setSearch} />
+      <LibrarySearch assist={assist} value={search} onChange={setSearch} />
       <button
         type="button"
         aria-expanded={filterOpen}

@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use std::collections::HashMap;
 
 /// 用户保存的别名。没有目标表示忽略整个字段。
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagAlias {
     pub id: i64,
     pub pattern: String,
@@ -36,6 +36,35 @@ pub fn list(conn: &Connection) -> Result<Vec<TagAlias>, DbError> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// 返回同名标签或已有别名的目标，用于显示具体的冲突提示。
+pub fn conflict_owner(
+    conn: &Connection,
+    id: Option<i64>,
+    pattern: &str,
+    ns: TagNamespace,
+    name: &str,
+) -> Result<Option<String>, DbError> {
+    let norm = normalize(pattern);
+    let owner = conn.query_row(
+        "SELECT name FROM tag_aliases WHERE pattern_norm=?1 AND id IS NOT ?2 AND name IS NOT NULL
+         UNION ALL SELECT name FROM tags WHERE namespace=?3 AND name_norm=?1 AND name_norm<>?4 LIMIT 1",
+        params![norm.trim(), id, ns, normalize(name).trim()],
+        |row| row.get(0),
+    ).optional()?;
+    if owner.is_some() || ns != TagNamespace::Ip {
+        return Ok(owner);
+    }
+    let mut entries = list(conn)?;
+    entries.retain(|a| Some(a.id) != id);
+    let groups = naming::groups::Groups::with_aliases(conn, &entries)?;
+    Ok(groups.get(ns, pattern).and_then(|g| {
+        g.tags
+            .iter()
+            .find(|(_, other)| normalize(other) != normalize(name))
+            .map(|(_, other)| other.clone())
+    }))
+}
+
 /// 新增或编辑一条别名，并在同一事务中登记全库重建。
 pub fn upsert(
     tx: &Transaction<'_>,
@@ -56,6 +85,11 @@ pub fn upsert(
         |row| row.get::<_, bool>(0),
     )? {
         return Err(DbError::Conflict("已有相同写法的别名"));
+    }
+    if let Some((ns, name)) = target {
+        if conflict_owner(tx, id, pattern, ns, name)?.is_some() {
+            return Err(DbError::Conflict("该名字已被其他标签使用"));
+        }
     }
     let (namespace, name) = target.unzip();
     let alias =
@@ -121,6 +155,13 @@ pub(crate) fn remember_old_name(
          namespace=excluded.namespace,name=excluded.name,updated_at=excluded.updated_at",
         params![from.name, pattern_norm.trim(), namespace, name, now],
     )?;
+    // 跨命名空间的同名映射仍负责把旧结构字段转入目标命名空间。
+    if from.namespace == namespace {
+        tx.execute(
+            "DELETE FROM tag_aliases WHERE namespace=?1 AND name=?2 AND pattern_norm=?3",
+            params![namespace, name, normalize(name).trim()],
+        )?;
+    }
     changed(tx, now)
 }
 
@@ -144,6 +185,19 @@ pub(crate) fn revision(conn: &Connection) -> Result<i64, DbError> {
 pub(crate) struct Aliases(HashMap<String, Option<(TagNamespace, String)>>);
 
 impl Aliases {
+    pub(crate) fn from_list(rows: &[TagAlias]) -> Self {
+        Self(
+            rows.iter()
+                .map(|row| {
+                    (
+                        normalize(&row.pattern).trim().to_owned(),
+                        row.target.clone(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn load(conn: &Connection) -> Result<Self, DbError> {
         let mut stmt =
             conn.prepare_cached("SELECT pattern_norm,namespace,name FROM tag_aliases")?;
@@ -156,7 +210,22 @@ impl Aliases {
                     .transpose()?,
             ))
         })?;
-        Ok(Self(rows.collect::<rusqlite::Result<_>>()?))
+        let mut aliases: HashMap<String, Option<(TagNamespace, String)>> =
+            rows.collect::<rusqlite::Result<_>>()?;
+        // 从非英文内置写法改名后，解析器产出的英文规范名也应转到显示名。
+        let mut resolved = Vec::new();
+        for (pattern, target) in &aliases {
+            if let Some((TagNamespace::Ip, name)) = target {
+                if let Some(canonical) = naming::canonical_ip(pattern) {
+                    resolved.push((normalize(canonical), name.clone()));
+                }
+            }
+        }
+        resolved.sort();
+        for (key, name) in resolved {
+            aliases.entry(key).or_insert(Some((TagNamespace::Ip, name)));
+        }
+        Ok(Self(aliases))
     }
 
     pub(crate) fn get(&self, pattern: &str) -> Option<Option<(TagNamespace, &str)>> {

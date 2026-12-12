@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ConfirmDialog, Modal } from "../../components/Feedback";
 import {
   commands,
+  toIpcError,
   type TagAliasDto,
   type TagDto,
   type TagNamespace,
@@ -31,7 +32,7 @@ async function mergeTargets(
   );
 }
 
-function RenameTag({
+function TagNames({
   source,
   close,
   changed,
@@ -45,7 +46,69 @@ function RenameTag({
   const [target, setTarget] = useState<TagDto>();
   const { report } = useFeedback();
 
-  async function rename(mergeInto?: TagDto) {
+  const [aliases, setAliases] = useState(source.aliases);
+  const [pattern, setPattern] = useState("");
+  const [conflict, setConflict] = useState("");
+  const ip = source.ipNames;
+  const official = ip
+    ? [
+        [ip.zh === ip.ja ? "中 / 日" : "中", ip.zh],
+        ["英", ip.en],
+        ...(ip.zh === ip.ja ? [] : [["日", ip.ja]]),
+      ]
+    : [];
+  const title = "名字 — " + tagLabel(source.tag);
+  async function editAlias(remove?: TagAliasDto) {
+    setBusy(true);
+    setConflict("");
+    try {
+      if (remove) {
+        await commands.tagAliasesDelete({ id: remove.id });
+        setAliases(aliases.filter((a) => a.id !== remove.id));
+      } else {
+        const alias = await commands.tagAliasesUpsert({
+          id: null,
+          namespace: source.tag.namespace,
+          name: source.tag.name,
+          pattern: pattern.trim(),
+        });
+        setAliases([...aliases, alias]);
+        setPattern("");
+      }
+      changed();
+    } catch (error) {
+      const problem = toIpcError(error);
+      if (problem.code === "conflict")
+        setConflict(problem.detail ?? problem.message);
+      else report(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function row(value: string, language?: string, alias?: TagAliasDto) {
+    return (
+      <div
+        key={language ?? alias?.id}
+        style={{ display: "flex", gap: 8, alignItems: "center" }}
+      >
+        {language && <small className="muted">{language}</small>}
+        <span style={{ flex: 1 }}>{value}</span>
+        {value !== source.tag.name && (
+          <button disabled={busy} onClick={() => void rename(undefined, value)}>
+            设为显示名
+          </button>
+        )}
+        {alias && (
+          <button disabled={busy} onClick={() => void editAlias(alias)}>
+            删除
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  async function rename(mergeInto?: TagDto, next = name) {
     setBusy(true);
     try {
       if (mergeInto) {
@@ -55,7 +118,7 @@ function RenameTag({
           toTagId: mergeInto.id,
         });
       } else {
-        const trimmed = name.trim();
+        const trimmed = next.trim();
         const [existing] = await mergeTargets(
           source,
           trimmed,
@@ -90,14 +153,52 @@ function RenameTag({
 
   return (
     <Modal
-      title="改名"
+      title={title}
       className="tag-settings-dialog"
       onClose={() => {
         if (!busy) close();
       }}
     >
-      <h3>改名</h3>
-      <p>{tagLabel(source.tag)}</p>
+      <h3>{title}</h3>
+      <div>
+        显示名 <strong>{source.tag.name}</strong>
+      </div>
+      {ip && (
+        <>
+          <strong>官方名字</strong>
+          {official.map(([language, value]) => row(value, language))}
+        </>
+      )}
+      <strong>其他名字</strong>
+      {aliases
+        .filter(
+          (a) =>
+            !official.some(
+              ([, value]) => normalizeTag(value) === normalizeTag(a.pattern),
+            ),
+        )
+        .map((a) => row(a.pattern, undefined, a))}
+      <form
+        style={{ display: "flex", gap: 8 }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && pattern.trim()) void editAlias();
+        }}
+      >
+        <input
+          style={{ minWidth: 0, flex: 1 }}
+          aria-label="新名字或缩写"
+          placeholder="输入新名字或缩写…"
+          disabled={busy}
+          value={pattern}
+          onChange={(e) => {
+            setPattern(e.target.value);
+            setConflict("");
+          }}
+        />
+        <button disabled={busy || !pattern.trim()}>添加</button>
+      </form>
+      {conflict && <p role="alert">{conflict}</p>}
       <p className="tag-settings-hint">
         同一命名空间内已有同名标签时，会合并到该标签。
       </p>
@@ -110,7 +211,7 @@ function RenameTag({
         }}
       >
         <label>
-          新标签名
+          改显示名为
           <input
             autoFocus
             required
@@ -211,6 +312,16 @@ export function ExistingTags({
           <>
             <div className="tag-settings-item">
               <strong>{tagLabel(item.tag)}</strong>
+              {item.otherNames.length > 0 && (
+                <span
+                  className="tag-settings-hint"
+                  title={item.otherNames.join(" · ")}
+                >
+                  {item.otherNames.slice(0, 4).join(" · ")}
+                  {item.otherNames.length > 4 &&
+                    " 等 " + item.otherNames.length + " 个"}
+                </span>
+              )}
               <button
                 type="button"
                 className="library-link"
@@ -228,10 +339,10 @@ export function ExistingTags({
               <button
                 type="button"
                 disabled={busy}
-                aria-label={`改名 ${item.tag.name}`}
+                aria-label={`名字 ${item.tag.name}`}
                 onClick={() => setRename(item)}
               >
-                改名
+                名字
               </button>
               <button
                 type="button"
@@ -259,7 +370,7 @@ export function ExistingTags({
         )}
       />
       {rename && (
-        <RenameTag
+        <TagNames
           source={rename}
           close={() => setRename(undefined)}
           changed={changed}

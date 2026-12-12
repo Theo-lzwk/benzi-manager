@@ -18,6 +18,7 @@ import {
   type LibraryFacets,
   type LibraryQuery,
   type TagDto,
+  type SearchAssist,
 } from "../../ipc";
 import { createLibraryMock } from "../../mocks/libraryMock";
 import { emitMockEvent } from "../../ipc/mockEvents";
@@ -420,14 +421,14 @@ test("矮窗口中的系列浮层限制高度并滚动到第十行以后的选�
 
 test("搜索和补全防抖，支持命名空间前缀且保留已有词与排除符", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  let resolveOld: (value: TagDto[]) => void = () => undefined;
-  const old = new Promise<TagDto[]>((resolve) => {
+  let resolveOld: (value: SearchAssist) => void = () => undefined;
+  const old = new Promise<SearchAssist>((resolve) => {
     resolveOld = resolve;
   });
   const { sent } = setup({
     invoke: (name, payload) =>
-      name === "tags_list" &&
-      (payload as { args: { prefix: string } }).args.prefix === "候"
+      name === "search_assist" &&
+      (payload as { args: { text: string } }).args.text === "候"
         ? old
         : undefined,
   });
@@ -440,24 +441,22 @@ test("搜索和补全防抖，支持命名空间前缀且保留已有词与排�
   expect(searchBox?.querySelector("input")).toBe(search());
   fireEvent.change(search(), { target: { value: "候" } });
   await advance(200);
-  expect(sent("tags_list")).toEqual([
-    { namespace: null, prefix: "候", limit: 8 },
-  ]);
+  expect(sent("search_assist")).toEqual([{ text: "候", limit: 8 }]);
   fireEvent.change(search(), { target: { value: "临时" } });
   await advance(120);
   fireEvent.change(search(), {
     target: { value: 'title:"示例作品" -AUTHOR：示' },
   });
   expect(screen.getByText(/空格分隔关键词/u)).toBeTruthy();
-  await advance(199);
-  expect(sent("tags_list")).toHaveLength(1);
+  await advance(149);
+  expect(sent("search_assist")).toHaveLength(1);
   expect(sent<LibraryQuery>("library_query").at(-1)?.text).toBe("候");
   await advance(1);
-  expect(sent("tags_list").at(-1)).toEqual({
-    namespace: "author",
-    prefix: "示",
+  expect(sent("search_assist").at(-1)).toEqual({
+    text: 'title:"示例作品" -AUTHOR：示',
     limit: 8,
   });
+  await advance(50);
   expect(sent<LibraryQuery>("library_query").at(-1)?.text).toBe(
     'title:"示例作品" -AUTHOR：示',
   );
@@ -465,7 +464,18 @@ test("搜索和补全防抖，支持命名空间前缀且保留已有词与排�
   expect(
     within(options).getByRole("option", { name: /^示例作者/ }),
   ).toBeTruthy();
-  await act(async () => resolveOld([{ ...author, name: "过期建议" }]));
+  await act(async () =>
+    resolveOld({
+      suggestions: [
+        {
+          tag: { ...author, name: "过期建议" },
+          matchedAlias: null,
+          workCount: 2,
+        },
+      ],
+      related: ["过期"],
+    }),
+  );
   expect(
     within(options).queryByRole("option", { name: /^过期建议/ }),
   ).toBeNull();
@@ -479,6 +489,47 @@ test("搜索和补全防抖，支持命名空间前缀且保留已有词与排�
   expect(
     sent<LibraryQuery>("library_query").some(({ text }) => text === "临时"),
   ).toBe(false);
+});
+
+test("搜索展示名字、数量和已包括提示，只搜原词仅作用于当前搜索", async () => {
+  const { sent } = setup({
+    invoke: (name) =>
+      name === "search_assist"
+        ? {
+            suggestions: [
+              {
+                tag: { ...author, namespace: "ip", name: "粥" },
+                matchedAlias: "明日方舟",
+                workCount: 12,
+              },
+            ],
+            related: ["粥", "zmd"],
+          }
+        : undefined,
+  });
+  fireEvent.change(search(), { target: { value: "明日方舟" } });
+  const option = await screen.findByRole("option", {
+    name: /粥 · 明日方舟 12 本/,
+  });
+  expect(screen.getByText(/已包括：粥、zmd/)).toBeTruthy();
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)?.text).toBe("明日方舟"),
+  );
+  fireEvent.click(button("只搜原词"));
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)?.expandAliases).toBe(
+      false,
+    ),
+  );
+  expect(screen.queryByText(/已包括/)).toBeNull();
+  fireEvent.click(option);
+  expect(search()).toHaveProperty("value", "ip:粥");
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toMatchObject({
+      text: "ip:粥",
+      expandAliases: true,
+    }),
+  );
 });
 
 test("恢复开合与查询偏好，保留合法引用并丢弃非法字段和已删除引用", async () => {
@@ -730,6 +781,42 @@ test("重新选择时仍等待前一笔批量写入", async () => {
   await act(() => finishWrite?.());
   expect(button("清除评分")).toHaveProperty("disabled", false);
   expect(screen.getByText("已清除 8 本的评分")).toBeTruthy();
+});
+
+test("详情悬停展示显示名和所有其他名字", async () => {
+  setup({
+    invoke: (name) =>
+      name === "tags_usage"
+        ? {
+            items: [{ tag: author, otherNames: ["合成笔名", "旧署名"] }],
+            next: null,
+          }
+        : undefined,
+  });
+  fireEvent.click(await screen.findByText(sample(1)));
+  const chip = await screen.findByRole("button", { name: "筛选标签 示例作者" });
+  fireEvent.mouseOver(chip);
+  await waitFor(() => expect(chip.title).toBe("示例作者 · 合成笔名 · 旧署名"));
+});
+
+test("关闭搜索偏好后列表和分面都只查原词", async () => {
+  localStorage.setItem("benzi.ui.search.expandIp", "false");
+  localStorage.setItem("benzi.ui.filterBarOpen", "true");
+  const { sent } = setup({
+    invoke: (name) =>
+      name === "search_assist"
+        ? { suggestions: [], related: ["粥"] }
+        : undefined,
+  });
+  fireEvent.change(search(), { target: { value: "明日方舟" } });
+  await waitFor(() => {
+    for (const command of ["library_query", "library_facets"])
+      expect(sent<LibraryQuery>(command).at(-1)).toMatchObject({
+        text: "明日方舟",
+        expandAliases: false,
+      });
+  });
+  expect(screen.queryByText(/已包括/)).toBeNull();
 });
 
 test("详情补全按命名空间分组，回车添加，两次退格删除，单击标签套用筛选", async () => {

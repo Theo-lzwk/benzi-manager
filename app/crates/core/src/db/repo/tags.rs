@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 text_enum! {
     /// S002 定义的标签命名空间。
-    #[derive(serde::Deserialize, serde::Serialize)]
+    #[derive(Hash, serde::Deserialize, serde::Serialize)]
     #[serde(rename_all = "snake_case")]
     TagNamespace {
         Author => "author", Circle => "circle", Ip => "ip", Character => "character",
@@ -240,6 +240,9 @@ pub fn list(
 pub struct TagUsage {
     pub tag: Tag,
     pub alias_of: Option<String>,
+    pub ip_names: Option<crate::naming::IpNames>,
+    pub aliases: Vec<tag_aliases::TagAlias>,
+    pub other_names: Vec<String>,
 }
 
 /// 按作品数及标签 ID 稳定排序的一页标签。
@@ -264,16 +267,34 @@ pub fn usage(
     let limit = limit.min(200) as usize;
     let query = query.map(search_fold);
     let view = conn.unchecked_transaction()?;
-    let aliases = Aliases::load(&view)?;
+    let entries = tag_aliases::list(&view)?;
+    let aliases = Aliases::from_list(&entries);
+    let groups = crate::naming::groups::Groups::with_aliases(&view, &entries)?;
+    let hits: Vec<_> = groups
+        .groups
+        .iter()
+        .filter(|g| query.as_ref().is_some_and(|q| g.matches(q, true)))
+        .flat_map(|g| g.tags.iter().map(|(id, _)| id.0))
+        .collect();
     let mut stmt = view.prepare_cached(
         "SELECT t.id,t.namespace,t.name,
                  (SELECT count(*) FROM work_tags WHERE tag_id=t.id) AS works
          FROM tags t
          WHERE (?1 IS NULL OR t.namespace=?1)
-           AND (?2 IS NULL OR instr(coalesce(t.search_key,t.name_norm),?2)>0)
-         ORDER BY works DESC,t.id LIMIT ?3 OFFSET ?4",
+           AND (?2 IS NULL OR instr(coalesce(t.search_key,t.name_norm),?2)>0 OR t.id IN (SELECT value FROM json_each(?5)))
+         ORDER BY CASE WHEN ?2 IS NULL OR instr(coalesce(t.search_key,t.name_norm),?2)>0 THEN 0 ELSE 1 END,
+                  works DESC,t.id LIMIT ?3 OFFSET ?4",
     )?;
-    let rows = stmt.query_map(params![namespace, query, limit + 1, offset], tag_from_row)?;
+    let rows = stmt.query_map(
+        params![
+            namespace,
+            query,
+            limit + 1,
+            offset,
+            serde_json::json!(hits).to_string()
+        ],
+        tag_from_row,
+    )?;
     let mut items = Vec::new();
     let mut next = None;
     for tag in rows {
@@ -286,7 +307,30 @@ pub fn usage(
             .resolve_tag(tag.namespace, &tag.name)
             .filter(|(ns, name)| *ns != tag.namespace || *name != tag.name)
             .map(|(_, name)| name.to_owned());
-        items.push(TagUsage { tag, alias_of });
+        let group = groups.get(tag.namespace, &tag.name);
+        let ip_names = group.and_then(|g| g.official.clone());
+        let other_names = group
+            .into_iter()
+            .flat_map(|g| &g.names)
+            .filter(|(name, _)| *name != tag.name)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let aliases = entries
+            .iter()
+            .filter(|a| {
+                a.target.as_ref().is_some_and(|(ns, name)| {
+                    *ns == tag.namespace && normalize(name).trim() == normalize(&tag.name).trim()
+                })
+            })
+            .cloned()
+            .collect();
+        items.push(TagUsage {
+            tag,
+            alias_of,
+            ip_names,
+            aliases,
+            other_names,
+        });
     }
     Ok(UsagePage { items, next })
 }

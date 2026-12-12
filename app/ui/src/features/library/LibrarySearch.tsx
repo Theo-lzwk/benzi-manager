@@ -1,11 +1,46 @@
+import { useState, useEffect } from "react";
+import { commands, type SearchAssist } from "../../ipc";
+import { useFeedback } from "../../state/feedback";
 import { Icon } from "../../components/Icon";
 import { TagCombobox } from "../detail/TagCombobox";
 import { normalizeTag, splitTagInput } from "../detail/tagNames";
 
+export function useSearchAssist(text: string, refresh: number) {
+  const [result, setResult] = useState<{
+    text: string;
+    refresh: number;
+    data: SearchAssist;
+  }>();
+  const { report } = useFeedback();
+  useEffect(() => {
+    if (!text.trim()) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void commands.searchAssist({ text, limit: 8 }).then(
+        (data) => {
+          if (current) setResult({ text, refresh, data });
+        },
+        (error: unknown) => {
+          if (current) report(error);
+        },
+      );
+    }, 150);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [text, refresh, report]);
+  return result?.text === text && result.refresh === refresh
+    ? result.data
+    : undefined;
+}
+
 export function LibrarySearch({
+  assist,
   value,
   onChange,
 }: {
+  assist?: SearchAssist;
   value: string;
   onChange: (text: string) => void;
 }) {
@@ -33,6 +68,7 @@ export function LibrarySearch({
         label="搜索作品"
         placeholder="搜索标题、标签… 例如 author:名字"
         search
+        assist={assist}
         value={value}
         onChange={onChange}
         lookup={lookup}
