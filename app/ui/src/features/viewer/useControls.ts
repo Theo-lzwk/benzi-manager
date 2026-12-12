@@ -3,7 +3,8 @@ import { useEffect, useState, useRef, type MouseEvent } from "react";
 export type Edge = "top" | "bottom" | "left" | "right";
 const edges: Edge[] = ["top", "bottom", "left", "right"];
 export function useControls(pinned: boolean) {
-  const [intro, setIntro] = useState(true);
+  // 打开时控件直接隐藏，鼠标移到边缘才出现。
+  const [intro, setIntro] = useState(false);
   const [pointer, setPointer] = useState<Edge[]>([]);
   const [visible, setVisible] = useState<Edge[]>([]);
   const [moving, setMoving] = useState(true);
@@ -14,11 +15,9 @@ export function useControls(pinned: boolean) {
   const timers = useRef(new Map<Edge, ReturnType<typeof setTimeout>>());
   const active = useRef<Edge[]>([]);
   useEffect(() => {
-    const initial = setTimeout(() => setIntro(false), 2000);
     const pending = timers.current;
     cursor.current = setTimeout(() => setMoving(false), 1000);
     return () => {
-      clearTimeout(initial);
       clearTimeout(wakeTimer.current);
       clearTimeout(cursor.current);
       pending.forEach(clearTimeout);

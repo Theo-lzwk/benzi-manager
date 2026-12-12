@@ -386,9 +386,7 @@ test.each([false, true])(
     const wait = (n: number) => act(() => vi.advanceTimersByTimeAsync(n));
     const move = (clientX: number, clientY: number) =>
       fireEvent.mouseMove(viewport(), { clientX, clientY });
-    await wait(1999);
-    expect(visible()).toHaveLength(4);
-    await wait(1);
+    // 打开后控件立即隐藏，不再先显示 2 秒。
     expect(visible()).toEqual([]);
     expect(
       layout.querySelectorAll(
@@ -1192,4 +1190,15 @@ test("后退按下即卸载后仍然拦截松开和辅助点击", async () => {
     fireEvent(document, event);
     expect(event.defaultPrevented).toBe(true);
   }
+});
+
+test("打开评分或底部视图浮层时只显示底部，不带出顶栏", async () => {
+  vi.useFakeTimers();
+  const { container } = await open();
+  const toolbar = container.querySelector(".viewer-toolbar")!;
+  const progress = container.querySelector(".viewer-progress")!;
+  expect(toolbar.getAttribute("data-hidden")).toBe("true");
+  fireEvent.click(button("评分"));
+  expect(progress.getAttribute("data-hidden")).toBe("false");
+  expect(toolbar.getAttribute("data-hidden")).toBe("true");
 });

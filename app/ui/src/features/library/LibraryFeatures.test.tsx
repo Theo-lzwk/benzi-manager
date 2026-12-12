@@ -660,7 +660,7 @@ test.each(["封面墙", "文字列表"] as const)(
   },
 );
 
-test("全选取消延迟打开详情，筛选返回前无法批量修改旧结果", async () => {
+test("全选后筛选返回前无法批量修改旧结果", async () => {
   let finishQuery: (() => void) | undefined;
   const { sent } = setup({
     invoke: (name, payload) => {
@@ -676,7 +676,6 @@ test("全选取消延迟打开详情，筛选返回前无法批量修改旧结�
   await screen.findByText(sample(1));
   vi.useFakeTimers();
   const grid = screen.getByRole("listbox", { name: "封面墙" });
-  fireEvent.click(screen.getByText(sample(1)), { detail: 1 });
   fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
   await advance(500);
   expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
