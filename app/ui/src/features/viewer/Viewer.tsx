@@ -21,6 +21,7 @@ import {
   type IpcError,
   type OpenEditionResult,
 } from "../../ipc";
+import { useResource } from "../../state/useResource";
 import { useFeedback } from "../../state/feedback";
 import { useUiPref } from "../../state/uiPrefs";
 import { PageImage, usePageCache } from "./PageImage";
@@ -57,12 +58,18 @@ export function Viewer({
   editionId,
   title = "查看器",
   previousSave,
+  startPage,
+  favoritesRevision,
+  openFavorites,
   onClose,
   ref,
 }: {
   editionId: EditionId;
   title?: string;
   previousSave?: Promise<void>;
+  startPage?: number;
+  favoritesRevision?: number;
+  openFavorites?: () => void;
   onClose: (save?: Promise<void>) => void;
   ref?: Ref<ViewerHandle>;
 }) {
@@ -84,7 +91,9 @@ export function Viewer({
   const [jump, setJump] = useState<string>();
   const [fullscreen, setFullscreen] = useState(false);
   const controls = useControls(pinned === "true");
-  const [panel, setPanel] = useState<"file" | "info" | "view" | "list">();
+  const [panel, setPanel] = useState<
+    "file" | "info" | "view" | "list" | "bookmarks"
+  >();
   const [zoom, setZoom] = useState<number>();
   const [rotate, setRotate] = useState(0);
   const [landscapes, setLandscapes] = useState<ReadonlySet<number>>(
@@ -106,8 +115,11 @@ export function Viewer({
         if (!active) return;
         const result = await commands.editionOpen({ editionId });
         if (!active) return;
-        currentPage.current = result.startPage;
-        setPage(result.startPage);
+        currentPage.current = Math.max(
+          0,
+          Math.min(startPage ?? result.startPage, result.pageCount - 1),
+        );
+        setPage(currentPage.current);
         setEdition(result);
       } catch (failure) {
         if (active) setError(toIpcError(failure));
@@ -117,7 +129,7 @@ export function Viewer({
     return () => {
       active = false;
     };
-  }, [editionId, previousSave]);
+  }, [editionId, previousSave, startPage]);
 
   useEffect(() => {
     let active = true;
@@ -190,7 +202,7 @@ export function Viewer({
     }
   }
 
-  async function close() {
+  async function close(afterClose?: () => void) {
     if (closing.current || fullscreenPending.current) return;
     closing.current = true;
     if (fullscreen && !(await setWindowFullscreen(false))) {
@@ -198,6 +210,7 @@ export function Viewer({
       return;
     }
     onClose(flushProgress());
+    afterClose?.();
   }
 
   function dismiss() {
@@ -236,6 +249,27 @@ export function Viewer({
     [count, coverAlone, landscapes, spread],
   );
   const screen = locate(page);
+  const loadBookmarks = useCallback(
+    () => commands.favoritesOfEdition({ editionId }),
+    [editionId],
+  );
+  const bookmarks = useResource(loadBookmarks, favoritesRevision);
+  const selected = bookmarks.value?.find((item) => item.page === screen.first);
+  const [savingBookmark, setSavingBookmark] = useState(false);
+  async function toggleBookmark() {
+    if (savingBookmark || !count || !bookmarks.value) return;
+    dismiss();
+    setSavingBookmark(true);
+    try {
+      if (selected) await commands.favoritesRemove({ id: selected.id });
+      else await commands.favoritesAdd({ editionId, page: screen.first });
+      bookmarks.reload();
+    } catch (error) {
+      report(error);
+    } finally {
+      setSavingBookmark(false);
+    }
+  }
   const result = usePageInfo(editionId, screen.first, !!count);
   const image = () =>
     stage.current?.querySelector<HTMLImageElement>(
@@ -370,6 +404,9 @@ export function Viewer({
         if (!event.repeat && !closing.current)
           void setWindowFullscreen(!fullscreen);
         break;
+      case "b":
+        if (!event.repeat) void toggleBookmark();
+        break;
       case "g":
         if (count && !event.repeat) toggle("list");
         break;
@@ -488,6 +525,16 @@ export function Viewer({
             <span>
               <GlossTitle text={title} />
             </span>
+            {selected && (
+              <Icon
+                name="bookmark"
+                fill="currentColor"
+                role="img"
+                aria-hidden={false}
+                aria-label="已收藏"
+                style={{ flexShrink: 0 }}
+              />
+            )}
             {!!count && (
               <>
                 {" "}
@@ -540,7 +587,63 @@ export function Viewer({
                   <ImageInfo result={result} stage={stage} />
                 )}
               </div>
-              {/* 书签菜单由 T-P2-026 接入。 */}
+              <div className="viewer-anchor">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={panel === "bookmarks"}
+                  onClick={() => toggle("bookmarks")}
+                >
+                  书签
+                </button>
+                {panel === "bookmarks" && (
+                  <Menu>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-keyshortcuts="B"
+                      disabled={savingBookmark || !bookmarks.value}
+                      onClick={() => void toggleBookmark()}
+                    >
+                      {selected ? "取消收藏" : "收藏这一页"} <kbd>B</kbd>
+                    </button>
+                    <hr />
+                    <div role="group" aria-label="本作品的收藏">
+                      <small>本作品的收藏</small>
+                      {bookmarks.error && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={bookmarks.reload}
+                        >
+                          重试
+                        </button>
+                      )}
+                      {bookmarks.value?.map((item) => (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          key={item.id}
+                          onClick={() => {
+                            dismiss();
+                            go(item.page);
+                          }}
+                        >
+                          第 {item.page + 1} 页
+                        </button>
+                      ))}
+                    </div>
+                    <hr />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void close(openFavorites)}
+                    >
+                      打开收藏页
+                    </button>
+                  </Menu>
+                )}
+              </div>
               <div className="viewer-anchor">
                 <button
                   type="button"

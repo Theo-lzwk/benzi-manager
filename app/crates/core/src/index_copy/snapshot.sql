@@ -13,6 +13,11 @@ SELECT json_object(
      FROM tag_vetoes a JOIN tags t ON t.id=a.tag_id WHERE a.work_id=w.id),
    'series',(SELECT json_group_array(json_object('name',s.name,'index',a.ordinal))
      FROM work_series a JOIN series s ON s.id=a.series_id WHERE a.work_id=w.id AND a.source='manual'),
+   'favorites',(SELECT json_group_array(json_object(
+       'relPath',coalesce((SELECT rel_path FROM editions WHERE id=f.edition_id AND root_id=?1),
+                          (SELECT rel_path FROM editions WHERE work_id=w.id AND root_id=?1 ORDER BY id LIMIT 1)),
+       'pageName',f.page_name,'pageIndex',f.page_index,'createdAt',f.created_at))
+     FROM page_favorites f WHERE f.work_id=w.id),
    'progress',(SELECT json_group_array(json_object('relPath',e.rel_path,'page',p.page,'pageCount',p.page_count,'updatedAt',p.updated_at))
      FROM editions e JOIN progress p ON p.edition_id=e.id WHERE e.work_id=w.id AND e.root_id=?1),
    'sessions',(SELECT json_group_array(json_object('relPath',e.rel_path,'startedAt',s.started_at,'endedAt',s.ended_at,'pagesTurned',s.pages_turned))

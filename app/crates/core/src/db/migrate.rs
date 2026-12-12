@@ -35,6 +35,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "tag_aliases",
         sql: include_str!("../../migrations/library/0005_tag_aliases.sql"),
     },
+    Migration {
+        version: 6,
+        name: "page_favorites",
+        sql: include_str!("../../migrations/library/0006_page_favorites.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[Migration {
