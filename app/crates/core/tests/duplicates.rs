@@ -148,7 +148,7 @@ fn ignore_growth_undo_and_missing() {
     ignore();
     assert!(f.list().is_empty());
     assert!(duplicates::list(&f.db, &f.thumbs, None, true).unwrap()[0].ignored);
-    f.db.write(|tx| duplicates::unignore(tx, Kind::Versions, "1"))
+    f.db.write(|tx| duplicates::unignore(tx, Kind::Versions, "1", &[1, 2]))
         .unwrap();
     assert_eq!(ids(&f.list()[0]), [1, 2]);
     ignore();
@@ -207,4 +207,39 @@ fn benchmark_duplicates_2500() {
     }
     println!("runs_us={runs:?}");
     assert!(runs.iter().all(|&v| v < 1_000_000));
+}
+
+#[test]
+fn undo_split_suspected_group_only_restores_that_card() {
+    let f = Fixture::new(5);
+    f.sql(
+        "UPDATE works SET title='相同';
+         UPDATE editions SET page_count=10+2*id;",
+    );
+    let all = f.list();
+    assert_eq!(all.len(), 1);
+    let group = &all[0];
+    let (kind, key, members) = (group.kind, group.key.clone(), group.member_ids.clone());
+    f.db.write(move |tx| duplicates::ignore(tx, kind, &key, members, 0))
+        .unwrap();
+    // 中间的版本失效后，原组拆成两张卡片，都仍按原记录忽略。
+    f.sql("UPDATE editions SET status='missing' WHERE id=3;");
+    assert!(f.list().is_empty());
+    let split = duplicates::list(&f.db, &f.thumbs, None, true).unwrap();
+    assert_eq!(split.len(), 2);
+    assert!(split.iter().all(|g| g.ignored));
+    let first = &split[0];
+    let (kind, key, members) = (first.kind, first.key.clone(), first.member_ids.clone());
+    let undone = members.clone();
+    f.db.write(move |tx| duplicates::unignore(tx, kind, &key, &members))
+        .unwrap();
+    let pending = f.list();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].member_ids, undone);
+    let rest = duplicates::list(&f.db, &f.thumbs, None, true).unwrap();
+    assert_eq!(rest.iter().filter(|g| g.ignored).count(), 1);
+    let second = rest.into_iter().find(|g| g.ignored).unwrap();
+    f.db.write(move |tx| duplicates::unignore(tx, second.kind, &second.key, &second.member_ids))
+        .unwrap();
+    assert_eq!(f.list().len(), 2);
 }

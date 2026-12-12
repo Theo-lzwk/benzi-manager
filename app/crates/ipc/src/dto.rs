@@ -369,7 +369,7 @@ wire_structs! {
 
     DuplicatesListArgs { kind: Option<DuplicateKind>, include_ignored: bool }
     DuplicatesIgnoreArgs { kind: DuplicateKind, key: String, members: Vec<EditionId> }
-    DuplicatesUnignoreArgs { kind: DuplicateKind, key: String }
+    DuplicatesUnignoreArgs { kind: DuplicateKind, key: String, members: Vec<EditionId> }
     DuplicateGroup {
         kind: DuplicateKind,
         key: String,

@@ -53,7 +53,8 @@ export function DuplicatesPage({
   async function toggle({ kind, key, memberIds, ignored }: DuplicateGroup) {
     setBusy(true);
     try {
-      if (ignored) await commands.duplicatesUnignore({ kind, key });
+      if (ignored)
+        await commands.duplicatesUnignore({ kind, key, members: memberIds });
       else
         await commands.duplicatesIgnore({
           kind,

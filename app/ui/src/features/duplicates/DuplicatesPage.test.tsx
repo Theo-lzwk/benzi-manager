@@ -53,7 +53,7 @@ test("分类、建议、忽略和撤销更新待处理数", async () => {
   fireEvent.click(screen.getByText("撤销忽略"));
   await screen.findByText("疑似重复（1）");
   expect(invoke).toHaveBeenCalledWith("duplicates_unignore", {
-    args: { kind: "suspected", key: "suspected" },
+    args: { kind: "suspected", key: "suspected", members: [5, 6] },
   });
 });
 test("打开位置与详情对应所选版本", async () => {
