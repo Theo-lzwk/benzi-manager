@@ -34,7 +34,7 @@ impl Service {
         &self,
         args: wire::LibraryQuery,
     ) -> Result<wire::LibraryQueryResult, IpcError> {
-        let ids = self.read_library(args, query::library_query)?;
+        let ids = self.read_library(args, query::library_query_with_aliases)?;
         Ok(wire::LibraryQueryResult {
             total: ids.len() as u64,
             ids: ids.into_iter().map(|id| wire::WorkId(id.0)).collect(),
@@ -45,7 +45,7 @@ impl Service {
         &self,
         args: wire::LibraryQuery,
     ) -> Result<wire::LibraryFacets, IpcError> {
-        let facets = self.read_library(args, query::library_facets)?;
+        let facets = self.read_library(args, query::library_facets_with_aliases)?;
         Ok(wire::LibraryFacets {
             total: facets.total,
             formats: facets
@@ -102,7 +102,7 @@ impl Service {
     fn read_library<T>(
         &self,
         args: wire::LibraryQuery,
-        read: impl FnOnce(&Connection, &query::LibraryQuery<'_>) -> Result<T, DbError>,
+        read: impl FnOnce(&Connection, &query::LibraryQuery<'_>, bool) -> Result<T, DbError>,
     ) -> Result<T, IpcError> {
         let include = args
             .include_tags
@@ -149,7 +149,9 @@ impl Service {
             descending: args.descending,
             seed: args.random_seed.unwrap_or(0),
         };
-        self.db.read(|conn| read(conn, &query)).map_err(database)
+        self.db
+            .read(|conn| read(conn, &query, args.expand_aliases))
+            .map_err(database)
     }
 
     pub(crate) fn text_gloss(
@@ -373,6 +375,30 @@ impl Service {
         }
     }
 
+    pub(crate) fn search_assist(
+        &self,
+        args: wire::SearchAssistArgs,
+    ) -> Result<wire::SearchAssist, IpcError> {
+        let result = self
+            .db
+            .read(|conn| query::search_assist(conn, &args.text, args.limit))
+            .map_err(database)?;
+        Ok(wire::SearchAssist {
+            related: result.related,
+            suggestions: result
+                .suggestions
+                .into_iter()
+                .map(|item| {
+                    Ok(wire::SearchSuggestion {
+                        matched_alias: item.matched_alias,
+                        work_count: item.tag.work_count as u64,
+                        tag: dto::tag(item.tag)?,
+                    })
+                })
+                .collect::<Result<_, IpcError>>()?,
+        })
+    }
+
     pub(crate) fn tags_list(
         &self,
         args: wire::TagsListArgs,
@@ -417,6 +443,17 @@ impl Service {
                         works: item.tag.work_count as u64,
                         tag: dto::tag(item.tag)?,
                         alias_of: item.alias_of,
+                        other_names: item.other_names,
+                        aliases: item
+                            .aliases
+                            .into_iter()
+                            .map(alias_dto)
+                            .collect::<Result<_, _>>()?,
+                        ip_names: item.ip_names.map(|n| wire::IpNames {
+                            en: n.en,
+                            zh: n.zh,
+                            ja: n.ja,
+                        }),
                     })
                 })
                 .collect::<Result<_, IpcError>>()?,
@@ -469,13 +506,29 @@ impl Service {
         if args.namespace.is_some() != args.name.is_some() {
             return Err(error(ErrorCode::InvalidArgument));
         }
-        let alias = self
+        let result = self
             .db
             .write(move |tx| {
                 let target = args.namespace.map(core_namespace).zip(args.name.as_deref());
-                tag_aliases::upsert(tx, args.id, &args.pattern, target, now_ms())
+                match tag_aliases::upsert(tx, args.id, &args.pattern, target, now_ms()) {
+                    Err(DbError::Conflict(message)) => {
+                        if let Some((ns, name)) = target {
+                            if let Some(owner) =
+                                tag_aliases::conflict_owner(tx, args.id, &args.pattern, ns, name)?
+                            {
+                                return Ok(Err(format!(
+                                    "『{}』已经是『{}』的名字",
+                                    args.pattern, owner
+                                )));
+                            }
+                        }
+                        Err(DbError::Conflict(message))
+                    }
+                    result => result.map(Ok),
+                }
             })
             .map_err(database)?;
+        let alias = result.map_err(|message| error(ErrorCode::Conflict).with_detail(message))?;
         self.wake();
         alias_dto(alias)
     }

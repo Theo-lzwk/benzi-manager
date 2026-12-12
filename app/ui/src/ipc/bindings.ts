@@ -75,6 +75,8 @@ export type HistoryUnavailable = "volume_offline" | "root_missing" | "missing";
 
 export type IndexCopyInfo = { writtenAt: number, works: number, editions: number, };
 
+export type IpNames = { en: string, zh: string, ja: string, };
+
 export type IpcError = { code: ErrorCode, message: string, detail: string | null, retryable: boolean, };
 
 export type JobId = number;
@@ -87,7 +89,7 @@ export type LibraryChanged = { added: Array<WorkId>, updated: Array<WorkId>, rem
 
 export type LibraryFacets = { total: number, formats: Array<FormatCount>, statuses: Array<StatusCount>, roots: Array<RootCount>, ratings: Array<RatingCount>, series: Array<SeriesCount>, tags: Array<TagCount>, };
 
-export type LibraryQuery = { text: string | null, rootId: RootId | null, includeTags: Array<TagId>, excludeTags: Array<TagId>, ratingMin: number | null, ratingMax: number | null, unrated: boolean, formats: Array<EditionFormat>, seriesId: number | null, status: StatusFilter, sort: SortKey, descending: boolean, randomSeed: number | null, };
+export type LibraryQuery = { expandAliases: boolean, text: string | null, rootId: RootId | null, includeTags: Array<TagId>, excludeTags: Array<TagId>, ratingMin: number | null, ratingMax: number | null, unrated: boolean, formats: Array<EditionFormat>, seriesId: number | null, status: StatusFilter, sort: SortKey, descending: boolean, randomSeed: number | null, };
 
 export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 
@@ -140,6 +142,12 @@ export type ScanProgress = { jobId: JobId, rootId: RootId, mode: ScanMode, phase
 export type ScanStatus = "ok" | "partial" | "failed" | "cancelled";
 
 export type ScanSummary = { jobId: JobId, rootId: RootId, mode: ScanMode, status: ScanStatus, durationMs: number, added: number, updated: number, missing: number, relinked: number, issues: number, };
+
+export type SearchAssist = { suggestions: Array<SearchSuggestion>, related: Array<string>, };
+
+export type SearchAssistArgs = { text: string, limit: number, };
+
+export type SearchSuggestion = { tag: TagDto, matchedAlias: string | null, workCount: number, };
 
 export type Segment = { text: string, gloss: string | null, };
 
@@ -217,7 +225,7 @@ export type TagNamespace = "author" | "circle" | "ip" | "character" | "content" 
 
 export type TagSource = "manual" | "plugin" | "rule" | "folder" | "filename";
 
-export type TagUsageDto = { tag: TagDto, works: number, aliasOf: string | null, };
+export type TagUsageDto = { ipNames: IpNames | null, aliases: Array<TagAliasDto>, otherNames: Array<string>, tag: TagDto, works: number, aliasOf: string | null, };
 
 export type TagUsagePage = { items: Array<TagUsageDto>, next: number | null, };
 
@@ -293,6 +301,7 @@ export const commands = {
   worksRemoveTag: (args: WorksUntagArgs): Promise<null> => call("works_remove_tag", { args }),
   worksSetRating: (args: WorksRatingArgs): Promise<null> => call("works_set_rating", { args }),
   worksTagCounts: (args: WorksArgs): Promise<Array<TagCount>> => call("works_tag_counts", { args }),
+  searchAssist: (args: SearchAssistArgs): Promise<SearchAssist> => call("search_assist", { args }),
   tagsList: (args: TagsListArgs): Promise<Array<TagDto>> => call("tags_list", { args }),
   tagsUsage: (args: TagsUsageArgs): Promise<TagUsagePage> => call("tags_usage", { args }),
   tagsMerge: (args: TagsMergeArgs): Promise<number> => call("tags_merge", { args }),

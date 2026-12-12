@@ -1,4 +1,4 @@
-use super::search::parse_search;
+use super::assist;
 use crate::{
     db::repo::{editions::EditionFormat, tags::TagCount, RootId, SeriesId, TagId, WorkId},
     error::DbError,
@@ -62,7 +62,7 @@ struct Filters<'a> {
 }
 
 impl<'a> Filters<'a> {
-    fn new(query: &'a LibraryQuery<'_>) -> Result<Self, DbError> {
+    fn new(conn: &Connection, query: &'a LibraryQuery<'_>, expand: bool) -> Result<Self, DbError> {
         if query.unrated && (query.rating_min.is_some() || query.rating_max.is_some()) {
             return Err(DbError::InvalidArgument("未评分条件不能与评分范围同时使用"));
         }
@@ -85,7 +85,7 @@ impl<'a> Filters<'a> {
         };
         Ok(Self {
             query,
-            words: serde_json::json!(query.text.map(parse_search).unwrap_or_default()).to_string(),
+            words: assist::words(conn, query.text.unwrap_or_default(), expand)?,
             include: tags_json(query.include),
             exclude: tags_json(query.exclude),
             formats: serde_json::json!(query
@@ -119,17 +119,25 @@ impl<'a> Filters<'a> {
 macro_rules! search_sql {
     () => {
         "WITH words AS MATERIALIZED (
-             SELECT key AS word_id, value->>0 AS needle, value->>1 AS scope, value->>2 AS negative
+             SELECT key AS word_id, value->>0 AS needle, value->>1 AS scope, value->>2 AS negative, value->>3 AS ids,value->>4 AS extra
              FROM json_each(?1) ORDER BY key
+         ),
+         alternatives AS MATERIALIZED (
+            SELECT word_id,j.value AS term FROM words CROSS JOIN json_each(extra) j
          ),
          tag_hits AS MATERIALIZED (
              SELECT word_id,t.id AS tag_id FROM words CROSS JOIN tags t
              WHERE (scope IN ('any','tag') OR scope=t.namespace)
                AND instr(coalesce(t.search_key,t.name_norm),needle)>0
+             UNION ALL SELECT word_id,j.value FROM words CROSS JOIN json_each(ids) j
+         ),
+         tag_works AS MATERIALIZED (
+             SELECT h.word_id,wt.work_id FROM tag_hits h CROSS JOIN work_tags wt ON wt.tag_id=h.tag_id
          ),
          series_hits AS MATERIALIZED (
              SELECT word_id,s.id AS series_id FROM words CROSS JOIN series s
              WHERE scope IN ('any','series') AND instr(coalesce(s.search_key,s.name_norm),needle)>0
+             UNION ALL SELECT word_id,s.id FROM alternatives CROSS JOIN series s WHERE instr(coalesce(s.search_key,s.name_norm),term)>0
          )"
     };
 }
@@ -161,13 +169,13 @@ macro_rules! candidates_sql {
              WHERE negative = CASE
                  WHEN scope IN ('any','title') AND instr(coalesce(w.search_key,w.title_norm),needle)>0 THEN 1
                  WHEN scope NOT IN ('title','series') AND EXISTS (
-                     SELECT 1 FROM work_tags wt CROSS JOIN tag_hits h
-                     WHERE wt.work_id=w.id AND h.tag_id=wt.tag_id AND h.word_id=words.word_id
+                     SELECT 1 FROM tag_works h WHERE h.work_id=w.id AND h.word_id=words.word_id
                  ) THEN 1
                  WHEN scope IN ('any','series') AND EXISTS (
                      SELECT 1 FROM work_series ws CROSS JOIN series_hits h
                      WHERE ws.work_id=w.id AND h.series_id=ws.series_id AND h.word_id=words.word_id
                  ) THEN 1
+                 WHEN extra<>'[]' AND EXISTS (SELECT 1 FROM alternatives a WHERE a.word_id=words.word_id AND instr(coalesce(w.search_key,w.title_norm),a.term)>0) THEN 1
                  ELSE 0 END
            ))"
     };
@@ -175,7 +183,20 @@ macro_rules! candidates_sql {
 
 /// 返回排序后的作品 ID，主版本为 ID 最小的版本。
 pub fn library_query(conn: &Connection, query: &LibraryQuery<'_>) -> Result<Vec<WorkId>, DbError> {
-    let filters = Filters::new(query)?;
+    library_query_with_aliases(conn, query, true)
+}
+
+/// 使用指定的名字展开选项查询作品。
+pub fn library_query_with_aliases(
+    conn: &Connection,
+    query: &LibraryQuery<'_>,
+    expand: bool,
+) -> Result<Vec<WorkId>, DbError> {
+    let snapshot = (expand && query.text.is_some() && conn.is_autocommit())
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let conn = snapshot.as_deref().unwrap_or(conn);
+    let filters = Filters::new(conn, query, expand)?;
     macro_rules! select_ids {
         ($join:literal, $key:literal, $direction:literal) => {
             concat!(
@@ -262,7 +283,20 @@ pub fn library_facets(
     conn: &Connection,
     query: &LibraryQuery<'_>,
 ) -> Result<LibraryFacets, DbError> {
-    let filters = Filters::new(query)?;
+    library_facets_with_aliases(conn, query, true)
+}
+
+/// 使用指定的名字展开选项查询分面。
+pub fn library_facets_with_aliases(
+    conn: &Connection,
+    query: &LibraryQuery<'_>,
+    expand: bool,
+) -> Result<LibraryFacets, DbError> {
+    let snapshot = (expand && query.text.is_some() && conn.is_autocommit())
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let conn = snapshot.as_deref().unwrap_or(conn);
+    let filters = Filters::new(conn, query, expand)?;
     let mut statement = conn.prepare_cached(concat!(
         search_sql!(), ", candidates AS (", candidates_sql!(), "),
          scored AS MATERIALIZED (

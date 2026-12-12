@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Icon } from "../../components/Icon";
-import type { TagNamespace } from "../../ipc";
+import { commands, type TagNamespace } from "../../ipc";
 import { TagCombobox } from "./TagCombobox";
 import { namespaces, splitTagInput, tagNames } from "./tagNames";
 
@@ -15,6 +15,49 @@ export function TagEditor({
   onEmptyBackspace?: () => void;
   onResetBackspace?: () => void;
 }) {
+  // 标签列表与编辑器同属一个详情区。仅悬停或键盘聚焦时读取名字，避免逐标签预取。
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const list = form.current?.parentElement?.querySelector(".detail-tags");
+    if (!list) return;
+    let current = true;
+    async function describe(button: HTMLElement) {
+      const id = Number(button.closest("li")?.id.slice("detail-tag-".length));
+      const query = button.textContent;
+      if (!query || !id) return;
+      let cursor: number | null = null;
+      do {
+        const page = await commands.tagsUsage({
+          namespace: null,
+          query,
+          cursor,
+          limit: 200,
+        });
+        if (!current || button.textContent !== query) return;
+        const item = page.items.find((row) => row.tag.id === id);
+        if (item) {
+          button.title = [item.tag.name, ...item.otherNames].join(" · ");
+          return;
+        }
+        cursor = page.next;
+      } while (cursor !== null);
+    }
+    function hover(event: Event) {
+      const button = event.target;
+      if (button instanceof HTMLElement && button.matches(".tag-filter-link")) {
+        void describe(button).catch(() => {
+          button.title = button.textContent ?? "";
+        });
+      }
+    }
+    list.addEventListener("mouseover", hover);
+    list.addEventListener("focusin", hover);
+    return () => {
+      current = false;
+      list.removeEventListener("mouseover", hover);
+      list.removeEventListener("focusin", hover);
+    };
+  }, []);
   const [namespace, setNamespace] = useState<TagNamespace | null>(null);
   const [text, setText] = useState("");
   const { namespace: prefixNamespace, prefix } = splitTagInput(text);
@@ -31,6 +74,7 @@ export function TagEditor({
 
   return (
     <form
+      ref={form}
       className="tag-editor"
       onSubmit={(event) => {
         event.preventDefault();

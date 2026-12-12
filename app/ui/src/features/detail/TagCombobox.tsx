@@ -5,8 +5,13 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { commands, type TagDto, type TagNamespace } from "../../ipc";
-import { CountedOption } from "../../components/WorkCount";
+import {
+  commands,
+  type SearchAssist,
+  type TagDto,
+  type TagNamespace,
+} from "../../ipc";
+import { CountedOption, WorkCount } from "../../components/WorkCount";
 import { useFeedback } from "../../state/feedback";
 import { namespaces, tagNames } from "./tagNames";
 
@@ -26,6 +31,7 @@ export function TagCombobox({
   countFor = (tag) => tag.workCount,
   hint,
   search,
+  assist,
 }: {
   label: string;
   placeholder: string;
@@ -40,6 +46,7 @@ export function TagCombobox({
   countFor?: (tag: TagDto) => number | undefined;
   hint?: ReactNode;
   search?: boolean;
+  assist?: SearchAssist;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -50,13 +57,15 @@ export function TagCombobox({
   const namespace = lookup?.namespace ?? null;
   const key = JSON.stringify([namespace, prefix, value]);
   const suggestions =
-    open && !disabled && prefix !== undefined && matches?.key === key
-      ? matches.tags
-      : [];
+    search && open && !disabled
+      ? (assist?.suggestions.map((s) => s.tag) ?? [])
+      : open && !disabled && prefix !== undefined && matches?.key === key
+        ? matches.tags
+        : [];
   const showHint = open && !!value.trim() && !!hint;
 
   useEffect(() => {
-    if (prefix === undefined || !open || disabled) return;
+    if (search || prefix === undefined || !open || disabled) return;
     let current = true;
     const timer = setTimeout(() => {
       void commands
@@ -82,7 +91,7 @@ export function TagCombobox({
       current = false;
       clearTimeout(timer);
     };
-  }, [namespace, prefix, open, disabled, key, report]);
+  }, [search, namespace, prefix, open, disabled, key, report]);
 
   function dismiss() {
     setOpen(false);
@@ -175,17 +184,9 @@ export function TagCombobox({
           )}
           {suggestions.length > 0 && (
             <div id={listId} role="listbox" aria-label={label + "建议"}>
-              {namespaces.map((name) => {
-                const options = suggestions
-                  .map((tag, index) => ({ tag, index }))
-                  .filter(({ tag }) => tag.namespace === name);
-                if (!options.length) return null;
-                return (
-                  <div key={name} role="group" aria-label={tagNames[name]}>
-                    <div className="suggestion-group" aria-hidden="true">
-                      {tagNames[name]}
-                    </div>
-                    {options.map(({ tag, index }) => (
+              {search
+                ? assist?.suggestions.map(
+                    ({ tag, matchedAlias, workCount }, index) => (
                       <div
                         key={tag.id}
                         role="option"
@@ -194,16 +195,50 @@ export function TagCombobox({
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => pick(tag)}
                       >
-                        <CountedOption
-                          label={tag.name}
-                          count={countFor(tag)}
-                          selected={index === active}
-                        />
+                        <span className="counted-option">
+                          <span className="counted-option-label">
+                            <small className="muted" aria-hidden="true">
+                              {tagNames[tag.namespace]}{" "}
+                            </small>
+                            {tag.name}
+                            {matchedAlias && (
+                              <span className="muted"> · {matchedAlias}</span>
+                            )}
+                          </span>
+                          <WorkCount count={workCount} />
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                );
-              })}
+                    ),
+                  )
+                : namespaces.map((name) => {
+                    const options = suggestions
+                      .map((tag, index) => ({ tag, index }))
+                      .filter(({ tag }) => tag.namespace === name);
+                    if (!options.length) return null;
+                    return (
+                      <div key={name} role="group" aria-label={tagNames[name]}>
+                        <div className="suggestion-group" aria-hidden="true">
+                          {tagNames[name]}
+                        </div>
+                        {options.map(({ tag, index }) => (
+                          <div
+                            key={tag.id}
+                            role="option"
+                            id={listId + "-" + index}
+                            aria-selected={index === active}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => pick(tag)}
+                          >
+                            <CountedOption
+                              label={tag.name}
+                              count={countFor(tag)}
+                              selected={index === active}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })}
             </div>
           )}
         </div>
