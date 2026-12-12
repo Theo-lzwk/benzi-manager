@@ -24,7 +24,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test("从侧栏收藏打开指定页，书签菜单返回收藏页", async () => {
+test("从侧栏收藏打开指定页，收藏菜单返回收藏页", async () => {
   const mock = createLibraryMock(3, lifetime.signal);
   const invoke = vi.fn(mock);
   mockIPC(invoke, { shouldMockEvents: true });
@@ -40,7 +40,7 @@ test("从侧栏收藏打开指定页，书签菜单返回收藏页", async () =>
   );
   const reader = within(await screen.findByRole("dialog", { name: "查看器" }));
   expect(await reader.findByText("[7/17]")).toBeTruthy();
-  fireEvent.click(reader.getByRole("button", { name: "书签" }));
+  fireEvent.click(reader.getByRole("button", { name: "收藏" }));
   fireEvent.click(reader.getByRole("menuitem", { name: "打开收藏页" }));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("progress_set", {

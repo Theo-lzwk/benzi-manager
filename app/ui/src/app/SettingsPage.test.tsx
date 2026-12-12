@@ -63,6 +63,8 @@ const fields = [
   ["reader.spread", "页面布局", "双页", "double"],
   ["reader.coverAlone", "封面单独", null, "false"],
   ["reader.animation", "翻页动画", null, "false"],
+  ["reader.sideButtons", "鼠标侧键", "翻页", "page"],
+  ["reader.hideTitleBar", "阅读时隐藏窗口标题栏", null, "true"],
   ["reader.pinned", "固定工具栏", null, "true"],
 ] as const;
 
