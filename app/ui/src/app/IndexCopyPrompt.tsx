@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { displayDate } from "../components/displays";
+import { displayDate, displayPath } from "../components/displays";
 import { ConfirmDialog } from "../components/Feedback";
 import { commands, type RootDto } from "../ipc";
 import { useFeedback } from "../state/feedback";
@@ -21,7 +21,7 @@ export function IndexCopyPrompt({
     roots?.find((root) => root.pendingIndexCopy && !answered.has(root.id));
   const copy = root?.pendingIndexCopy;
   if (!root || !copy) return null;
-  const path = root.path ?? root.lastKnownPath;
+  const path = displayPath(root.path ?? root.lastKnownPath);
 
   async function decide(selected: RootDto, restore: boolean) {
     setDeciding(selected);
