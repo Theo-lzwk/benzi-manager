@@ -108,6 +108,7 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
   await queryIs({ ratingMin: 7, ratingMax: null, unrated: false });
   fireEvent.click(await screen.findByRole("button", { name: "未评分 3 本" }));
   await queryIs({ ratingMin: null, ratingMax: null, unrated: true });
+  within(screen.getByRole("group", { name: "正在筛选" })).getByText("未评分");
   fireEvent.click(
     await within(bar).findByRole("checkbox", { name: "ZIP 35 本" }),
   );
@@ -172,7 +173,9 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
   await queryIs({ includeTags: [3] });
 
   expect(button(/^筛选/).textContent).toBe("筛选7");
-  fireEvent.click(button("清除全部"));
+  fireEvent.change(search(), { target: { value: "示例" } });
+  await queryIs({ text: "示例" });
+  fireEvent.click(button("清除搜索和筛选"));
   await queryIs(defaultLibraryQuery);
   expect(screen.queryByRole("group", { name: "已生效条件" })).toBeNull();
 });
@@ -410,7 +413,12 @@ test("矮窗口中的系列浮层限制高度并滚动到第十行以后的选�
   fireEvent.click(button("系列：不限"));
   const last = await screen.findByRole("button", { name: "示例系列 12 8 本" });
   fireEvent.click(last);
-  fireEvent.click(button("系列：示例系列 12"));
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "筛选条件" })).getByRole(
+      "button",
+      { name: "系列：示例系列 12" },
+    ),
+  );
   await waitFor(() => {
     const list = screen.getByRole("group", { name: "系列选项" });
     expect(list.scrollTop).toBe(176);
@@ -962,4 +970,56 @@ test("根目录卡片显示索引副本时间或占位符", async () => {
     displayDate(now - 1800000),
     "—",
   ]);
+});
+
+test("正在筛选在面板外同步所有条件，单项移除和全部清除保留搜索与排序", async () => {
+  const keep = { text: "合成搜索", sort: "title", descending: false };
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({
+      ...keep,
+      includeTags: [1],
+      excludeTags: [3],
+      formats: ["zip"],
+      status: "missing",
+      ratingMin: 7,
+      ratingMax: 9,
+      rootId: 1,
+      seriesId: 1,
+    }),
+  );
+  const { sent } = setup();
+  const strip = within(await screen.findByRole("group", { name: "正在筛选" }));
+  expect(screen.queryByLabelText("筛选条件")).toBeNull();
+  for (const label of [
+    "作者：示例作者",
+    "排除 个人：待读",
+    "格式：ZIP",
+    "状态：失效",
+    "评分 ≥ 7",
+    "评分 ≤ 9",
+    "根目录：示例资料库",
+    "系列：示例系列",
+  ])
+    strip.getByText(label);
+  expect(strip.queryByText(/合成搜索/)).toBeNull();
+  fireEvent.click(strip.getByText("评分 ≥ 7"));
+  screen.getByRole("region", { name: "筛选条件" });
+  fireEvent.click(strip.getByLabelText("移除条件 评分 ≥ 7"));
+  await waitFor(() =>
+    expect(sent("library_query").at(-1)).toMatchObject({
+      ...keep,
+      ratingMin: null,
+      ratingMax: 9,
+      includeTags: [1],
+    }),
+  );
+  fireEvent.click(strip.getByText("全部清除"));
+  await waitFor(() =>
+    expect(sent("library_query").at(-1)).toMatchObject({
+      ...defaultLibraryQuery,
+      ...keep,
+    }),
+  );
+  expect(screen.queryByRole("group", { name: "正在筛选" })).toBeNull();
 });
