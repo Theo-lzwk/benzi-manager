@@ -8,13 +8,13 @@ license.workspace = true
 tauri-build = { version = "=2.8.0", features = [] }
 
 [dependencies]
-benzi-ipc = { path = "../crates/ipc", version = "=0.2.30" }
-benzi-core = { path = "../crates/core", version = "=0.2.30" }
+benzi-ipc = { path = "../crates/ipc", version = "=0.2.31" }
+benzi-core = { path = "../crates/core", version = "=0.2.31" }
 tauri = { version = "=2.13.0", features = ["tray-icon"] }
 tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-single-instance = "=2.5.5"
 
-benzi-platform = { path = "../crates/platform", version = "=0.2.30" }
+benzi-platform = { path = "../crates/platform", version = "=0.2.31" }
 anyhow = "=1.0.105"
 log = "=0.4.35"
 rusqlite = { version = "=0.37.0", features = ["bundled"] }
