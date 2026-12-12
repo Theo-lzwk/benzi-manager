@@ -252,6 +252,7 @@ fn failed_services(error: IpcError) -> ServicesStatus {
 }
 
 pub(crate) struct Service {
+    pub(crate) vocabulary: Mutex<crate::online::Vocabulary>,
     pub(crate) copies: crate::index_copies::Copies,
     pub(crate) db: Arc<LibraryDb>,
     pub(crate) thumbs: Arc<ThumbsDb>,
@@ -351,6 +352,7 @@ impl Service {
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
+            vocabulary: Default::default(),
             copies: Default::default(),
             watchers: Mutex::new(Watchers::new(RealWatchFactory {
                 db: db.clone(),

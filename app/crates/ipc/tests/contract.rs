@@ -52,6 +52,11 @@ fn dto_json_round_trips_match_wire_fixtures() {
         };
     }
     check!(
+        OnlineSettings,
+        OnlineMapArgs,
+        OnlineListArgs,
+        OnlineTag,
+        EhtagStatus,
         AppInfo,
         ServicesStatus,
         VolumeDto,
@@ -184,6 +189,7 @@ fn error_shape_and_retryability_match_the_contract() {
         "cancelled",
         "timeout",
         "not_implemented",
+        "online_disabled",
         "internal",
     ] {
         let variant: ErrorCode = serde_json::from_value(json!(code)).unwrap();
@@ -206,7 +212,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 68);
+    assert_eq!(COMMANDS.len(), 74);
     assert_eq!(EVENTS.len(), 10);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -230,6 +236,12 @@ fn command_and_event_names_are_unique() {
         "tags_usage",
         "tags_merge",
         "tags_rename",
+        "online_settings_get",
+        "online_settings_set",
+        "ehtag_status",
+        "ehtag_update",
+        "online_tags_map_list",
+        "online_tags_map_set",
         "tag_aliases_list",
         "tag_aliases_upsert",
         "tag_aliases_delete",

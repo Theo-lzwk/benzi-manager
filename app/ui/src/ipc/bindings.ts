@@ -43,7 +43,9 @@ export type EditionId = number;
 
 export type EditionStatus = "ok" | "missing" | "unreadable" | "offline";
 
-export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "internal";
+export type EhtagStatus = { version: string | null, downloadedAt: number | null, failed: boolean, };
+
+export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "online_disabled" | "internal";
 
 export type FacetStatus = "ok" | "missing";
 
@@ -106,6 +108,14 @@ export type LibraryQuery = { expandAliases: boolean, text: string | null, rootId
 export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 
 export type LogLevel = "info" | "debug";
+
+export type OnlineListArgs = { search: string | null, unmapped: boolean, };
+
+export type OnlineMapArgs = { namespace: string, raw: string, action: string, target: string | null, namespaceOverride: TagNamespace | null, };
+
+export type OnlineSettings = { enabled: boolean, newTagName: string, contentLimit: number, };
+
+export type OnlineTag = { namespace: string, raw: string, zh: string | null, encounters: number, target: TagDto | null, pref: string | null, };
 
 export type OpenEditionResult = { workId?: WorkId, editionId: EditionId, pageCount: number, startPage: number, rev: string, };
 
@@ -287,7 +297,7 @@ export type WorksTagArgs = { workIds: Array<WorkId>, namespace: TagNamespace, na
 
 export type WorksUntagArgs = { workIds: Array<WorkId>, tagId: TagId, };
 
-export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","internal"];
+export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","online_disabled","internal"];
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
@@ -321,6 +331,12 @@ export const commands = {
   tagsUsage: (args: TagsUsageArgs): Promise<TagUsagePage> => call("tags_usage", { args }),
   tagsMerge: (args: TagsMergeArgs): Promise<number> => call("tags_merge", { args }),
   tagsRename: (args: TagsRenameArgs): Promise<TagDto> => call("tags_rename", { args }),
+  onlineSettingsGet: (): Promise<OnlineSettings> => call("online_settings_get"),
+  onlineSettingsSet: (args: OnlineSettings): Promise<OnlineSettings> => call("online_settings_set", { args }),
+  ehtagStatus: (): Promise<EhtagStatus> => call("ehtag_status"),
+  ehtagUpdate: (): Promise<EhtagStatus> => call("ehtag_update"),
+  onlineTagsMapList: (args: OnlineListArgs): Promise<Array<OnlineTag>> => call("online_tags_map_list", { args }),
+  onlineTagsMapSet: (args: OnlineMapArgs): Promise<null> => call("online_tags_map_set", { args }),
   tagAliasesList: (): Promise<Array<TagAliasDto>> => call("tag_aliases_list"),
   tagAliasesUpsert: (args: TagAliasUpsertArgs): Promise<TagAliasDto> => call("tag_aliases_upsert", { args }),
   tagAliasesDelete: (args: TagAliasDeleteArgs): Promise<null> => call("tag_aliases_delete", { args }),

@@ -367,6 +367,15 @@ wire_structs! {
         suggest_auto_accept: Vec<TagNamespace>,
     }
 
+    OnlineSettings { enabled: bool, new_tag_name: String, content_limit: u8 }
+    EhtagStatus { version: Option<String>, downloaded_at: Option<f64>, failed: bool }
+    OnlineListArgs { search: Option<String>, unmapped: bool }
+    OnlineTag {
+        namespace: String, raw: String, zh: Option<String>, encounters: u32,
+        target: Option<TagDto>, pref: Option<String>,
+    }
+    OnlineMapArgs { namespace: String, raw: String, action: String, target: Option<String>, namespace_override: Option<TagNamespace> }
+
     DuplicatesListArgs { kind: Option<DuplicateKind>, include_ignored: bool }
     DuplicatesIgnoreArgs { kind: DuplicateKind, key: String, members: Vec<EditionId> }
     DuplicatesUnignoreArgs { kind: DuplicateKind, key: String, members: Vec<EditionId> }

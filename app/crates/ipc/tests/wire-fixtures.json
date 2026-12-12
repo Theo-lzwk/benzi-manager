@@ -1,4 +1,9 @@
 {
+  "OnlineTag": { "namespace": "artist", "raw": "synthetic blue", "zh": null, "encounters": 0, "target": null, "pref": null },
+  "EhtagStatus": { "version": null, "downloadedAt": null, "failed": false },
+  "OnlineSettings": { "enabled": false, "newTagName": "zh", "contentLimit": 10 },
+  "OnlineListArgs": { "search": null, "unmapped": false },
+  "OnlineMapArgs": { "namespace": "artist", "raw": "synthetic blue", "action": "add", "target": null, "namespaceOverride": null },
   "WindowCloseArgs": { "action": "tray" },
   "SetFullscreenArgs": { "fullscreen": true },
   "AppInfo": {
