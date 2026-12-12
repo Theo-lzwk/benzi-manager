@@ -144,6 +144,10 @@ fn invokes_every_command_through_the_registered_handler() {
     let (app, window) = mock_app(state);
     for command in COMMANDS {
         let body = match command.args_type() {
+            Some(args) if args == "PageCopyArgs" => {
+                json!({"args":{"editionId":1,"page":0,"dir":"synthetic"}})
+            }
+            Some(args) if args == "PageCopyResult" => json!({"args":{"path":"synthetic"}}),
             Some(args) => {
                 json!({ "args": fixtures.get(&args).unwrap_or_else(|| panic!("缺少 {args} 的测试数据")) })
             }
@@ -172,7 +176,7 @@ fn invokes_every_command_through_the_registered_handler() {
                 benzi_ipc::ErrorCode::NotImplemented
             };
             assert_eq!(fail(&window, command.name, body), expected);
-        } else if command.name == "edition_reveal" && !cfg!(windows) {
+        } else if matches!(command.name, "edition_reveal" | "pages_reveal") && !cfg!(windows) {
             assert_eq!(
                 fail(&window, command.name, body),
                 benzi_ipc::ErrorCode::NotImplemented
@@ -1241,9 +1245,11 @@ fn edition_reveal_passes_verified_folder_and_archive_to_explorer() {
         mount,
         online: AtomicBool::new(true),
     });
-    let mut state =
-        AppState::open_with_probe(app_config(&temp.path().join("data")), |_| {}, probe.clone())
-            .unwrap();
+    let mut config = app_config(&temp.path().join("data"));
+    let protected = temp.path().join("configured");
+    fs::create_dir(&protected).unwrap();
+    config.library = Some(protected.clone());
+    let mut state = AppState::open_with_probe(config, |_| {}, probe.clone()).unwrap();
     state.explorer_launcher = Some(|arg| {
         ARGUMENTS.lock().unwrap().push(arg.to_owned());
         Ok(())
@@ -1282,6 +1288,27 @@ fn edition_reveal_passes_verified_folder_and_archive_to_explorer() {
             format!("/select,\"{expected}\"")
         );
     }
+
+    let image = folder.join("page.bmp");
+    fs::write(&image, synthetic_bmp()).unwrap();
+    let page = json!({"args":{"editionId":1,"page":0}});
+    call::<()>(&window, "pages_reveal", page.clone());
+    assert_eq!(
+        ARGUMENTS.lock().unwrap().pop().unwrap(),
+        format!("/select,\"{}\"", crate::paths::display_path(&image))
+    );
+    let info = call::<benzi_ipc::PageInfo>(&window, "pages_info", page);
+    assert_eq!(info.format, benzi_ipc::PageFormat::Bmp);
+    assert_eq!(info.bytes, synthetic_bmp().len() as u64);
+    let copy = |dir: &Path| json!({"args":{"editionId":1,"page":0,"dir":dir}});
+    for dir in [&library, &folder, &protected] {
+        assert_eq!(
+            fail(&window, "pages_copy_to", copy(dir)),
+            benzi_ipc::ErrorCode::TargetInLibrary
+        );
+    }
+    let copied = call::<benzi_ipc::PageCopyResult>(&window, "pages_copy_to", copy(temp.path()));
+    assert_eq!(fs::read(copied.path).unwrap(), synthetic_bmp());
 
     probe.online.store(false, Ordering::Relaxed);
     assert_eq!(

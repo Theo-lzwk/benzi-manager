@@ -1,10 +1,7 @@
-import { useEffect, useEffectEvent, useRef, useState, type Ref } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 export function ReaderProgress({
-  ref,
-  hidden,
-  onFocus,
-  onBlur,
+  label,
   onDragStart,
   onDragEnd,
   page,
@@ -12,10 +9,7 @@ export function ReaderProgress({
   rtl,
   go,
 }: {
-  ref: Ref<HTMLElement>;
-  hidden: boolean;
-  onFocus: () => void;
-  onBlur: () => void;
+  label: (index: number) => string;
   onDragStart: () => void;
   onDragEnd: () => void;
   page: number;
@@ -25,11 +19,13 @@ export function ReaderProgress({
 }) {
   const drag = useRef<{ id: number; index: number }>(null);
   const [preview, setPreview] = useState<number>();
+  const [hover, setHover] = useState<number>();
   const finish = useEffectEvent((event?: PointerEvent) => {
     const pending = drag.current;
     if (!pending || (event && event.pointerId !== pending.id)) return;
     drag.current = null;
     setPreview(undefined);
+    setHover(undefined);
     if (event?.type === "pointerup") go(pending.index);
     onDragEnd();
   });
@@ -47,23 +43,28 @@ export function ReaderProgress({
     };
   }, []);
 
-  const value = preview ?? page;
+  const value = preview ?? hover ?? page;
+  const ratio = count === 1 ? 0 : value / (count - 1);
   return (
-    <footer
-      className="viewer-progress"
-      ref={ref}
-      data-hidden={hidden}
-      onFocus={onFocus}
-      onBlur={onBlur}
-    >
+    <div className="viewer-range">
       <input
         type="range"
         aria-label="阅读进度"
-        aria-valuetext={`${value + 1} / ${count}`}
+        aria-valuetext={label(preview ?? page)}
         dir={rtl ? "rtl" : "ltr"}
         min={1}
         max={count}
-        value={value + 1}
+        value={(preview ?? page) + 1}
+        onMouseLeave={() => setHover(undefined)}
+        onMouseMove={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          if (!box.width) return;
+          const x = Math.min(
+            1,
+            Math.max(0, (event.clientX - box.left) / box.width),
+          );
+          setHover(Math.round((rtl ? 1 - x : x) * (count - 1)));
+        }}
         onPointerDown={(event) => {
           if (event.button !== 0 || drag.current) return;
           drag.current = { id: event.pointerId, index: page };
@@ -80,11 +81,14 @@ export function ReaderProgress({
           }
         }}
       />
-      {preview !== undefined && (
-        <output aria-label="跳转预览">
-          {preview + 1} / {count}
+      {(preview !== undefined || hover !== undefined) && (
+        <output
+          aria-label="跳转预览"
+          style={{ left: (rtl ? 1 - ratio : ratio) * 100 + "%" }}
+        >
+          {label(value)}
         </output>
       )}
-    </footer>
+    </div>
   );
 }

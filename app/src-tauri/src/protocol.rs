@@ -89,7 +89,20 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
                     },
                     Err(reject) => reject.response(),
                 };
-            responder.respond(http_response(response));
+            let mut response = http_response(response);
+            // 只有应用自身可将跨源页面画到可读的画布上。
+            if let Some(origin) = request.headers().get("origin") {
+                if matches!(
+                    origin.to_str(),
+                    Ok("http://tauri.localhost" | "https://tauri.localhost" | "tauri://localhost")
+                ) || (cfg!(debug_assertions) && origin == "http://localhost:1420")
+                {
+                    response
+                        .headers_mut()
+                        .insert("Access-Control-Allow-Origin", origin.clone());
+                }
+            }
+            responder.respond(response);
         });
     })
 }

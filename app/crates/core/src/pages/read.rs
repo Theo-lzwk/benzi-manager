@@ -185,23 +185,47 @@ impl PageError {
 
 /// 按查看器顺序读取一个页面并以魔数识别 MIME。
 pub fn read_page(edition: &EditionLocation, index: u32) -> Result<PageBytes, PageError> {
-    if !edition.path.is_absolute() {
-        return Err(PageError::OutsideRoot);
-    }
-    let bytes = match edition.format {
-        EditionFormat::Folder => folder_page(&fs::canonicalize(&edition.path)?, index)?,
-        EditionFormat::Zip | EditionFormat::Cbz => zip_page(&edition.path, index)?,
-    };
+    let bytes = read_raw_page(edition, index, PageRead::Full)?.bytes;
     let mime = ImageMime::detect(&bytes).ok_or(PageError::Unsupported)?;
     Ok(PageBytes { bytes, mime })
 }
 
-fn folder_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
+/// 标题和定位也会请求页面信息，避免为它们额外解压整张图。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PageRead {
+    Location,
+    Header,
+    Full,
+}
+const HEADER_SIZE: u64 = 32;
+
+/// 原始长度和来源信息。bytes 按读取模式返回空、文件头或校验过的完整内容。
+pub struct RawPage {
+    pub size: u64,
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub modified_at: Option<i64>,
+    pub reveal_path: PathBuf,
+}
+
+/// 读取原始页，允许复制及查看浏览器不能解码的图片。
+pub fn read_raw_page(
+    edition: &EditionLocation,
+    index: u32,
+    mode: PageRead,
+) -> Result<RawPage, PageError> {
+    if !edition.path.is_absolute() {
+        return Err(PageError::OutsideRoot);
+    }
+    match edition.format {
+        EditionFormat::Folder => folder_page(&fs::canonicalize(&edition.path)?, index, mode),
+        EditionFormat::Zip | EditionFormat::Cbz => zip_page(&edition.path, index, mode),
+    }
+}
+
+fn folder_page(path: &Path, index: u32, mode: PageRead) -> Result<RawPage, PageError> {
     let pages = list_folder_pages(path)?;
     let page = pages.get(index as usize).ok_or(PageError::OutOfRange)?;
-    if page.size > MAX_PAGE_BYTES {
-        return Err(PageError::Corrupt);
-    }
     let file_path = fs::canonicalize(path.join(&page.name))?;
     if file_path.parent() != Some(path) {
         return Err(PageError::OutsideRoot);
@@ -209,19 +233,32 @@ fn folder_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
     if !fs::metadata(&file_path)?.is_file() {
         return Err(PageError::NotFound);
     }
-    let file = File::open(file_path)?;
-    if file.metadata()?.len() > MAX_PAGE_BYTES {
-        return Err(PageError::Corrupt);
-    }
     let mut bytes = Vec::new();
-    file.take(MAX_PAGE_BYTES + 1).read_to_end(&mut bytes)?;
+    if mode != PageRead::Location {
+        let file = File::open(&file_path)?;
+        if mode == PageRead::Full && file.metadata()?.len() > MAX_PAGE_BYTES {
+            return Err(PageError::Corrupt);
+        }
+        let limit = if mode == PageRead::Full {
+            MAX_PAGE_BYTES + 1
+        } else {
+            HEADER_SIZE
+        };
+        file.take(limit).read_to_end(&mut bytes)?;
+    }
     if bytes.len() as u64 > MAX_PAGE_BYTES {
         return Err(PageError::Corrupt);
     }
-    Ok(bytes)
+    Ok(RawPage {
+        size: page.size,
+        name: page.name.clone(),
+        bytes,
+        modified_at: Some(page.mtime_ns.div_euclid(1_000_000)),
+        reveal_path: file_path,
+    })
 }
 
-fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
+fn zip_page(path: &Path, index: u32, mode: PageRead) -> Result<RawPage, PageError> {
     if !fs::metadata(path)?.is_file() {
         return Err(PageError::NotFound);
     }
@@ -236,7 +273,17 @@ fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
     let central_start = catalog.central_range.start;
     // 只保留所选条目，解压时不再持有完整中央目录和索引。
     drop(catalog);
-    if entry.size > MAX_PAGE_BYTES {
+    let result = |bytes| RawPage {
+        size: entry.size,
+        name: entry.name.clone(),
+        modified_at: entry.modified_at,
+        reveal_path: path.into(),
+        bytes,
+    };
+    if mode == PageRead::Location {
+        return Ok(result(Vec::new()));
+    }
+    if mode == PageRead::Full && entry.size > MAX_PAGE_BYTES {
         return Err(PageError::Corrupt);
     }
     if !matches!(entry.method, 0 | 8) {
@@ -275,6 +322,17 @@ fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
     file.seek(SeekFrom::Start(offset))?;
     let input = file.take(entry.compressed_size);
     let mut bytes = Vec::new();
+    if mode == PageRead::Header {
+        let limit = HEADER_SIZE.min(entry.size);
+        if entry.method == 0 {
+            input.take(limit).read_to_end(&mut bytes)?;
+        } else {
+            flate2::read::DeflateDecoder::new(input)
+                .take(limit)
+                .read_to_end(&mut bytes)?;
+        }
+        return Ok(result(bytes));
+    }
     if entry.method == 0 {
         if entry.compressed_size != entry.size {
             return Err(PageError::Corrupt);
@@ -286,7 +344,7 @@ fn zip_page(path: &Path, index: u32) -> Result<Vec<u8>, PageError> {
     if bytes.len() as u64 != entry.size || crc32fast::hash(&bytes) != entry.crc32 {
         return Err(PageError::Corrupt);
     }
-    Ok(bytes)
+    Ok(result(bytes))
 }
 
 fn inflate(

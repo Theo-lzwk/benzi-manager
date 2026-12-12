@@ -184,13 +184,7 @@ impl AppState {
                 .map_err(io_error)
                 .inspect_err(|e| report_error("启动事件服务", e))?;
             Ok(Service::new(
-                library,
-                thumbs,
-                info.data_dir.clone(),
-                events,
-                probe,
-                manifest,
-                started,
+                library, thumbs, &info, events, probe, manifest, started,
             ))
         });
         Ok(Self {
@@ -262,6 +256,7 @@ pub(crate) struct Service {
     pub(crate) db: Arc<LibraryDb>,
     pub(crate) thumbs: Arc<ThumbsDb>,
     pub(crate) data_dir: PathBuf,
+    pub(crate) library_dir: Option<PathBuf>,
     pub(crate) events: Events,
     pub(crate) probe: Arc<dyn VolumeProbe>,
     pub(crate) roots_gate: Mutex<paths::RootsManifest>,
@@ -348,7 +343,7 @@ impl Service {
     fn new(
         db: Arc<LibraryDb>,
         thumbs: Arc<ThumbsDb>,
-        data_dir: PathBuf,
+        info: &AppInfo,
         events: Events,
         probe: Arc<dyn VolumeProbe>,
         manifest: paths::RootsManifest,
@@ -363,7 +358,8 @@ impl Service {
             })),
             db,
             thumbs,
-            data_dir,
+            data_dir: info.data_dir.clone(),
+            library_dir: info.library.clone(),
             events,
             probe,
             roots_gate: Mutex::new(manifest),
