@@ -272,3 +272,137 @@ fn trailing_volume_numbers_are_kept() {
     assert_eq!(groups.len(), 1);
     assert_eq!(ids(&groups[0]), [3, 4]);
 }
+
+mod recycling {
+    use super::*;
+    use benzi_core::{
+        db::repo::{recycle, EditionId, WorkId},
+        error::{DbError, ErrorCode},
+    };
+    use benzi_platform::recycle::Recycle;
+    use std::{
+        fs, io,
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone, Default)]
+    struct Bin(Arc<Mutex<Vec<PathBuf>>>, bool);
+    impl Recycle for Bin {
+        fn recycle(&self, path: &Path) -> io::Result<()> {
+            self.0.lock().unwrap().push(path.to_owned());
+            if self.1 {
+                Err(io::ErrorKind::ResourceBusy.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    fn fixture() -> Fixture {
+        let f = Fixture::new(3);
+        let root = f._dir.path().join("mock");
+        fs::create_dir(&root).unwrap();
+        for n in 1..=3 {
+            fs::write(root.join(format!("book{n}")), b"test").unwrap();
+        }
+        f.sql("UPDATE editions SET fp=zeroblob(16),fp_algo=1; UPDATE editions SET work_id=2 WHERE id=3");
+        f
+    }
+    fn run(f: &Fixture, id: i64, online: bool, bin: &Bin) -> Result<(WorkId, bool), DbError> {
+        let path = f._dir.path().to_owned();
+        let bin = bin.clone();
+        f.db.write(move |tx| {
+            recycle::trash(
+                tx,
+                EditionId(id),
+                |serial| {
+                    assert_eq!(serial, 1);
+                    online.then_some(path)
+                },
+                &bin,
+            )
+        })
+    }
+    fn counts(f: &Fixture) -> (i64, i64) {
+        f.db.read(|db| {
+            Ok(db.query_row(
+                "SELECT (SELECT count(*) FROM editions),(SELECT count(*) FROM works)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .unwrap()
+    }
+    #[test]
+    fn recycle_updates_groups_and_keeps_shared_work() {
+        let f = fixture();
+        let bin = Bin::default();
+        assert_eq!(f.list()[0].members.len(), 3);
+        assert_eq!(run(&f, 1, true, &bin).unwrap(), (WorkId(1), true));
+        assert_eq!(
+            bin.0.lock().unwrap().as_slice(),
+            [f._dir.path().join("mock/book1").canonicalize().unwrap()]
+        );
+        assert_eq!(counts(&f), (2, 2));
+        assert_eq!(ids(&f.list()[0]), [2, 3]);
+        assert_eq!(run(&f, 2, true, &bin).unwrap(), (WorkId(2), false));
+        assert_eq!(counts(&f), (1, 2));
+        assert!(f.list().is_empty());
+    }
+    #[test]
+    fn busy_rolls_back() {
+        let f = fixture();
+        let bin = Bin(Default::default(), true);
+        assert_eq!(run(&f, 1, true, &bin).unwrap_err().code(), ErrorCode::Busy);
+        assert_eq!(counts(&f), (3, 3));
+        assert_eq!(f.list()[0].members.len(), 3);
+    }
+    #[test]
+    fn rejects_unsafe_targets_without_calling_bin() {
+        let f = fixture();
+        let bin = Bin::default();
+        assert_eq!(
+            run(&f, 1, false, &bin).unwrap_err().code(),
+            ErrorCode::RootOffline
+        );
+        fs::create_dir(f._dir.path().join("mock/nested")).unwrap();
+        fs::write(f._dir.path().join("outside"), b"x").unwrap();
+        for sql in [
+           "UPDATE editions SET status='unreadable' WHERE id=1",
+           "UPDATE editions SET status='ok',rel_path='../outside' WHERE id=1",
+           "UPDATE editions SET format='folder',rel_path='' WHERE id=1",
+           "UPDATE editions SET rel_path='nested' WHERE id=1;UPDATE editions SET rel_path='nested/other' WHERE id=2",
+        ] {
+            f.sql(sql);
+            assert_eq!(run(&f,1,true,&bin).unwrap_err().code(),ErrorCode::InvalidArgument);
+            assert_eq!(counts(&f),(3,3));
+        }
+        assert!(bin.0.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn refuses_link_outside_root() {
+        let f = fixture();
+        let outside = f._dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        #[cfg(unix)]
+        let link = f._dir.path().join("mock/link");
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .current_dir(f._dir.path())
+            .args(["/D", "/C", "mklink", "/J", r"mock\link", "outside"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        f.sql("UPDATE editions SET format='folder',rel_path='link' WHERE id=1");
+        let bin = Bin::default();
+        assert_eq!(
+            run(&f, 1, true, &bin).unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+        assert!(bin.0.lock().unwrap().is_empty());
+        assert_eq!(counts(&f), (3, 3));
+    }
+}

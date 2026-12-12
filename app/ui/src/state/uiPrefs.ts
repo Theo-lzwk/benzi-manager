@@ -4,6 +4,8 @@ import type { LibraryQuery, TagDto } from "../ipc";
 export const uiPrefValues = {
   theme: ["dark", "light"],
   coverFit: ["crop", "contain"],
+  "duplicates.confirmDelete": ["true", "false"],
+  "duplicates.size": ["medium", "small", "large"],
   "display.fullTitles": ["false", "true"],
   "search.expandIp": ["true", "false"],
   "display.katakanaGloss": ["false", "true"],

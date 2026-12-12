@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { Comparison } from "./Comparison";
+import { useUiPref } from "../../state/uiPrefs";
+import { ConfirmDialog } from "../../components/Feedback";
+import { useEffect, useRef, useLayoutEffect, useMemo, useState } from "react";
 import { CoverPicture, type PreviewCover } from "../../components/Cover";
 import type { LibraryStore } from "../../state/libraryStore";
 import {
@@ -10,6 +13,7 @@ import {
 import { EmptyState, errorMessage } from "../../components/Feedback";
 import {
   commands,
+  type DuplicateMember,
   type DuplicateGroup,
   type DuplicateKind,
   type EditionId,
@@ -43,11 +47,81 @@ export function DuplicatesPage({
   openDetail: (id: WorkId) => void;
   preview?: PreviewCover;
 }) {
-  const { report } = useFeedback();
+  const { report, notify } = useFeedback();
+  const [confirm, setConfirm] = useUiPref("duplicates.confirmDelete");
   const [selected, select] = useState<DuplicateKind>();
   const [busy, setBusy] = useState(false);
-  const pending = groups?.filter((g) => !g.ignored) ?? [];
-  const ignored = groups?.filter((g) => g.ignored) ?? [];
+  const [target, ask] = useState<DuplicateMember>();
+  const [skip, setSkip] = useState(false);
+  const [comparison, compare] = useState<DuplicateGroup>();
+  const [removed, setRemoved] = useState<EditionId[]>([]);
+  const list = useRef<HTMLElement>(null);
+  const scroll = useRef(0);
+  const remaining = useMemo(() => {
+    if (!removed.length) return groups;
+    const deleted = new Set(removed);
+    return groups
+      ?.map((g) => ({
+        ...g,
+        members: g.members.filter((m) => !deleted.has(m.editionId)),
+        memberIds: g.memberIds.filter((id) => !deleted.has(id)),
+      }))
+      .filter((g) => g.memberIds.length > 1);
+  }, [groups, removed]);
+  const active = useMemo(() => {
+    if (!comparison) return;
+    const original = new Set(comparison.memberIds);
+    return remaining?.find(
+      (g) =>
+        g.kind === comparison.kind &&
+        g.memberIds.filter((id) => original.has(id)).length >= 2,
+    );
+  }, [comparison, remaining]);
+  if (comparison && !active) compare(undefined);
+  function enter(group: DuplicateGroup) {
+    scroll.current = list.current?.scrollTop ?? 0;
+    compare(group);
+  }
+  useLayoutEffect(() => {
+    if (!active) {
+      if (list.current) list.current.scrollTop = scroll.current;
+    }
+  }, [active]);
+  function back() {
+    compare(undefined);
+  }
+  useEffect(() => {
+    if (!active || target) return;
+    function escape(event: KeyboardEvent) {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector("dialog[open], .viewer")
+      ) {
+        event.preventDefault();
+        back();
+      }
+    }
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [active, target]);
+  async function trash(m: DuplicateMember) {
+    setBusy(true);
+    try {
+      await commands.editionTrash({ editionId: m.editionId });
+      if (target && skip) setConfirm("false");
+      setRemoved((ids) => [...ids, m.editionId]);
+      notify("已移到回收站");
+      reload();
+    } catch (e) {
+      report(e);
+    } finally {
+      ask(undefined);
+      setBusy(false);
+    }
+  }
+  const pending = remaining?.filter((g) => !g.ignored) ?? [];
+  const ignored = remaining?.filter((g) => g.ignored) ?? [];
   const current = selected ?? pending[0]?.kind ?? "exact";
   const visible = pending.filter((g) => g.kind === current);
   async function toggle({ kind, key, memberIds, ignored }: DuplicateGroup) {
@@ -68,10 +142,91 @@ export function DuplicatesPage({
       setBusy(false);
     }
   }
+  function member(group: DuplicateGroup, m: DuplicateMember) {
+    return (
+      <div key={m.editionId} className="duplicate-member">
+        <div className="suggestion-cover">
+          <CoverPicture
+            key={m.coverRev}
+            id={m.editionId}
+            rev={m.coverRev}
+            title={m.title}
+            format={m.format}
+            store={store}
+            preview={preview}
+          />
+        </div>
+        <div>
+          <h3>
+            {m.title} {group.suggested === m.editionId && <span>建议保留</span>}
+          </h3>
+          <p>
+            {[
+              formatLabels[m.format],
+              m.pageCount + " 页",
+              displaySize(m.sizeBytes),
+              ...m.languages,
+              ...m.attributes,
+            ].join(" · ")}
+          </p>
+          <p>
+            {m.rootName} / {displayPath(m.relPath)}
+          </p>
+          <p>
+            加入于 {displayDate(m.addedAt)} ·{" "}
+            {m.rating === null ? "未评分" : m.rating + " 分"}
+          </p>
+          <div className="duplicate-actions">
+            <button
+              type="button"
+              onClick={() =>
+                void commands
+                  .editionReveal({ editionId: m.editionId })
+                  .catch(report)
+              }
+            >
+              在资源管理器中显示
+            </button>
+            <button
+              type="button"
+              onClick={() => openViewer(m.editionId, m.title)}
+            >
+              阅读
+            </button>
+            {!active && (
+              <button type="button" onClick={() => openDetail(m.workId)}>
+                详情
+              </button>
+            )}
+            <button
+              type="button"
+              className="danger"
+              disabled={busy}
+              onClick={() => {
+                if (confirm === "true") {
+                  setSkip(false);
+                  ask(m);
+                } else void trash(m);
+              }}
+            >
+              删除
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   function card(group: DuplicateGroup) {
     return (
       <article
         className="duplicate-group"
+        onClick={(e) => {
+          if (
+            !(e.target as HTMLElement).closest("button") &&
+            !window.getSelection()?.toString()
+          )
+            enter(group);
+        }}
         key={group.kind + ":" + group.key + ":" + group.memberIds[0]}
       >
         <header>
@@ -80,6 +235,9 @@ export function DuplicatesPage({
             {group.memberIds.length > group.members.length &&
               "（仅显示最相似的 20 个）"}
           </strong>
+          <button type="button" onClick={() => enter(group)}>
+            对比
+          </button>
           <button
             type="button"
             disabled={busy}
@@ -88,105 +246,94 @@ export function DuplicatesPage({
             {group.ignored ? "撤销忽略" : "不是重复"}
           </button>
         </header>
-        {group.members.map((m) => (
-          <div key={m.editionId} className="duplicate-member">
-            <div className="suggestion-cover">
-              <CoverPicture
-                key={m.coverRev}
-                id={m.editionId}
-                rev={m.coverRev}
-                title={m.title}
-                format={m.format}
-                store={store}
-                preview={preview}
-              />
-            </div>
-            <div>
-              <h3>
-                {m.title}{" "}
-                {group.suggested === m.editionId && <span>建议保留</span>}
-              </h3>
-              <p>
-                {[
-                  formatLabels[m.format],
-                  m.pageCount + " 页",
-                  displaySize(m.sizeBytes),
-                  ...m.languages,
-                  ...m.attributes,
-                ].join(" · ")}
-              </p>
-              <p>
-                {m.rootName} / {displayPath(m.relPath)}
-              </p>
-              <p>
-                加入于 {displayDate(m.addedAt)} ·{" "}
-                {m.rating === null ? "未评分" : m.rating + " 分"}
-              </p>
-              <div className="duplicate-actions">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void commands
-                      .editionReveal({ editionId: m.editionId })
-                      .catch(report)
-                  }
-                >
-                  在资源管理器中显示
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openViewer(m.editionId, m.title)}
-                >
-                  阅读
-                </button>
-                <button type="button" onClick={() => openDetail(m.workId)}>
-                  详情
-                </button>
-              </div>
-            </div>
-          </div>
-        ))}
+        {group.members.map((m) => member(group, m))}
       </article>
     );
   }
   return (
-    <section className="content-page duplicates-page">
-      <div className="page-heading">
-        <h2>重复作品</h2>
-        <button type="button" onClick={reload}>
-          刷新
-        </button>
-      </div>
-      <div className="duplicate-actions" role="tablist" aria-label="重复类别">
-        {kinds.map((kind) => (
-          <button
-            type="button"
-            role="tab"
-            key={kind}
-            aria-selected={current === kind}
-            onClick={() => select(kind)}
-          >
-            {labels[kind]}（{pending.filter((g) => g.kind === kind).length}）
-          </button>
-        ))}
-      </div>
-      {error ? (
-        <p role="alert">{errorMessage(error)}</p>
-      ) : !groups ? (
-        <p role="status">正在查找重复作品…</p>
-      ) : visible.length ? (
-        visible.map(card)
-      ) : (
-        <EmptyState
-          title={pending.length ? "此分类暂无重复作品" : "暂无重复作品"}
+    <>
+      {target && (
+        <ConfirmDialog
+          title="删除重复作品"
+          action="移到回收站"
+          busy={busy}
+          onCancel={() => ask(undefined)}
+          onConfirm={() => void trash(target)}
+          message={
+            <>
+              <strong style={{ overflowWrap: "anywhere" }}>
+                {target.title}
+              </strong>
+              <br />
+              <span style={{ overflowWrap: "anywhere" }}>
+                {target.rootName} / {displayPath(target.relPath)}
+              </span>
+              <br />
+              {displaySize(target.sizeBytes)} · {target.pageCount} 页<br />
+              文件会移到 Windows 回收站，可以在回收站里还原。
+              <br />
+              <label>
+                <input
+                  type="checkbox"
+                  checked={skip}
+                  disabled={busy}
+                  onChange={(e) => setSkip(e.target.checked)}
+                />
+                以后不再询问
+              </label>
+            </>
+          }
         />
       )}
-      {ignored.length > 0 && (
-        <details>
-          <summary>已忽略（{ignored.length}）</summary>
-          {ignored.map(card)}
-        </details>
+      {active && (
+        <Comparison
+          members={active.members}
+          header={(m) => member(active, m)}
+          back={back}
+        />
       )}
-    </section>
+      <section
+        ref={list}
+        hidden={!!active}
+        className="content-page duplicates-page"
+      >
+        <div className="page-heading">
+          <h2>重复作品</h2>
+          <button type="button" onClick={reload}>
+            刷新
+          </button>
+        </div>
+        <div className="duplicate-actions" role="tablist" aria-label="重复类别">
+          {kinds.map((kind) => (
+            <button
+              type="button"
+              role="tab"
+              key={kind}
+              aria-selected={current === kind}
+              onClick={() => select(kind)}
+            >
+              {labels[kind]}（{pending.filter((g) => g.kind === kind).length}）
+            </button>
+          ))}
+        </div>
+        {error ? (
+          <p role="alert">{errorMessage(error)}</p>
+        ) : !groups ? (
+          <p role="status">正在查找重复作品…</p>
+        ) : visible.length ? (
+          visible.map(card)
+        ) : (
+          <EmptyState
+            title={pending.length ? "此分类暂无重复作品" : "暂无重复作品"}
+          />
+        )}
+        {ignored.length > 0 && (
+          <details>
+            <summary>已忽略（{ignored.length}）</summary>
+            {ignored.map(card)}
+          </details>
+        )}
+      </section>
+    </>
   );
 }

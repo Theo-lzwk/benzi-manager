@@ -7,6 +7,8 @@ use thiserror::Error;
 #[cfg(windows)]
 mod win;
 
+pub mod recycle;
+
 /// 卷所在设备的总线类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusType {

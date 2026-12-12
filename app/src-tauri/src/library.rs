@@ -26,6 +26,41 @@ fn duplicate_kind(kind: wire::DuplicateKind) -> duplicates::Kind {
 }
 
 impl Service {
+    pub(crate) fn edition_trash(&self, args: wire::EditionArgs) -> Result<(), IpcError> {
+        let probe = self.probe.clone();
+        let (work, removed) = self
+            .db
+            .write(move |tx| {
+                benzi_core::db::repo::recycle::trash(
+                    tx,
+                    EditionId(args.edition_id.0),
+                    |serial| {
+                        probe
+                            .mounted_volumes()
+                            .ok()?
+                            .volumes
+                            .into_iter()
+                            .find(|v| v.serial == serial)
+                            .map(|v| v.mount)
+                    },
+                    &benzi_platform::recycle::SystemRecycle,
+                )
+            })
+            .map_err(|e| match e {
+                DbError::Recycle(code, message) => {
+                    IpcError::new(crate::error::wire_code(code), message)
+                }
+                _ => error(e.code()),
+            })?;
+        let id = wire::WorkId(work.0);
+        if removed {
+            self.events.changes(vec![], vec![], vec![id]);
+        } else {
+            self.events.updated(id);
+        }
+        Ok(())
+    }
+
     pub(crate) fn duplicates_list(
         &self,
         args: wire::DuplicatesListArgs,
