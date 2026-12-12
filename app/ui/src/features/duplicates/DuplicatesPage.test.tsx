@@ -1,5 +1,6 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,6 +9,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
+import { EVENTS } from "../../ipc";
+import { emitMockEvent } from "../../ipc/mockEvents";
 import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
 let lifetime: AbortController;
 async function mount(count = 6) {
@@ -64,6 +67,17 @@ test("打开位置与详情对应所选版本", async () => {
     args: { editionId: 2 },
   });
 });
+test("封面首次加载失败后在该版本就绪时重试", async () => {
+  await mount();
+  const member = screen.getAllByText("阅读")[0].closest(".duplicate-member")!;
+  fireEvent.error(member.querySelector("img")!);
+  expect(member.querySelector("img")).toBeNull();
+  await act(() =>
+    emitMockEvent(EVENTS.thumbReady, { items: [{ editionId: 1, rev: "2a" }] }),
+  );
+  expect(member.querySelector("img")).not.toBeNull();
+});
+
 test("阅读所选版本", async () => {
   const invoke = await mount();
   fireEvent.click(screen.getAllByText("阅读")[1]);
