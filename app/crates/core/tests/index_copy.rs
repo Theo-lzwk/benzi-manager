@@ -647,3 +647,54 @@ fn benchmark_2500() {
         assert!(save < 1000);
     }
 }
+
+#[test]
+fn requeued_root_waits_and_keeps_newer_change() {
+    use index_copy::tracking::{claim_due, due_roots, requeue};
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = db_at(temp.path());
+    set_enabled(&db, true);
+    assert!(db.write(|tx| claim_due(tx, ROOT, i64::MAX)).unwrap());
+    // 写入遇到共享冲突：放回标记，到期前不领取。
+    db.write(|tx| {
+        requeue(tx, ROOT, 1_000)?;
+        assert!(due_roots(tx, 999)?.is_empty());
+        assert_eq!(due_roots(tx, 1_000)?, [ROOT]);
+        Ok(())
+    })
+    .unwrap();
+    // 期间已有新变化时保留那条标记。
+    sql(&db, "UPDATE copy_dirty SET changed=5");
+    db.write(|tx| {
+        requeue(tx, ROOT, 1_000)?;
+        assert_eq!(due_roots(tx, 5)?, [ROOT]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+// 资源管理器、搜索索引和杀毒软件会打开 .benzi 列目录，写入不能因此失败。
+#[cfg(windows)]
+#[test]
+fn save_succeeds_while_copy_folder_is_open_for_listing() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("合成根");
+    page(&root, "合成", b"x");
+    let db = db_at(&temp.path().join("data"));
+    scan(&db, &root, ScanMode::Full);
+    set_enabled(&db, true);
+    index_copy::save(&db, ROOT, &root).unwrap();
+    // FILE_LIST_DIRECTORY，共享读写删除，和资源管理器一样。
+    let listing = fs::OpenOptions::new()
+        .access_mode(0x1)
+        .custom_flags(0x02000000)
+        .open(root.join(".benzi"))
+        .unwrap();
+    sql(&db, "UPDATE works SET rating=8");
+    index_copy::save(&db, ROOT, &root).unwrap();
+    drop(listing);
+    assert!(index_copy::load(&root).unwrap().is_some());
+}
