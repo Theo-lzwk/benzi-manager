@@ -33,7 +33,7 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Favorite> {
 pub fn insert(
     tx: &Transaction<'_>,
     work: WorkId,
-    edition: EditionId,
+    edition: Option<EditionId>,
     name: &str,
     page: u32,
     created: i64,

@@ -27,11 +27,12 @@ export function FavoritesPage({
   const [offset, setOffset] = useState(0);
   const load = useCallback(async () => {
     const result = await commands.favoritesList({ offset, limit });
-    if (offset && result.total <= offset)
-      setOffset(Math.max(0, Math.floor((result.total - 1) / limit) * limit));
-    return result;
+    return { ...result, offset };
   }, [offset]);
   const { value, error, reload } = useResource(load, revision);
+  // 只按当前分页已接受的响应回退，过期请求不能改动页码。
+  if (offset && value?.offset === offset && value.total <= offset)
+    setOffset(Math.max(0, Math.floor((value.total - 1) / limit) * limit));
   const scroll = useRef<HTMLElement>(null);
   function turn(next: number) {
     setOffset(next);
@@ -48,7 +49,7 @@ export function FavoritesPage({
             重试
           </button>
         </EmptyState>
-      ) : !value ? (
+      ) : !value || value.offset !== offset ? (
         <p role="status">正在加载收藏…</p>
       ) : !value.total ? (
         <EmptyState title="还没有收藏。阅读时按 B 收藏当前页。" />
@@ -103,7 +104,7 @@ function Card({
   const [anchor, setAnchor] = useState<MenuAnchor>();
   const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
   const [failed, setFailed] = useState(false);
-  const [src, setSrc] = useState<string>();
+  const [preview, setPreview] = useState<{ src: string; page: number }>();
   const { id, available, workTitle, page } = item;
   useEffect(() => {
     const node = ref.current;
@@ -125,9 +126,14 @@ function Card({
           if (!active) return;
           setFailed(!target);
           if (target)
-            setSrc(
-              pageUrl(target.editionId, target.page, revision.toString(16)),
-            );
+            setPreview({
+              src: pageUrl(
+                target.editionId,
+                target.page,
+                revision.toString(16),
+              ),
+              page: target.page,
+            });
         })
         .catch((error) => {
           if (active) {
@@ -176,11 +182,12 @@ function Card({
               <Icon name="bookmark" />
               找不到这一页
             </>
-          ) : near && src ? (
-            <img alt="" src={src} onError={() => setFailed(true)} />
+          ) : near && preview ? (
+            <img alt="" src={preview.src} onError={() => setFailed(true)} />
           ) : null}
         </span>
-        <strong title={workTitle}>{workTitle}</strong>第 {page + 1} 页
+        <strong title={workTitle}>{workTitle}</strong>第{" "}
+        {(preview?.page ?? page) + 1} 页
       </button>
       <button
         type="button"
