@@ -112,7 +112,7 @@ fn parse(body: &str, words: &[String]) -> Result<Vec<Option<String>>, ErrorCode>
         .map(|(line, word)| {
             let value = line.trim();
             (value != word
-                && value.chars().any(|c| {
+                && value.chars().take(32).any(|c| {
                     c.is_ascii_alphabetic()
                         || (c.is_alphabetic()
                             && matches!(c, 'À'..='ɏ' | 'Ḁ'..='ỿ' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ'))

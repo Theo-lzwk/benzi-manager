@@ -120,9 +120,31 @@ fn consent_cache_events_and_cancellation() {
     assert_eq!(fake.0.borrow().len(), 1);
     settings(true, GlossSource::Google);
     annotate(second);
-    settings(false, GlossSource::Google);
+    // 在发送前检查完成后、收到响应前关闭注音。
+    struct InFlight<'a>(&'a Service);
+    impl Transport for InFlight<'_> {
+        fn get(&self, _: Url, allowed: impl FnOnce() -> bool) -> Result<String, ErrorCode> {
+            assert!(allowed());
+            self.0
+                .gloss_settings_set(GlossSettings {
+                    enabled: false,
+                    source: GlossSource::Google,
+                })
+                .unwrap();
+            Ok(include_str!("response.json").to_owned())
+        }
+    }
+    let (generation, words) = take();
+    assert_eq!(words.len(), 2);
+    s.gloss
+        .fetch(&InFlight(&s), &s.db, &s.events, generation, words);
     check_empty();
+    assert_eq!(
+        s.db.read(|conn| cache::lookup(conn, "メイド")).unwrap(),
+        None
+    );
     state.shutdown();
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
@@ -210,6 +232,11 @@ fn invalid_and_empty_translations() {
         [Some("abcdef".into())]
     );
     assert_eq!(parse(r#"[[["É"]]]"#, &words).unwrap(), [Some("É".into())]);
+    let suffix = format!("{}a", "語".repeat(32));
+    assert_eq!(
+        parse(&serde_json::json!([[[suffix]]]).to_string(), &words).unwrap(),
+        [None]
+    );
     let long = "a語".repeat(20);
     assert_eq!(
         parse(&serde_json::json!([[[long]]]).to_string(), &words).unwrap(),
