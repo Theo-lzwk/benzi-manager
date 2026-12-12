@@ -220,6 +220,10 @@ export function RootsPage({
                 <dt>上次检查</dt>
                 <dd>{displayDate(root.lastCheckAt)}</dd>
               </div>
+              <div>
+                <dt>索引副本</dt>
+                <dd>{displayDate(root.indexCopyAt ?? null)}</dd>
+              </div>
             </dl>
             <div className="root-actions">
               {scanActions.map(({ mode, label }) => (

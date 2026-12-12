@@ -389,6 +389,7 @@ fn root_dto(
         missing_count: root.missing_count as u64,
         last_full_scan_at: root.last_full_scan_at,
         last_check_at: root.last_check_at,
+        index_copy_at: Some(path.and_then(index_copy::modified_at)),
         scanning,
     })
 }
@@ -429,5 +430,46 @@ fn bus_type(bus: benzi_platform::BusType) -> roots::BusType {
         Platform::Scsi => Core::Scsi,
         Platform::Virtual => Core::Virtual,
         Platform::Unknown => Core::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod index_copy_tests {
+    use super::{root_dto, roots, wire, Path, RootId, VolumeId};
+
+    fn index_copy_at(path: Option<&Path>) -> serde_json::Value {
+        let root = roots::Root {
+            id: RootId(1),
+            volume_id: VolumeId(1),
+            rel_path: String::new(),
+            display_name: "示例".into(),
+            enabled: true,
+            added_at: 0,
+            last_full_scan_at: None,
+            last_check_at: None,
+            edition_count: 0,
+            missing_count: 0,
+        };
+        let dto = root_dto(root, None, path, None, false).unwrap();
+        let json = serde_json::to_value(&dto).unwrap();
+        let decoded: wire::RootDto = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(dto, decoded);
+        json.get("indexCopyAt").unwrap().clone()
+    }
+
+    #[test]
+    fn index_copy_at_handles_missing_present_and_offline() {
+        let root = tempfile::tempdir().unwrap();
+        let online = Some(root.path());
+        assert_eq!(index_copy_at(online), serde_json::Value::Null);
+
+        let directory = root.path().join(".benzi");
+        std::fs::create_dir(&directory).unwrap();
+        let file = std::fs::File::create(directory.join("index.json.gz")).unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
+        file.set_modified(time).unwrap();
+        drop(file);
+        assert_eq!(index_copy_at(online), 1_700_000_000_123_i64);
+        assert_eq!(index_copy_at(None), serde_json::Value::Null);
     }
 }

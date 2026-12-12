@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { displayDate } from "../../components/displays";
 import { App } from "../../App";
 import { CountedOption, WorkCountWidth } from "../../components/WorkCount";
 import {
@@ -778,4 +779,99 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
       1,
     ]),
   );
+});
+
+test("详情删除独立，点标签或系列清除其他条件并保留排序", async () => {
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({
+      ...defaultLibraryQuery,
+      text: "00001",
+      formats: ["zip"],
+      sort: "title",
+    }),
+  );
+  const { sent } = setup();
+  fireEvent.click(button(/^待确认/));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "打开" + sample(1) + "的详情" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "删除标签 示例属性" }),
+  );
+  expect(screen.getByRole("dialog", { name: "作品详情" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  fireEvent.click(button("筛选标签 示例作者"));
+  const base = { ...defaultLibraryQuery, sort: "title" };
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toEqual({
+      ...base,
+      includeTags: [1],
+    }),
+  );
+  expect(search()).toHaveProperty("value", "");
+  expect(button("移除条件 包含 作者：示例作者")).toBeTruthy();
+  fireEvent.click(await screen.findByText(sample(1)));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "作品详情" }),
+  );
+  fireEvent.click(await dialog.findByRole("button", { name: "示例系列" }));
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toEqual({
+      ...base,
+      seriesId: 1,
+    }),
+  );
+  fireEvent.click(button("移除条件 系列：示例系列"));
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toEqual(base),
+  );
+});
+
+test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载记住两组", async () => {
+  setup();
+  const nav = within(screen.getByRole("navigation", { name: "主导航" }));
+  const pending = await nav.findByRole("button", { name: /待确认\s*\d+/ });
+  const total = pending.querySelector(".sidebar-count")?.textContent;
+  expect(
+    nav.getAllByRole("button").map((el) => el.textContent?.replace(/\d+/g, "")),
+  ).toEqual([
+    "资料库",
+    "阅读历史",
+    "标签",
+    "待确认",
+    "标签设置",
+    "文件夹",
+    "根目录",
+    "文件夹含义",
+    "数据统计",
+  ]);
+  fireEvent.click(nav.getByRole("button", { name: "标签设置" }));
+  const tags = nav.getByRole("button", { name: "标签" });
+  fireEvent.click(tags);
+  expect(tags.getAttribute("aria-current")).toBe("page");
+  expect(tags.querySelector(".sidebar-count")?.textContent).toBe(total);
+  fireEvent.click(nav.getByRole("button", { name: "根目录" }));
+  const folders = nav.getByRole("button", { name: "文件夹" });
+  fireEvent.click(folders);
+  expect(folders.getAttribute("aria-current")).toBe("page");
+  expect(localStorage.getItem("benzi.ui.sidebar.groups")).toBeTruthy();
+  cleanup();
+  render(<App />);
+  expect(button(/^标签/).getAttribute("aria-expanded")).toBe("false");
+  expect(button("文件夹").getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("button", { name: "根目录" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "标签设置" })).toBeNull();
+});
+
+test("根目录卡片显示索引副本时间或占位符", async () => {
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  setup();
+  fireEvent.click(button("根目录"));
+  const labels = await screen.findAllByText("索引副本");
+  expect(labels.map((label) => label.nextElementSibling?.textContent)).toEqual([
+    displayDate(now - 1800000),
+    "—",
+  ]);
 });

@@ -9,6 +9,17 @@ const DIRECTORY: &str = ".benzi";
 const INDEX: &str = "index.json.gz";
 const TEMP: &str = "index.json.gz.tmp";
 
+/// 仅读一次副本的元数据，返回 Unix 毫秒时间。
+pub fn modified_at(root: &Path) -> Option<i64> {
+    let metadata = fs::symlink_metadata(root.join(DIRECTORY).join(INDEX)).ok()?;
+    if !metadata.is_file() || linked(&metadata) {
+        return None;
+    }
+    let modified = metadata.modified().ok()?;
+    let elapsed = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    elapsed.as_millis().try_into().ok()
+}
+
 fn denied() -> io::Error {
     log::error!("拒绝访问索引副本边界之外的路径或重解析点");
     io::Error::from(ErrorKind::PermissionDenied)
