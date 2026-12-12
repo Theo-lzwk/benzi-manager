@@ -67,12 +67,16 @@ function PrefControl<K extends PrefName>({
   );
 }
 
-function ReaderSwitch({
+function PrefSwitch({
   name,
   label,
   description,
 }: {
-  name: "reader.coverAlone" | "reader.animation" | "reader.pinned";
+  name:
+    | "display.katakanaGloss"
+    | "reader.coverAlone"
+    | "reader.animation"
+    | "reader.pinned";
   label: string;
   description: string;
 }) {
@@ -167,6 +171,11 @@ export function SettingsPage({
           description="设置封面墙每行显示的封面数"
           labels={{ auto: "自动", "5": "5", "6": "6", "8": "8" }}
         />
+        <PrefSwitch
+          name="display.katakanaGloss"
+          label="片假名上方标注英文"
+          description="用词典给标题里的片假名标出英文意思，仅供参考。"
+        />
         <SettingsRow
           title="列表列"
           description="恢复资料库列表的默认列和顺序"
@@ -205,17 +214,17 @@ export function SettingsPage({
           description="每次显示一页或两页"
           labels={{ single: "单页", double: "双页" }}
         />
-        <ReaderSwitch
+        <PrefSwitch
           name="reader.coverAlone"
           label="封面单独"
           description="双页阅读时，封面独占一页"
         />
-        <ReaderSwitch
+        <PrefSwitch
           name="reader.animation"
           label="翻页动画"
           description="翻页时显示过渡动画"
         />
-        <ReaderSwitch
+        <PrefSwitch
           name="reader.pinned"
           label="固定工具栏"
           description="普通阅读时始终显示工具栏"
@@ -251,6 +260,12 @@ export function SettingsPage({
         title="关于"
         description="应用版本、数据目录和数据库版本"
       >
+        <SettingsRow
+          title="词典"
+          description="片假名释义来自 JMdict（EDRDG），CC BY-SA 4.0"
+        >
+          {null}
+        </SettingsRow>
         <SettingsRow title="版本" description="当前应用版本">
           {info?.version ?? __APP_VERSION__}
         </SettingsRow>

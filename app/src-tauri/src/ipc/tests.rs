@@ -123,6 +123,23 @@ fn main_window_can_listen_and_unlisten_with_app_permissions() {
 }
 
 #[test]
+fn text_gloss_respects_batch_limit_and_order() {
+    let data = tempfile::tempdir().unwrap();
+    let (_app, window) = open_app(data.path());
+    let mut texts = vec![""; 500];
+    texts[1] = "メイド";
+    let rows: Vec<Vec<Segment>> = call(&window, "text_gloss", json!({"args":{"texts":texts}}));
+    assert_eq!(rows.len(), 500);
+    assert!(rows[0].is_empty());
+    assert_eq!(rows[1][0].gloss.as_deref(), Some("maid"));
+    texts.push("");
+    assert_eq!(
+        fail(&window, "text_gloss", json!({"args":{"texts":texts}})),
+        benzi_ipc::ErrorCode::InvalidArgument
+    );
+}
+
+#[test]
 fn invokes_every_command_through_the_registered_handler() {
     let data = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(data.path()).unwrap();
@@ -144,6 +161,7 @@ fn invokes_every_command_through_the_registered_handler() {
     let (app, window) = mock_app(state);
     for command in COMMANDS {
         let body = match command.args_type() {
+            Some(args) if args == "TextGlossArgs" => json!({"args":{"texts":["メイド"]}}),
             Some(args) if args == "PageCopyArgs" => {
                 json!({"args":{"editionId":1,"page":0,"dir":"synthetic"}})
             }

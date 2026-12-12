@@ -1,3 +1,4 @@
+import { GlossTitle } from "../../components/GlossTitle";
 import { useCallback, useState } from "react";
 import { Cover, type PreviewCover } from "../../components/Cover";
 import {
@@ -202,7 +203,9 @@ export function DetailDrawer({
           <div className="detail-overview">
             <Cover card={card} store={store} preview={preview} large />
             <div className="overview-copy">
-              <h3>{card.title}</h3>
+              <h3>
+                <GlossTitle text={card.title} />
+              </h3>
               <Rating
                 value={card.rating}
                 fromFolder={detail.ratingSource === "folder"}
