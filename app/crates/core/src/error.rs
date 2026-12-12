@@ -50,6 +50,9 @@ error_codes! {
     Cancelled => "cancelled",
     Timeout => "timeout",
     NotImplemented => "not_implemented",
+    Network => "network",
+    RateLimited => "rate_limited",
+    ParseFailed => "parse_failed",
     OnlineDisabled => "online_disabled",
     Internal => "internal",
 }
@@ -59,7 +62,13 @@ impl ErrorCode {
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
-            Self::Io | Self::Busy | Self::Timeout | Self::LibraryOffline | Self::RootMissing
+            Self::Network
+                | Self::RateLimited
+                | Self::Io
+                | Self::Busy
+                | Self::Timeout
+                | Self::LibraryOffline
+                | Self::RootMissing
         )
     }
 }

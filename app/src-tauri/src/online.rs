@@ -1,4 +1,5 @@
 //! 唯一的在线标签请求入口。逐跳检查地址，不向调用方开放 URL 参数。
+mod gallery;
 use crate::{
     dto,
     error::{database, error},

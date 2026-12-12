@@ -49,6 +49,8 @@ import {
   type TagAliasDto,
   type TagAliasDeleteArgs,
   type OnlineSettings,
+  type GalleryFetchArgs,
+  type GallerySearchArgs,
   type OnlineTag,
   type OnlineMapArgs,
   type OnlineListArgs,
@@ -193,6 +195,7 @@ export function createLibraryMock(
     downloadedAt: null,
     failed: false,
   };
+  const galleries = new Set<WorkId>();
   const mappings: OnlineTag[] = [];
   let settings: Settings = {
     scanThreads: 4,
@@ -1168,6 +1171,45 @@ export function createLibraryMock(
           })
           .slice(0, limit);
         return countTags(matches);
+      }
+
+      case "gallery_search":
+        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        return [
+          {
+            title: (args as GallerySearchArgs).query,
+            gid: 4000000001,
+            token: "abcde00001",
+            pages: 12,
+            language: "合成语言",
+            uploaded: "2030-01-01",
+          },
+        ];
+      case "gallery_fetch": {
+        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        const { workId, link } = args as GalleryFetchArgs;
+        if (link === null && !galleries.has(workId)) return false;
+        if (
+          link !== null &&
+          !/^https:\/\/(e-hentai|exhentai)\.org\/g\/\d+\/[a-f0-9]{10}\/?$/i.test(
+            link,
+          )
+        )
+          return fail("invalid_argument", "画廊链接无效");
+        galleries.add(workId);
+        const items = suggestions.get(workId) ?? [];
+        if (!items.some((i) => i.origin === "online"))
+          suggestions.set(workId, [
+            ...items,
+            {
+              id: ++nextSuggestionId,
+              origin: "online",
+              name: "合成作者",
+              namespace: "author",
+              confidence: 0.9,
+            },
+          ]);
+        return true;
       }
       case "online_settings_get":
         return online;

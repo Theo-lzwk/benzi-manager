@@ -1,3 +1,4 @@
+import { OnlineLookup } from "../tags/OnlineLookup";
 import { useCallback, useRef, useState } from "react";
 import { Rating } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
@@ -38,7 +39,9 @@ export function BatchActions({
     }
   }
 
-  if (!workIds.length) return null;
+  // 自动接受会刷新筛选结果，此时仍保留用户已经启动的队列。
+  const [lookingUp, setLookingUp] = useState(false);
+  if (!workIds.length && !lookingUp) return null;
 
   return (
     <div
@@ -48,6 +51,7 @@ export function BatchActions({
       aria-busy={busy}
     >
       <output aria-live="polite">已选 {count}</output>
+      <OnlineLookup ids={workIds} batch onOpenChange={setLookingUp} />
       <ToolbarPopover label="批量加标签" trigger={<>加标签</>}>
         {(close) => (
           <TagEditor

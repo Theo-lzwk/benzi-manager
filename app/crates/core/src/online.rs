@@ -359,3 +359,133 @@ pub fn set(
     }
     Ok(())
 }
+
+use crate::db::repo::{suggestions, WorkId};
+use rusqlite::OptionalExtension;
+
+/// 只接受完整的画廊链接，绝不将输入地址用于 HTTP 请求。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gallery {
+    pub gid: u32,
+    pub token: String,
+}
+impl Gallery {
+    /// 解析两站共用的编号和令牌。
+    pub fn parse(link: &str) -> Option<Self> {
+        let path = link.trim().strip_prefix("https://")?;
+        let mut parts = path.strip_suffix('/').unwrap_or(path).split('/');
+        if !matches!(parts.next()?, "e-hentai.org" | "exhentai.org") || parts.next()? != "g" {
+            return None;
+        }
+        let id = parts.next()?;
+        let token = parts.next()?;
+        if parts.next().is_some()
+            || !id.bytes().all(|b| b.is_ascii_digit())
+            || token.len() != 10
+            || !token.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        Some(Self {
+            gid: id.parse().ok().filter(|n| *n > 0)?,
+            token: token.into(),
+        })
+    }
+}
+
+/// 读取用户上次成功使用的画廊。
+pub fn remembered(conn: &Connection, work: WorkId) -> Result<Option<Gallery>, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT gid,token FROM work_online_refs WHERE work_id=?1 AND site='eh'",
+            [work],
+            |r| {
+                Ok(Gallery {
+                    gid: r.get(0)?,
+                    token: r.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// 在同一事务内记录对照次数、画廊和建议。排序稳定，截断前合并同一目标。
+pub fn import(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    gallery: &Gallery,
+    raw_tags: &[String],
+    dict: &Dictionary,
+    now: i64,
+) -> Result<suggestions::Accepted, DbError> {
+    let opts = settings(tx)?;
+    if !opts.enabled {
+        return Err(DbError::InvalidArgument("在线标签已关闭"));
+    }
+    let classifier = Classifier::load(tx, dict)?;
+    let mut ranked = Vec::new();
+    for tag in raw_tags {
+        let Some((ns, raw)) = tag.split_once(':') else {
+            continue;
+        };
+        let raw = raw.trim();
+        record(tx, ns, raw, true)?;
+        let (target, name, count, alias) = match classifier.classify(ns, raw).target {
+            Target::Skip(_) => continue,
+            Target::Existing(id) => {
+                let t = tags::get(tx, id)?;
+                (t.namespace, t.name, t.work_count, None)
+            }
+            Target::New {
+                namespace,
+                name,
+                alias,
+            } => (namespace, name, 0, Some(alias)),
+        };
+        let favorite = classifier
+            .entries
+            .get(&(ns.into(), raw.into()))
+            .and_then(|e| e.pref.as_deref())
+            == Some("favorite");
+        let rank = if target != Ns::Content || favorite {
+            (0, 0)
+        } else if count > 0 {
+            (1, -count)
+        } else if [Some(raw), dict.zh(ns, raw), Some(&name)]
+            .into_iter()
+            .flatten()
+            .any(|s| naming::dictionary::canonical_content(s).is_some())
+        {
+            (2, 0)
+        } else {
+            (3, 0)
+        };
+        ranked.push((rank, (target, name, alias)));
+    }
+    ranked.sort_by_key(|x| x.0);
+    let mut seen = std::collections::HashSet::new();
+    let (mut chars, mut content) = (0, 0usize);
+    let items = ranked
+        .into_iter()
+        .map(|x| x.1)
+        .filter(|(ns, name, _)| {
+            if !seen.insert((ns.as_str(), normalize(name))) {
+                return false;
+            }
+            match ns {
+                Ns::Character => {
+                    chars += 1;
+                    chars <= 10
+                }
+                Ns::Content => {
+                    content += 1;
+                    opts.content_limit == 0 || content <= usize::from(opts.content_limit)
+                }
+                _ => true,
+            }
+        })
+        .collect();
+    tx.execute("INSERT INTO work_online_refs(work_id,site,gid,token,fetched_at) VALUES(?1,'eh',?2,?3,?4)
+    ON CONFLICT(work_id) DO UPDATE SET gid=excluded.gid,token=excluded.token,fetched_at=excluded.fetched_at",params![work,gallery.gid,gallery.token,now])?;
+    suggestions::add_online(tx, work, items, now)
+}

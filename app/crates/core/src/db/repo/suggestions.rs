@@ -105,6 +105,7 @@ pub fn summary(conn: &Connection) -> Result<Summary, DbError> {
 fn item(row: &Row<'_>, start: usize) -> rusqlite::Result<Item> {
     let origin = match row.get_ref(start + 4)?.as_str()? {
         "filename" => naming::Origin::Filename,
+        "online" => naming::Origin::Online,
         "title" => naming::Origin::Title,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
@@ -322,7 +323,7 @@ pub(crate) fn replace(
     let mut blocked = blocked_keys(tx, work, options.aliases)?;
     let mut pending = Vec::new();
     let mut existing = tx.prepare_cached(
-        "SELECT id,namespace,name,state='rejected' FROM tag_suggestions WHERE work_id=?1 ORDER BY id",
+        "SELECT id,namespace,name,state='rejected' OR origin='online' FROM tag_suggestions WHERE work_id=?1 ORDER BY id",
     )?;
     let mut rows = existing.query([work])?;
     while let Some(row) = rows.next()? {
@@ -445,6 +446,7 @@ fn accept_selected<P: rusqlite::Params>(
                 row.get(2)?,
                 row.get::<_, String>(3)?,
                 row.get(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -461,7 +463,7 @@ fn accept_selected<P: rusqlite::Params>(
     let mut result = Accepted::default();
     let mut works = BTreeSet::new();
     let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
-    for (id, work_id, namespace, name, confidence) in selected {
+    for (id, work_id, namespace, name, confidence, alias) in selected {
         let name = if namespace == TagNamespace::Ip
             && naming::canonical_ip(&name).is_none()
             && !aliases.is_target(namespace, &name)
@@ -474,6 +476,14 @@ fn accept_selected<P: rusqlite::Params>(
             &name
         };
         apply_accepted(tx, work_id, namespace, name, confidence, now)?;
+
+        if let Some(raw) = alias.filter(|s| normalize(s) != normalize(name)) {
+            // 同名别名可能在建议产生后被用户占用，保留用户选择。
+            match super::tag_aliases::upsert(tx, None, &raw, Some((namespace, name)), now) {
+                Ok(_) | Err(DbError::Conflict(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
         result.count += delete.execute([id])? as u64;
         works.insert(work_id);
     }
@@ -517,7 +527,7 @@ fn apply_accepted(
 pub fn accept(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<Accepted, DbError> {
     accept_selected(
         tx,
-        "SELECT id,work_id,namespace,name,confidence FROM tag_suggestions
+        "SELECT id,work_id,namespace,name,confidence,online_alias FROM tag_suggestions
          WHERE state='pending' AND id IN (SELECT value FROM json_each(?1)) ORDER BY id",
         [serde_json::json!(ids).to_string()],
         now,
@@ -529,7 +539,7 @@ pub fn accept_where(tx: &Transaction<'_>, filter: Filter, now: i64) -> Result<Ac
     accept_selected(
         tx,
         concat!(
-            "SELECT id,work_id,namespace,name,confidence FROM tag_suggestions
+            "SELECT id,work_id,namespace,name,confidence,online_alias FROM tag_suggestions
                  WHERE state='pending' ",
             filters!(),
             " ORDER BY id"
@@ -547,4 +557,38 @@ pub fn reject(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<u64, DbErro
          WHERE state='pending' AND id IN (SELECT value FROM json_each(?1))",
         )?
         .execute(params![serde_json::json!(ids).to_string(), now])? as u64)
+}
+
+pub(crate) fn add_online(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    items: Vec<(TagNamespace, String, Option<String>)>,
+    now: i64,
+) -> Result<Accepted, DbError> {
+    let aliases = Aliases::load(tx)?;
+    let mut blocked = blocked_keys(tx, work, &aliases)?;
+    let mut stmt = tx.prepare("SELECT namespace,name FROM tag_suggestions WHERE work_id=?1")?;
+    for row in stmt.query_map([work], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))? {
+        let (ns, name) = row?;
+        block_tag(&mut blocked, &aliases, ns, &name);
+    }
+    let auto = settings::get(tx)?.suggest_auto_accept;
+    let mut ids = Vec::new();
+    for (ns, name, alias) in items {
+        let key = comparison_key(ns, &name);
+        if key.is_empty() || !blocked.insert((ns.as_str(), key)) {
+            continue;
+        }
+        let confidence = if ns == TagNamespace::Content {
+            0.7
+        } else {
+            0.9
+        };
+        tx.execute("INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at,online_alias)
+        VALUES(?1,?2,?3,?4,?5,'online',?6,?6,?7)",params![work,ns,name,normalize(&name).trim(),confidence,now,alias])?;
+        if auto.contains(&ns) {
+            ids.push(tx.last_insert_rowid())
+        }
+    }
+    accept(tx, &ids, now)
 }
