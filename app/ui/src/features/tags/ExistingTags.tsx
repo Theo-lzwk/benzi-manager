@@ -137,10 +137,12 @@ function RenameTag({
 }
 
 export function ExistingTags({
+  onFilterTag,
   aliases,
   revision,
   changed,
 }: {
+  onFilterTag: (tag: TagDto) => void;
   aliases?: TagAliasDto[];
   revision: number;
   changed: () => void;
@@ -209,7 +211,13 @@ export function ExistingTags({
           <>
             <div className="tag-settings-item">
               <strong>{tagLabel(item.tag)}</strong>
-              <span className="tag-settings-hint">{item.works} 件作品</span>
+              <button
+                type="button"
+                className="library-link"
+                onClick={() => onFilterTag(item.tag)}
+              >
+                {item.works} 件作品 →
+              </button>
               {item.aliasOf !== null && (
                 <span className="tag-merge-hint">
                   可以合并到 {item.aliasOf}

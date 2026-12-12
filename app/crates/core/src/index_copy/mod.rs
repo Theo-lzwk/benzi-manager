@@ -1,5 +1,6 @@
 //! 每个根目录的可选便携索引。副本中的路径只用于数据库匹配。
 mod files;
+pub use files::modified_at;
 mod restore;
 pub mod tracking;
 pub use restore::{finish_registration, hold_registration, pending, restore, undecided_copies};
