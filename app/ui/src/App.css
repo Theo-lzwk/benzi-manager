@@ -442,6 +442,30 @@ button.icon-button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.active-filters {
+  margin-bottom: 16px;
+  max-height: 25%;
+  overflow-y: auto;
+  font-size: 12px;
+}
+.active-filters > span {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.active-filters > span button:first-child {
+  display: block;
+  min-width: 0;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.active-filters > span button:last-child {
+  flex-shrink: 0;
+  border-inline-start: none;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.active-filters > span button,
 .filter-chips button:not(:last-child),
 .filter-groups button[aria-pressed="true"] {
   border-color: var(--accent-ink);
@@ -648,10 +672,13 @@ button.icon-button {
   min-height: 28px;
   cursor: pointer;
 }
+input[type="radio"],
+input[type="checkbox"] {
+  accent-color: var(--accent);
+}
 .display-options input {
   margin: 0;
   min-height: 0;
-  accent-color: var(--accent-ink);
 }
 
 .virtual-scroll {
@@ -1150,7 +1177,7 @@ button.icon-button {
   background: var(--accent);
 }
 .settings-switch[aria-checked="true"] .settings-switch-track::before {
-  background: var(--on-accent);
+  background: #fff;
 }
 .tag-settings-panel {
   display: grid;
@@ -1381,6 +1408,7 @@ button.icon-button {
   margin-inline-end: 8px;
 }
 .menu-check {
+  color: var(--accent);
   min-width: 1em;
 }
 
@@ -2117,16 +2145,33 @@ button.danger {
   overflow-wrap: anywhere;
 }
 
+.title-gloss {
+  ruby-overhang: none;
+  padding-inline: 1px;
+}
 .title-gloss rt {
-  font-size: 0.5em;
+  font-size: max(0.6em, 11px);
+  font-weight: 500;
   line-height: 1;
-  color: var(--text-dim);
+  padding-bottom: 1px;
+  color: color-mix(in srgb, var(--text) 80%, transparent);
   pointer-events: none;
 }
-.tile-title:has(.title-gloss) {
-  line-height: 21px;
-  min-height: 42px;
-  max-height: 42px;
+.library-page .tile-title {
+  line-height: var(--title-line);
+  min-height: calc(2 * var(--title-line));
+}
+.library-page[data-full-titles="true"] .tile-title {
+  -webkit-line-clamp: 6;
+  min-height: calc(6 * var(--title-line));
+}
+.library-page[data-full-titles="true"] .row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: var(--title-line);
 }
 .row-title:has(.title-gloss),
 .detail-overview h3:has(.title-gloss),

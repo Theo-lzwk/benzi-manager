@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -99,6 +100,29 @@ export function AppFrame({ preview }: { preview?: PreviewCover }) {
   );
 }
 
+// 菜单和补全复用各自的 Escape 处理，原生对话框通过 cancel 关闭。
+function dismissLayer() {
+  const dialogs = document.querySelectorAll("dialog[open]");
+  const root = dialogs.length ? dialogs[dialogs.length - 1] : document;
+  const layer =
+    root.querySelector(".context-menu") ??
+    root.querySelector(".tag-suggestions")?.previousElementSibling ??
+    root.querySelector('.toolbar-popover [aria-expanded="true"]');
+  if (layer) {
+    layer.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    return true;
+  }
+  if (root === document) return false;
+  root.dispatchEvent(new Event("cancel", { cancelable: true }));
+  return true;
+}
+
 type Page =
   | "library"
   | "suggestions"
@@ -120,7 +144,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [jobs, setJobs] = useState<JobsSummary>();
   const [scans, setScans] = useState<Map<JobId, ScanProgress>>(() => new Map());
   const [store] = useState(() => new LibraryStore(report));
-  const [page, setPage] = useState<Page>("library");
+  const [page, changePage] = useState<Page>("library");
   const [theme, setTheme] = useUiPref("theme");
   const themeLabel = theme === "dark" ? "切换到浅色" : "切换到深色";
   const [detail, setDetail] = useState<WorkId>();
@@ -244,13 +268,53 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [tagsOpen, toggleTags] = useSidebarGroup("tags");
   const [foldersOpen, toggleFolders] = useSidebarGroup("folders");
   const [jump, setJump] = useState(0);
+  type Entry = { page: Page; snapshot: typeof filters.snapshot };
+  const back = useRef<Entry[]>([]);
+  const forward = useRef<Entry[]>([]);
+
+  function setPage(next: Page, force = false) {
+    if (next === page && !force) return;
+    back.current.push({ page, snapshot: filters.snapshot });
+    if (back.current.length > 20) back.current.shift();
+    forward.current = [];
+    changePage(next);
+  }
+
+  const navigate = useEffectEvent((button: number) => {
+    if (button === 3 && dismissLayer()) return;
+    const [from, to] = button === 3 ? [back, forward] : [forward, back];
+    const entry = from.current.pop();
+    if (!entry) return;
+    to.current.push({ page, snapshot: filters.snapshot });
+    setDetail(undefined);
+    filters.restoreSnapshot(entry.snapshot);
+    setJump((value) => value + 1);
+    changePage(entry.page);
+  });
+
+  useEffect(() => {
+    if (reading) return;
+    function intercept(event: MouseEvent) {
+      if (event.button !== 3 && event.button !== 4) return;
+      event.preventDefault();
+      // 阅读器可能在按下时卸载，松开时只屏蔽 WebView 默认导航。
+      if (event.type === "mousedown") navigate(event.button);
+    }
+    const events = ["mousedown", "mouseup", "auxclick"] as const;
+    for (const type of events) window.addEventListener(type, intercept, true);
+    return () => {
+      for (const type of events)
+        window.removeEventListener(type, intercept, true);
+    };
+  }, [reading]);
+
   function showOnly(target: Parameters<typeof filters.showOnly>[0]) {
     filters.showOnly(target);
     writeUiPref("filterBarOpen", "true");
     // 重新挂载以取消尚未提交的搜索及其防抖计时器。
     setJump((value) => value + 1);
     setDetail(undefined);
-    setPage("library");
+    setPage("library", true);
   }
   const count = suggestionTotal > 0 && (
     <span className="sidebar-count">{suggestionTotal}</span>
@@ -461,13 +525,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 />
               )}
               {page === "stats" && (
-                <StatsPage
-                  filterTag={(tag) => {
-                    filters.setTag(tag, "include");
-                    setPage("library");
-                  }}
-                  openViewer={openViewer}
-                />
+                <StatsPage filterTag={showOnly} openViewer={openViewer} />
               )}
               {page === "settings" && (
                 <SettingsPage info={info.value} onReset={filters.reset} />

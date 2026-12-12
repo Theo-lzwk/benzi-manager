@@ -44,7 +44,12 @@ import type { LibraryStore } from "../../state/libraryStore";
 import { useResource } from "../../state/useResource";
 import { useListColumns, useUiPref } from "../../state/uiPrefs";
 import { BatchActions } from "./BatchActions";
-import { activeConditions, FilterBar, useLibraryFacets } from "./FilterBar";
+import {
+  ActiveFilters,
+  activeConditions,
+  FilterBar,
+  useLibraryFacets,
+} from "./FilterBar";
 import { useSearchAssist } from "./LibrarySearch";
 import { LibraryToolbar, type LibraryView } from "./LibraryToolbar";
 import { ListHeader, listColumnTemplate } from "./ListHeader";
@@ -289,12 +294,18 @@ export function LibraryPage({
   const { cancel: cancelClick } = clicks;
   useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);
   const grid = view === "grid";
+  const [fullTitles] = useUiPref("display.fullTitles");
   const [gloss] = useUiPref("display.katakanaGloss");
   const [density] = useUiPref("gridDensity");
   const [visibleColumns, setColumns] = useListColumns();
+  const full = fullTitles === "true";
+  const lineHeight = gloss === "true" ? (full ? 28 : 21) : 16;
+  // 网格基准高度含两行 16px 的标题，列表多行时另留上下边距。
+  const tileHeight = TILE_HEIGHT - 32 + (full ? 6 : 2) * lineHeight;
+  const listHeight = full ? 3 * lineHeight + 16 : LIST_ROW_HEIGHT;
   const window = useVirtualWindow(
     ids.length,
-    grid ? TILE_HEIGHT + (gloss === "true" ? 10 : 0) : LIST_ROW_HEIGHT,
+    grid ? tileHeight : listHeight,
     grid ? TILE_WIDTH : undefined,
     TILE_GAP,
     grid && density !== "auto" ? Number(density) : undefined,
@@ -423,7 +434,12 @@ export function LibraryPage({
         : undefined;
 
   return (
-    <section className="library-page" onKeyDown={selectionKeys}>
+    <section
+      className="library-page"
+      data-full-titles={full}
+      style={{ "--title-line": lineHeight + "px" } as React.CSSProperties}
+      onKeyDown={selectionKeys}
+    >
       <div className="page-heading">
         <h2>资料库</h2>
         {result.value && (
@@ -475,6 +491,13 @@ export function LibraryPage({
           </button>
         </div>
       )}
+      {ready && (
+        <ActiveFilters
+          conditions={conditions}
+          update={update}
+          open={() => setFilterOpen("true")}
+        />
+      )}
       {ready && filterOpen === "true" && (
         <FilterBar
           id={filterId}
@@ -484,7 +507,6 @@ export function LibraryPage({
           seriesName={seriesName}
           facets={facets}
           allStatuses={counts?.allStatuses}
-          conditions={conditions}
           update={update}
           setTag={setTag}
           setSeries={setSeries}
