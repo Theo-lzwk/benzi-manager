@@ -193,8 +193,14 @@ export function useLibraryFilters() {
     );
   }
 
-  function reset() {
-    setState({ query: defaultLibraryQuery, tags: [], ready: true });
+  function reset(): State {
+    const initial: State = {
+      query: defaultLibraryQuery,
+      tags: [],
+      ready: true,
+    };
+    setState(initial);
+    return initial;
   }
 
   return {

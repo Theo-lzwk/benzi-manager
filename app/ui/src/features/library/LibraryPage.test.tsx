@@ -962,9 +962,19 @@ test("侧键只在按下时关闭最上层或切换历史，阅读器松开不�
 });
 
 test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默认", async () => {
-  mockIPC(createLibraryMock(20, lifetime.signal), { shouldMockEvents: true });
+  const title = "合成标题・長いタイトル".repeat(30);
+  const mock = createLibraryMock(20, lifetime.signal);
+  mockIPC(
+    (name, payload) => {
+      if (name === "library_cards")
+        return (mock(name, payload) as WorkCard[]).map((card) =>
+          card.id === 1 ? { ...card, title } : card,
+        );
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
   render(<App preview={previewCover} />);
-  const title = "サンプル作品 00001";
   await screen.findByText(title);
   const toggle = (on: boolean) =>
     act(() => writeUiPref("display.fullTitles", on ? "true" : "false"));
