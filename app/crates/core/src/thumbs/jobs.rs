@@ -240,7 +240,7 @@ impl JobHandler for CoverJobHandler {
             let now = now_ms();
             match result {
                 Ok(cover) => {
-                    thumbs::put(
+                    thumbs::put_hashed(
                         tx,
                         &thumbs::NewCover {
                             edition_id: id,
@@ -253,6 +253,7 @@ impl JobHandler for CoverJobHandler {
                             height: i64::from(cover.height),
                             created_at: now,
                         },
+                        Some(cover.dhash),
                     )?;
                     Ok((JobOutcome::Done, true))
                 }
@@ -304,6 +305,47 @@ impl JobHandler for ThumbsGcHandler {
             let live = library.read(editions::list_ids)?;
             thumbs::prune_orphans(tx, &live)
         })?;
+        // 分批解码，不占写锁。跳过坏缓存，避免替换后的封面被写入旧结果。
+        let mut after = 0i64;
+        loop {
+            let batch = self.thumbs.read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT edition_id,rev,bytes FROM covers
+                     WHERE dhash IS NULL AND edition_id>?1 ORDER BY edition_id LIMIT 32",
+                )?;
+                let rows = stmt.query_map([after], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })?;
+            if batch.is_empty() {
+                break;
+            }
+            let mut hashes = Vec::new();
+            for (id, rev, bytes) in batch {
+                if ctx.is_cancelled() {
+                    return Err(JobError::Code(ErrorCode::Cancelled));
+                }
+                after = id;
+                if let Ok(hash) = super::render::cached_hash(&bytes) {
+                    hashes.push((id, rev, hash));
+                }
+            }
+            self.thumbs.write(move |tx| {
+                let mut stmt = tx.prepare(
+                    "UPDATE covers SET dhash=?3
+                     WHERE edition_id=?1 AND rev=?2 AND dhash IS NULL",
+                )?;
+                for (id, rev, hash) in hashes {
+                    stmt.execute(rusqlite::params![id, rev, hash])?;
+                }
+                Ok(())
+            })?;
+        }
         Ok(JobOutcome::Done)
     }
 }

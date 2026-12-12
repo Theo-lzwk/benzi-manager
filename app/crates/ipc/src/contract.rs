@@ -70,6 +70,9 @@ macro_rules! ipc_commands {
             sync jobs_set_paused(PauseArgs) -> ();
             sync settings_get() -> Settings;
             settings_command settings_set(Settings) -> Settings;
+            async duplicates_list(DuplicatesListArgs) -> Vec<DuplicateGroup>;
+            async duplicates_ignore(DuplicatesIgnoreArgs) -> ();
+            async duplicates_unignore(DuplicatesUnignoreArgs) -> ();
             async stats_overview(StatsArgs) -> StatsOverview;
         }
     };
