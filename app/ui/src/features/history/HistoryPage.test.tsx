@@ -235,11 +235,16 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
   expect(openViewer).toHaveBeenCalledWith(first.editionId, first.title);
 
   const region = screen.getByRole("region", { name: "阅读历史" });
-  await act(async () => fireEvent.scroll(region));
-  expect(invoke).toHaveBeenCalledWith("history_list", {
-    args: { before: next, limit: 50 },
+  // 滚动监听在渲染后的 effect 里挂上，慢机器上要重试滚动直到发出第二页请求。
+  await waitFor(() => {
+    fireEvent.scroll(region);
+    expect(invoke).toHaveBeenCalledWith("history_list", {
+      args: { before: next, limit: 50 },
+    });
   });
-  const later = screen.getByRole("button", { name: "继续阅读 示例阅读 3" });
+  const later = await screen.findByRole("button", {
+    name: "继续阅读 示例阅读 3",
+  });
   expect(screen.getAllByRole("heading", { name: "今天" })).toHaveLength(1);
 
   fireEvent.contextMenu(blocked, { clientX: 20, clientY: 20 });
