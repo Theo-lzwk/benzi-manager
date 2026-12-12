@@ -36,6 +36,7 @@ pub struct ParsedName {
 pub enum Origin {
     Filename,
     Title,
+    Online,
 }
 
 impl Origin {
@@ -43,6 +44,7 @@ impl Origin {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Filename => "filename",
+            Self::Online => "online",
             Self::Title => "title",
         }
     }

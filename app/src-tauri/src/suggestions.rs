@@ -131,6 +131,8 @@ impl Service {
 
     fn accepted(&self, result: repo::Accepted) -> u32 {
         if result.count != 0 {
+            // 接受在线建议时新增的英文别名可能已排入全库重建任务。
+            self.wake();
             self.events.suggestions_changed(&self.db);
             self.events.changes(
                 vec![],

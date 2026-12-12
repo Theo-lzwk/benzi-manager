@@ -79,7 +79,7 @@ wire_enums! {
     LogLevel { Info, Debug }
     RootOfflineReason { VolumeOffline, RootMissing }
     HistoryUnavailable { VolumeOffline, RootMissing, Missing }
-    SuggestionOrigin { Filename, Title }
+    SuggestionOrigin { Filename, Title, Online }
 }
 
 // 兼容旧版 RootDto 往返。外层 None 仅表示旧数据缺字段，内层 None 表示显式 null。
@@ -367,6 +367,9 @@ wire_structs! {
         suggest_auto_accept: Vec<TagNamespace>,
     }
 
+    GallerySearchArgs { query: String }
+    GalleryCandidate { title: String, gid: u32, token: String, pages: u32, language: String, uploaded: String }
+    GalleryFetchArgs { work_id: WorkId, link: Option<String> }
     OnlineSettings { enabled: bool, new_tag_name: String, content_limit: u8 }
     EhtagStatus { version: Option<String>, downloaded_at: Option<f64>, failed: bool }
     OnlineListArgs { search: Option<String>, unmapped: bool }

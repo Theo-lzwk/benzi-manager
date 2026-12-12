@@ -1,3 +1,4 @@
+import { OnlineLookup } from "../tags/OnlineLookup";
 import { GlossTitle } from "../../components/GlossTitle";
 import { useCallback, useState } from "react";
 import { Cover, type PreviewCover } from "../../components/Cover";
@@ -242,6 +243,11 @@ export function DetailDrawer({
           </div>
           <section className="detail-section">
             <h3>标签</h3>
+            <OnlineLookup
+              key={workId}
+              ids={[workId]}
+              changed={refreshSuggestions}
+            />
             <div className="detail-tags">
               {groups.map(({ namespace, tags }) => (
                 <div key={namespace} className="tag-group">
