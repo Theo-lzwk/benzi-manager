@@ -1,3 +1,4 @@
+import { GlossTitle } from "../../components/GlossTitle";
 import {
   useCallback,
   useEffect,
@@ -521,7 +522,9 @@ export function Viewer({
           {...controls.control("top", !!panel && panel !== "list")}
         >
           <h2 title={count ? `${title} › ${name} [${label(page)}]` : title}>
-            <span>{title}</span>
+            <span>
+              <GlossTitle text={title} />
+            </span>
             {selected && (
               <Icon
                 name="bookmark"
