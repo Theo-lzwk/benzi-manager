@@ -164,6 +164,9 @@ fn invokes_every_command_through_the_registered_handler() {
             Some(args) if args == "FavoriteArgs" => json!({"args":{"id":1}}),
             Some(args) if args == "FavoritesListArgs" => json!({"args":{"offset":0,"limit":10}}),
             Some(args) if args == "TextGlossArgs" => json!({"args":{"texts":["メイド"]}}),
+            Some(args) if args == "SearchAssistArgs" => {
+                json!({"args":{"text":"ip:明日方舟","limit":8}})
+            }
             Some(args) if args == "PageCopyArgs" => {
                 json!({"args":{"editionId":1,"page":0,"dir":"synthetic"}})
             }
@@ -3145,6 +3148,16 @@ fn tag_management_commands_preserve_wire_shapes_and_report_conflicts() {
         })),
     );
     assert_eq!(page.items[0].alias_of.as_deref(), Some("目标来源"));
+    let assist: SearchAssist = call(
+        &window,
+        "search_assist",
+        args(json!({"text":"source:测试别名","limit":8})),
+    );
+    assert_eq!(assist.related, ["目标来源"]);
+    assert!(assist
+        .suggestions
+        .iter()
+        .any(|s| s.tag.id.0 == to.0 && s.matched_alias.as_deref() == Some("测试别名")));
     assert!(page.next.is_some());
     let tag: TagDto = call(
         &window,

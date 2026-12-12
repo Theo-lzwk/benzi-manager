@@ -5,12 +5,16 @@ use crate::{
     error::DbError,
 };
 use rusqlite::{Connection, OptionalExtension};
+mod assist;
+pub use assist::{search_assist, SearchAssist, SearchSuggestion};
 mod library;
+#[cfg(test)]
+mod names_tests;
 mod search;
 
 pub use library::{
-    library_facets, library_query, FacetStatus, LibraryFacets, LibraryQuery, SeriesCount, SortKey,
-    StatusFilter,
+    library_facets, library_facets_with_aliases, library_query, library_query_with_aliases,
+    FacetStatus, LibraryFacets, LibraryQuery, SeriesCount, SortKey, StatusFilter,
 };
 pub use search::search_fold;
 

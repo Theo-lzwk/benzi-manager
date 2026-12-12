@@ -27,7 +27,21 @@ fn round_trip<T: Debug + PartialEq + DeserializeOwned + Serialize>(name: &str, e
 
 #[test]
 fn dto_json_round_trips_match_wire_fixtures() {
-    let fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
+    let mut fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
+    // 保留旧请求样本以验证缺省行为，再补齐当前响应字段做完整往返校验。
+    let legacy: LibraryQuery = serde_json::from_value(fixtures["LibraryQuery"].clone()).unwrap();
+    assert!(legacy.expand_aliases);
+    fixtures["LibraryQuery"]["expandAliases"] = json!(false);
+    fixtures["TagUsageDto"]["ipNames"] = Value::Null;
+    fixtures["TagUsageDto"]["aliases"] = json!([]);
+    fixtures["TagUsageDto"]["otherNames"] = json!(["合成别名"]);
+    round_trip::<SearchAssistArgs>("SearchAssistArgs", &json!({"text":"合成别名","limit":8}));
+    round_trip::<SearchAssist>(
+        "SearchAssist",
+        &json!({"suggestions":[{
+        "tag":fixtures["TagUsageDto"]["tag"],"matchedAlias":"合成别名","workCount":2
+    }],"related":["合成旧名"]}),
+    );
     macro_rules! check {
         ($($dto:ident),+ $(,)?) => {
             $(round_trip::<$dto>(stringify!($dto), &fixtures[stringify!($dto)]);)+
@@ -185,7 +199,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 63);
+    assert_eq!(COMMANDS.len(), 64);
     assert_eq!(EVENTS.len(), 10);
     let mut names = HashSet::new();
     for command in COMMANDS {
