@@ -41,16 +41,29 @@ fn namespaces_and_exclusions() {
     ] {
         assert_eq!(namespace(ns, "synthetic"), Some(to));
     }
-    for ns in ["cosplayer", "location", "reclass", "temp", "unknown"] {
-        assert_eq!(namespace(ns, "anything"), None)
+    for (ns, to) in [
+        ("cosplayer", Ns::Author),
+        ("location", Ns::Content),
+        ("temp", Ns::Content),
+        ("reclass", Ns::Attribute),
+    ] {
+        assert_eq!(namespace(ns, "anything"), Some(to));
     }
-    for raw in ["speechless", "text cleaned"] {
+    assert_eq!(namespace("unknown", "anything"), None);
+    for raw in ["speechless", "text cleaned", "translated", "rewrite"] {
         assert_eq!(namespace("language", raw), Some(Ns::Attribute))
     }
-    for raw in ["translated", "rewrite"] {
-        assert_eq!(namespace("language", raw), None)
+    assert_eq!(namespace("parody", "original"), Some(Ns::Attribute));
+    // 服装、青梅竹马等不是未成年标签，照常导入。
+    for raw in [
+        "schoolgirl uniform",
+        "schoolboy uniform",
+        "gothic lolita",
+        "babydoll",
+        "childhood friend",
+    ] {
+        assert!(namespace("female", raw).is_some(), "{raw}");
     }
-    assert_eq!(namespace("parody", "original"), None);
     for raw in [
         "lolicon",
         "Shotacon",
@@ -78,6 +91,9 @@ fn check_priority(tx: &rusqlite::Transaction<'_>) -> Result<(), benzi_core::erro
     let empty = Dictionary::default();
     assert!(
         matches!(Classifier::load(tx,&empty)?.classify("artist","synthetic blue").target,Target::New{name,..} if name=="synthetic blue")
+    );
+    assert!(
+        matches!(Classifier::load(tx,&d)?.classify("parody","original").target,Target::New{namespace:Ns::Attribute,name,..} if name=="原创")
     );
     record(tx, "female", "lolicon", true)?;
     let c = Classifier::load(tx, &d)?;
