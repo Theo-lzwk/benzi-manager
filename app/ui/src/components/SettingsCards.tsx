@@ -6,12 +6,14 @@ export function SettingsGroup({
   id,
   icon,
   title,
+  toggleLabel,
   description,
   children,
 }: {
   id: string;
   icon: ComponentProps<typeof Icon>["name"];
   title: string;
+  toggleLabel?: string;
   description: string;
   children: ReactNode;
 }) {
@@ -27,7 +29,8 @@ export function SettingsGroup({
           className="settings-group-toggle"
           aria-expanded={expanded}
           aria-controls={panel}
-          aria-labelledby={heading}
+          aria-labelledby={toggleLabel ? undefined : heading}
+          aria-label={toggleLabel}
           aria-describedby={hint}
           onClick={toggle}
         >
@@ -87,13 +90,15 @@ export function SettingsRow({
 export function SettingsSwitch({
   label,
   checked,
-  disabled,
   onChange,
+  ...attributes
 }: {
   label: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
 }) {
   return (
     <button
@@ -102,7 +107,7 @@ export function SettingsSwitch({
       className="settings-switch"
       aria-label={label}
       aria-checked={checked}
-      disabled={disabled}
+      {...attributes}
       onClick={() => onChange(!checked)}
     >
       <span className="settings-switch-track" aria-hidden="true" />

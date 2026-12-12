@@ -517,6 +517,59 @@ fn jobs_checkpoint_survives_shutdown_and_startup_prunes() {
 }
 
 #[test]
+fn jobs_summary_groups_restore_and_decline_into_different_phases() {
+    let f = Fixture::new();
+    f.db.write(|tx| {
+        for (id, kind, payload) in [
+            (
+                1,
+                JobKind::RestoreIndex,
+                Some(serde_json::json!({"restore": true})),
+            ),
+            (
+                2,
+                JobKind::RestoreIndex,
+                Some(serde_json::json!({"restore": false})),
+            ),
+            (3, JobKind::RestoreIndex, None),
+            (4, JobKind::ScanFull, None),
+        ] {
+            let mut task = cpu(id, 2);
+            task.kind = kind;
+            task.payload = payload;
+            let job = jobs::enqueue(tx, &task, 1)?;
+            if id == 2 {
+                tx.execute("UPDATE jobs SET state='running' WHERE id=?1", [job])?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let summary = f.db.read(|c| jobs::summary(c, false)).unwrap();
+    assert_eq!(summary.queued, [0, 0, 3, 0]);
+    assert_eq!(summary.running, 1);
+    assert_eq!(
+        summary.phases,
+        [
+            PhaseProgress {
+                phase: JobPhase::Scan,
+                queued: 1,
+                running: 1,
+                done: 0,
+                failed: 0,
+            },
+            PhaseProgress {
+                phase: JobPhase::RestoreIndex,
+                queued: 2,
+                running: 0,
+                done: 0,
+                failed: 0,
+            },
+        ]
+    );
+}
+
+#[test]
 fn jobs_summary_throttles_and_only_reports_changes() {
     let f = Fixture::new();
     let (sent, reports) = mpsc::channel();

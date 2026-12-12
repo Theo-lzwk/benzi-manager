@@ -31,7 +31,9 @@ const date = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 export function displayDate(value: number | null) {
-  return value === null ? "—" : date.format(value);
+  return value === null || Number.isNaN(new Date(value).getTime())
+    ? "—"
+    : date.format(value);
 }
 export function displaySize(bytes: number) {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + " GB";

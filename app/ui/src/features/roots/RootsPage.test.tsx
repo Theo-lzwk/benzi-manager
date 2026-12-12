@@ -8,20 +8,25 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { IpcError } from "../../ipc";
+import { FeedbackContext } from "../../state/feedback";
 import { RootsPage } from "./RootsPage";
 
 const path = "Z:\\" + "合成路径\\".repeat(60) + "合成根目录";
 const root = { id: 1, displayName: "合成根目录" };
 
-function renderRoots() {
+function renderRoots(report = vi.fn()) {
   const reload = vi.fn();
   render(
-    <RootsPage
-      roots={[]}
-      scanning={new Set()}
-      reload={reload}
-      removed={() => {}}
-    />,
+    <FeedbackContext.Provider
+      value={{ report, notify: () => {}, mountToasts: () => () => {} }}
+    >
+      <RootsPage
+        roots={[]}
+        scanning={new Set()}
+        reload={reload}
+        removed={() => {}}
+      />
+    </FeedbackContext.Provider>,
   );
   return reload;
 }
@@ -52,6 +57,7 @@ test.each(["添加你的第一个资料库文件夹", "浏览…"])(
       options: { directory: true, multiple: false },
     });
     expect(invoke).toHaveBeenCalledWith("roots_add", { args: { path } });
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(reload).toHaveBeenCalledOnce();
   },
 );

@@ -1,7 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import { Heart } from "../components/Rating";
-import { SettingsGroup, SettingsRow } from "../components/SettingsCards";
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsSwitch,
+} from "../components/SettingsCards";
 import { commands, toIpcError, type Settings } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { expandSettingsGroups } from "../state/uiPrefs";
@@ -52,6 +56,7 @@ const scanFields = [
 const threadCounts = Array.from({ length: 64 }, (_, index) => index + 1);
 
 const settingKeys = {
+  "library.index_copy": "libraryIndexCopy",
   "scan.threads": "scanThreads",
   "thumbs.threads": "thumbThreads",
   "scan.watch_quiet_secs": "watchQuietSecs",
@@ -67,8 +72,11 @@ const heartFields = ["heart-1", "heart-2", "heart-3"] as const;
 type Field = keyof Settings | (typeof heartFields)[number];
 type FieldErrors = Partial<Record<Field, string>>;
 type BackendDraft = Omit<Settings, "suggestAutoAccept">;
+const indexCopyLabel = "在资料库中保存索引副本";
+const indexCopyDescription = "library-index-copy-description";
 
 function groupFor(field: Field) {
+  if (field === "libraryIndexCopy") return "library-storage";
   if (field === "logLevel") return "logs";
   if (field === "heartRatings" || field.startsWith("heart-")) return "ratings";
   return "scan";
@@ -76,6 +84,7 @@ function groupFor(field: Field) {
 
 function makeDraft(settings: Settings) {
   return {
+    libraryIndexCopy: settings.libraryIndexCopy ?? false,
     scanThreads: String(settings.scanThreads ?? ""),
     thumbThreads: String(settings.thumbThreads ?? ""),
     watchQuietSecs: String(settings.watchQuietSecs),
@@ -241,6 +250,7 @@ export function BackendSettings({
     }
     const args: BackendDraft = {
       ...numbers,
+      libraryIndexCopy: draft.libraryIndexCopy,
       scanThreads: draft.scanThreads === "" ? null : numbers.scanThreads,
       thumbThreads: draft.thumbThreads === "" ? null : numbers.thumbThreads,
       heartRatings,
@@ -263,6 +273,36 @@ export function BackendSettings({
           if (!saving && !confirm) submit();
         }}
       >
+        <SettingsGroup
+          id="library-storage"
+          icon="folder"
+          title="资料库"
+          toggleLabel="资料库设置"
+          description="索引副本"
+        >
+          <SettingsRow
+            title={indexCopyLabel}
+            description="在每个根目录下建隐藏文件夹 .benzi 保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。"
+            descriptionId={indexCopyDescription}
+          >
+            <SettingsSwitch
+              label={indexCopyLabel}
+              checked={draft.libraryIndexCopy}
+              disabled={saving}
+              aria-invalid={errors.libraryIndexCopy ? true : undefined}
+              aria-describedby={
+                errors.libraryIndexCopy
+                  ? `${indexCopyDescription} libraryIndexCopy-error`
+                  : indexCopyDescription
+              }
+              onChange={(libraryIndexCopy) => {
+                setDraft((current) => ({ ...current, libraryIndexCopy }));
+                clearError("libraryIndexCopy");
+              }}
+            />
+            {fieldError("libraryIndexCopy", errors)}
+          </SettingsRow>
+        </SettingsGroup>
         <SettingsGroup
           id="ratings"
           icon="folder"
