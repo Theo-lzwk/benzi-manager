@@ -10,7 +10,7 @@ text_enum! {
     JobKind {
         Fingerprint => "fingerprint", Cover => "cover", ScanFull => "scan_full",
         ScanIncremental => "scan_incremental", Verify => "verify",
-        ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc",
+        ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc", AdCheck => "ad_check",
         SuggestTags => "suggest_tags", RestoreIndex => "restore_index",
     }
 }
@@ -472,12 +472,12 @@ text_enum! {
     /// 摘要中合并后的任务阶段，声明顺序与 IPC 一致。
     JobPhase {
         Scan => "scan", Cover => "cover", Fingerprint => "fingerprint", Verify => "verify",
-        FolderRules => "folder_rules", ThumbsGc => "thumbs_gc", RestoreIndex => "restore_index",
+        FolderRules => "folder_rules", ThumbsGc => "thumbs_gc", RestoreIndex => "restore_index", AdCheck => "ad_check",
     }
 }
 
 impl JobPhase {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Scan,
         Self::Cover,
         Self::Fingerprint,
@@ -485,6 +485,7 @@ impl JobPhase {
         Self::FolderRules,
         Self::ThumbsGc,
         Self::RestoreIndex,
+        Self::AdCheck,
     ];
 }
 
@@ -545,18 +546,18 @@ pub(crate) fn phase_snapshot(
                        WHEN 'scan_full' THEN 'scan' WHEN 'scan_incremental' THEN 'scan'
                        WHEN 'apply_folder_rules' THEN 'folder_rules'
                        WHEN 'cover' THEN kind WHEN 'fingerprint' THEN kind
-                       WHEN 'verify' THEN kind WHEN 'thumbs_gc' THEN kind
+                       WHEN 'ad_check' THEN kind WHEN 'verify' THEN kind WHEN 'thumbs_gc' THEN kind
                        WHEN 'restore_index' THEN CASE
                            WHEN (CASE WHEN json_valid(payload) THEN json_type(payload,'$.restore') END) IS 'false'
                            THEN 'scan' ELSE 'restore_index' END
                    END AS phase
             FROM jobs WHERE state IN ('queued','running','failed')
-                OR (state='done' AND finished_at>min(?1,?2,?3,?4,?5,?6,?7))
+                OR (state='done' AND finished_at>min(?1,?2,?3,?4,?5,?6,?7,?8))
          ), phase_batches AS (
             SELECT *, CASE phase
                        WHEN 'cover' THEN ?2 WHEN 'fingerprint' THEN ?3 WHEN 'verify' THEN ?4
                        WHEN 'folder_rules' THEN ?5 WHEN 'thumbs_gc' THEN ?6
-                       WHEN 'restore_index' THEN ?7 ELSE ?1
+                       WHEN 'restore_index' THEN ?7 WHEN 'ad_check' THEN ?8 ELSE ?1
                    END AS last_idle
             FROM phase_jobs
          )

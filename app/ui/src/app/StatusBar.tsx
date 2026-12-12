@@ -1,3 +1,5 @@
+import { commands } from "../ipc";
+import { useFeedback } from "../state/feedback";
 import type {
   JobPhase,
   JobsSummary,
@@ -10,6 +12,7 @@ const phaseLabels: Record<
   Exclude<JobPhase, "scan" | "thumbs_gc" | "restore_index">,
   string
 > = {
+  ad_check: "检查广告页",
   cover: "封面",
   fingerprint: "指纹",
   verify: "校验",
@@ -49,6 +52,7 @@ export function StatusBar({
   roots?: RootDto[];
   services?: ServicesStatus;
 }) {
+  const { report } = useFeedback();
   const phases = jobs?.phases ?? [];
   const otherJobs =
     (jobs?.queued.reduce((count, n) => count + n, 0) ?? 0) +
@@ -78,6 +82,22 @@ export function StatusBar({
 
   return (
     <footer className="status-bar" aria-label="后台状态">
+      {jobs &&
+        (jobs.paused ||
+          phases.some(
+            (p) => p.phase === "ad_check" && p.queued + p.running > 0,
+          )) && (
+          <button
+            type="button"
+            onClick={() =>
+              void commands
+                .jobsSetPaused({ paused: !jobs.paused })
+                .catch(report)
+            }
+          >
+            {jobs.paused ? "继续后台任务" : "暂停后台任务"}
+          </button>
+        )}
       {jobs?.paused ? (
         <span role="status">后台已暂停</span>
       ) : (

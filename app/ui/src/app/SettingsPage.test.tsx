@@ -35,6 +35,7 @@ function mount(
 ) {
   let effective = initial;
   const invoke = vi.fn((name: string, payload?: unknown) => {
+    if (name === "ads_settings") return { enabled: true, signatures: [] };
     if (name === "settings_get") return effective;
     if (name === "settings_set") {
       effective = set((payload as { args: Settings }).args);
@@ -67,6 +68,7 @@ const fields = [
   ["reader.animation", "翻页动画", null, "false"],
   ["reader.sideButtons", "鼠标侧键", "翻页", "page"],
   ["reader.hideTitleBar", "阅读时隐藏窗口标题栏", null, "true"],
+  ["reader.showAds", "显示广告页", null, "true"],
   ["reader.pinned", "固定工具栏", null, "true"],
 ] as const;
 
@@ -130,6 +132,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "资料库显示",
     "阅读器",
     "在线标签",
+    "广告页",
     "资料库",
     "文件夹评分",
     "扫描与封面",
@@ -142,6 +145,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
     "settings_get",
+    "ads_settings",
   ]);
 });
 
@@ -284,6 +288,7 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
 test("保存写入后返回错误时，显示对应项错误并同步重读的实际值", async () => {
   let effective = initial;
   const invoke = vi.fn((name: string) => {
+    if (name === "ads_settings") return { enabled: true, signatures: [] };
     if (name === "settings_get") return effective;
     if (name === "settings_set") {
       effective = { ...initial, scanThreads: 8, watchQuietSecs: 7 };
@@ -304,6 +309,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
     "settings_get",
+    "ads_settings",
     "settings_get",
     "settings_set",
     "settings_get",
@@ -390,6 +396,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
     "settings_get",
+    "ads_settings",
   ]);
 });
 

@@ -97,6 +97,7 @@ const errorLabels: Partial<Record<ErrorCode, string>> = {
 
 export function PageImage({
   editionId,
+  ad,
   page,
   load,
   focusStage,
@@ -104,6 +105,7 @@ export function PageImage({
   loading,
 }: {
   editionId: EditionId;
+  ad: boolean;
   page: number;
   load: ReturnType<typeof usePageCache>;
   focusStage: () => void;
@@ -158,6 +160,7 @@ export function PageImage({
   }, [current, loading, page]);
   return (
     <div className="viewer-page" data-loading={!current}>
+      {ad && <b className="viewer-ad">广告</b>}
       <div className="viewer-picture" ref={host} />
       {current?.error &&
         overlay &&

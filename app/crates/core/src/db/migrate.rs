@@ -55,6 +55,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "gallery",
         sql: include_str!("../../migrations/library/0009_gallery.sql"),
     },
+    Migration {
+        version: 10,
+        name: "ad_pages",
+        sql: include_str!("../../migrations/library/0010_ad_pages.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
@@ -67,6 +72,11 @@ const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
         version: 2,
         name: "dhash",
         sql: include_str!("../../migrations/thumbs/0002_dhash.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "page_hashes",
+        sql: include_str!("../../migrations/thumbs/0003_page_hashes.sql"),
     },
 ];
 
