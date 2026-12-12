@@ -65,6 +65,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "ad_pages",
         sql: include_str!("../../migrations/library/0011_ad_pages.sql"),
     },
+    Migration {
+        version: 12,
+        name: "smart_collections",
+        sql: include_str!("../../migrations/library/0012_smart_collections.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[

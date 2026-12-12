@@ -216,7 +216,7 @@ impl Service {
         })
     }
 
-    fn read_library<T>(
+    pub(crate) fn read_library<T>(
         &self,
         args: wire::LibraryQuery,
         read: impl FnOnce(&Connection, &query::LibraryQuery<'_>, bool) -> Result<T, DbError>,

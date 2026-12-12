@@ -20,6 +20,11 @@ macro_rules! ipc_commands {
             async roots_remove(RemoveRootArgs) -> ();
             async roots_rescan(RescanArgs) -> JobId;
             async volumes_list() -> Vec<VolumeDto>;
+            async collections_list() -> Vec<SmartCollection>;
+            async collections_create(CollectionCreateArgs) -> CollectionArgs;
+            async collections_update(CollectionUpdateArgs) -> ();
+            async collections_delete(CollectionArgs) -> ();
+            async collections_move(CollectionMoveArgs) -> ();
             async library_query(LibraryQuery) -> LibraryQueryResult;
             async library_facets(LibraryQuery) -> LibraryFacets;
             async gloss_settings_get() -> GlossSettings;
