@@ -617,8 +617,8 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
             match table {
-                "ad_signatures" | "page_marks" | "gloss_cache" | "work_online_refs" | "online_tags"
-                | "online_tag_prefs" | "duplicate_ignores" | "page_favorites"
+                "ad_signatures" | "page_marks" | "gloss_cache" | "work_online_refs"
+                | "online_tags" | "online_tag_prefs" | "duplicate_ignores" | "page_favorites"
                 | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
