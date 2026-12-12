@@ -45,6 +45,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "duplicate_ignores",
         sql: include_str!("../../migrations/library/0007_duplicate_ignores.sql"),
     },
+    Migration {
+        version: 8,
+        name: "online_tags",
+        sql: include_str!("../../migrations/library/0008_online_tags.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[

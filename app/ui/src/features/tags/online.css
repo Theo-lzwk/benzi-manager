@@ -1,0 +1,24 @@
+.online-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 6px;
+}
+.online-tools > span:first-child {
+  flex: 1 1 180px;
+}
+.online-tools > span {
+  overflow-wrap: anywhere;
+}
+.online-tools input:not([type="checkbox"]) {
+  width: min(240px, 100%);
+}
+.online-row {
+  border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  padding-block: 4px;
+}
+.online-row button[aria-pressed="true"] {
+  font-weight: 700;
+  outline: 2px solid currentColor;
+}

@@ -27,6 +27,8 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("work_tags", "work_id:INTEGER tag_id:INTEGER source:TEXT confidence:REAL confirmed:INTEGER created_at:INTEGER"),
     ("tag_vetoes", "work_id:INTEGER tag_id:INTEGER created_at:INTEGER"),
     ("tag_suggestions", "id:INTEGER work_id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT confidence:REAL origin:TEXT state:TEXT created_at:INTEGER updated_at:INTEGER"),
+    ("online_tag_prefs", "namespace:TEXT raw:TEXT pref:TEXT"),
+    ("online_tags", "namespace:TEXT raw:TEXT alias_id:INTEGER encounters:INTEGER"),
     ("duplicate_ignores", "kind:TEXT key:TEXT members:TEXT created_at:INTEGER"),
     ("page_favorites", "id:INTEGER work_id:INTEGER edition_id:INTEGER page_name:TEXT page_index:INTEGER created_at:INTEGER"),
     ("tag_aliases", "id:INTEGER pattern:TEXT pattern_norm:TEXT namespace:TEXT name:TEXT created_at:INTEGER updated_at:INTEGER"),
@@ -45,6 +47,20 @@ const THUMBS_TABLES: &[(&str, &str)] = &[
 ];
 
 const INDEXES: &[(&str, &str, &str, bool, bool)] = &[
+    (
+        "online_tag_prefs",
+        "sqlite_autoindex_online_tag_prefs_1",
+        "namespace raw",
+        true,
+        false,
+    ),
+    (
+        "online_tags",
+        "sqlite_autoindex_online_tags_1",
+        "namespace raw",
+        true,
+        false,
+    ),
     (
         "duplicate_ignores",
         "sqlite_autoindex_duplicate_ignores_1",
@@ -249,7 +265,12 @@ fn check_schema(
             without_rowid,
             matches!(
                 table,
-                "duplicate_ignores" | "work_tags" | "tag_vetoes" | "work_series"
+                "online_tags"
+                    | "online_tag_prefs"
+                    | "duplicate_ignores"
+                    | "work_tags"
+                    | "tag_vetoes"
+                    | "work_series"
             )
         );
         let mut stmt = conn
@@ -311,7 +332,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 7);
+        assert_eq!(integer_pragma(conn, "user_version"), 8);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
@@ -388,7 +409,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 7);
+        assert_eq!(integer_pragma(conn, "user_version"), 8);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -487,7 +508,7 @@ fn tag_suggestions_migration_leaves_v3_library_empty() {
     drop(conn);
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 7);
+        assert_eq!(integer_pragma(conn, "user_version"), 8);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(
             conn.query_row("SELECT id FROM works", [], |row| row.get::<_, i64>(0))?,
@@ -523,7 +544,7 @@ fn tag_aliases_migration_leaves_v4_library_empty() {
 
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 7);
+        assert_eq!(integer_pragma(conn, "user_version"), 8);
         assert!(benzi_core::db::repo::tag_aliases::list(conn)?.is_empty());
         Ok(())
     })
@@ -558,16 +579,16 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
     assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
     assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 7);
+        assert_eq!(integer_pragma(conn, "user_version"), 8);
         for &(table, _) in LIBRARY_TABLES {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
             match table {
-                "duplicate_ignores" | "page_favorites" | "reading_sessions" | "tag_suggestions"
-                | "tag_aliases" => {
+                "online_tags" | "online_tag_prefs" | "duplicate_ignores" | "page_favorites"
+                | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 5),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 6),
                 _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
             }
         }
@@ -853,13 +874,13 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 7);
+    assert_eq!(integer_pragma(&conn, "user_version"), 8);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 
 #[test]
 fn public_error_codes_match_wire_contract() {
-    let expected = "invalid_argument not_found already_exists conflict path_not_allowed library_offline permission_denied io unsupported_format corrupt_file path_not_unicode database db_too_new migration_failed busy cancelled timeout not_implemented internal";
+    let expected = "invalid_argument not_found already_exists conflict path_not_allowed library_offline permission_denied io unsupported_format corrupt_file path_not_unicode database db_too_new migration_failed busy cancelled timeout not_implemented online_disabled internal";
     for wire in expected.split_whitespace() {
         let code = ErrorCode::parse(wire).unwrap();
         assert_eq!(code.as_str(), wire);

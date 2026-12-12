@@ -57,6 +57,7 @@ map_codes! {
     Cancelled => "操作已取消",
     Timeout => "操作超时",
     NotImplemented => "此功能尚未实现",
+    OnlineDisabled => "在线标签已关闭",
     Internal => "应用内部错误",
 }
 

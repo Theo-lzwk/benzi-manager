@@ -235,7 +235,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        7
+        8
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -313,7 +313,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        7
+        8
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1579,7 +1579,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        7
+        8
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -3795,4 +3795,65 @@ fn panic_hook_records_location_and_message_in_the_daily_log() {
                 && line.contains("消息=合成启动测试异常")),
         "{log}"
     );
+}
+
+#[test]
+fn online_commands_disabled_by_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_app, window) = open_app(tmp.path());
+    assert_eq!(
+        fail(&window, "ehtag_update", json!({})),
+        benzi_ipc::ErrorCode::OnlineDisabled
+    );
+    assert_eq!(
+        fail(&window, "ehtag_status", json!({})),
+        benzi_ipc::ErrorCode::OnlineDisabled
+    );
+}
+
+#[test]
+fn online_dictionary_and_mapping_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("ehtag");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("db.text.json"),
+        include_bytes!("../../../crates/core/tests/online.json"),
+    )
+    .unwrap();
+    let (_app, window) = open_app(tmp.path());
+    let settings = json!({"enabled":true,"newTagName":"zh","contentLimit":15});
+    call::<OnlineSettings>(&window, "online_settings_set", json!({"args":settings}));
+    assert_eq!(
+        call::<Value>(&window, "online_settings_get", json!({})),
+        settings
+    );
+    assert_eq!(
+        call::<EhtagStatus>(&window, "ehtag_status", json!({}))
+            .version
+            .as_deref(),
+        Some("6")
+    );
+    let list = |search: Option<&str>, unmapped: bool| {
+        call::<Vec<OnlineTag>>(
+            &window,
+            "online_tags_map_list",
+            json!({"args":{"search":search,"unmapped":unmapped}}),
+        )
+    };
+    assert_eq!(list(Some("合成蓝"), false)[0].raw, "synthetic blue");
+    let change = |action: &str, target: Option<&str>| {
+        let args = json!({"action":action,"target":target,"namespace":"artist",
+                  "raw":"synthetic blue","namespaceOverride":null});
+        call::<()>(&window, "online_tags_map_set", json!({"args":args}))
+    };
+    change("add", None);
+    assert_eq!(list(None, true)[0].encounters, 0);
+    change("map", Some("合成甲"));
+    change("map", Some("合成乙"));
+    assert!(list(None, true).is_empty());
+    assert_eq!(list(None, false)[0].target.as_ref().unwrap().name, "合成乙");
+    let aliases = call::<Vec<TagAliasDto>>(&window, "tag_aliases_list", json!({}));
+    assert_eq!(aliases.len(), 1);
+    assert_eq!(aliases[0].pattern, "synthetic blue");
 }
