@@ -21,6 +21,7 @@ pub(crate) struct Group {
     pub tags: Vec<(TagId, String)>,
 }
 impl Group {
+    /// 用已折叠的搜索词检查组内名字，按需允许子串匹配。
     pub fn matches(&self, n: &str, partial: bool) -> bool {
         self.names
             .iter()

@@ -322,6 +322,10 @@ test("名字对话框合并中日官方名，支持添加、冲突、删除、�
     target: { value: "示例原作" },
   });
   await screen.findByText("IP：粥");
+  expect(invoke).toHaveBeenCalledWith("tags_usage", {
+    args: { namespace: null, query: "示例原作", cursor: null, limit: 50 },
+  });
+  expect(screen.queryByText("作者：示例作者")).toBeNull();
 });
 
 test("已有标签作品数链接切回资料库并仅筛选该标签", async () => {
