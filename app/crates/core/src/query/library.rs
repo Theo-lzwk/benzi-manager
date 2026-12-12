@@ -181,6 +181,35 @@ macro_rules! candidates_sql {
     };
 }
 
+macro_rules! matches_sql {
+    () => {
+        " WHERE w.root_match AND w.rating_match AND w.format_match AND w.status_match
+          AND w.series_match AND ?11 IS NOT NULL"
+    };
+}
+
+/// 使用与资料库相同的条件计算合集数量，无需排序或传输作品 ID。
+pub fn library_count(
+    conn: &Connection,
+    query: &LibraryQuery<'_>,
+    expand: bool,
+) -> Result<u64, DbError> {
+    let snapshot = (expand && query.text.is_some() && conn.is_autocommit())
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let conn = snapshot.as_deref().unwrap_or(conn);
+    let filters = Filters::new(conn, query, expand)?;
+    let sql = concat!(
+        search_sql!(),
+        ", candidates AS (",
+        candidates_sql!(),
+        ") SELECT count(*) FROM candidates w",
+        matches_sql!()
+    );
+    let mut statement = conn.prepare_cached(sql)?;
+    Ok(statement.query_row(filters.params(&0), |row| row.get(0))?)
+}
+
 /// 返回排序后的作品 ID，主版本为 ID 最小的版本。
 pub fn library_query(conn: &Connection, query: &LibraryQuery<'_>) -> Result<Vec<WorkId>, DbError> {
     library_query_with_aliases(conn, query, true)
@@ -206,9 +235,8 @@ pub fn library_query_with_aliases(
                 ")",
                 " SELECT w.id FROM candidates w",
                 $join,
-                " WHERE w.root_match AND w.rating_match AND w.format_match AND w.status_match
-                    AND w.series_match AND ?11 IS NOT NULL
-                  ORDER BY ",
+                matches_sql!(),
+                " ORDER BY ",
                 $key,
                 " ",
                 $direction,

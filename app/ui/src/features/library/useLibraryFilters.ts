@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useMemo, useEffect, useState } from "react";
 import { commands, type LibraryQuery, type TagDto } from "../../ipc";
 import {
   defaultLibraryQuery,
   readLibraryQuery,
   readLibraryTagLabels,
   writeLibraryQuery,
+  useUiPref,
 } from "../../state/uiPrefs";
 
 const tagPageSize = 500;
 type TagMode = "include" | "exclude";
 type State = {
+  collectionId?: number;
+  aliasOverride?: boolean;
   query: LibraryQuery;
   tags: TagDto[];
   seriesName?: string;
@@ -125,6 +128,12 @@ export function useLibraryFilters() {
     };
   });
   const { query, tags, seriesName, ready } = state;
+  const [expand] = useUiPref("search.expandIp");
+  const expandAliases = state.aliasOverride ?? expand === "true";
+  const effective = useMemo(
+    () => ({ ...query, expandAliases }),
+    [query, expandAliases],
+  );
 
   useEffect(() => {
     if (ready) {
@@ -149,6 +158,9 @@ export function useLibraryFilters() {
     setState((state) => ({
       ...state,
       query: { ...state.query, ...fields },
+      aliasOverride:
+        fields.expandAliases ??
+        ("text" in fields ? undefined : state.aliasOverride),
       seriesName: fields.seriesId === null ? undefined : state.seriesName,
     }));
   }
@@ -209,7 +221,13 @@ export function useLibraryFilters() {
       // 默认对象是重置偏好的哨兵，历史恢复也需要持久化空筛选。
       setState({ ...snapshot, query: { ...snapshot.query } });
     },
-    query,
+    query: effective,
+    associate(collectionId: number) {
+      // 写入期间可能已经通过侧栏或历史切换到另一份筛选。
+      setState((current) =>
+        current === state ? { ...current, collectionId } : current,
+      );
+    },
     tags,
     seriesName,
     ready,

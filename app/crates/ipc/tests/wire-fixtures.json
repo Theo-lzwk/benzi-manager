@@ -73,6 +73,11 @@
     "descending": true,
     "randomSeed": null
   },
+  "CollectionArgs": {"id":1},
+  "CollectionMoveArgs": {"id":1,"position":0},
+  "CollectionCreateArgs": {"name":"A","query":{"text":null,"rootId":null,"includeTags":[],"excludeTags":[],"ratingMin":null,"ratingMax":null,"unrated":false,"formats":[],"seriesId":null,"status":"all","sort":"last_read","descending":true,"randomSeed":null,"expandAliases":true}},
+  "CollectionUpdateArgs": {"id":1,"name":"B","query":null},
+  "SmartCollection": {"id":1,"name":"A","query":{"text":null,"rootId":null,"includeTags":[],"excludeTags":[],"ratingMin":null,"ratingMax":null,"unrated":false,"formats":[],"seriesId":null,"status":"all","sort":"last_read","descending":true,"randomSeed":null,"expandAliases":true},"tags":[],"seriesName":null,"missingTags":[],"count":0},
   "LibraryQueryResult": { "ids": [3], "total": 1 },
   "LibraryFacets": {
     "total": 1,

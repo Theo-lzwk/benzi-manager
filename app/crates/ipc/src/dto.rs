@@ -161,6 +161,38 @@ wire_structs! {
         index_copy_at: Option<Option<i64>>,
         scanning: bool,
     }
+    CollectionArgs {
+        #[ts(type = "number")]
+        id: i64,
+    }
+    CollectionMoveArgs {
+        #[ts(type = "number")]
+        id: i64,
+        position: u32,
+    }
+    CollectionCreateArgs {
+        name: String,
+        query: LibraryQuery,
+    }
+    CollectionUpdateArgs {
+        #[ts(type = "number")]
+        id: i64,
+        #[ts(optional = nullable)]
+        name: Option<String>,
+        #[ts(optional = nullable)]
+        query: Option<LibraryQuery>,
+    }
+    SmartCollection {
+        #[ts(type = "number")]
+        id: i64,
+        name: String,
+        query: LibraryQuery,
+        tags: Vec<TagDto>,
+        series_name: Option<String>,
+        missing_tags: Vec<String>,
+        #[ts(type = "number")]
+        count: u64,
+    }
     LibraryQuery {
         #[serde(default = "default_expand")]
         expand_aliases: bool,

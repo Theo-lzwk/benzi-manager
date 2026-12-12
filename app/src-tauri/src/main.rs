@@ -4,6 +4,7 @@
 mod ads;
 mod backup;
 mod bench;
+mod collections;
 mod dto;
 mod error;
 mod events;
