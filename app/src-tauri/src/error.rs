@@ -57,6 +57,9 @@ map_codes! {
     Cancelled => "操作已取消",
     Timeout => "操作超时",
     NotImplemented => "此功能尚未实现",
+    Network => "网络请求失败或超时，请稍后重试",
+    RateLimited => "请求过于频繁，请稍后再试",
+    ParseFailed => "无法解析画廊数据",
     OnlineDisabled => "在线标签已关闭",
     Internal => "应用内部错误",
 }

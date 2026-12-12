@@ -41,16 +41,29 @@ fn namespaces_and_exclusions() {
     ] {
         assert_eq!(namespace(ns, "synthetic"), Some(to));
     }
-    for ns in ["cosplayer", "location", "reclass", "temp", "unknown"] {
-        assert_eq!(namespace(ns, "anything"), None)
+    for (ns, to) in [
+        ("cosplayer", Ns::Author),
+        ("location", Ns::Content),
+        ("temp", Ns::Content),
+        ("reclass", Ns::Attribute),
+    ] {
+        assert_eq!(namespace(ns, "anything"), Some(to));
     }
-    for raw in ["speechless", "text cleaned"] {
+    assert_eq!(namespace("unknown", "anything"), None);
+    for raw in ["speechless", "text cleaned", "translated", "rewrite"] {
         assert_eq!(namespace("language", raw), Some(Ns::Attribute))
     }
-    for raw in ["translated", "rewrite"] {
-        assert_eq!(namespace("language", raw), None)
+    assert_eq!(namespace("parody", "original"), Some(Ns::Attribute));
+    // 服装、青梅竹马等不是未成年标签，照常导入。
+    for raw in [
+        "schoolgirl uniform",
+        "schoolboy uniform",
+        "gothic lolita",
+        "babydoll",
+        "childhood friend",
+    ] {
+        assert!(namespace("female", raw).is_some(), "{raw}");
     }
-    assert_eq!(namespace("parody", "original"), None);
     for raw in [
         "lolicon",
         "Shotacon",
@@ -78,6 +91,9 @@ fn check_priority(tx: &rusqlite::Transaction<'_>) -> Result<(), benzi_core::erro
     let empty = Dictionary::default();
     assert!(
         matches!(Classifier::load(tx,&empty)?.classify("artist","synthetic blue").target,Target::New{name,..} if name=="synthetic blue")
+    );
+    assert!(
+        matches!(Classifier::load(tx,&d)?.classify("parody","original").target,Target::New{namespace:Ns::Attribute,name,..} if name=="原创")
     );
     record(tx, "female", "lolicon", true)?;
     let c = Classifier::load(tx, &d)?;
@@ -156,4 +172,86 @@ fn check_priority(tx: &rusqlite::Transaction<'_>) -> Result<(), benzi_core::erro
         Target::Existing(id)
     );
     Ok(())
+}
+
+#[test]
+fn gallery_links_are_strict() {
+    for host in ["e-hentai.org", "exhentai.org"] {
+        assert_eq!(
+            Gallery::parse(&format!("https://{host}/g/4000000001/abcde00001/"))
+                .unwrap()
+                .gid,
+            4000000001
+        );
+    }
+    for url in [
+        "https://e-hentai.org.example/g/4000000001/abcde00001/",
+        "http://e-hentai.org/g/4000000001/abcde00001/",
+        "https://exhentai.org/g/0/abcde00001/",
+        "https://exhentai.org/g/4000000001/abcde00001/?bad",
+        "https://e-hentai.org/g/4000000001/invalid/",
+    ] {
+        assert!(Gallery::parse(url).is_none())
+    }
+}
+
+#[test]
+fn ranked_gallery_import_and_acceptance() {
+    use benzi_core::db::repo::{settings as general, suggestions, WorkId};
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx|{
+        let dict=Dictionary::parse(DATA)?;
+        let g=Gallery::parse("https://exhentai.org/g/4000000001/abcde00001/").unwrap();
+        tx.execute_batch("WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<8)
+        INSERT INTO works(id,title,title_norm,created_at,updated_at) SELECT id,'合成','合成',0,0 FROM ids")?;
+        let mut opts=settings(tx)?;
+        opts.enabled=true;
+        save_settings(tx,&opts,1)?;
+        for (name,count) in [("rare",1),("often",2)]{
+            let id=tags::get_or_create(tx,Ns::Content,name,1)?;
+            for n in 1..=count{tags::add_manual(tx,WorkId(n),id,1)?}
+        }
+        set(tx,"other","ignored","skip",None,1)?;
+        set(tx,"other","star","favorite",None,1)?;
+        let mut raw:Vec<_>=(0..12).map(|i|format!("other:custom{i}")).collect();
+        raw.extend((0..12).map(|i|format!("character:person{i}")));
+        raw.extend(["artist:synthetic blue","language:japanese","other:ignored","female:lolicon","other:elf","other:rare","other:often","other:star"].map(String::from));
+        for (id,limit,expected) in [(3,5,5),(4,10,10),(5,0,16)]{
+            let work=WorkId(id);
+            opts.content_limit=limit;
+            save_settings(tx,&opts,1)?;
+            assert!(remembered(tx,work)?.is_none());
+            import(tx,work,&g,&raw,&dict,2)?;
+            assert_eq!(remembered(tx,work)?,Some(g.clone()));
+            let items=suggestions::for_work(tx,work)?;
+            assert_eq!(items.len(),expected+12);
+            assert!(items.iter().all(|i|i.origin.as_str()=="online"&&i.confidence==if i.namespace==Ns::Content{0.7}else{0.9}));
+            let mut contents:Vec<_>=items.iter().filter(|i|i.namespace==Ns::Content).collect();
+            contents.sort_by_key(|i|i.id);
+            assert_eq!(contents[..5].iter().map(|i|i.name.as_str()).collect::<Vec<_>>(),["star","often","rare","精灵","custom0"]);
+            assert!(!items.iter().any(|i|matches!(i.name.as_str(),"ignored"|"lolicon"|"person10")));
+        }
+        assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='custom11'",[],|r|r.get::<_,i64>(0))?,3);
+        assert_eq!(tx.query_row("SELECT count(*) FROM online_tags WHERE raw='lolicon'",[],|r|r.get::<_,i64>(0))?,0);
+        let mut prefs=general::get(tx)?;
+        prefs.suggest_auto_accept=vec![Ns::Author];
+        general::set(tx,&prefs,3)?;
+        let work=WorkId(6);
+        let pair=["artist:synthetic blue".into(),"other:star".into()];
+        assert_eq!(import(tx,work,&g,&pair,&dict,3)?.count,1);
+        let pending=suggestions::for_work(tx,work)?;
+        assert_eq!(pending.len(),1);
+        assert_eq!(tag_aliases::list(tx)?[0].pattern,"synthetic blue");
+        suggestions::reject(tx,&[pending[0].id],4)?;
+        assert_eq!(import(tx,work,&g,&pair,&dict,4)?.count,0);
+        assert!(suggestions::for_work(tx,work)?.is_empty());
+        Ok(())
+    }).unwrap();
+    benzi_core::suggestions::generate(&db, &[WorkId(3)], || false, |_| {}).unwrap();
+    db.read(|c| {
+        assert_eq!(suggestions::for_work(c, WorkId(3))?.len(), 17);
+        Ok(())
+    })
+    .unwrap();
 }

@@ -45,7 +45,7 @@ export type EditionStatus = "ok" | "missing" | "unreadable" | "offline";
 
 export type EhtagStatus = { version: string | null, downloadedAt: number | null, failed: boolean, };
 
-export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "online_disabled" | "internal";
+export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "network" | "rate_limited" | "parse_failed" | "online_disabled" | "internal";
 
 export type FacetStatus = "ok" | "missing";
 
@@ -74,6 +74,12 @@ export type FolderRuleSource = "manual" | "suggested";
 export type FoldersArgs = { rootId: RootId, parent: string | null, };
 
 export type FormatCount = { format: EditionFormat, count: number, };
+
+export type GalleryCandidate = { title: string, gid: number, token: string, pages: number, language: string, uploaded: string, };
+
+export type GalleryFetchArgs = { workId: WorkId, link: string | null, };
+
+export type GallerySearchArgs = { query: string, };
 
 export type HistoryArgs = { before: HistoryCursor | null, limit: number, };
 
@@ -215,7 +221,7 @@ export type SuggestionDto = { id: number, namespace: TagNamespace, name: string,
 
 export type SuggestionIdsArgs = { ids: number[], };
 
-export type SuggestionOrigin = "filename" | "title";
+export type SuggestionOrigin = "filename" | "title" | "online";
 
 export type SuggestionsChanged = { total: number, };
 
@@ -297,7 +303,7 @@ export type WorksTagArgs = { workIds: Array<WorkId>, namespace: TagNamespace, na
 
 export type WorksUntagArgs = { workIds: Array<WorkId>, tagId: TagId, };
 
-export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","online_disabled","internal"];
+export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","network","rate_limited","parse_failed","online_disabled","internal"];
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
@@ -336,6 +342,8 @@ export const commands = {
   ehtagStatus: (): Promise<EhtagStatus> => call("ehtag_status"),
   ehtagUpdate: (): Promise<EhtagStatus> => call("ehtag_update"),
   onlineTagsMapList: (args: OnlineListArgs): Promise<Array<OnlineTag>> => call("online_tags_map_list", { args }),
+  gallerySearch: (args: GallerySearchArgs): Promise<Array<GalleryCandidate>> => call("gallery_search", { args }),
+  galleryFetch: (args: GalleryFetchArgs): Promise<boolean> => call("gallery_fetch", { args }),
   onlineTagsMapSet: (args: OnlineMapArgs): Promise<null> => call("online_tags_map_set", { args }),
   tagAliasesList: (): Promise<Array<TagAliasDto>> => call("tag_aliases_list"),
   tagAliasesUpsert: (args: TagAliasUpsertArgs): Promise<TagAliasDto> => call("tag_aliases_upsert", { args }),

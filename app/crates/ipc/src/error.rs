@@ -21,7 +21,7 @@ error_codes! {
     InvalidArgument, NotFound, AlreadyExists, Conflict, PathNotAllowed, TargetInLibrary,
     LibraryOffline, RootMissing, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
     PathNotUnicode, Database, DbTooNew, MigrationFailed, Busy, Cancelled,
-    Timeout, NotImplemented, OnlineDisabled, Internal,
+    Timeout, NotImplemented, Network, RateLimited, ParseFailed, OnlineDisabled, Internal,
 }
 
 impl ErrorCode {
@@ -29,7 +29,13 @@ impl ErrorCode {
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
-            Self::Io | Self::Busy | Self::Timeout | Self::LibraryOffline | Self::RootMissing
+            Self::Network
+                | Self::RateLimited
+                | Self::Io
+                | Self::Busy
+                | Self::Timeout
+                | Self::LibraryOffline
+                | Self::RootMissing
         )
     }
 }
