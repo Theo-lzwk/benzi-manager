@@ -21,6 +21,7 @@ macro_rules! ipc_commands {
             async volumes_list() -> Vec<VolumeDto>;
             async library_query(LibraryQuery) -> LibraryQueryResult;
             async library_facets(LibraryQuery) -> LibraryFacets;
+            async text_gloss(TextGlossArgs) -> Vec<Vec<Segment>>;
             async library_cards(CardsArgs) -> Vec<WorkCard>;
             async work_get(WorkArgs) -> WorkDetail;
             async work_set_rating(SetRatingArgs) -> ();

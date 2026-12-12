@@ -4,6 +4,7 @@ import type { LibraryQuery, TagDto } from "../ipc";
 export const uiPrefValues = {
   theme: ["dark", "light"],
   coverFit: ["crop", "contain"],
+  "display.katakanaGloss": ["false", "true"],
   gridDensity: ["auto", "5", "6", "8"],
   filterBarOpen: ["false", "true"],
   closeAction: ["ask", "tray", "exit"],

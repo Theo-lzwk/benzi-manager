@@ -4,6 +4,7 @@ import {
   type AddRootArgs,
   type AddTagArgs,
   type AppInfo,
+  type TextGlossArgs,
   type CardsArgs,
   type EditionArgs,
   type EditionDto,
@@ -1004,6 +1005,26 @@ export function createLibraryMock(
         return query(args as LibraryQuery);
       case "library_facets":
         return facets(args as LibraryQuery);
+      case "text_gloss": {
+        const { texts } = args as TextGlossArgs;
+        if (texts.length > 500)
+          fail("invalid_argument", "每次最多请求 500 条注音");
+        const words = new Map([
+          ["サンプル", "sample"],
+          ["カリカリ", "crisp"],
+          ["メイド", "maid"],
+          ["コーヒー", "coffee"],
+        ]);
+        return texts.map((title) =>
+          title
+            .split(/([ァ-ヺーヽヾｦ-ﾟ]+)/u)
+            .filter(Boolean)
+            .map((text) => ({
+              text,
+              gloss: words.get(text.normalize("NFKC")) ?? null,
+            })),
+        );
+      }
       case "library_cards": {
         const { ids } = args as CardsArgs;
         if (ids.length > 200)
