@@ -381,7 +381,11 @@ export function SettingsPage({
           {info?.schemaVersion ?? "—"}
         </SettingsRow>
       </SettingsGroup>
-      <button type="button" disabled={busy} onClick={() => setConfirm(true)}>
+      <button
+        type="button"
+        disabled={busy || !gloss.value}
+        onClick={() => setConfirm(true)}
+      >
         恢复界面偏好默认值
       </button>
       {confirm && (

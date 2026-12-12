@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { IpcError, Settings } from "../ipc";
+import type { GlossSettings, IpcError, Settings } from "../ipc";
 import {
   defaultListColumns,
   uiPrefValues,
@@ -32,11 +32,14 @@ const initial: Settings = {
 function mount(
   set: (args: Settings) => Settings = (args) => args,
   onReset = vi.fn(),
+  loadGloss: () => GlossSettings | Promise<GlossSettings> = () => ({
+    enabled: false,
+    source: "dictionary",
+  }),
 ) {
   let effective = initial;
   const invoke = vi.fn((name: string, payload?: unknown) => {
-    if (name === "gloss_settings_get")
-      return { enabled: false, source: "dictionary" };
+    if (name === "gloss_settings_get") return loadGloss();
     if (name === "gloss_settings_set")
       return (payload as { args: unknown }).args;
     if (name === "settings_get") return effective;
@@ -184,6 +187,25 @@ test("注音来源默认离线，开启后可选 Google，显示说明并清缓�
     expect(toggle.getAttribute("aria-checked")).toBe("false"),
   );
   expect(select.disabled).toBe(true);
+  expect(invoke).toHaveBeenCalledWith("gloss_settings_set", {
+    args: { enabled: false, source: "google" },
+  });
+});
+test("恢复界面偏好等待读取注音设置，关闭注音并保留来源", async () => {
+  let resolve!: (value: GlossSettings) => void;
+  const pending = new Promise<GlossSettings>((done) => {
+    resolve = done;
+  });
+  const { invoke, onReset } = mount(undefined, undefined, () => pending);
+  const reset = screen.getByRole<HTMLButtonElement>("button", {
+    name: "恢复界面偏好默认值",
+  });
+  expect(reset.disabled).toBe(true);
+  resolve({ enabled: true, source: "google" });
+  await waitFor(() => expect(reset.disabled).toBe(false));
+  fireEvent.click(reset);
+  click("恢复默认值");
+  await waitFor(() => expect(onReset).toHaveBeenCalledOnce());
   expect(invoke).toHaveBeenCalledWith("gloss_settings_set", {
     args: { enabled: false, source: "google" },
   });
