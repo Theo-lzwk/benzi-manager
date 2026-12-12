@@ -931,6 +931,7 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
     nav.getAllByRole("button").map((el) => el.textContent?.replace(/\d+/g, "")),
   ).toEqual([
     "资料库",
+    "合集",
     "阅读历史",
     "收藏",
     "标签",
@@ -1022,4 +1023,165 @@ test("正在筛选在面板外同步所有条件，单项移除和全部清除�
     }),
   );
   expect(screen.queryByRole("group", { name: "正在筛选" })).toBeNull();
+});
+
+function saveCollection(name: string) {
+  fireEvent.click(button("保存为合集"));
+  fillName(name);
+}
+function fillName(name: string) {
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("合集名称"), {
+    target: { value: name },
+  });
+  fireEvent.click(dialog.getByText("保存"));
+}
+function collectionMenu(name: string, command: string) {
+  fireEvent.contextMenu(screen.getByTitle(name));
+  fireEvent.click(
+    within(screen.getByRole("menu", { name: "合集操作" })).getByText(command),
+  );
+}
+
+test("合集保存、重名提示、计数、替换筛选与侧键历史、更新高亮", async () => {
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({ formats: ["zip"] }),
+  );
+  const { sent } = setup();
+  await screen.findByText("保存为合集");
+  saveCollection("压缩包");
+  const row = await screen.findByTitle("压缩包");
+  expect(row.getAttribute("aria-current")).toBe("page");
+  expect(row.querySelector(".sidebar-count")?.textContent).toBe("3");
+  saveCollection("压缩包");
+  screen.getByText("合集名称已存在");
+  fireEvent.click(within(screen.getByRole("dialog")).getByText("取消"));
+  fireEvent.click(button("全部清除"));
+  expect(row.hasAttribute("aria-current")).toBe(false);
+  fireEvent.click(row);
+  const formats = () => sent<LibraryQuery>("library_query").at(-1)?.formats;
+  await waitFor(() => expect(formats()).toEqual(["zip"]));
+  fireEvent.mouseDown(window, { button: 3 });
+  await waitFor(() => expect(formats()).toEqual([]));
+  fireEvent.mouseDown(window, { button: 4 });
+  await waitFor(() => expect(formats()).toEqual(["zip"]));
+  fireEvent.click(button("全部清除"));
+  fireEvent.click(button("更新合集"));
+  await waitFor(() =>
+    expect(screen.getByTitle("压缩包").getAttribute("aria-current")).toBe(
+      "page",
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.getByTitle("压缩包").textContent).toBe("压缩包8"),
+  );
+  fireEvent.click(button("合集"));
+  expect(screen.queryByTitle("压缩包")).toBeNull();
+});
+
+test("合集右键改名、上下移动、更新和确认删除", async () => {
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({ unrated: true }),
+  );
+  const { sent } = setup();
+  await screen.findByText("保存为合集");
+  saveCollection("甲集");
+  await screen.findByTitle("甲集");
+  saveCollection("乙集");
+  await screen.findByTitle("乙集");
+  collectionMenu("乙集", "重命名");
+  fillName("丙集");
+  await screen.findByTitle("丙集");
+  const order = () =>
+    Array.from(document.querySelectorAll(".collection-list button"), (row) =>
+      row.getAttribute("title"),
+    );
+  collectionMenu("丙集", "上移");
+  await waitFor(() => expect(order()).toEqual(["丙集", "甲集"]));
+  collectionMenu("丙集", "下移");
+  await waitFor(() => expect(order()).toEqual(["甲集", "丙集"]));
+  fireEvent.click(button("全部清除"));
+  collectionMenu("甲集", "用当前筛选更新");
+  await waitFor(() =>
+    expect(sent("collections_update").at(-1)).toMatchObject({
+      id: 1,
+      query: { unrated: false },
+    }),
+  );
+  await screen.findByText("合集已更新");
+  collectionMenu("丙集", "删除");
+  expect(sent("collections_delete")).toHaveLength(0);
+  fireEvent.click(within(screen.getByRole("dialog")).getByText("删除"));
+  await waitFor(() => expect(order()).toEqual(["甲集"]));
+});
+
+test("打开合集提示失效的标签并保留其余筛选", async () => {
+  const { sent } = setup({
+    invoke: (name) =>
+      name === "collections_list"
+        ? [
+            {
+              id: 2,
+              name: "合成集",
+              count: 3,
+              query: { ...defaultLibraryQuery, status: "ok" },
+              tags: [],
+              missingTags: ["旧标签"],
+              seriesName: null,
+            },
+          ]
+        : undefined,
+  });
+  fireEvent.click(await screen.findByTitle("合成集"));
+  await screen.findByText("合集里的标签「旧标签」已不存在，已忽略");
+  await waitFor(() =>
+    expect(sent("library_query").at(-1)).toMatchObject({
+      includeTags: [],
+      status: "ok",
+    }),
+  );
+});
+
+test("展开合集才计算数量，资料库变化后刷新", async () => {
+  let count = 1;
+  let calls = 0;
+  localStorage.setItem(
+    "benzi.ui.sidebar.groups",
+    JSON.stringify({ collections: false }),
+  );
+  setup({
+    invoke(name) {
+      if (name === "collections_list") {
+        calls++;
+        return [
+          {
+            id: 4,
+            name: "新作集",
+            count,
+            query: defaultLibraryQuery,
+            tags: [],
+            missingTags: [],
+            seriesName: null,
+          },
+        ];
+      }
+    },
+  });
+  expect(calls).toBe(0);
+  fireEvent.click(button("合集"));
+  expect((await screen.findByTitle("新作集")).textContent).toBe("新作集1");
+  count = 5;
+  await act(async () => {
+    await emitMockEvent(EVENTS.libraryChanged, {
+      added: [],
+      updated: [],
+      removed: [],
+      reset: true,
+    });
+  });
+  await waitFor(() =>
+    expect(screen.getByTitle("新作集").textContent).toBe("新作集5"),
+  );
 });

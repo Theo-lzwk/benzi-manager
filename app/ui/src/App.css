@@ -203,6 +203,19 @@ button.icon-button {
   gap: 6px;
   padding-inline: 6px;
 }
+.collection-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.collection-list button > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collection-actions {
+  display: flex;
+  gap: 6px;
+  margin-inline-start: auto;
+}
 .sidebar-count {
   font-size: 12px;
   margin-inline-start: auto;

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod bench;
+mod collections;
 mod dto;
 mod error;
 mod events;

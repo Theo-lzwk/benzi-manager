@@ -4,7 +4,10 @@ use benzi_core::{
         LibraryDb,
     },
     error::ErrorCode,
-    query::{library_facets, library_query, FacetStatus, LibraryQuery, SortKey, StatusFilter},
+    query::{
+        library_count, library_facets, library_query, FacetStatus, LibraryQuery, SortKey,
+        StatusFilter,
+    },
 };
 use tempfile::TempDir;
 
@@ -80,11 +83,15 @@ fn query() -> LibraryQuery<'static> {
 }
 
 fn ids(db: &LibraryDb, q: LibraryQuery<'_>) -> Vec<i64> {
-    db.read(|conn| library_query(conn, &q))
-        .unwrap()
-        .into_iter()
-        .map(|id| id.0)
-        .collect()
+    db.read(|conn| {
+        let result = library_query(conn, &q)?;
+        assert_eq!(library_count(conn, &q, true)?, result.len() as u64);
+        Ok(result)
+    })
+    .unwrap()
+    .into_iter()
+    .map(|id| id.0)
+    .collect()
 }
 
 #[test]
