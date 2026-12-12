@@ -590,10 +590,9 @@ mod tests {
             let s = state.service().unwrap();
             let config = s.backup_settings().unwrap();
             assert!(config.thumbnails);
-            assert_eq!(
-                PathBuf::from(config.directory),
-                other.join("backups").join("manual")
-            );
+            // CI 的临时目录可能是 8.3 短名（RUNNER~1），程序给出的是长名；只比较目录尾部。
+            assert!(PathBuf::from(config.directory)
+                .ends_with(Path::new("other").join("backups").join("manual")));
         }
         let state = open(&data);
         let s = state.service().unwrap();
