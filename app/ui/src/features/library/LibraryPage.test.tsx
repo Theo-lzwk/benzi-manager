@@ -926,6 +926,18 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
     expect(lookup).toHaveBeenCalledTimes(1);
+    const text = lookup.mock.calls[0][0].texts[0];
+    lookup.mockResolvedValueOnce([[{ text, gloss: "updated" }]]);
+    await act(async () => {
+      await emitMockEvent(EVENTS.glossUpdated, {
+        texts: [text, "未显示的合成タイトル"],
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getAllByText("updated").length).toBeGreaterThan(0),
+    );
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenLastCalledWith({ texts: [text] });
   } finally {
     lookup.mockRestore();
   }

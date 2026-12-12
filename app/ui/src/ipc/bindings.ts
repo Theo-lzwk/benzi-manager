@@ -45,7 +45,7 @@ export type EditionStatus = "ok" | "missing" | "unreadable" | "offline";
 
 export type EhtagStatus = { version: string | null, downloadedAt: number | null, failed: boolean, };
 
-export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "network" | "rate_limited" | "parse_failed" | "online_disabled" | "internal";
+export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "conflict" | "path_not_allowed" | "target_in_library" | "library_offline" | "root_offline" | "root_missing" | "permission_denied" | "io" | "unsupported_format" | "corrupt_file" | "path_not_unicode" | "database" | "db_too_new" | "migration_failed" | "busy" | "cancelled" | "timeout" | "not_implemented" | "network" | "region_blocked" | "rate_limited" | "parse_failed" | "online_disabled" | "internal";
 
 export type FacetStatus = "ok" | "missing";
 
@@ -80,6 +80,12 @@ export type GalleryCandidate = { title: string, gid: number, token: string, page
 export type GalleryFetchArgs = { workId: WorkId, link: string | null, };
 
 export type GallerySearchArgs = { query: string, };
+
+export type GlossSettings = { enabled: boolean, source: GlossSource, };
+
+export type GlossSource = "dictionary" | "google";
+
+export type GlossUpdated = { texts: Array<string>, };
 
 export type HistoryArgs = { before: HistoryCursor | null, limit: number, };
 
@@ -303,7 +309,7 @@ export type WorksTagArgs = { workIds: Array<WorkId>, namespace: TagNamespace, na
 
 export type WorksUntagArgs = { workIds: Array<WorkId>, tagId: TagId, };
 
-export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","network","rate_limited","parse_failed","online_disabled","internal"];
+export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","network","region_blocked","rate_limited","parse_failed","online_disabled","internal"];
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
@@ -322,6 +328,9 @@ export const commands = {
   volumesList: (): Promise<Array<VolumeDto>> => call("volumes_list"),
   libraryQuery: (args: LibraryQuery): Promise<LibraryQueryResult> => call("library_query", { args }),
   libraryFacets: (args: LibraryQuery): Promise<LibraryFacets> => call("library_facets", { args }),
+  glossSettingsGet: (): Promise<GlossSettings> => call("gloss_settings_get"),
+  glossSettingsSet: (args: GlossSettings): Promise<GlossSettings> => call("gloss_settings_set", { args }),
+  glossCacheClear: (): Promise<null> => call("gloss_cache_clear"),
   textGloss: (args: TextGlossArgs): Promise<Array<Array<Segment>>> => call("text_gloss", { args }),
   libraryCards: (args: CardsArgs): Promise<Array<WorkCard>> => call("library_cards", { args }),
   workGet: (args: WorkArgs): Promise<WorkDetail> => call("work_get", { args }),
@@ -389,6 +398,7 @@ export const commands = {
 export const EVENTS = {
   scanProgress: "scan:progress",
   scanFinished: "scan:finished",
+  glossUpdated: "gloss:updated",
   favoritesChanged: "favorites:changed",
   libraryChanged: "library:changed",
   suggestionsChanged: "suggestions:changed",
@@ -402,6 +412,7 @@ export const EVENTS = {
 export type EventPayloads = {
   [EVENTS.scanProgress]: ScanProgress;
   [EVENTS.scanFinished]: ScanSummary;
+  [EVENTS.glossUpdated]: GlossUpdated;
   [EVENTS.favoritesChanged]: null;
   [EVENTS.libraryChanged]: LibraryChanged;
   [EVENTS.suggestionsChanged]: SuggestionsChanged;

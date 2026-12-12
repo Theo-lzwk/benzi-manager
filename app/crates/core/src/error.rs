@@ -52,6 +52,7 @@ error_codes! {
     Timeout => "timeout",
     NotImplemented => "not_implemented",
     Network => "network",
+    RegionBlocked => "region_blocked",
     RateLimited => "rate_limited",
     ParseFailed => "parse_failed",
     OnlineDisabled => "online_disabled",
