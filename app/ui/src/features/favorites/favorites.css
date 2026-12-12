@@ -1,0 +1,67 @@
+.favorites-page {
+  height: 100%;
+  overflow: auto;
+  padding: 24px clamp(16px, 3vw, 40px);
+}
+.favorites-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 24px 16px;
+}
+.favorite-card {
+  position: relative;
+  min-width: 0;
+}
+.favorite-card .favorite-read {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  text-align: left;
+  border: none;
+  background: transparent;
+}
+.favorite-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 8px;
+  aspect-ratio: 3/4;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.favorite-read:hover:enabled .favorite-preview {
+  border-color: var(--accent);
+}
+.favorite-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.favorite-read strong {
+  display: block;
+  margin: 10px 0 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.favorite-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  opacity: 0;
+}
+.favorite-card:hover .favorite-actions,
+.favorite-card:focus-within .favorite-actions {
+  opacity: 1;
+}
+.favorites-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 24px;
+}

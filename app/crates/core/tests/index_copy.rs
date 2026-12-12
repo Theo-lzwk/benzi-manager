@@ -234,7 +234,8 @@ fn synthetic_round_trip_and_merge() {
       INSERT INTO tags(namespace,name,name_norm,created_at) VALUES('ip','甲','甲',0),('ip','乙','乙',0),('ip','丙','丙',0);
       INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at) VALUES(1,1,'filename',1,0),(1,2,'filename',0,0);
       INSERT INTO tag_vetoes VALUES(1,3,0);
-      INSERT INTO progress VALUES(1,0,1,80);
+      INSERT INTO page_favorites VALUES(1,1,1,'synthetic.jpg',0,81);
+        INSERT INTO progress VALUES(1,0,1,80);
       INSERT INTO reading_sessions(edition_id,started_at,ended_at,start_page,end_page,max_page,page_count,pages_turned) VALUES(1,1,10001,0,0,0,1,2);
       INSERT INTO series(name,name_norm,source,created_at) VALUES('系列','系列','manual',0);
       INSERT INTO work_series VALUES(1,1,2.5,'manual');
@@ -315,6 +316,13 @@ fn synthetic_round_trip_and_merge() {
         number(&db, "SELECT count(*) FROM work_tags WHERE confirmed=0"),
         0
     );
+    assert_eq!(
+        number(
+            &db,
+            "SELECT created_at FROM page_favorites WHERE page_name='synthetic.jpg'"
+        ),
+        81
+    );
     assert_eq!(number(&db, "SELECT updated_at FROM progress"), 80);
     assert_eq!(number(&db, "SELECT pages_turned FROM reading_sessions"), 2);
     assert_eq!(
@@ -332,6 +340,7 @@ fn synthetic_round_trip_and_merge() {
         1
     );
     sql(&db,"UPDATE works SET rating=4,rating_source='manual';
+        UPDATE page_favorites SET created_at=151;
         UPDATE progress SET updated_at=150;
         INSERT INTO tags(namespace,name,name_norm,created_at) VALUES('ip','新','新',1);
         INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at) SELECT work_id,(SELECT max(id) FROM tags),'manual',1,0 FROM work_tags;
@@ -341,6 +350,10 @@ fn synthetic_round_trip_and_merge() {
     db.write(move |tx| index_copy::restore(tx, ROOT, &copy))
         .unwrap();
     assert_eq!(number(&db, "SELECT count(*) FROM works WHERE rating=4"), 3);
+    assert_eq!(
+        number(&db, "SELECT sum(created_at) FROM page_favorites"),
+        151
+    );
     assert_eq!(number(&db, "SELECT updated_at FROM progress"), 150);
     assert_eq!(number(&db, "SELECT count(*) FROM reading_sessions"), 1);
     assert_eq!(number(&db, "SELECT count(*) FROM work_tags"), 2);
@@ -397,6 +410,43 @@ fn only_identical_files_reuse_fingerprints_and_siblings_rejoin_one_work() {
         3
     );
     assert_eq!(number(&db, "SELECT count(*) FROM progress"), 0);
+}
+
+#[test]
+fn legacy_copy_keeps_separate_work_with_favorites() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    for book in ["a", "b"] {
+        page(&root, book, b"synthetic");
+    }
+    let source = db_at(&temp.path().join("source"));
+    scan(&source, &root, ScanMode::Full);
+    sql(&source,"UPDATE editions SET work_id=1; DELETE FROM works WHERE id<>1; UPDATE works SET rating=12,rating_source='manual'");
+    set_enabled(&source, true);
+    index_copy::save(&source, ROOT, &root).unwrap();
+    let file = root.join(".benzi/index.json.gz");
+    let mut json: serde_json::Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(fs::File::open(&file).unwrap()))
+            .unwrap();
+    json["works"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("favorites")
+        .unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(json.to_string().as_bytes()).unwrap();
+    fs::write(file, gzip.finish().unwrap()).unwrap();
+    let copy = index_copy::load(&root).unwrap().unwrap();
+    let db = db_at(&temp.path().join("target"));
+    db.write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
+        .unwrap();
+    scan(&db, &root, ScanMode::Full);
+    sql(&db,"INSERT INTO page_favorites SELECT 1,work_id,id,'synthetic.jpg',0,1 FROM editions WHERE work_id=2");
+    db.write(move |tx| index_copy::restore(tx, ROOT, &copy))
+        .unwrap();
+    assert_eq!(number(&db, "SELECT count(*) FROM works WHERE rating=12"), 2);
+    assert_eq!(number(&db, "SELECT work_id FROM page_favorites"), 2);
 }
 
 #[test]

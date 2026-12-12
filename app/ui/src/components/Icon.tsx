@@ -1,6 +1,7 @@
 import type { SVGProps } from "react";
 
 const paths = {
+  bookmark: "M6 3h12v18l-6-4-6 4z",
   library: "M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z",
   list: "M9 5h12 M9 12h12 M9 19h12 M3 5h2 M3 12h2 M3 19h2",
   folder: "M3 7V5h6l3 3h9v12H3z",
