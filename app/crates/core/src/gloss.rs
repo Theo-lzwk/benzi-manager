@@ -127,9 +127,10 @@ pub fn annotate(text: &str) -> Vec<Segment> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut end = 0;
+    let mut after_halfwidth = false;
     for (i, c) in text.char_indices() {
         if matches!(c, 'ァ'..='ヺ' | 'ー' | 'ヽ' | 'ヾ' | 'ｦ'..='ﾝ')
-            || (matches!(c, 'ﾞ' | 'ﾟ') && end == i && end > start)
+            || (matches!(c, 'ﾞ' | 'ﾟ') && after_halfwidth)
         {
             if start == end && start < i {
                 push(&mut out, &text[start..i], None);
@@ -142,6 +143,7 @@ pub fn annotate(text: &str) -> Vec<Segment> {
             start = i + c.len_utf8();
             end = start;
         }
+        after_halfwidth = matches!(c, 'ｦ'..='ﾝ');
     }
     annotate_run(&text[start..end], &mut out);
     push(&mut out, &text[end..], None);
@@ -197,6 +199,10 @@ mod tests {
 
     #[test]
     fn original_spelling() {
+        check(
+            "メイドﾞカリカリﾟ",
+            &[("メイド", "maid"), ("カリカリ", "crisp")],
+        );
         check(
             "第一話（ｹﾞｰﾑﾒｲﾄﾞ）とカリカリABC",
             &[("ｹﾞｰﾑ", "game"), ("ﾒｲﾄﾞ", "maid"), ("カリカリ", "crisp")],
