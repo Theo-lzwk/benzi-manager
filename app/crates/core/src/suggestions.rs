@@ -177,7 +177,7 @@ fn generate_for_job(
                     .flatten()
                     .filter(|edition| edition.status != EditionStatus::Missing)
                     .flat_map(|edition| {
-                        naming::suggest_with(&edition.name, |pattern| aliases.get(pattern))
+                        naming::suggest_with(&edition.name, |pattern, ip| aliases.get(pattern, ip))
                     })
                     .collect();
                 (id, items)
