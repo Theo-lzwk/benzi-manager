@@ -49,6 +49,7 @@ import {
   type TagDto,
   type TagCount,
   type TagsListArgs,
+  type SearchAssistArgs,
   type TagsMergeArgs,
   type TagsRenameArgs,
   type TagsUsageArgs,
@@ -499,7 +500,14 @@ export function createLibraryMock(
             entries.some(
               ({ tag }) =>
                 (!scope || scope === "tag" || scope === tag.namespace) &&
-                searchFold(tag.name).includes(term),
+                (searchFold(tag.name).includes(term) ||
+                  (args.expandAliases &&
+                    namesOf(tag).otherNames.some(
+                      (n) =>
+                        searchFold(n) === term ||
+                        (Array.from(term).length >= 2 &&
+                          searchFold(n).includes(term)),
+                    ))),
             );
           return found !== negative;
         }) &&
@@ -870,6 +878,16 @@ export function createLibraryMock(
     return id;
   }
 
+  function namesOf(tag: TagDto) {
+    const entries = [...aliases.values()].filter(
+      (a) => a.namespace === tag.namespace && a.name === tag.name,
+    );
+    return {
+      ipNames: null,
+      aliases: entries,
+      otherNames: entries.map((a) => a.pattern),
+    };
+  }
   function aliasFor(pattern: string) {
     return [...aliases.values()].find(
       (alias) => normalizeTag(alias.pattern) === normalizeTag(pattern),
@@ -1089,6 +1107,30 @@ export function createLibraryMock(
         rate(selectedIds(batch), batch.rating);
         return null;
       }
+      case "search_assist": {
+        const { text, limit } = args as SearchAssistArgs;
+        const token = (text.split(/\s/u).at(-1) ?? "")
+          .replace(/^-/u, "")
+          .replaceAll('"', "");
+        const parts = token.split(/[:：]/u);
+        const ns = parts.length > 1 ? searchFold(parts.shift() ?? "") : "";
+        const term = searchFold(parts.join(":"));
+        const suggestions = countTags([...tags.values()]).flatMap((tag) => {
+          if (ns && ns !== "tag" && tag.namespace !== ns) return [];
+          const matchedAlias = searchFold(tag.name).includes(term)
+            ? null
+            : namesOf(tag).otherNames.find((n) => searchFold(n).includes(term));
+          return matchedAlias === undefined
+            ? []
+            : [{ tag, matchedAlias, workCount: tag.workCount }];
+        });
+        return {
+          suggestions: suggestions.slice(0, limit),
+          related: suggestions
+            .filter((s) => s.matchedAlias)
+            .map((s) => s.tag.name),
+        };
+      }
       case "tags_list": {
         const { namespace, prefix, limit } = args as TagsListArgs;
         const start = normalizeTag(prefix ?? "");
@@ -1112,6 +1154,21 @@ export function createLibraryMock(
       case "tag_aliases_upsert": {
         const { id, pattern, namespace, name } = args as TagAliasUpsertArgs;
         const existing = aliasFor(pattern);
+        const owner = [...tags.values()].find(
+          (tag) =>
+            tag.namespace === namespace &&
+            normalizeTag(tag.name) === normalizeTag(pattern) &&
+            tag.name !== name,
+        );
+        if (owner || (existing?.name && existing.id !== id))
+          fail(
+            "conflict",
+            "『" +
+              pattern +
+              "』已经是『" +
+              (owner?.name ?? existing?.name) +
+              "』的名字",
+          );
         if (existing && existing.id !== id)
           fail("conflict", "这个写法已经有别名了");
         const alias = { id: id ?? ++nextAliasId, pattern, namespace, name };
@@ -1131,7 +1188,9 @@ export function createLibraryMock(
           [...tags.values()].filter(
             (tag) =>
               (namespace === null || tag.namespace === namespace) &&
-              normalizeTag(tag.name).includes(search),
+              [tag.name, ...namesOf(tag).otherNames].some((n) =>
+                normalizeTag(n).includes(search),
+              ),
           ),
         ).sort((a, b) => b.workCount - a.workCount || a.id - b.id);
         const start = cursor ?? 0;
@@ -1141,6 +1200,7 @@ export function createLibraryMock(
             const alias = aliasFor(tag.name);
             return {
               tag,
+              ...namesOf(tag),
               works: tag.workCount,
               aliasOf:
                 alias &&
@@ -1171,6 +1231,13 @@ export function createLibraryMock(
         }
         const old = tag.name;
         tag.name = name.trim();
+        for (const alias of aliases.values()) {
+          if (alias.namespace === tag.namespace && alias.name === old) {
+            if (normalizeTag(alias.pattern) === normalizeTag(tag.name))
+              aliases.delete(alias.id);
+            else alias.name = tag.name;
+          }
+        }
         rememberTagName(old, tag);
         update(
           [...cards.keys()].filter((id) =>

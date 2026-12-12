@@ -133,7 +133,16 @@ export function Modal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="modal-content">{children}</div>
+      <div
+        className="modal-content"
+        style={
+          className?.split(" ").includes("tag-settings-dialog")
+            ? { padding: 20, overflowWrap: "anywhere" }
+            : undefined
+        }
+      >
+        {children}
+      </div>
       <div ref={toastHost} />
     </dialog>
   );

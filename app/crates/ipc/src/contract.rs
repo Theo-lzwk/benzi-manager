@@ -32,6 +32,7 @@ macro_rules! ipc_commands {
             async works_remove_tag(WorksUntagArgs) -> ();
             async works_set_rating(WorksRatingArgs) -> ();
             async works_tag_counts(WorksArgs) -> Vec<TagCount>;
+            async search_assist(SearchAssistArgs) -> SearchAssist;
             async tags_list(TagsListArgs) -> Vec<TagDto>;
             async tags_usage(TagsUsageArgs) -> TagUsagePage;
             async tags_merge(TagsMergeArgs) -> u32;

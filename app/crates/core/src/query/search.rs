@@ -26,6 +26,11 @@ pub fn search_fold(text: &str) -> String {
 
 // 元组依次表示匹配值、范围和是否排除，与查询读取的 JSON 数组一致。
 pub(super) fn parse_search(text: &str) -> Vec<(String, &'static str, bool)> {
+    parse_tokens(text, false)
+}
+
+// 补全时保留最后的空词，以区别范围前缀、已结束的词和正在输入的词。
+pub(super) fn parse_tokens(text: &str, assist: bool) -> Vec<(String, &'static str, bool)> {
     let mut tokens = Vec::new();
     let mut word = String::new();
     let mut quoted = false;
@@ -33,9 +38,9 @@ pub(super) fn parse_search(text: &str) -> Vec<(String, &'static str, bool)> {
     let mut negative = false;
     let mut colon = None;
 
-    for ch in text.chars().chain(std::iter::once(' ')) {
+    for ch in text.chars() {
         if ch.is_whitespace() && !quoted {
-            push_word(&mut tokens, &word, colon, negative);
+            push_word(&mut tokens, &word, colon, negative, false);
             word.clear();
             started = false;
             negative = false;
@@ -54,9 +59,7 @@ pub(super) fn parse_search(text: &str) -> Vec<(String, &'static str, bool)> {
         started = true;
     }
     // 输入未闭合的引号时，把已输入的内容作为同一个词。
-    if quoted {
-        push_word(&mut tokens, &word, colon, negative);
-    }
+    push_word(&mut tokens, &word, colon, negative, assist);
     tokens
 }
 
@@ -65,6 +68,7 @@ fn push_word(
     word: &str,
     colon: Option<(usize, usize)>,
     negative: bool,
+    keep_empty: bool,
 ) {
     let (scope, value) = colon
         .and_then(|(index, width)| {
@@ -79,7 +83,7 @@ fn push_word(
         })
         .unwrap_or(("any", word));
     let value = search_fold(value);
-    if !value.is_empty() {
+    if keep_empty || !value.is_empty() {
         tokens.push((value, scope, negative));
     }
 }
