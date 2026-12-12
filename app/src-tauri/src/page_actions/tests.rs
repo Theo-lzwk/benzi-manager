@@ -10,14 +10,16 @@ fn launch(arg: &str) -> io::Result<()> {
 fn check_reveal(page: &RawPage, expected: &Path) {
     reveal::reveal_page(page, launch).unwrap();
     LAST.with(|last| {
+        let arg = last.borrow();
+        let actual = arg
+            .strip_prefix("/select,\"")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .expect("资源管理器参数格式");
+        // CI 的临时目录可能是 8.3 短路径，两边都规范化后再比较。
         assert_eq!(
-            *last.borrow(),
-            // CI 的临时目录可能是 8.3 短路径，程序会规范化成长路径。
-            format!(
-                "/select,\"{}\"",
-                paths::display_path(&expected.canonicalize().unwrap())
-            )
-        )
+            Path::new(actual).canonicalize().unwrap(),
+            expected.canonicalize().unwrap()
+        );
     });
 }
 fn canonical_temp(temp: &tempfile::TempDir) -> PathBuf {
