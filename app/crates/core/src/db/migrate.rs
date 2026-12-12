@@ -50,6 +50,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "online_tags",
         sql: include_str!("../../migrations/library/0008_online_tags.sql"),
     },
+    Migration {
+        version: 9,
+        name: "gallery",
+        sql: include_str!("../../migrations/library/0009_gallery.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[

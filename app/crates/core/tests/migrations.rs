@@ -26,7 +26,8 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("tags", "id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT created_at:INTEGER search_key:TEXT"),
     ("work_tags", "work_id:INTEGER tag_id:INTEGER source:TEXT confidence:REAL confirmed:INTEGER created_at:INTEGER"),
     ("tag_vetoes", "work_id:INTEGER tag_id:INTEGER created_at:INTEGER"),
-    ("tag_suggestions", "id:INTEGER work_id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT confidence:REAL origin:TEXT state:TEXT created_at:INTEGER updated_at:INTEGER"),
+    ("tag_suggestions", "id:INTEGER work_id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT confidence:REAL origin:TEXT state:TEXT created_at:INTEGER updated_at:INTEGER online_alias:TEXT"),
+    ("work_online_refs","work_id:INTEGER site:TEXT gid:INTEGER token:TEXT fetched_at:INTEGER"),
     ("online_tag_prefs", "namespace:TEXT raw:TEXT pref:TEXT"),
     ("online_tags", "namespace:TEXT raw:TEXT alias_id:INTEGER encounters:INTEGER"),
     ("duplicate_ignores", "kind:TEXT key:TEXT members:TEXT created_at:INTEGER"),
@@ -332,7 +333,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 8);
+        assert_eq!(integer_pragma(conn, "user_version"), 9);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
@@ -409,7 +410,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 8);
+        assert_eq!(integer_pragma(conn, "user_version"), 9);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -508,7 +509,7 @@ fn tag_suggestions_migration_leaves_v3_library_empty() {
     drop(conn);
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 8);
+        assert_eq!(integer_pragma(conn, "user_version"), 9);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(
             conn.query_row("SELECT id FROM works", [], |row| row.get::<_, i64>(0))?,
@@ -544,7 +545,7 @@ fn tag_aliases_migration_leaves_v4_library_empty() {
 
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 8);
+        assert_eq!(integer_pragma(conn, "user_version"), 9);
         assert!(benzi_core::db::repo::tag_aliases::list(conn)?.is_empty());
         Ok(())
     })
@@ -579,16 +580,16 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
     assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
     assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 8);
+        assert_eq!(integer_pragma(conn, "user_version"), 9);
         for &(table, _) in LIBRARY_TABLES {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
             match table {
-                "online_tags" | "online_tag_prefs" | "duplicate_ignores" | "page_favorites"
-                | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
+                "work_online_refs" | "online_tags" | "online_tag_prefs" | "duplicate_ignores"
+                | "page_favorites" | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 6),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 7),
                 _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
             }
         }
@@ -874,20 +875,47 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 8);
+    assert_eq!(integer_pragma(&conn, "user_version"), 9);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 
 #[test]
 fn public_error_codes_match_wire_contract() {
-    let expected = "invalid_argument not_found already_exists conflict path_not_allowed library_offline permission_denied io unsupported_format corrupt_file path_not_unicode database db_too_new migration_failed busy cancelled timeout not_implemented online_disabled internal";
+    let expected = "invalid_argument not_found already_exists conflict path_not_allowed library_offline permission_denied io unsupported_format corrupt_file path_not_unicode database db_too_new migration_failed busy cancelled timeout not_implemented network rate_limited parse_failed online_disabled internal";
     for wire in expected.split_whitespace() {
         let code = ErrorCode::parse(wire).unwrap();
         assert_eq!(code.as_str(), wire);
         assert_eq!(
             code.is_retryable(),
-            matches!(wire, "io" | "busy" | "timeout" | "library_offline")
+            matches!(
+                wire,
+                "network" | "rate_limited" | "io" | "busy" | "timeout" | "library_offline"
+            )
         );
     }
     assert_eq!(ErrorCode::parse("unknown"), None);
+}
+
+#[test]
+fn gallery_upgrade_preserves_decisions_and_retired_ids() {
+    let dir = tempdir().unwrap();
+    let mut conn = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(&mut conn, dir.path(), &library_migrations()[..8]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'合成','合成',0,0);
+    INSERT INTO tag_suggestions VALUES
+      (1,1,'author','a','a',0.9,'filename','pending',0,0),
+      (2,1,'content','b','b',0.7,'title','rejected',0,0),
+      (8,1,'content','c','c',0.7,'title','pending',0,0);
+    DELETE FROM tag_suggestions WHERE id=8;",
+    )
+    .unwrap();
+    drop(conn);
+    LibraryDb::open(dir.path()).unwrap().write(|tx|{
+        assert_eq!(tx.query_row("SELECT count(*) FROM tag_suggestions WHERE (id=1 AND state='pending') OR (id=2 AND state='rejected')",[],|r|r.get::<_,i64>(0))?,2);
+        tx.execute("INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at)
+         VALUES(1,'content','d','d',0.7,'online',1,1)",[])?;
+        assert_eq!(tx.last_insert_rowid(),9);
+        Ok(())
+    }).unwrap()
 }

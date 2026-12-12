@@ -42,6 +42,8 @@ macro_rules! ipc_commands {
             async ehtag_status() -> EhtagStatus;
             async ehtag_update() -> EhtagStatus;
             async online_tags_map_list(OnlineListArgs) -> Vec<OnlineTag>;
+            async gallery_search(GallerySearchArgs) -> Vec<GalleryCandidate>;
+            async gallery_fetch(GalleryFetchArgs) -> bool;
             async online_tags_map_set(OnlineMapArgs) -> ();
             async tag_aliases_list() -> Vec<TagAliasDto>;
             async tag_aliases_upsert(TagAliasUpsertArgs) -> TagAliasDto;

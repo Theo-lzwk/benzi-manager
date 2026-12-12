@@ -53,6 +53,9 @@ fn dto_json_round_trips_match_wire_fixtures() {
     }
     check!(
         OnlineSettings,
+        GallerySearchArgs,
+        GalleryFetchArgs,
+        GalleryCandidate,
         OnlineMapArgs,
         OnlineListArgs,
         OnlineTag,
@@ -189,13 +192,22 @@ fn error_shape_and_retryability_match_the_contract() {
         "cancelled",
         "timeout",
         "not_implemented",
+        "network",
+        "rate_limited",
+        "parse_failed",
         "online_disabled",
         "internal",
     ] {
         let variant: ErrorCode = serde_json::from_value(json!(code)).unwrap();
         let retryable = matches!(
             code,
-            "io" | "busy" | "timeout" | "library_offline" | "root_missing"
+            "network"
+                | "rate_limited"
+                | "io"
+                | "busy"
+                | "timeout"
+                | "library_offline"
+                | "root_missing"
         );
         let error = IpcError::new(variant, "操作失败").with_detail("测试详情");
         assert_eq!(
@@ -212,7 +224,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 74);
+    assert_eq!(COMMANDS.len(), 76);
     assert_eq!(EVENTS.len(), 10);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -241,6 +253,8 @@ fn command_and_event_names_are_unique() {
         "ehtag_status",
         "ehtag_update",
         "online_tags_map_list",
+        "gallery_search",
+        "gallery_fetch",
         "online_tags_map_set",
         "tag_aliases_list",
         "tag_aliases_upsert",
