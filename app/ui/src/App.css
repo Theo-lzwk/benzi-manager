@@ -2156,7 +2156,7 @@ button.danger {
   left: 50%;
   bottom: 100%;
   transform: translateX(-50%);
-  font-size: 10px;
+  font-size: max(0.5em, 9px);
   font-weight: 600;
   line-height: 1;
   letter-spacing: 0.01em;
