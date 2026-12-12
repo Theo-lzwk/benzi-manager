@@ -51,6 +51,7 @@ async function open(
   failFavorite = false,
   failWorkOnce = false,
   ads: number[] = [],
+  check?: Promise<number[]>,
 ) {
   const onClose = vi.fn();
   let rating: number | null = null;
@@ -113,6 +114,8 @@ async function open(
       saved = undefined;
       return null;
     }
+    if (name === "ads_check" && check)
+      return check.then((pages) => (ads = [...ads, ...pages]));
     if (name === "ads_check" || name === "ads_pages") return ads;
     if (name === "ads_mark" || name === "ads_unmark") {
       const { page } = (payload as { args: ProgressArgs }).args;
@@ -163,6 +166,18 @@ async function open(
   await act(async () => {});
   return { ...viewer, writes, onClose, invoke, drawer };
 }
+
+test("检查期间手动标记后仍隐藏后台新识别的其他广告", async () => {
+  let finish!: (pages: number[]) => void;
+  const check = new Promise<number[]>((resolve) => {
+    finish = resolve;
+  });
+  await open(0, null, 8, false, false, false, [], check);
+  await act(async () => press("a"));
+  expect(screen.getByText("[1/7]")).toBeTruthy();
+  await act(async () => finish([7]));
+  expect(screen.getByText("[1/6]")).toBeTruthy();
+});
 
 test("跳过广告、原始页收藏、页面列表和 A 切换标记", async () => {
   const { invoke } = await open(0, null, 8, false, false, false, [1]);

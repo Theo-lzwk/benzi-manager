@@ -96,22 +96,36 @@ export function Viewer({
   const [showAds, setShowAds] = useUiPref("reader.showAds");
   const [ads, setAds] = useState<ReadonlySet<number>>(new Set());
   const [marking, setMarking] = useState(false);
-  const [decided, setDecided] = useState(false);
+  const adRevision = useRef(0);
+  // 检查和手工操作可能交错完成。发生交错时重读已提交的标记，
+  // 避免迟到的响应覆盖用户决定或遗漏其他页的新命中。
+  const applyAds = useCallback(
+    async (started: number, pages: number[]) => {
+      const revision = ++adRevision.current;
+      const latest =
+        started === revision - 1
+          ? pages
+          : await commands.adsPages({ editionId });
+      if (revision === adRevision.current) setAds(new Set(latest));
+    },
+    [editionId],
+  );
   useEffect(() => {
-    if (!edition || decided) return;
+    if (!edition) return;
     let active = true;
-    void commands.adsCheck({ editionId }).then(
-      (pages) => {
-        if (active) setAds(new Set(pages));
-      },
-      (error) => {
+    const started = adRevision.current;
+    void commands
+      .adsCheck({ editionId })
+      .then((pages) => {
+        if (active) return applyAds(started, pages);
+      })
+      .catch((error) => {
         if (active) report(error);
-      },
-    );
+      });
     return () => {
       active = false;
     };
-  }, [edition, editionId, report, decided]);
+  }, [edition, editionId, report, applyAds]);
   const [direction, setDirection] = useUiPref("reader.direction");
   const [fit, setFit] = useUiPref("reader.fit");
   const [spread, setSpread] = useUiPref("reader.spread");
@@ -211,7 +225,6 @@ export function Viewer({
         );
         setPage(currentPage.current);
         setAds(new Set(known));
-        setDecided(false);
         setEdition(result);
       } catch (failure) {
         if (active) setError(toIpcError(failure));
@@ -381,10 +394,10 @@ export function Viewer({
     if (!count || marking) return;
     dismiss();
     setMarking(true);
-    setDecided(true);
+    const started = adRevision.current;
     try {
       const change = ads.has(firstPage) ? commands.adsUnmark : commands.adsMark;
-      setAds(new Set(await change({ editionId, page: firstPage })));
+      await applyAds(started, await change({ editionId, page: firstPage }));
     } catch (error) {
       report(error);
     } finally {
@@ -1351,7 +1364,7 @@ export function Viewer({
             {...drawer}
             onAdsChanged={(id, pages) => {
               if (id === editionId) {
-                setDecided(true);
+                adRevision.current++;
                 setAds(new Set(pages));
               }
             }}
