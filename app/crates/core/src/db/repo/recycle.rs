@@ -72,6 +72,19 @@ pub fn trash(
     }
     if folder {
         let prefix = folded(&format!("{root_rel}/{rel}/"));
+        // 即使索引中存在重叠的登记根，也不能连同空根目录一起回收。
+        let mut roots = tx.prepare(
+            "SELECT r.rel_path FROM roots r JOIN volumes v ON v.id=r.volume_id
+             WHERE v.serial=?1",
+        )?;
+        for other in roots.query_map([serial], |row| row.get::<_, String>(0))? {
+            if folded(&format!("{}/", other?))
+                .trim_start_matches('/')
+                .starts_with(prefix.trim_start_matches('/'))
+            {
+                return Err(INVALID);
+            }
+        }
         let mut stmt = tx.prepare(
             "SELECT r.rel_path,e.rel_path FROM editions e
             JOIN roots r ON r.id=e.root_id JOIN volumes v ON v.id=r.volume_id

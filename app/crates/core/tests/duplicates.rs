@@ -380,6 +380,57 @@ mod recycling {
         assert!(bin.0.lock().unwrap().is_empty());
     }
     #[test]
+    fn accepts_long_unicode_folder_and_ignores_sibling_prefix() {
+        let f = fixture();
+        let rel = "長い名前/".repeat(60) + "作品";
+        let path = benzi_platform::volume_path(&f._dir.path().join("mock"), &rel).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        f.db.write(move |tx| {
+            tx.execute(
+                "UPDATE editions SET format='folder',rel_path=?1 WHERE id=1",
+                [&rel],
+            )?;
+            tx.execute(
+                "UPDATE editions SET rel_path=?1 WHERE id=2",
+                [format!("{rel}集/其他")],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let bin = Bin::default();
+        assert_eq!(run(&f, 1, true, &bin).unwrap(), (WorkId(1), true));
+        assert_eq!(
+            bin.0.lock().unwrap().as_slice(),
+            [path.canonicalize().unwrap()]
+        );
+    }
+
+    #[test]
+    fn protects_registered_roots_even_without_editions() {
+        for registered in ["mock/作品", "mock/作品/空目录"] {
+            let f = fixture();
+            fs::create_dir_all(f._dir.path().join("mock/作品/空目录")).unwrap();
+            f.sql("UPDATE editions SET format='folder',rel_path='作品' WHERE id=1");
+            f.db.write(move |tx| {
+                tx.execute(
+                    "INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+                     VALUES(2,1,?1,'合成',0)",
+                    [registered],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let bin = Bin::default();
+            assert_eq!(
+                run(&f, 1, true, &bin).unwrap_err().code(),
+                ErrorCode::InvalidArgument
+            );
+            assert!(bin.0.lock().unwrap().is_empty());
+            assert_eq!(counts(&f), (3, 3));
+        }
+    }
+
+    #[test]
     fn refuses_link_outside_root() {
         let f = fixture();
         let outside = f._dir.path().join("outside");
