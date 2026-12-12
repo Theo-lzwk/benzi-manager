@@ -45,6 +45,7 @@ import { useResource } from "../../state/useResource";
 import { useListColumns, useUiPref } from "../../state/uiPrefs";
 import { BatchActions } from "./BatchActions";
 import { activeConditions, FilterBar, useLibraryFacets } from "./FilterBar";
+import { useSearchAssist } from "./LibrarySearch";
 import { LibraryToolbar, type LibraryView } from "./LibraryToolbar";
 import { ListHeader, listColumnTemplate } from "./ListHeader";
 import type { LibraryFilters } from "./useLibraryFilters";
@@ -119,8 +120,17 @@ export function LibraryPage({
 }) {
   const { report } = useFeedback();
   const [view, setView] = useState<LibraryView>("grid");
-  const { query, ready } = filters;
-  const [search, setSearch] = useState(query.text ?? "");
+  const { query: baseQuery, ready } = filters;
+  const [search, setSearch] = useState(baseQuery.text ?? "");
+  const [literal, setLiteral] = useState(false);
+  const [expand] = useUiPref("search.expandIp");
+  const expandAliases = expand === "true" && !literal;
+  const query = useMemo(
+    () => ({ ...baseQuery, expandAliases }),
+    [baseQuery, expandAliases],
+  );
+
+  const assist = useSearchAssist(ready ? search : "", refresh);
   const [filterOpen, setFilterOpen] = useUiPref("filterBarOpen");
   const filterId = useId();
   const counts = useLibraryFacets(
@@ -336,7 +346,10 @@ export function LibraryPage({
     filters.update(fields);
   }
 
-  const applySearch = useEffectEvent((text: string | null) => update({ text }));
+  const applySearch = useEffectEvent((text: string | null) => {
+    setLiteral(false);
+    update({ text });
+  });
   useEffect(() => {
     const text = search.trim() ? search : null;
     if (!ready || query.text === text) return;
@@ -345,6 +358,7 @@ export function LibraryPage({
   }, [search, query.text, ready]);
 
   function clearText() {
+    setLiteral(false);
     setSearch("");
     if (query.text !== null) update({ text: null });
   }
@@ -421,6 +435,7 @@ export function LibraryPage({
       {ready && (
         <LibraryToolbar
           query={query}
+          assist={assist}
           search={search}
           setSearch={setSearch}
           update={update}
@@ -441,6 +456,24 @@ export function LibraryPage({
             }
           }}
         />
+      )}
+      {ready && expandAliases && !!assist?.related.length && (
+        <div
+          className="muted"
+          style={{ marginBottom: 12, overflowWrap: "anywhere" }}
+        >
+          已包括：{assist.related.join("、")}{" "}
+          <button
+            type="button"
+            className="library-link"
+            onClick={() => {
+              if (query.text !== search) update({ text: search });
+              setLiteral(true);
+            }}
+          >
+            只搜原词
+          </button>
+        </div>
       )}
       {ready && filterOpen === "true" && (
         <FilterBar

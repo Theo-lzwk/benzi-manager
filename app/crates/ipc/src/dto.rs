@@ -98,6 +98,10 @@ macro_rules! wire_structs {
     )+};
 }
 
+fn default_expand() -> bool {
+    true
+}
+
 wire_structs! {
     AppInfo {
         version: String,
@@ -156,6 +160,8 @@ wire_structs! {
         scanning: bool,
     }
     LibraryQuery {
+        #[serde(default = "default_expand")]
+        expand_aliases: bool,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         text: Option<String>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -469,7 +475,19 @@ wire_structs! {
         cursor: Option<i64>,
         limit: u32,
     }
+    SearchAssistArgs { text: String, limit: u32 }
+    SearchAssist { suggestions: Vec<SearchSuggestion>, related: Vec<String> }
+    SearchSuggestion {
+        tag: TagDto,
+        matched_alias: Option<String>,
+        #[ts(type = "number")]
+        work_count: u64,
+    }
+    IpNames { en: String, zh: String, ja: String }
     TagUsageDto {
+        ip_names: Option<IpNames>,
+        aliases: Vec<TagAliasDto>,
+        other_names: Vec<String>,
         tag: TagDto,
         #[ts(type = "number")]
         works: u64,

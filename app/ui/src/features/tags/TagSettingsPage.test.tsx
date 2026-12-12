@@ -178,6 +178,9 @@ test("已有标签按命名空间和搜索词筛选，按后端游标继续加�
               },
               works: 1,
               aliasOf: null,
+              aliases: [],
+              ipNames: null,
+              otherNames: [],
             },
           ],
           next: args.cursor === null ? 7 : null,
@@ -224,11 +227,12 @@ test("合并建议缺少目标命名空间时先选择目标", async () => {
 test("改成同命名空间已有标签名时先确认，普通改名后刷新旧名别名", async () => {
   const invoke = openTagSettings();
   fireEvent.click(
-    await screen.findByRole("button", { name: "改名 示例原作旧称" }),
+    await screen.findByRole("button", { name: "名字 示例原作旧称" }),
   );
-  const editor = () => within(screen.getByRole("dialog", { name: "改名" }));
+  const editor = () =>
+    within(screen.getByRole("dialog", { name: /^名字 — IP：/ }));
   const enterName = (value: string) =>
-    fireEvent.change(editor().getByRole("textbox", { name: "新标签名" }), {
+    fireEvent.change(editor().getByRole("textbox", { name: "改显示名为" }), {
       target: { value },
     });
   enterName("示例原作");
@@ -242,7 +246,7 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   click(confirm, "取消");
   enterName("合成新原作");
   click(editor(), "保存");
-  await screen.findByRole("button", { name: "改名 合成新原作" });
+  await screen.findByRole("button", { name: "名字 合成新原作" });
   expect(invoke).toHaveBeenCalledWith("tags_rename", {
     args: { tagId: 1001, name: "合成新原作" },
   });
@@ -253,7 +257,7 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
     expect(alias.closest("li")?.textContent).toContain("IP：合成新原作"),
   );
 
-  click(screen, "改名 合成新原作");
+  click(screen, "名字 合成新原作");
   enterName("示例原作");
   click(editor(), "保存");
   click(
@@ -268,6 +272,60 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   expect(
     invoke.mock.calls.filter(([name]) => name === "tags_rename"),
   ).toHaveLength(1);
+});
+
+test("名字对话框合并中日官方名，支持添加、冲突、删除、切换显示名与名字筛选", async () => {
+  const invoke = openTagSettings((mock) => async (name, payload) => {
+    const result = await mock(name, payload);
+    if (name === "tags_usage") {
+      const page = result as import("../../ipc").TagUsagePage;
+      for (const item of page.items)
+        if (item.tag.id === 1002)
+          item.ipNames = { en: "Genshin Impact", zh: "原神", ja: "原神" };
+    }
+    return result;
+  });
+  const open = await screen.findByRole("button", { name: "名字 示例原作" });
+  expect(open.closest("li")?.textContent).toContain("示例原作旧称");
+  fireEvent.click(open);
+  const modal = screen.getByRole("dialog", { name: "名字 — IP：示例原作" });
+  expect(
+    modal.querySelector<HTMLElement>(".modal-content")?.style.padding,
+  ).toBe("20px");
+  const dialog = within(modal);
+  expect(dialog.getByText("中 / 日")).toBeTruthy();
+  expect(dialog.getAllByText("原神")).toHaveLength(1);
+  const input = dialog.getByRole("textbox", { name: "新名字或缩写" });
+  const add = (value: string) => {
+    fireEvent.change(input, { target: { value } });
+    click(dialog, "添加");
+  };
+  add("示例原作旧称");
+  expect((await dialog.findByRole("alert")).textContent).toContain("已经是");
+  add("舟");
+  const added = await dialog.findByText("舟");
+  expect(invoke).toHaveBeenCalledWith("tag_aliases_upsert", {
+    args: { id: null, pattern: "舟", namespace: "ip", name: "示例原作" },
+  });
+  click(within(added.parentElement!), "删除");
+  await waitFor(() => expect(dialog.queryByText("舟")).toBeNull());
+  expect(invoke).toHaveBeenCalledWith("tag_aliases_delete", {
+    args: { id: expect.any(Number) },
+  });
+  add("粥");
+  click(within((await dialog.findByText("粥")).parentElement!), "设为显示名");
+  await screen.findByRole("button", { name: "名字 粥" });
+  expect(invoke).toHaveBeenCalledWith("tags_rename", {
+    args: { tagId: 1002, name: "粥" },
+  });
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索标签" }), {
+    target: { value: "示例原作" },
+  });
+  await screen.findByText("IP：粥");
+  expect(invoke).toHaveBeenCalledWith("tags_usage", {
+    args: { namespace: null, query: "示例原作", cursor: null, limit: 50 },
+  });
+  expect(screen.queryByText("作者：示例作者")).toBeNull();
 });
 
 test("已有标签作品数链接切回资料库并仅筛选该标签", async () => {
