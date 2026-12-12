@@ -66,7 +66,7 @@ wire_enums! {
     ScanPhase { Listing, Checking, Ingesting, Fingerprinting }
     ScanStatus { Ok, Partial, Failed, Cancelled }
     ServicesState { Starting, Ready, Failed }
-    JobPhase { Scan, Cover, Fingerprint, Verify, FolderRules, ThumbsGc }
+    JobPhase { Scan, Cover, Fingerprint, Verify, FolderRules, ThumbsGc, RestoreIndex }
     AppLogLevel { Error, Warn, Info }
     LogLevel { Info, Debug }
     RootOfflineReason { VolumeOffline, RootMissing }
@@ -115,6 +115,9 @@ wire_structs! {
     RootDto {
         #[ts(optional = nullable)]
         index_copy: Option<IndexCopyInfo>,
+        // 旧前端夹具可省略；线上始终序列化为值或 null。
+        #[ts(optional = nullable)]
+        pending_index_copy: Option<IndexCopyInfo>,
         id: RootId,
         volume_id: VolumeId,
         display_name: String,

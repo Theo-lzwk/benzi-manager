@@ -472,18 +472,19 @@ text_enum! {
     /// 摘要中合并后的任务阶段，声明顺序与 IPC 一致。
     JobPhase {
         Scan => "scan", Cover => "cover", Fingerprint => "fingerprint", Verify => "verify",
-        FolderRules => "folder_rules", ThumbsGc => "thumbs_gc",
+        FolderRules => "folder_rules", ThumbsGc => "thumbs_gc", RestoreIndex => "restore_index",
     }
 }
 
 impl JobPhase {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Scan,
         Self::Cover,
         Self::Fingerprint,
         Self::Verify,
         Self::FolderRules,
         Self::ThumbsGc,
+        Self::RestoreIndex,
     ];
 }
 
@@ -529,30 +530,37 @@ pub struct JobsSummary {
 
 /// 在读连接上统计当前队列。未启动调度器时没有本批结束记录。
 pub fn summary(conn: &Connection, paused: bool) -> Result<JobsSummary, DbError> {
-    phase_snapshot(conn, paused, &[i64::MAX; 6]).map(|(summary, _)| summary)
+    phase_snapshot(conn, paused, &[i64::MAX; JobPhase::ALL.len()]).map(|(summary, _)| summary)
 }
 
 pub(crate) fn phase_snapshot(
     conn: &Connection,
     paused: bool,
-    last_idle: &[i64; 6],
-) -> Result<(JobsSummary, [PhaseStats; 6]), DbError> {
+    last_idle: &[i64; JobPhase::ALL.len()],
+) -> Result<(JobsSummary, [PhaseStats; JobPhase::ALL.len()]), DbError> {
     let mut stmt = conn.prepare_cached(
         "WITH phase_jobs AS (
-            SELECT kind, state, priority, created_at, finished_at,
+            SELECT state, priority, created_at, finished_at,
                    CASE kind
-                       WHEN 'cover' THEN ?2 WHEN 'fingerprint' THEN ?3 WHEN 'verify' THEN ?4
-                       WHEN 'apply_folder_rules' THEN ?5 WHEN 'thumbs_gc' THEN ?6 ELSE ?1
-                   END AS last_idle
+                       WHEN 'scan_full' THEN 'scan' WHEN 'scan_incremental' THEN 'scan'
+                       WHEN 'apply_folder_rules' THEN 'folder_rules'
+                       WHEN 'cover' THEN kind WHEN 'fingerprint' THEN kind
+                       WHEN 'verify' THEN kind WHEN 'thumbs_gc' THEN kind
+                       WHEN 'restore_index' THEN CASE
+                           WHEN (CASE WHEN json_valid(payload) THEN json_type(payload,'$.restore') END) IS 'false'
+                           THEN 'scan' ELSE 'restore_index' END
+                   END AS phase
             FROM jobs WHERE state IN ('queued','running','failed')
-                OR (state='done' AND finished_at>min(?1,?2,?3,?4,?5,?6))
+                OR (state='done' AND finished_at>min(?1,?2,?3,?4,?5,?6,?7))
+         ), phase_batches AS (
+            SELECT *, CASE phase
+                       WHEN 'cover' THEN ?2 WHEN 'fingerprint' THEN ?3 WHEN 'verify' THEN ?4
+                       WHEN 'folder_rules' THEN ?5 WHEN 'thumbs_gc' THEN ?6
+                       WHEN 'restore_index' THEN ?7 ELSE ?1
+                   END AS last_idle
+            FROM phase_jobs
          )
-         SELECT CASE kind
-                    WHEN 'scan_full' THEN 'scan' WHEN 'scan_incremental' THEN 'scan'
-                    WHEN 'apply_folder_rules' THEN 'folder_rules'
-                    WHEN 'cover' THEN kind WHEN 'fingerprint' THEN kind
-                    WHEN 'verify' THEN kind WHEN 'thumbs_gc' THEN kind
-                END,
+         SELECT phase,
                 count(*) FILTER(WHERE state='queued' AND priority=0),
                 count(*) FILTER(WHERE state='queued' AND priority=1),
                 count(*) FILTER(WHERE state='queued' AND priority=2),
@@ -563,7 +571,7 @@ pub(crate) fn phase_snapshot(
                 count(*) FILTER(WHERE state='failed' AND finished_at>last_idle),
                 min(max(created_at,last_idle)) FILTER(WHERE state IN ('queued','running') OR finished_at>last_idle),
                 max(finished_at) FILTER(WHERE state IN ('done','failed') AND finished_at>last_idle)
-         FROM phase_jobs GROUP BY kind",
+         FROM phase_batches GROUP BY phase",
     )?;
     let mut rows = stmt.query(*last_idle)?;
     let mut summary = JobsSummary {
@@ -600,18 +608,12 @@ pub(crate) fn phase_snapshot(
             continue;
         };
         let stats = &mut phases[phase as usize];
-        stats.progress.queued += queued;
-        stats.progress.running += running;
-        stats.progress.done += row.get::<_, i64>(7)?;
-        stats.progress.failed += row.get::<_, i64>(8)?;
-        for (index, timestamp, select) in [
-            (9, &mut stats.first_job_at, i64::min as fn(i64, i64) -> i64),
-            (10, &mut stats.last_finish_at, i64::max),
-        ] {
-            if let Some(value) = row.get::<_, Option<i64>>(index)? {
-                *timestamp = Some(timestamp.map_or(value, |previous| select(previous, value)));
-            }
-        }
+        stats.progress.queued = queued;
+        stats.progress.running = running;
+        stats.progress.done = row.get(7)?;
+        stats.progress.failed = row.get(8)?;
+        stats.first_job_at = row.get(9)?;
+        stats.last_finish_at = row.get(10)?;
     }
     summary.phases.extend(
         phases

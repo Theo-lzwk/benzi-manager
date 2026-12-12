@@ -1,6 +1,8 @@
-use super::{IndexCopy, Work};
+use super::{CopySummary, IndexCopy, Work};
 use crate::{
-    db::repo::{jobs, normalize, roots, tags, EditionId, RootId, WorkId},
+    db::repo::{
+        jobs, normalize, roots, suggestions, tag_aliases::Aliases, tags, EditionId, RootId, WorkId,
+    },
     error::DbError,
     jobs::now_ms,
     query::search_fold,
@@ -9,10 +11,39 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, HashMap};
 
 /// 把等待恢复决定的状态和首次扫描任务放进同一事务。
-pub fn hold_registration(tx: &Transaction<'_>, root: RootId) -> Result<(), DbError> {
-    tx.execute("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES('index.pending.'||?1,'true',?2)",params![root,now_ms()])?;
+pub fn hold_registration(
+    tx: &Transaction<'_>,
+    root: RootId,
+    summary: CopySummary,
+) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(
+            'index.pending.'||?1,json_object('written_at',?2,'works',?3,'editions',?4),?5)",
+        params![
+            root,
+            summary.written_at,
+            summary.works,
+            summary.editions,
+            now_ms()
+        ],
+    )?;
     Ok(())
 }
+
+/// 列出尚未收到决定的根目录。旧版的布尔标记没有持久化副本摘要。
+pub fn undecided_copies(c: &Connection) -> Result<HashMap<RootId, Option<CopySummary>>, DbError> {
+    let mut stmt = c.prepare_cached(
+        "SELECT r.id, s.value FROM roots r JOIN settings s ON s.key='index.pending.'||r.id
+         WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE dedupe_key='restore_index:'||r.id
+                          AND state IN ('queued','running'))",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let value: String = row.get(1)?;
+        Ok((row.get(0)?, serde_json::from_str(&value).ok()))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// 扫描时据此延后指纹，写副本时也保留原件。
 pub fn pending(c: &Connection, root: RootId) -> Result<bool, DbError> {
     Ok(c.query_row(
@@ -91,6 +122,7 @@ pub fn restore(
         }
     }
     let mut count = 0;
+    let aliases = Aliases::load(tx)?;
     let mut restored = 0;
     for w in &copy.works {
         let Some(mut matches) = groups.remove(&w.key) else {
@@ -128,6 +160,7 @@ pub fn restore(
             .collect::<std::collections::BTreeSet<_>>()
         {
             restore_work(tx, id, w, now)?;
+            suggestions::prune_blocked(tx, id, &aliases)?;
             restored += 1;
         }
         for p in &w.progress {

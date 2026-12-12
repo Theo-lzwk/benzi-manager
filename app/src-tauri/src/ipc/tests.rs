@@ -744,6 +744,70 @@ fn seed_synthetic_index_copy(temp: &Path, library: &Path) {
 
 #[cfg(windows)]
 #[test]
+fn roots_list_reports_undecided_copies_until_answer_is_queued() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, window) = open_app(&temp.path().join("data"));
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let scheduler = service.scheduler().unwrap();
+    scheduler.set_paused(true);
+    wait_for(|| scheduler.summary().unwrap().paused);
+
+    for restore in [true, false] {
+        let fixture = temp.path().join(format!("copy-{restore}"));
+        let library = fixture.join("synthetic");
+        fs::create_dir_all(&library).unwrap();
+        seed_synthetic_index_copy(&fixture, &library);
+        let root: RootDto = call(&window, "roots_add", json!({"args":{"path":library}}));
+        let expected = root.index_copy.unwrap();
+        let listed_root = || {
+            call::<Vec<RootDto>>(&window, "roots_list", json!({}))
+                .into_iter()
+                .find(|listed| listed.id == root.id)
+                .unwrap()
+        };
+        if restore {
+            // 新登记的摘要已经持久化，列表无需再读取副本文件。
+            fs::remove_file(library.join(".benzi/index.json.gz")).unwrap();
+        } else {
+            // 模拟升级时仍有旧版待决标记的根目录。
+            let id = root.id.0;
+            service
+                .db
+                .write(move |tx| {
+                    tx.execute(
+                        "UPDATE settings SET value='true' WHERE key='index.pending.'||?1",
+                        [id],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let listed = listed_root();
+        assert!(listed.index_copy.is_none());
+        let pending = listed.pending_index_copy.unwrap();
+        assert_eq!(
+            (pending.written_at, pending.works, pending.editions),
+            (expected.written_at, expected.works, expected.editions),
+        );
+        let _: JobId = call(
+            &window,
+            "roots_restore_index",
+            json!({"args":{"rootId":root.id,"restore":restore}}),
+        );
+        assert!(listed_root().pending_index_copy.is_none());
+        let id = benzi_core::db::repo::RootId(root.id.0);
+        assert!(service
+            .db
+            .read(|c| benzi_core::index_copy::pending(c, id))
+            .unwrap());
+    }
+    state.shutdown();
+}
+
+#[cfg(windows)]
+#[test]
 fn missing_selected_index_copy_releases_fingerprints_and_folder_rules() {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("synthetic");

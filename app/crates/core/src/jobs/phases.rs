@@ -2,17 +2,17 @@ use super::{now_ms, repo, DbError, Instant, JobPhase, JobsSummary, LibraryDb, Ph
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) struct Batches {
-    last_idle: [i64; 6],
-    last_idle_at: [Instant; 6],
-    busy_since: [Option<Instant>; 6],
+    last_idle: [i64; JobPhase::ALL.len()],
+    last_idle_at: [Instant; JobPhase::ALL.len()],
+    busy_since: [Option<Instant>; JobPhase::ALL.len()],
 }
 
 impl Batches {
     pub(super) fn new() -> Self {
         Self {
-            last_idle: [now_ms(); 6],
-            last_idle_at: [Instant::now(); 6],
-            busy_since: [None; 6],
+            last_idle: [now_ms(); JobPhase::ALL.len()],
+            last_idle_at: [Instant::now(); JobPhase::ALL.len()],
+            busy_since: [None; JobPhase::ALL.len()],
         }
     }
 
