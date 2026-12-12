@@ -333,6 +333,7 @@ fn restore_index(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOu
             }
             benzi_core::index_copy::restore(tx, root, &copy)
         })?;
+        service.events.suggestions_changed(&service.db);
         log::info!(
             "索引恢复完成 root={} 对上版本={} 恢复作品={}",
             root.0,

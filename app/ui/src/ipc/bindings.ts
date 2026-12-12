@@ -67,7 +67,7 @@ export type IpcError = { code: ErrorCode, message: string, detail: string | null
 
 export type JobId = number;
 
-export type JobPhase = "scan" | "cover" | "fingerprint" | "verify" | "folder_rules" | "thumbs_gc";
+export type JobPhase = "scan" | "cover" | "fingerprint" | "verify" | "folder_rules" | "thumbs_gc" | "restore_index";
 
 export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, applyingFolderRules: boolean, phases: Array<PhaseProgress>, };
 
@@ -105,7 +105,7 @@ export type RestoreIndexArgs = { rootId: RootId, restore?: boolean, };
 
 export type RootCount = { rootId: RootId, count: number, };
 
-export type RootDto = { indexCopy?: IndexCopyInfo | null, id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
+export type RootDto = { indexCopy?: IndexCopyInfo | null, pendingIndexCopy?: IndexCopyInfo | null, id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, scanning: boolean, };
 
 export type RootId = number;
 

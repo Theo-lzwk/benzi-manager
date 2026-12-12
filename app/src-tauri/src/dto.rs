@@ -270,6 +270,7 @@ pub(crate) fn jobs(s: benzi_core::jobs::JobsSummary) -> JobsSummary {
                 CorePhase::Verify => JobPhase::Verify,
                 CorePhase::FolderRules => JobPhase::FolderRules,
                 CorePhase::ThumbsGc => JobPhase::ThumbsGc,
+                CorePhase::RestoreIndex => JobPhase::RestoreIndex,
             },
             queued: p.queued as u64,
             running: p.running as u64,

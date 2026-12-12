@@ -142,24 +142,41 @@ export function ConfirmDialog({
   title,
   message,
   action,
+  cancelAction = "取消",
+  actionClass = "danger",
+  busy = false,
   onCancel,
   onConfirm,
 }: {
   title: string;
-  message: string;
+  message: ReactNode;
   action: string;
+  cancelAction?: string;
+  actionClass?: "danger" | "primary";
+  busy?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   return (
-    <Modal title={title} onClose={onCancel} className="confirm-dialog">
+    <Modal
+      title={title}
+      onClose={() => {
+        if (!busy) onCancel();
+      }}
+      className="confirm-dialog"
+    >
       <h2>{title}</h2>
       <p>{message}</p>
       <div className="dialog-actions">
-        <button type="button" autoFocus onClick={onCancel}>
-          取消
+        <button type="button" autoFocus disabled={busy} onClick={onCancel}>
+          {cancelAction}
         </button>
-        <button type="button" className="danger" onClick={onConfirm}>
+        <button
+          type="button"
+          className={actionClass}
+          disabled={busy}
+          onClick={onConfirm}
+        >
           {action}
         </button>
       </div>
