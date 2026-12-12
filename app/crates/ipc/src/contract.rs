@@ -22,6 +22,9 @@ macro_rules! ipc_commands {
             async volumes_list() -> Vec<VolumeDto>;
             async library_query(LibraryQuery) -> LibraryQueryResult;
             async library_facets(LibraryQuery) -> LibraryFacets;
+            async gloss_settings_get() -> GlossSettings;
+            async gloss_settings_set(GlossSettings) -> GlossSettings;
+            async gloss_cache_clear() -> ();
             async text_gloss(TextGlossArgs) -> Vec<Vec<Segment>>;
             async library_cards(CardsArgs) -> Vec<WorkCard>;
             async work_get(WorkArgs) -> WorkDetail;
@@ -163,6 +166,7 @@ macro_rules! event_table {
 event_table! {
     "scan:progress" => ScanProgress,
     "scan:finished" => ScanSummary,
+    "gloss:updated" => GlossUpdated,
     "favorites:changed" => (),
     "library:changed" => LibraryChanged,
     "suggestions:changed" => SuggestionsChanged,

@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { IpcError, Settings } from "../ipc";
+import type { GlossSettings, IpcError, Settings } from "../ipc";
 import {
   defaultListColumns,
   uiPrefValues,
@@ -32,9 +32,16 @@ const initial: Settings = {
 function mount(
   set: (args: Settings) => Settings = (args) => args,
   onReset = vi.fn(),
+  loadGloss: () => GlossSettings | Promise<GlossSettings> = () => ({
+    enabled: false,
+    source: "dictionary",
+  }),
 ) {
   let effective = initial;
   const invoke = vi.fn((name: string, payload?: unknown) => {
+    if (name === "gloss_settings_get") return loadGloss();
+    if (name === "gloss_settings_set")
+      return (payload as { args: unknown }).args;
     if (name === "settings_get") return effective;
     if (name === "settings_set") {
       effective = set((payload as { args: Settings }).args);
@@ -89,7 +96,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   const { container, invoke } = mount();
   screen.getByText("片假名释义来自 JMdict（EDRDG），CC BY-SA 4.0");
   screen.getByText(
-    "在标题里的片假名上方用小字标出英文意思（JMdict 词典），只用于显示，不影响标签和搜索。",
+    "在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。",
   );
   const keys = Object.keys(uiPrefValues).filter(
     (key) => key !== "filterBarOpen",
@@ -107,6 +114,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
       ))}
     </>,
   );
+  await screen.findByRole("heading", { name: "日志" });
   for (const [key, label, option, value] of fields) {
     const control = option
       ? within(
@@ -114,6 +122,10 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
         ).getByRole<HTMLInputElement>("radio", { name: option })
       : screen.getByRole("switch", { name: label });
     fireEvent.click(control);
+    if (key === "display.katakanaGloss")
+      await waitFor(() =>
+        expect(localStorage.getItem("benzi.ui." + key)).toBe(value),
+      );
     expect(localStorage.getItem("benzi.ui." + key)).toBe(value);
     const shared = screen.getByRole("button", { name: key });
     expect(shared.textContent).toBe(value);
@@ -143,10 +155,75 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   );
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "gloss_settings_get",
     "settings_get",
+    "gloss_settings_set",
   ]);
 });
 
+test("注音来源默认离线，开启后可选 Google，显示说明并清缓存", async () => {
+  const { invoke } = mount();
+  await screen.findByRole("heading", { name: "日志" });
+  const select = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "注音来源",
+  });
+  expect(select.value).toBe("dictionary");
+  expect(select.disabled).toBe(true);
+  const toggle = screen.getByRole("switch", { name: "片假名终结者" });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(select.disabled).toBe(false));
+  fireEvent.change(select, { target: { value: "google" } });
+  await screen.findByText(
+    "只把标题里的片假名词发给 Google 翻译，查过的词保存在本机，不会重复发送。没有网络时改用本地词典。",
+  );
+  expect(invoke).toHaveBeenCalledWith("gloss_settings_set", {
+    args: { enabled: true, source: "google" },
+  });
+  click("清除注音缓存");
+  await waitFor(() => expect(select.disabled).toBe(false));
+  expect(invoke.mock.calls.some(([name]) => name === "gloss_cache_clear")).toBe(
+    true,
+  );
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(toggle.getAttribute("aria-checked")).toBe("false"),
+  );
+  expect(select.disabled).toBe(true);
+  expect(invoke).toHaveBeenCalledWith("gloss_settings_set", {
+    args: { enabled: false, source: "google" },
+  });
+});
+test("恢复界面偏好等待读取注音设置，关闭注音并保留来源", async () => {
+  let resolve!: (value: GlossSettings) => void;
+  const pending = new Promise<GlossSettings>((done) => {
+    resolve = done;
+  });
+  const { invoke, onReset } = mount(undefined, undefined, () => pending);
+  const reset = screen.getByRole<HTMLButtonElement>("button", {
+    name: "恢复界面偏好默认值",
+  });
+  expect(reset.disabled).toBe(true);
+  resolve({ enabled: true, source: "google" });
+  await waitFor(() => expect(reset.disabled).toBe(false));
+  fireEvent.click(reset);
+  click("恢复默认值");
+  await waitFor(() => expect(onReset).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledWith("gloss_settings_set", {
+    args: { enabled: false, source: "google" },
+  });
+});
+test("恢复界面偏好时同步关闭后端注音", async () => {
+  writeUiPref("display.katakanaGloss", "true");
+  const { invoke, onReset } = mount();
+  await screen.findByRole("heading", { name: "日志" });
+  click("恢复界面偏好默认值");
+  click("恢复默认值");
+  await waitFor(() => expect(onReset).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledWith("gloss_settings_set", {
+    args: { enabled: false, source: "dictionary" },
+  });
+  expect(localStorage.getItem("benzi.ui.display.katakanaGloss")).toBeNull();
+});
 test("设置组收起和展开写入偏好，重新挂载后保留，开关显示开或关", async () => {
   const { unmount } = mount();
   const toggle = () => screen.getByRole("button", { name: "阅读器" });
@@ -305,6 +382,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
   await screen.findByText("示例监控更新失败");
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "gloss_settings_get",
     "settings_get",
     "settings_get",
     "settings_set",
@@ -391,6 +469,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   ).toBe(true);
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "gloss_settings_get",
     "settings_get",
   ]);
 });

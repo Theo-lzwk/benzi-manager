@@ -7,6 +7,7 @@ mod error;
 mod events;
 mod favorites;
 mod folders;
+mod gloss;
 mod index_copies;
 mod ipc;
 mod jobs;
@@ -47,6 +48,7 @@ fn main() -> anyhow::Result<()> {
                 let result = match event {
                     Event::Progress(event) => handle.emit("scan:progress", event),
                     Event::Finished(event) => handle.emit("scan:finished", event),
+                    Event::Gloss(event) => handle.emit("gloss:updated", event),
                     Event::Favorites => handle.emit("favorites:changed", ()),
                     Event::Library(event) => handle.emit("library:changed", event),
                     Event::Suggestions(event) => handle.emit("suggestions:changed", event),

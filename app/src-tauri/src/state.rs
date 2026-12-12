@@ -252,6 +252,7 @@ fn failed_services(error: IpcError) -> ServicesStatus {
 }
 
 pub(crate) struct Service {
+    pub(crate) gloss: crate::gloss::Translator,
     pub(crate) vocabulary: Mutex<crate::online::Vocabulary>,
     pub(crate) copies: crate::index_copies::Copies,
     pub(crate) db: Arc<LibraryDb>,
@@ -352,6 +353,7 @@ impl Service {
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
+            gloss: Default::default(),
             vocabulary: Default::default(),
             copies: Default::default(),
             watchers: Mutex::new(Watchers::new(RealWatchFactory {
@@ -520,6 +522,7 @@ impl Service {
 
     pub(crate) fn shutdown(&self) {
         if !self.stopping.swap(true, Ordering::AcqRel) {
+            self.gloss.stop();
             self.stop_workers();
             self.copies.shutdown();
             let _ = self.notes.send(Note::Stop);

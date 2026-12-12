@@ -52,6 +52,8 @@ fn dto_json_round_trips_match_wire_fixtures() {
         };
     }
     check!(
+        GlossSettings,
+        GlossUpdated,
         OnlineSettings,
         GallerySearchArgs,
         GalleryFetchArgs,
@@ -193,6 +195,7 @@ fn error_shape_and_retryability_match_the_contract() {
         "cancelled",
         "timeout",
         "not_implemented",
+        "region_blocked",
         "network",
         "rate_limited",
         "parse_failed",
@@ -226,8 +229,8 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 78);
-    assert_eq!(EVENTS.len(), 10);
+    assert_eq!(COMMANDS.len(), 81);
+    assert_eq!(EVENTS.len(), 11);
     let mut names = HashSet::new();
     for command in COMMANDS {
         assert!(names.insert(command.name), "命令重名：{}", command.name);
@@ -286,5 +289,6 @@ fn command_and_event_names_are_unique() {
         assert!(names.insert(event.name), "事件重名：{}", event.name);
     }
     assert!(names.contains("app:close-requested"));
+    assert!(names.contains("gloss:updated"));
     assert!(names.contains("suggestions:changed"));
 }

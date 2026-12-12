@@ -21,7 +21,7 @@ error_codes! {
     InvalidArgument, NotFound, AlreadyExists, Conflict, PathNotAllowed, TargetInLibrary,
     LibraryOffline, RootOffline, RootMissing, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
     PathNotUnicode, Database, DbTooNew, MigrationFailed, Busy, Cancelled,
-    Timeout, NotImplemented, Network, RateLimited, ParseFailed, OnlineDisabled, Internal,
+    Timeout, NotImplemented, Network, RegionBlocked, RateLimited, ParseFailed, OnlineDisabled, Internal,
 }
 
 impl ErrorCode {
