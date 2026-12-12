@@ -23,7 +23,11 @@ const candidate = {
 };
 const click = async (text: string) =>
   fireEvent.click(await screen.findByText(text));
-function setup(batch = false, failed = false, rows = [candidate]) {
+function setup(
+  batch = false,
+  failed: boolean | "451" = false,
+  rows = [candidate],
+) {
   const calls: GalleryFetchArgs[] = [];
   mockIPC((name, payload) => {
     const args = (payload as { args: GalleryFetchArgs })?.args;
@@ -40,7 +44,7 @@ function setup(batch = false, failed = false, rows = [candidate]) {
       case "gallery_search":
         if (failed)
           throw {
-            code: "parse_failed",
+            code: failed === "451" ? "region_blocked" : "parse_failed",
             message: "失败",
             retryable: false,
             detail: null,
@@ -75,6 +79,15 @@ test("搜索词清理，页数一致且高相似的唯一候选仍须使用", as
   await click("换一个画廊");
   expect(calls[1].link).toBe("https://e-hentai.org/g/4000000001/abcde00001/");
   expect(screen.getByLabelText("画廊链接")).toBeTruthy();
+});
+test("地区限制给出 451 提示", async () => {
+  setup(false, "451");
+  await click("在线查找");
+  await click("按标题搜索");
+  await click("搜索");
+  await screen.findByText(
+    "E-Hentai 在你所在的地区不可用（HTTP 451）。可以改用粘贴画廊链接。",
+  );
 });
 test("改版提示后可以粘贴链接", async () => {
   const calls = setup(false, true);

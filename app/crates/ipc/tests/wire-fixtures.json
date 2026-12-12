@@ -1,4 +1,6 @@
 {
+  "GlossSettings": { "enabled": false, "source": "dictionary" },
+  "GlossUpdated": { "texts": ["合成メイド"] },
   "OnlineTag": { "namespace": "artist", "raw": "synthetic blue", "zh": null, "encounters": 0, "target": null, "pref": null },
   "EhtagStatus": { "version": null, "downloadedAt": null, "failed": false },
   "OnlineSettings": { "enabled": false, "newTagName": "zh", "contentLimit": 10 },

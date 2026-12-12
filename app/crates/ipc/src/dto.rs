@@ -52,6 +52,7 @@ macro_rules! wire_enums {
 }
 
 wire_enums! {
+    GlossSource { Dictionary, Google }
     DuplicateKind { Exact, Versions, Suspected }
     PageFormat { Jpeg, Png, Webp, Gif, Avif, Bmp, Unknown }
     BusType { Usb, Sata, Nvme, Sas, Scsi, Virtual, Unknown }
@@ -480,6 +481,8 @@ wire_structs! {
     AddRootArgs { path: String }
     RemoveRootArgs { root_id: RootId }
     RescanArgs { root_id: RootId, mode: ScanMode }
+    GlossSettings { enabled: bool, source: GlossSource }
+    GlossUpdated { texts: Vec<String> }
     TextGlossArgs { texts: Vec<String> }
     Segment { text: String, gloss: Option<String> }
     CardsArgs { ids: Vec<WorkId> }

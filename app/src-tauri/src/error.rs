@@ -58,6 +58,7 @@ map_codes! {
     Timeout => "操作超时",
     NotImplemented => "此功能尚未实现",
     Network => "网络请求失败或超时，请稍后重试",
+    RegionBlocked => "E-Hentai 在你所在的地区不可用（HTTP 451）。可以改用粘贴画廊链接。",
     RateLimited => "请求过于频繁，请稍后再试",
     ParseFailed => "无法解析画廊数据",
     OnlineDisabled => "在线标签已关闭",

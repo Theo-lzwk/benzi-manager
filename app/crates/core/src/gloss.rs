@@ -124,6 +124,22 @@ fn annotate_run(raw: &str, out: &mut Vec<Segment>) {
 
 /// 查找片假名释义，保留所有原文。首次调用会同步载入词表，调用方应在后台执行。
 pub fn annotate(text: &str) -> Vec<Segment> {
+    annotate_with(text, |_| None)
+}
+
+/// 在本地分词前优先查整串释义。回调仅收到转换为全角的片假名词。
+pub fn annotate_with(text: &str, mut lookup: impl FnMut(&str) -> Option<String>) -> Vec<Segment> {
+    let mut visit = |raw: &str, out: &mut Vec<Segment>| {
+        if !raw.is_empty() {
+            let key: String = raw.nfkc().collect();
+            if key.chars().filter(|&c| c != '・').nth(1).is_some() {
+                if let Some(gloss) = lookup(&key) {
+                    return push(out, raw, Some(&gloss));
+                }
+            }
+            annotate_run(raw, out);
+        }
+    };
     let mut out = Vec::new();
     let mut start = 0;
     let mut end = 0;
@@ -138,17 +154,19 @@ pub fn annotate(text: &str) -> Vec<Segment> {
             }
             end = i + c.len_utf8();
         } else if !matches!(c, '・' | '･') {
-            annotate_run(&text[start..end], &mut out);
+            visit(&text[start..end], &mut out);
             push(&mut out, &text[end..i + c.len_utf8()], None);
             start = i + c.len_utf8();
             end = start;
         }
         after_halfwidth = matches!(c, 'ｦ'..='ﾝ');
     }
-    annotate_run(&text[start..end], &mut out);
+    visit(&text[start..end], &mut out);
     push(&mut out, &text[end..], None);
     out
 }
+
+pub mod cache;
 
 #[cfg(test)]
 mod tests {

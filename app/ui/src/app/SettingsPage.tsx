@@ -6,7 +6,8 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from "../components/SettingsCards";
-import { commands, type AppInfo } from "../ipc";
+import { refreshGloss } from "../components/GlossTitle";
+import { commands, type GlossSource, type AppInfo } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import {
   closeActionLabels,
@@ -76,7 +77,6 @@ function PrefSwitch({
   name:
     | "display.fullTitles"
     | "search.expandIp"
-    | "display.katakanaGloss"
     | "reader.coverAlone"
     | "reader.animation"
     | "reader.hideTitleBar"
@@ -104,6 +104,37 @@ export function SettingsPage({
   onReset: () => void;
 }) {
   const settings = useResource(readSettings);
+  const gloss = useResource(commands.glossSettingsGet);
+  const [enabled, setEnabled] = useUiPref("display.katakanaGloss");
+  const [busy, setBusy] = useState(false);
+  const source = gloss.value?.source ?? "dictionary";
+  async function saveGloss(on: boolean, next: GlossSource) {
+    setBusy(true);
+    try {
+      const saved = await commands.glossSettingsSet({
+        enabled: on,
+        source: next,
+      });
+      gloss.update(() => saved);
+      setEnabled(saved.enabled ? "true" : "false");
+      refreshGloss();
+    } catch (e) {
+      report(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function clearGloss() {
+    setBusy(true);
+    try {
+      await commands.glossCacheClear();
+      refreshGloss();
+    } catch (e) {
+      report(e);
+    } finally {
+      setBusy(false);
+    }
+  }
   const { report } = useFeedback();
   const [confirm, setConfirm] = useState(false);
   const [, setColumns] = useListColumns();
@@ -185,11 +216,59 @@ export function SettingsPage({
           label="搜索包括关联原作"
           description="例如搜『明日方舟』也会找到 Arknights、アークナイツ、Arknights: Endfield，以及你给标签加的其他名字。"
         />
-        <PrefSwitch
-          name="display.katakanaGloss"
-          label="片假名终结者"
-          description="在标题里的片假名上方用小字标出英文意思（JMdict 词典），只用于显示，不影响标签和搜索。"
-        />
+        <SettingsRow
+          pref="display.katakanaGloss"
+          title="片假名终结者"
+          description="在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。"
+        >
+          {gloss.error ? (
+            <button type="button" onClick={gloss.reload}>
+              重试读取注音设置
+            </button>
+          ) : (
+            <SettingsSwitch
+              label="片假名终结者"
+              checked={enabled === "true"}
+              disabled={!gloss.value || busy}
+              onChange={(on) => void saveGloss(on, source)}
+            />
+          )}
+        </SettingsRow>
+        <SettingsRow
+          title="注音来源"
+          description={
+            source === "google"
+              ? "只把标题里的片假名词发给 Google 翻译，查过的词保存在本机，不会重复发送。没有网络时改用本地词典。"
+              : "使用本机的 JMdict 词典。"
+          }
+        >
+          <select
+            aria-label="注音来源"
+            disabled={!gloss.value || busy || enabled !== "true"}
+            value={source}
+            onChange={(e) =>
+              void saveGloss(
+                true,
+                e.target.value === "google" ? "google" : "dictionary",
+              )
+            }
+          >
+            <option value="dictionary">本地词典（离线）</option>
+            <option value="google">Google 翻译（联网）</option>
+          </select>
+        </SettingsRow>
+        <SettingsRow
+          title="注音缓存"
+          description="清除后，再次使用 Google 翻译时会重新查询。"
+        >
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void clearGloss()}
+          >
+            清除注音缓存
+          </button>
+        </SettingsRow>
         <SettingsRow
           title="列表列"
           description="恢复资料库列表的默认列和顺序"
@@ -302,7 +381,7 @@ export function SettingsPage({
           {info?.schemaVersion ?? "—"}
         </SettingsRow>
       </SettingsGroup>
-      <button type="button" onClick={() => setConfirm(true)}>
+      <button type="button" disabled={busy} onClick={() => setConfirm(true)}>
         恢复界面偏好默认值
       </button>
       {confirm && (
@@ -311,10 +390,26 @@ export function SettingsPage({
           message="主题、资料库显示、筛选和阅读器等界面偏好将恢复默认值。"
           action="恢复默认值"
           onCancel={() => setConfirm(false)}
-          onConfirm={() => {
-            resetUiPrefs();
-            onReset();
+          onConfirm={async () => {
             setConfirm(false);
+            if (enabled === "true" || gloss.value?.enabled) {
+              setBusy(true);
+              try {
+                const saved = await commands.glossSettingsSet({
+                  enabled: false,
+                  source,
+                });
+                gloss.update(() => saved);
+              } catch (e) {
+                report(e);
+                return;
+              } finally {
+                setBusy(false);
+              }
+            }
+            resetUiPrefs();
+            refreshGloss();
+            onReset();
           }}
         />
       )}
