@@ -18,13 +18,14 @@ export const uiPrefValues = {
 const prefix = "benzi.ui.";
 const oldDirectionKey = "benzi.viewer.direction";
 const settingsExpandedKey = prefix + "settings.expanded";
-let unsavedSettingsExpanded: string | undefined;
+const sidebarKey = prefix + "sidebar.groups";
+const unsavedGroups = new Map<string, string>();
 
-function readSettingsExpanded() {
+function readGroups(key: string) {
   try {
-    return unsavedSettingsExpanded ?? localStorage.getItem(settingsExpandedKey);
+    return unsavedGroups.get(key) ?? localStorage.getItem(key);
   } catch {
-    return unsavedSettingsExpanded ?? null;
+    return unsavedGroups.get(key) ?? null;
   }
 }
 
@@ -39,31 +40,37 @@ function settingsGroups(value: string | null): Record<string, boolean> {
   return {};
 }
 
-function writeSettingsGroups(groups: Record<string, boolean>) {
+function writeGroups(key: string, groups: Record<string, boolean>) {
   const next = JSON.stringify(groups);
   try {
-    localStorage.setItem(settingsExpandedKey, next);
-    unsavedSettingsExpanded = undefined;
+    localStorage.setItem(key, next);
+    unsavedGroups.delete(key);
   } catch {
-    unsavedSettingsExpanded = next;
+    unsavedGroups.set(key, next);
   }
   listeners.forEach((listener) => listener());
 }
 
 export function expandSettingsGroups(ids: string[]) {
-  const groups = settingsGroups(readSettingsExpanded());
+  const groups = settingsGroups(readGroups(settingsExpandedKey));
   if (!ids.some((id) => groups[id] === false)) return;
   for (const id of ids) groups[id] = true;
-  writeSettingsGroups(groups);
+  writeGroups(settingsExpandedKey, groups);
 }
 
+export function useSidebarGroup(id: string) {
+  return useGroup(sidebarKey, id);
+}
 export function useSettingsGroup(id: string) {
-  const raw = useSyncExternalStore(subscribe, readSettingsExpanded);
+  return useGroup(settingsExpandedKey, id);
+}
+function useGroup(key: string, id: string) {
+  const raw = useSyncExternalStore(subscribe, () => readGroups(key));
   return [
     settingsGroups(raw)[id] !== false,
     () => {
-      const current = settingsGroups(readSettingsExpanded());
-      writeSettingsGroups({ ...current, [id]: current[id] === false });
+      const current = settingsGroups(readGroups(key));
+      writeGroups(key, { ...current, [id]: current[id] === false });
     },
   ] as const;
 }
@@ -287,7 +294,7 @@ export function resetUiPrefs() {
   }
   unsaved.clear();
   unsavedQuery = unsavedTags = unsavedColumns = undefined;
-  unsavedSettingsExpanded = undefined;
+  unsavedGroups.clear();
   listeners.forEach((listener) => listener());
 }
 
