@@ -103,7 +103,7 @@ const Tile = memo(function Tile({
 });
 
 // 注音标题的行距和首行上方留白，与 App.css 的 .title-gloss 规则一致。
-const GLOSS_LINE = 24;
+const GLOSS_LINE = 22;
 const GLOSS_TOP = 4;
 
 export function LibraryPage({

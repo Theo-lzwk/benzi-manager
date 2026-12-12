@@ -589,13 +589,15 @@ test("卡片批量请求尚未返回时双击仍可直接打开查看器", async
   expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
 });
 
-test("单击立即打开详情，第二次按下落在详情上仍按双击打开查看器", async () => {
+test("单击稍候打开详情，快速双击详情不闪，慢一点按在详情上仍按双击打开查看器", async () => {
   const mock = createLibraryMock(3, lifetime.signal);
   mockIPC(mock, { shouldMockEvents: true });
   render(<App />);
   const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
   const [tile] = await grid.findAllByRole("option");
   fireEvent.click(tile, { detail: 1 });
+  // 等待双击的 200 ms 内详情还没出现，快速双击时不会闪一下。
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
   const detail = await screen.findByRole("dialog", { name: "作品详情" });
   fireEvent.mouseDown(detail, { button: 0 });
   fireEvent.mouseUp(document.body, { button: 0 });
@@ -1012,7 +1014,7 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
     document.querySelectorAll<HTMLElement>(".cover-tile")[5].style.transform;
   expect(secondLine()).toBe("translate(0px, 394px)");
   act(() => writeUiPref("display.katakanaGloss", "true"));
-  expect(secondLine()).toBe("translate(0px, 446px)");
+  expect(secondLine()).toBe("translate(0px, 434px)");
   act(() => writeUiPref("display.katakanaGloss", "false"));
   toggle(false);
   check(".tile-title", false);
@@ -1026,8 +1028,8 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
     document.querySelectorAll<HTMLElement>(".work-row:not(.work-head)")[1];
   expect(second().style.transform).toBe("translateY(64px)");
   act(() => writeUiPref("display.katakanaGloss", "true"));
-  expect(second().style.height).toBe("92px");
-  expect(space()).toBe("1840px");
+  expect(second().style.height).toBe("86px");
+  expect(space()).toBe("1720px");
   toggle(false);
   check(".row-title", false);
   expect(second().style.transform).toBe("translateY(52px)");
