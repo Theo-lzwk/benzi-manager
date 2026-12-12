@@ -269,3 +269,29 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
     invoke.mock.calls.filter(([name]) => name === "tags_rename"),
   ).toHaveLength(1);
 });
+
+test("已有标签作品数链接切回资料库并仅筛选该标签", async () => {
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({ text: "先前搜索", formats: ["zip"] }),
+  );
+  const invoke = openTagSettings();
+  const row = (await screen.findByText("作者：示例作者")).closest("li")!;
+  click(within(row), "3 件作品 →");
+  expect(
+    await screen.findByRole("button", { name: "移除条件 包含 作者：示例作者" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "搜索作品" })).toHaveProperty(
+    "value",
+    "",
+  );
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("library_query", {
+      args: expect.objectContaining({
+        includeTags: [1],
+        formats: [],
+        text: null,
+      }),
+    }),
+  );
+});
