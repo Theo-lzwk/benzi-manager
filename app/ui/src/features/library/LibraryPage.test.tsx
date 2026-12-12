@@ -913,3 +913,118 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
     lookup.mockRestore();
   }
 });
+
+test("侧键只在按下时关闭最上层或切换历史，阅读器松开不重复返回", async () => {
+  mockIPC(createLibraryMock(8, lifetime.signal), { shouldMockEvents: true });
+  render(<App preview={previewCover} />);
+  function side(button: number) {
+    for (const type of ["mousedown", "mouseup", "auxclick"]) {
+      const event = new MouseEvent(type, {
+        button,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(window, event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+  }
+  const settings = screen.getByRole("button", { name: "设置" });
+  fireEvent.click(settings);
+  side(3);
+  const wall = () => screen.getByRole("listbox", { name: "封面墙" });
+  await screen.findByRole("listbox", { name: "封面墙" });
+  side(4);
+  expect(settings.getAttribute("aria-current")).toBe("page");
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  await screen.findByText("サンプル作品 00001");
+  fireEvent.click(screen.getByRole("button", { name: "显示" }));
+  side(3);
+  expect(screen.queryByRole("dialog", { name: "显示" })).toBeNull();
+  fireEvent.contextMenu(within(wall()).getAllByRole("option")[0]);
+  screen.getByRole("menu");
+  side(3);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.keyDown(wall(), { key: "Enter" });
+  await screen.findByRole("dialog", { name: "作品详情" });
+  side(3);
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  fireEvent.doubleClick(within(wall()).getAllByRole("option")[0]);
+  await screen.findByRole("dialog", { name: "查看器" });
+  side(4);
+  screen.getByRole("dialog", { name: "查看器" });
+  side(3);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "查看器" })).toBeNull(),
+  );
+  wall();
+  side(3);
+  expect(settings.getAttribute("aria-current")).toBe("page");
+});
+
+test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默认", async () => {
+  mockIPC(createLibraryMock(20, lifetime.signal), { shouldMockEvents: true });
+  render(<App preview={previewCover} />);
+  const title = "サンプル作品 00001";
+  await screen.findByText(title);
+  const toggle = (on: boolean) =>
+    act(() => writeUiPref("display.fullTitles", on ? "true" : "false"));
+  const space = () =>
+    document.querySelector<HTMLElement>(".virtual-space")!.style.height;
+  const check = (selector: string, full: boolean) => {
+    expect(document.querySelector(selector)?.getAttribute("title")).toBe(title);
+    expect(
+      document.querySelector(".library-page")?.getAttribute("data-full-titles"),
+    ).toBe(String(full));
+  };
+  const initial = space();
+  toggle(true);
+  check(".tile-title", true);
+  expect(document.querySelector<HTMLElement>(".cover-tile")!.style.height).toBe(
+    "378px",
+  );
+  expect(space()).not.toBe(initial);
+  const secondLine = () =>
+    document.querySelectorAll<HTMLElement>(".cover-tile")[5].style.transform;
+  expect(secondLine()).toBe("translate(0px, 394px)");
+  act(() => writeUiPref("display.katakanaGloss", "true"));
+  expect(secondLine()).toBe("translate(0px, 466px)");
+  act(() => writeUiPref("display.katakanaGloss", "false"));
+  toggle(false);
+  check(".tile-title", false);
+  expect(space()).toBe(initial);
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  await screen.findByText(title);
+  toggle(true);
+  check(".row-title", true);
+  expect(space()).toBe("1280px");
+  const second = () =>
+    document.querySelectorAll<HTMLElement>(".work-row:not(.work-head)")[1];
+  expect(second().style.transform).toBe("translateY(64px)");
+  act(() => writeUiPref("display.katakanaGloss", "true"));
+  expect(second().style.height).toBe("100px");
+  expect(space()).toBe("2000px");
+  toggle(false);
+  check(".row-title", false);
+  expect(second().style.transform).toBe("translateY(52px)");
+  expect(space()).toBe("1040px");
+});
+
+test("侧栏只保留最近二十次跳转，后退后新跳转清空前进记录", async () => {
+  mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  await screen.findByRole("listbox", { name: "封面墙" });
+  const library = screen.getByRole("button", { name: "资料库" });
+  const stats = screen.getByRole("button", { name: "数据统计" });
+  const settings = screen.getByRole("button", { name: "设置" });
+  for (let i = 0; i < 21; i++) fireEvent.click(i % 2 ? library : stats);
+  for (let i = 0; i < 20; i++) {
+    fireEvent.mouseDown(window, { button: 3 });
+    expect((i % 2 ? stats : library).getAttribute("aria-current")).toBe("page");
+  }
+  fireEvent.mouseDown(window, { button: 3 });
+  expect(stats.getAttribute("aria-current")).toBe("page");
+  fireEvent.click(settings);
+  fireEvent.mouseDown(window, { button: 4 });
+  expect(settings.getAttribute("aria-current")).toBe("page");
+  await screen.findByRole("heading", { name: "日志" });
+});
