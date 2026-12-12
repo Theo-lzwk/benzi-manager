@@ -76,6 +76,13 @@ macro_rules! ipc_commands {
             sync covers_set_viewport(ViewportArgs) -> ();
             sync jobs_summary() -> JobsSummary;
             sync jobs_set_paused(PauseArgs) -> ();
+            async backup_settings() -> BackupSettings;
+            async backup_configure(BackupSettings) -> BackupSettings;
+            async backup_create(UiPreferences) -> BackupFile;
+            async backup_preview(BackupPath) -> BackupPreview;
+            restart_command backup_restore(RestoreBackupArgs) -> ();
+            async backup_startup() -> BackupStartup;
+            async backup_preferences(UiPreferences) -> ();
             sync settings_get() -> Settings;
             settings_command settings_set(Settings) -> Settings;
             async duplicates_list(DuplicatesListArgs) -> Vec<DuplicateGroup>;

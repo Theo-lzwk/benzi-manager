@@ -52,6 +52,13 @@ fn dto_json_round_trips_match_wire_fixtures() {
         };
     }
     check!(
+        BackupSettings,
+        UiPreferences,
+        BackupFile,
+        BackupPath,
+        BackupPreview,
+        RestoreBackupArgs,
+        BackupStartup,
         OnlineSettings,
         GallerySearchArgs,
         GalleryFetchArgs,
@@ -224,7 +231,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 76);
+    assert_eq!(COMMANDS.len(), 83);
     assert_eq!(EVENTS.len(), 10);
     let mut names = HashSet::new();
     for command in COMMANDS {

@@ -1,11 +1,13 @@
+import { startBackups } from "./app/backupPreferences";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import type { PreviewCover } from "./components/Cover";
 
-function render(preview?: PreviewCover) {
+function render(preview?: PreviewCover, warning?: string | null) {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
+      {warning && <p role="alert">{warning}</p>}
       <App preview={preview} />
     </StrictMode>,
   );
@@ -22,5 +24,8 @@ if (count !== null && /^\d+$/u.test(count)) {
     },
   );
 } else {
-  render();
+  void startBackups().then(
+    (warning) => render(undefined, warning),
+    () => render(undefined, "无法同步备份偏好，请检查数据目录和浏览器存储。"),
+  );
 }
