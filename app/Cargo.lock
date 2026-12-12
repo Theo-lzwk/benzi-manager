@@ -300,6 +300,7 @@ version = "0.2.37"
 dependencies = [
  "thiserror 2.0.21",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

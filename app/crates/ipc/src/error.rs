@@ -19,7 +19,7 @@ macro_rules! error_codes {
 
 error_codes! {
     InvalidArgument, NotFound, AlreadyExists, Conflict, PathNotAllowed, TargetInLibrary,
-    LibraryOffline, RootMissing, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
+    LibraryOffline, RootOffline, RootMissing, PermissionDenied, Io, UnsupportedFormat, CorruptFile,
     PathNotUnicode, Database, DbTooNew, MigrationFailed, Busy, Cancelled,
     Timeout, NotImplemented, Network, RateLimited, ParseFailed, OnlineDisabled, Internal,
 }
@@ -35,6 +35,7 @@ impl ErrorCode {
                 | Self::Busy
                 | Self::Timeout
                 | Self::LibraryOffline
+                | Self::RootOffline
                 | Self::RootMissing
         )
     }

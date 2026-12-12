@@ -26,6 +26,41 @@ fn duplicate_kind(kind: wire::DuplicateKind) -> duplicates::Kind {
 }
 
 impl Service {
+    pub(crate) fn edition_trash(&self, args: wire::EditionArgs) -> Result<(), IpcError> {
+        let probe = self.probe.clone();
+        let (work, removed) = self
+            .db
+            .write(move |tx| {
+                benzi_core::db::repo::recycle::trash(
+                    tx,
+                    EditionId(args.edition_id.0),
+                    |serial| {
+                        probe
+                            .mounted_volumes()
+                            .ok()?
+                            .volumes
+                            .into_iter()
+                            .find(|v| v.serial == serial)
+                            .map(|v| v.mount)
+                    },
+                    &benzi_platform::recycle::SystemRecycle,
+                )
+            })
+            .map_err(|e| match e {
+                DbError::Recycle(code, message) => {
+                    IpcError::new(crate::error::wire_code(code), message)
+                }
+                _ => error(e.code()),
+            })?;
+        let id = wire::WorkId(work.0);
+        if removed {
+            self.events.changes(vec![], vec![], vec![id]);
+        } else {
+            self.events.updated(id);
+        }
+        Ok(())
+    }
+
     pub(crate) fn duplicates_list(
         &self,
         args: wire::DuplicatesListArgs,
@@ -630,6 +665,22 @@ impl Service {
         &self,
         args: wire::EditionArgs,
     ) -> Result<wire::OpenEditionResult, IpcError> {
+        self.open_edition(args, true)
+    }
+
+    /// 重复作品对比只读取页数，不写阅读历史，也不进入阅读状态。
+    pub(crate) fn edition_preview(
+        &self,
+        args: wire::EditionArgs,
+    ) -> Result<wire::OpenEditionResult, IpcError> {
+        self.open_edition(args, false)
+    }
+
+    fn open_edition(
+        &self,
+        args: wire::EditionArgs,
+        reading: bool,
+    ) -> Result<wire::OpenEditionResult, IpcError> {
         let id = EditionId(args.edition_id.0);
         let (edition, source) = self
             .edition_now(id)
@@ -663,12 +714,18 @@ impl Service {
             .db
             .write(move |tx| {
                 let current = check_reader_edition(tx, &edition, &source)?;
-                let start_page = history::open(tx, id, count, now_ms())?;
+                let start_page = if reading {
+                    history::open(tx, id, count, now_ms())?
+                } else {
+                    0
+                };
                 let rev = dto::rev(&current.file, current.fingerprint, &settings::get(tx)?);
                 Ok((start_page, rev, wire::WorkId(current.work_id.0)))
             })
             .map_err(database)?;
-        scheduler.set_reader_active(true);
+        if reading {
+            scheduler.set_reader_active(true);
+        }
         Ok(wire::OpenEditionResult {
             work_id: Some(work_id),
             edition_id: args.edition_id,
