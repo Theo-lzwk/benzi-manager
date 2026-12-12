@@ -49,6 +49,7 @@ async function open(
   pageCount = 8,
   allowCopy = false,
   failFavorite = false,
+  failWorkOnce = false,
 ) {
   const onClose = vi.fn();
   let rating: number | null = null;
@@ -66,6 +67,10 @@ async function open(
   const invoke = vi.fn((name, payload) => {
     if (name === "app_window_decorations") return null;
     if (name === "plugin:window|is_maximized") return false;
+    if (name === "work_get" && failWorkOnce) {
+      failWorkOnce = false;
+      throw new Error("读取失败");
+    }
     if (name === "work_get")
       return {
         card: {
@@ -84,7 +89,7 @@ async function open(
         tags: [
           {
             tag: { id: 10, name: "示例", namespace: "author" },
-            source: "manual",
+            source: "folder",
           },
         ],
         series: [],
@@ -1011,6 +1016,16 @@ test("工具栏立即保存作品评分，详情中修改也同步，Esc 逐层�
   press("Escape");
   expect(onClose).toHaveBeenCalledOnce();
 });
+test("作品读取失败后可以在浮层重试并评分", async () => {
+  const { invoke } = await open(3, null, 8, false, false, true);
+  fireEvent.click(button("评分"));
+  await act(async () => fireEvent.click(button("重试加载评分")));
+  await act(async () => fireEvent.click(button("4 颗心")));
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 8 },
+  });
+});
+
 test("详情筛选标签先关闭阅读器", async () => {
   const { drawer, onClose } = await open();
   await act(async () => fireEvent.click(button("详情")));
@@ -1112,6 +1127,15 @@ test("侧键阻止默认导航，后退逐层关闭，前进忽略", async () =>
   sideButton(3);
   expect(screen.queryByRole("group", { name: "评分" })).toBeNull();
   await act(async () => fireEvent.click(button("详情")));
+  fireEvent.click(button("删除标签 示例"));
+  const first = screen.getByRole("dialog", { name: /删除标签/ });
+  fireEvent(first, new Event("cancel", { cancelable: true }));
+  expect(first.isConnected).toBe(false);
+  fireEvent.click(button("删除标签 示例"));
+  const confirm = screen.getByRole("dialog", { name: /删除标签/ });
+  sideButton(3);
+  expect(confirm.isConnected).toBe(false);
+  expect(screen.getByRole("dialog", { name: "作品详情" })).toBeTruthy();
   sideButton(3);
   expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
   sideButton(4);

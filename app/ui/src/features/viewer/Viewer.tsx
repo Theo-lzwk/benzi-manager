@@ -169,6 +169,7 @@ export function Viewer({
   const fullscreenPending = useRef(false);
   const closing = useRef(false);
   const stage = useRef<HTMLDivElement>(null);
+  const detailHost = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
   const progress = useRef<Promise<void>>(undefined);
@@ -292,6 +293,14 @@ export function Viewer({
     }
   }
   function escape() {
+    // 侧键不会触发原生 Esc，先让抽屉上层的对话框自行处理取消。
+    const nested = detailHost.current?.querySelector(
+      "dialog[open]:not(.detail-drawer)",
+    );
+    if (nested) {
+      nested.dispatchEvent(new Event("cancel", { cancelable: true }));
+      return;
+    }
     if (panel) {
       dismiss();
       return;
@@ -1151,12 +1160,18 @@ export function Viewer({
                             node.querySelector("button")?.focus();
                         }}
                       >
-                        <Rating
-                          value={rating}
-                          disabled={savingRating || !work.value}
-                          fromFolder={work.value?.ratingSource === "folder"}
-                          onChange={(value) => void rate(value)}
-                        />
+                        {work.error ? (
+                          <button type="button" onClick={work.reload}>
+                            重试加载评分
+                          </button>
+                        ) : (
+                          <Rating
+                            value={rating}
+                            disabled={savingRating || !work.value}
+                            fromFolder={work.value?.ratingSource === "folder"}
+                            onChange={(value) => void rate(value)}
+                          />
+                        )}
                       </div>
                     )}
                   </div>
@@ -1200,6 +1215,7 @@ export function Viewer({
       {panel === "detail" && drawer && workId !== undefined && (
         <div
           className="viewer-detail"
+          ref={detailHost}
           onKeyDown={(event) => {
             if (
               event.key === "Escape" &&
