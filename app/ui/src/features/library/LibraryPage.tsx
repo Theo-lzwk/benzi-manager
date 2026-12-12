@@ -111,6 +111,7 @@ export function LibraryPage({
   refresh,
   roots,
   filters,
+  collectionActions,
   scanningFound,
   goToRoots,
   open,
@@ -121,6 +122,7 @@ export function LibraryPage({
   refresh: number;
   roots?: RootDto[];
   filters: LibraryFilters;
+  collectionActions?: (hasConditions: boolean) => React.ReactNode;
   scanningFound?: number;
   goToRoots: () => void;
   open: (id: WorkId | undefined) => void;
@@ -129,16 +131,9 @@ export function LibraryPage({
 }) {
   const { report } = useFeedback();
   const [view, setView] = useState<LibraryView>("grid");
-  const { query: baseQuery, ready } = filters;
-  const [search, setSearch] = useState(baseQuery.text ?? "");
-  const [literal, setLiteral] = useState(false);
-  const [expand] = useUiPref("search.expandIp");
-  const expandAliases = expand === "true" && !literal;
-  const query = useMemo(
-    () => ({ ...baseQuery, expandAliases }),
-    [baseQuery, expandAliases],
-  );
-
+  const { query, ready } = filters;
+  const { expandAliases } = query;
+  const [search, setSearch] = useState(query.text ?? "");
   const assist = useSearchAssist(ready ? search : "", refresh);
   const [filterOpen, setFilterOpen] = useUiPref("filterBarOpen");
   const filterId = useId();
@@ -365,7 +360,6 @@ export function LibraryPage({
   }
 
   const applySearch = useEffectEvent((text: string | null) => {
-    setLiteral(false);
     update({ text });
   });
   useEffect(() => {
@@ -376,7 +370,6 @@ export function LibraryPage({
   }, [search, query.text, ready]);
 
   function clearText() {
-    setLiteral(false);
     setSearch("");
     if (query.text !== null) update({ text: null });
   }
@@ -490,8 +483,7 @@ export function LibraryPage({
             type="button"
             className="library-link"
             onClick={() => {
-              if (query.text !== search) update({ text: search });
-              setLiteral(true);
+              update({ text: search, expandAliases: false });
             }}
           >
             只搜原词
@@ -500,6 +492,7 @@ export function LibraryPage({
       )}
       {ready && (
         <ActiveFilters
+          actions={collectionActions?.(conditions.length > 0)}
           conditions={conditions}
           update={update}
           open={() => setFilterOpen("true")}

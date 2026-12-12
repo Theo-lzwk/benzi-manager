@@ -56,6 +56,11 @@ import {
   type OnlineListArgs,
   type EhtagStatus,
   type TagAliasUpsertArgs,
+  type CollectionArgs,
+  type CollectionCreateArgs,
+  type CollectionMoveArgs,
+  type CollectionUpdateArgs,
+  type SmartCollection,
   type TagDto,
   type TagCount,
   type TagsListArgs,
@@ -152,6 +157,21 @@ export function createLibraryMock(
   const now = Date.now();
   const day = 86_400_000;
   const roots = new Map<number, RootDto>();
+  const collections: SmartCollection[] = [];
+  let nextCollectionId = 1;
+  function collectionData(input: LibraryQuery) {
+    const query = { ...input, randomSeed: null };
+    const labels = [...input.includeTags, ...input.excludeTags].map(
+      (id) => tags.get(id) ?? fail("not_found", "标签不存在"),
+    );
+    return {
+      query,
+      tags: labels,
+      seriesName: input.seriesId === 1 ? "示例系列" : null,
+      missingTags: [],
+      count: 0,
+    };
+  }
   const ignoredDuplicates = new Set<string>();
   const cards = new Map<WorkId, WorkCard>();
   const tags = new Map(
@@ -1066,6 +1086,59 @@ export function createLibraryMock(
           busType: "virtual",
           seekPenalty: null,
         }));
+      case "collections_list":
+        return collections.map((item) => {
+          const valid = (id: number) => tags.has(id);
+          const current = {
+            ...item.query,
+            includeTags: item.query.includeTags.filter(valid),
+            excludeTags: item.query.excludeTags.filter(valid),
+          };
+          return {
+            ...item,
+            query: current,
+            count: query(current).total,
+            tags: item.tags.filter((t) => valid(t.id)),
+            missingTags: item.tags
+              .filter((t) => !valid(t.id))
+              .map((t) => t.name),
+          };
+        });
+      case "collections_create": {
+        const input = args as CollectionCreateArgs;
+        if (collections.some((row) => row.name === input.name))
+          fail("conflict", "合集名称已存在");
+        const id = nextCollectionId++;
+        collections.push({
+          id,
+          name: input.name,
+          ...collectionData(input.query),
+        });
+        return { id };
+      }
+      case "collections_update":
+      case "collections_delete":
+      case "collections_move": {
+        const { id } = args as CollectionArgs;
+        const index = collections.findIndex((row) => row.id === id);
+        const row = collections[index] ?? fail("not_found", "合集不存在");
+        if (name === "collections_update") {
+          const input = args as CollectionUpdateArgs;
+          if (
+            collections.some(
+              (entry) => entry.id !== id && entry.name === input.name,
+            )
+          )
+            fail("conflict", "合集名称已存在");
+          if (input.name) row.name = input.name;
+          if (input.query) Object.assign(row, collectionData(input.query));
+        } else {
+          collections.splice(index, 1);
+          if (name === "collections_move")
+            collections.splice((args as CollectionMoveArgs).position, 0, row);
+        }
+        return;
+      }
       case "library_query":
         return query(args as LibraryQuery);
       case "library_facets":

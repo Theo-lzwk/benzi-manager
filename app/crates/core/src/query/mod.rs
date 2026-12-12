@@ -13,8 +13,9 @@ mod names_tests;
 mod search;
 
 pub use library::{
-    library_facets, library_facets_with_aliases, library_query, library_query_with_aliases,
-    FacetStatus, LibraryFacets, LibraryQuery, SeriesCount, SortKey, StatusFilter,
+    library_count, library_facets, library_facets_with_aliases, library_query,
+    library_query_with_aliases, FacetStatus, LibraryFacets, LibraryQuery, SeriesCount, SortKey,
+    StatusFilter,
 };
 pub use search::search_fold;
 

@@ -235,7 +235,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        9
+        10
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -313,7 +313,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        9
+        10
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1579,7 +1579,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        9
+        10
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -1612,6 +1612,29 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     query["args"]["text"] = json!("sample");
     let result = call::<LibraryQueryResult>(&window, "library_query", query.clone());
     assert_eq!(result.total, 1);
+    let saved = call::<CollectionArgs>(
+        &window,
+        "collections_create",
+        json!({"args":{"name":"合成合集","query":query["args"]}}),
+    );
+    let rows = call::<Vec<SmartCollection>>(&window, "collections_list", json!({}));
+    assert_eq!(rows[0].count, result.total);
+    assert_eq!(rows[0].id, saved.id);
+    call::<()>(
+        &window,
+        "collections_update",
+        json!({"args":{"id":saved.id,"name":"改名"}}),
+    );
+    call::<()>(
+        &window,
+        "collections_move",
+        json!({"args":{"id":saved.id,"position":0}}),
+    );
+    call::<()>(
+        &window,
+        "collections_delete",
+        json!({"args":{"id":saved.id}}),
+    );
     let work = result.ids[0];
     let cards_body = json!({"args": {"ids": [192837, work, work]}});
     let cards = call::<Vec<WorkCard>>(&window, "library_cards", cards_body.clone());

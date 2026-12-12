@@ -302,15 +302,20 @@ export function useLibraryFacets(
 }
 
 export function ActiveFilters({
+  actions,
   conditions,
   update,
   open,
 }: {
+  actions?: React.ReactNode;
   conditions: ReturnType<typeof activeConditions>;
   update: Update;
   open: () => void;
 }) {
-  if (!conditions.length) return null;
+  if (!conditions.length)
+    return actions ? (
+      <div className="filter-chips active-filters">{actions}</div>
+    ) : null;
   return (
     <div
       className="filter-chips active-filters"
@@ -350,6 +355,7 @@ export function ActiveFilters({
       >
         全部清除
       </button>
+      {actions}
     </div>
   );
 }

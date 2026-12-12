@@ -19,6 +19,14 @@ export type CardsArgs = { ids: Array<WorkId>, };
 
 export type CloseAction = "tray" | "exit" | "cancel";
 
+export type CollectionArgs = { id: number, };
+
+export type CollectionCreateArgs = { name: string, query: LibraryQuery, };
+
+export type CollectionMoveArgs = { id: number, position: number, };
+
+export type CollectionUpdateArgs = { id: number, name?: string | null, query?: LibraryQuery | null, };
+
 export type DirKind = "book" | "category" | "multivolume" | "other";
 
 export type DuplicateGroup = { kind: DuplicateKind, key: string, ignored: boolean, suggested: EditionId, memberIds: Array<EditionId>, members: Array<DuplicateMember>, };
@@ -193,6 +201,8 @@ export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
 export type Settings = { libraryIndexCopy?: boolean, scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
 
+export type SmartCollection = { id: number, name: string, query: LibraryQuery, tags: Array<TagDto>, seriesName: string | null, missingTags: Array<string>, count: number, };
+
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
 
 export type StatsArgs = { utcOffsetMinutes: number, };
@@ -320,6 +330,11 @@ export const commands = {
   rootsRemove: (args: RemoveRootArgs): Promise<null> => call("roots_remove", { args }),
   rootsRescan: (args: RescanArgs): Promise<JobId> => call("roots_rescan", { args }),
   volumesList: (): Promise<Array<VolumeDto>> => call("volumes_list"),
+  collectionsList: (): Promise<Array<SmartCollection>> => call("collections_list"),
+  collectionsCreate: (args: CollectionCreateArgs): Promise<CollectionArgs> => call("collections_create", { args }),
+  collectionsUpdate: (args: CollectionUpdateArgs): Promise<null> => call("collections_update", { args }),
+  collectionsDelete: (args: CollectionArgs): Promise<null> => call("collections_delete", { args }),
+  collectionsMove: (args: CollectionMoveArgs): Promise<null> => call("collections_move", { args }),
   libraryQuery: (args: LibraryQuery): Promise<LibraryQueryResult> => call("library_query", { args }),
   libraryFacets: (args: LibraryQuery): Promise<LibraryFacets> => call("library_facets", { args }),
   textGloss: (args: TextGlossArgs): Promise<Array<Array<Segment>>> => call("text_gloss", { args }),

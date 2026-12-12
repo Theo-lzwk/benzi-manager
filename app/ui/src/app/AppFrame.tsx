@@ -17,6 +17,7 @@ import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
 import { FavoritesPage } from "../features/favorites/FavoritesPage";
 import { HistoryPage } from "../features/history/HistoryPage";
+import { useCollections } from "../features/library/Collections";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
@@ -328,6 +329,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     };
   }, [reading]);
 
+  const collections = useCollections(
+    filters,
+    libraryRefresh,
+    page === "library",
+    () => {
+      setJump((value) => value + 1);
+      setDetail(undefined);
+      setPage("library", true);
+    },
+  );
   function showOnly(target: Parameters<typeof filters.showOnly>[0]) {
     filters.showOnly(target);
     writeUiPref("filterBarOpen", "true");
@@ -347,7 +358,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     return (
       <button
         type="button"
-        aria-current={page === id ? "page" : undefined}
+        aria-current={
+          page === id && !(id === "library" && collections.highlighted)
+            ? "page"
+            : undefined
+        }
         onClick={() => {
           if (id === "roots") roots.reload();
           setPage(id);
@@ -384,10 +399,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           {info.error?.message}
         </div>
       )}
+      {collections.dialog}
       <div className="workspace">
         <aside className="sidebar">
           <nav aria-label="主导航">
             {link("library", "资料库", "library")}
+            {collections.sidebar}
             {link("history", "阅读历史", "history")}
             {link("favorites", "收藏", "star")}
             <button
@@ -497,6 +514,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                     refresh={libraryRefresh}
                     roots={roots.value}
                     filters={filters}
+                    collectionActions={collections.actions}
                     scanningFound={scanningFound}
                     goToRoots={() => setPage("roots")}
                     open={setDetail}
