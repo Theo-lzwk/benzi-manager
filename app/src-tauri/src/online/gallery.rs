@@ -102,10 +102,16 @@ fn request(
     result
         .and_then(|(status, body)| {
             let lower = body.to_ascii_lowercase();
-            if matches!(status, 429 | 503)
-                || lower.contains("too many requests")
+            let limit_message = lower.contains("too many requests")
                 || lower.contains("temporarily banned")
-                || lower.contains("exceeded your image viewing limits")
+                || lower.contains("exceeded your image viewing limits");
+            // 成功响应中的标题也可能含有限流提示。
+            if matches!(status, 429 | 503)
+                || (limit_message
+                    && (status != 200
+                        || !(serde_json::from_str::<serde_json::Value>(&body)
+                            .is_ok_and(|v| v["gmetadata"].is_array())
+                            || parse_search(&body).is_ok())))
             {
                 Err(ErrorCode::RateLimited)
             } else if status != 200 {
@@ -218,7 +224,9 @@ fn decode(text: &str) -> String {
     while let Some((before, after)) = rest.split_once('&') {
         output.push_str(before);
         rest = after;
-        if let Some((entity, tail)) = after.split_once(';') {
+        // 限制单个实体的扫描长度，避免连续的 & 导致反复扫描剩余全文。
+        if let Some(end) = after.bytes().take(16).position(|b| b == b';') {
+            let (entity, tail) = (&after[..end], &after[end + 1..]);
             let ch = match entity {
                 "amp" => Some('&'),
                 "quot" => Some('"'),
@@ -252,6 +260,9 @@ fn candidate(row: &str) -> Option<GalleryCandidate> {
     let mut language = String::new();
     let mut uploaded = String::new();
     for part in row.split('<') {
+        if part.starts_with("/tr>") {
+            break;
+        }
         let Some((tag, text)) = part.split_once('>') else {
             continue;
         };
@@ -263,6 +274,7 @@ fn candidate(row: &str) -> Option<GalleryCandidate> {
             && !text.is_empty()
         {
             title = Some(decode(text));
+            continue;
         }
         if let Some(v) = attribute(tag, " title").and_then(|t| t.strip_prefix("language:")) {
             if !matches!(v, "translated" | "rewrite") {
@@ -281,7 +293,9 @@ fn candidate(row: &str) -> Option<GalleryCandidate> {
             .strip_suffix(" pages")
             .or_else(|| text.strip_suffix(" page"))
         {
-            pages = n.trim().parse().ok();
+            if let Ok(count) = n.trim().parse() {
+                pages = Some(count);
+            }
         }
     }
     let g = gallery?;
@@ -295,9 +309,6 @@ fn candidate(row: &str) -> Option<GalleryCandidate> {
     })
 }
 fn parse_search(body: &str) -> Result<Vec<GalleryCandidate>, ErrorCode> {
-    if body.contains("No hits found") || body.contains("No results found") {
-        return Ok(vec![]);
-    }
     let mut results = Vec::new();
     let mut start = None;
     for (pos, _) in body.match_indices('<') {
@@ -321,7 +332,7 @@ fn parse_search(body: &str) -> Result<Vec<GalleryCandidate>, ErrorCode> {
     if let Some(item) = start.and_then(|pos| candidate(&body[pos..])) {
         results.push(item)
     }
-    if results.is_empty() {
+    if results.is_empty() && !body.contains("No hits found") && !body.contains("No results found") {
         Err(ErrorCode::ParseFailed)
     } else {
         Ok(results)
@@ -392,6 +403,43 @@ mod tests {
         );
         assert_eq!(data(&json, 4000000002), Err(ErrorCode::NotFound));
         assert_eq!(data("{}", g.gid), Err(ErrorCode::ParseFailed));
+    }
+    #[test]
+    fn thumbnail_cards_keep_their_own_fields() {
+        let cards = r#"<div class="gl1t">
+            <a href="https://e-hentai.org/g/4000000001/abcde00001/"><div class="glink">合成甲</div></a>
+            <div>1 page</div></div>
+            <div class="gl1t extra">
+            <a href="https://e-hentai.org/g/4000000002/abcde00002/"><div class="glink">合成乙</div></a>
+            <div>12 pages</div></div>"#;
+        let rows = parse_search(cards).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].title.as_str(), rows[0].pages), ("合成甲", 1));
+        assert_eq!((rows[1].gid, rows[1].pages), (4000000002, 12));
+    }
+    #[test]
+    fn titles_are_not_status_messages_or_metadata() {
+        let limiter = Mutex::new(Throttle::default());
+        let html = HTML.replace(
+            "Synthetic &amp; &#x7532;",
+            "No hits found: Too Many Requests",
+        );
+        let fake = Fake(200, &html, Cell::new(0));
+        let body = request(&fake, Request::Search("合成"), || Ok(()), &limiter).unwrap();
+        assert_eq!(parse_search(&body).unwrap().len(), 1);
+        let json = JSON.replace("Synthetic", "Temporarily Banned");
+        let gallery = Gallery {
+            gid: 4000000001,
+            token: "abcde00001".into(),
+        };
+        let fake = Fake(200, &json, Cell::new(0));
+        let body = request(&fake, Request::Data(&gallery), || Ok(()), &limiter).unwrap();
+        assert_eq!(data(&body, gallery.gid).unwrap().len(), 2);
+        let html = HTML.replace("Synthetic &amp; &#x7532;", "2035-01-02") + "<div>999 pages</div>";
+        let rows = parse_search(&html).unwrap();
+        assert_eq!(rows[0].uploaded, "2031-03-04 12:34");
+        assert_eq!(rows[0].pages, 24);
+        assert_eq!(decode("&&&&&#x7532;&amp;"), "&&&&甲&");
     }
     #[test]
     fn disabled_and_failures_never_retry() {
