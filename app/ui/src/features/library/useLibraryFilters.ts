@@ -223,7 +223,10 @@ export function useLibraryFilters() {
     },
     query: effective,
     associate(collectionId: number) {
-      setState((current) => ({ ...current, collectionId }));
+      // 写入期间可能已经通过侧栏或历史切换到另一份筛选。
+      setState((current) =>
+        current === state ? { ...current, collectionId } : current,
+      );
     },
     tags,
     seriesName,
