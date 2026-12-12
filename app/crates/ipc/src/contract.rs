@@ -52,6 +52,7 @@ macro_rules! ipc_commands {
             async folder_rule_set(FolderRuleArgs) -> JobId;
             async edition_trash(EditionArgs) -> ();
             async edition_open(EditionArgs) -> OpenEditionResult;
+            async edition_preview(EditionArgs) -> OpenEditionResult;
             reveal_command edition_reveal(EditionArgs) -> ();
             reveal_command pages_reveal(ProgressArgs) -> ();
             async pages_info(ProgressArgs) -> PageInfo;

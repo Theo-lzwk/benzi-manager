@@ -49,7 +49,7 @@ function Pages({
   const [layout, setLayout] = useState({ width: 0, height: 0, top: 0 });
   useEffect(() => {
     let active = true;
-    commands.editionOpen({ editionId: id }).then(
+    commands.editionPreview({ editionId: id }).then(
       (result) => {
         if (active) setEdition(result);
       },
