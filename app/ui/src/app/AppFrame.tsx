@@ -303,7 +303,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             {link("library", "资料库", "library")}
             {link("history", "阅读历史", "history")}
             {link("favorites", "收藏", "bookmark")}
-            {/* T-P2-026 在此加入收藏 */}
             <button
               type="button"
               aria-expanded={tagsOpen}

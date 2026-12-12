@@ -62,7 +62,7 @@ impl Service {
             .db
             .write(move |tx| {
                 let work = check_reader_edition(tx, &edition, &source)?.work_id;
-                let added = favorites::insert(tx, work, id, &name, args.page, now_ms())?;
+                let added = favorites::insert(tx, work, Some(id), &name, args.page, now_ms())?;
                 Ok((favorites::by_name(tx, work, &name)?, added))
             })
             .map_err(database)?;
