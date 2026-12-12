@@ -430,9 +430,25 @@ fn prepare(
     ))
 }
 
+/// 替换失败的两种结果：已经回退到原样，或者回退也失败、数据目录不再可信。
+enum ReplaceError {
+    RolledBack(IpcError),
+    Broken(IpcError),
+}
+
+/// 启动时处理待恢复包的结果。
+pub(crate) enum Restore {
+    Nothing,
+    Done(Vec<RegisteredRoot>),
+    /// 恢复没有进行，原数据完好，可以照常启动。
+    Failed(IpcError),
+    /// 数据目录状态不确定，或者待恢复包无法清除：不得打开主库写入。
+    Fatal(IpcError),
+}
+
 /// 首先移走旧库和所有 WAL 伴随文件。所有改名都在同一个卷内，失败逆序回退。
-fn replace(data: &Path, stage: &Path) -> Result<()> {
-    let original = TempDir::new_in(data).map_err(io)?;
+fn replace(data: &Path, stage: &Path) -> std::result::Result<(), ReplaceError> {
+    let original = TempDir::new_in(data).map_err(|e| ReplaceError::RolledBack(io(e)))?;
     let mut moves = Vec::new();
     let mut move_one = |from: PathBuf, to: PathBuf| -> Result<()> {
         fs::rename(&from, &to).map_err(io)?;
@@ -460,40 +476,48 @@ fn replace(data: &Path, stage: &Path) -> Result<()> {
         }
         move_one(data.join(PENDING), original.path().join(PENDING))
     })();
-    if result.is_err() {
-        let mut failed = false;
-        for (from, to) in moves.into_iter().rev() {
-            if fs::rename(to, from).is_err() {
-                failed = true
-            }
-        }
-        if failed {
-            let _ = original.keep();
-            return Err(error(ErrorCode::Database).with_detail("回滚失败，原文件已保留在数据目录"));
+    let Err(e) = result else { return Ok(()) };
+    let mut failed = false;
+    for (from, to) in moves.into_iter().rev() {
+        if fs::rename(to, from).is_err() {
+            failed = true
         }
     }
-    result
+    if failed {
+        let kept = original.keep();
+        return Err(ReplaceError::Broken(error(ErrorCode::Database).with_detail(format!(
+            "恢复备份失败且无法还原原有文件。原有文件保存在 {}，请关闭程序后把其中的文件移回数据目录",
+            kept.display()
+        ))));
+    }
+    Err(ReplaceError::RolledBack(e))
 }
 
-pub(crate) fn apply_pending(
-    data: &Path,
-    probe: &dyn VolumeProbe,
-) -> Result<Option<Vec<RegisteredRoot>>> {
+pub(crate) fn apply_pending(data: &Path, probe: &dyn VolumeProbe) -> Restore {
     let marker = data.join(PENDING);
-    paths::check_file_destination(&marker)?;
-    if !marker.try_exists().map_err(io)? {
-        return Ok(None);
+    let exists =
+        paths::check_file_destination(&marker).and_then(|()| marker.try_exists().map_err(io));
+    match exists {
+        Ok(false) => return Restore::Nothing,
+        Ok(true) => {}
+        Err(e) => return Restore::Fatal(e),
     }
-    let result = (|| {
-        let (stage, entries, _) = prepare(&marker, data, probe)?;
-        replace(data, stage.path())?;
-        Ok(Some(entries))
-    })();
-    if result.is_err() {
-        // 不在下次启动时反复尝试覆盖用户随后产生的数据。
-        let _ = fs::remove_file(marker);
+    let failure = match prepare(&marker, data, probe) {
+        Err(e) => e,
+        Ok((stage, entries, _)) => match replace(data, stage.path()) {
+            Ok(()) => return Restore::Done(entries),
+            Err(ReplaceError::RolledBack(e)) => e,
+            Err(ReplaceError::Broken(e)) => return Restore::Fatal(e),
+        },
+    };
+    // 不在下次启动时反复尝试覆盖用户随后产生的数据。删不掉就不能继续写库。
+    match fs::remove_file(&marker) {
+        Ok(()) => Restore::Failed(failure),
+        Err(_) => Restore::Fatal(error(ErrorCode::Database).with_detail(format!(
+            "恢复备份失败，且无法删除待恢复的备份包 {}。为避免下次启动覆盖新数据，程序暂不打开资料库。请关闭程序，删除这个文件后再启动",
+            marker.display()
+        ))),
     }
-    result
 }
 
 #[cfg(test)]
@@ -600,6 +624,36 @@ mod tests {
         );
         assert!(!data.join(PENDING).exists());
         assert!(s.backup_startup().unwrap().failed);
+    }
+
+    /// 待恢复包被占用、无法改名也无法删除：不能打开主库，否则解锁后下次启动会覆盖期间的新数据。
+    #[cfg(windows)]
+    #[test]
+    fn undeletable_pending_package_stops_startup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = TempDir::new().unwrap();
+        let data = tmp.path().join("data");
+        {
+            let state = open(&data);
+            queue_restore(&state.service().unwrap());
+        }
+        // 只允许其他进程读取：能预检，但不能改名或删除。
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(data.join(PENDING))
+            .unwrap();
+        {
+            let state = open(&data);
+            assert!(state.service().is_err());
+        }
+        assert!(data.join(PENDING).exists());
+        drop(held);
+        // 期间没有写入，解锁后照常完成恢复。
+        let state = open(&data);
+        let s = state.service().unwrap();
+        assert_eq!(s.get_backup_value("synthetic").unwrap(), None);
+        assert!(!data.join(PENDING).exists());
     }
 
     #[test]
