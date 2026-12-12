@@ -23,7 +23,10 @@ export function Cover({
     <div className={`cover-image cover-${card.status} cover-fit-${fit}`}>
       <CoverPicture
         key={card.primaryEditionId + ":" + card.coverRev}
-        card={card}
+        id={card.primaryEditionId}
+        rev={store.coverRevision(card)}
+        title={card.title}
+        format={card.format}
         store={store}
         preview={preview}
         large={large}
@@ -38,20 +41,25 @@ export function Cover({
   );
 }
 
-function CoverPicture({
-  card,
+export function CoverPicture({
+  id,
+  rev,
+  title,
+  format,
   store,
   preview,
   large,
 }: {
-  card: WorkCard;
+  id: EditionId;
+  rev: string;
+  title: string;
+  format: WorkCard["format"];
   store: LibraryStore;
   preview?: PreviewCover;
   large?: boolean;
 }) {
-  const id = card.primaryEditionId;
   const [image, setImage] = useState(() => ({
-    rev: store.coverRevision(card),
+    rev,
     failed: false,
     attempt: 0,
   }));
@@ -75,8 +83,8 @@ function CoverPicture({
   if (image.failed) {
     return (
       <div className="cover-placeholder" aria-label="封面暂不可用">
-        <Icon name={card.format === "folder" ? "folder" : "file"} />
-        <span>{formatLabels[card.format]}</span>
+        <Icon name={format === "folder" ? "folder" : "file"} />
+        <span>{formatLabels[format]}</span>
       </div>
     );
   }
@@ -84,7 +92,7 @@ function CoverPicture({
     <img
       key={image.attempt}
       className="cover-picture"
-      alt={large ? card.title + "的封面" : ""}
+      alt={large ? title + "的封面" : ""}
       loading={large ? "eager" : "lazy"}
       decoding="async"
       src={preview ? preview(id, image.rev) : coverUrl(id, image.rev)}

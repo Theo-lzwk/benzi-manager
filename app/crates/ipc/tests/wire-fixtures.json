@@ -148,6 +148,9 @@
     "logLevel": "info",
     "suggestAutoAccept": ["ip"]
   },
+  "DuplicatesListArgs": { "kind": null, "includeIgnored": true },
+  "DuplicatesIgnoreArgs": { "kind": "versions", "key": "1", "members": [1,2] },
+  "DuplicatesUnignoreArgs": { "kind": "versions", "key": "1", "members": [1,2] },
   "StatsArgs": { "utcOffsetMinutes": 120 },
   "StatsOverview": {
     "works": 0, "editions": 0, "pages": 0, "bytes": 0, "missingEditions": 0,

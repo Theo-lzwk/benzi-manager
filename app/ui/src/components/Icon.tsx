@@ -14,6 +14,7 @@ const paths = {
   file: "M6 3h8l4 4v14H6z M14 3v5h4 M12 10v3m0 2v2",
   meaning: "M4 4h6v6H4z M14 14h6v6h-6z M7 10v7h7 M10 7h7v7",
   history: "M3 12a9 9 0 1 1 2.6 6.4 M3 5v7h7 M12 7v5l4 2",
+  duplicates: "M8 8h12v13H8z M16 5V3H4v13h1",
   stats: "M3 3v18h18 M8 17v-5 M13 17V7 M18 17v-8",
   settings:
     "M10 3h4l.7 2.5 1.6.9 2.5-.7 2 3.5-1.8 1.8v2l1.8 1.8-2 3.5-2.5-.7-1.6.9L14 21h-4l-.7-2.5-1.6-.9-2.5.7-2-3.5L5 13v-2L3.2 9.2l2-3.5 2.5.7 1.6-.9z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",

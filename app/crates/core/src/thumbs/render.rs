@@ -14,6 +14,7 @@ pub struct RenderedCover {
     pub width: u32,
     pub height: u32,
     pub bytes: Vec<u8>,
+    pub dhash: i64,
 }
 
 #[derive(Debug, Error)]
@@ -182,6 +183,24 @@ pub fn render_cover(bytes: &[u8], size: u32, quality: u8) -> Result<RenderedCove
     Ok(RenderedCover {
         width,
         height,
+        dhash: cached_hash(&encoded)?,
         bytes: encoded.to_vec(),
     })
+}
+
+// 统一从最终缓存的 WebP 计算，避免有损编码影响新旧封面比较。
+pub(super) fn cached_hash(bytes: &[u8]) -> Result<i64, ThumbError> {
+    let gray = decode_webp(bytes)?.into_luma8();
+    let small = image::imageops::resize(&gray, 9, 8, image::imageops::FilterType::Triangle);
+    let mut bits = 0u64;
+    for row in small.rows() {
+        let mut previous = 0;
+        for (x, pixel) in row.enumerate() {
+            if x > 0 {
+                bits = (bits << 1) | u64::from(previous > pixel[0]);
+            }
+            previous = pixel[0];
+        }
+    }
+    Ok(bits as i64)
 }
