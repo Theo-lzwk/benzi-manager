@@ -424,6 +424,8 @@ wire_structs! {
     AddRootArgs { path: String }
     RemoveRootArgs { root_id: RootId }
     RescanArgs { root_id: RootId, mode: ScanMode }
+    TextGlossArgs { texts: Vec<String> }
+    Segment { text: String, gloss: Option<String> }
     CardsArgs { ids: Vec<WorkId> }
     WorkArgs { work_id: WorkId }
     SetRatingArgs {
