@@ -1,0 +1,199 @@
+//! 仅允许把单个已校验的本地项目移到回收站。
+use std::{io, path::Path};
+
+/// 测试只注入记录调用的替身。
+pub trait Recycle {
+    /// 不支持回收时必须失败。
+    fn recycle(&self, path: &Path) -> io::Result<()>;
+}
+
+/// Windows Shell 回收站。
+pub struct SystemRecycle;
+
+impl Recycle for SystemRecycle {
+    #[cfg(not(windows))]
+    fn recycle(&self, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(windows)]
+    fn recycle(&self, path: &Path) -> io::Result<()> {
+        use windows::{
+            core::HSTRING,
+            Win32::{System::Com::*, UI::Shell::*},
+        };
+        // Shell 使用普通盘符路径。拒绝会被 Win32 重新解释的名字和网络路径。
+        let path = path
+            .to_str()
+            .and_then(|p| p.strip_prefix(r"\\?\"))
+            .filter(|p| {
+                p.as_bytes().get(1..3) == Some(b":\\")
+                    && !p.split('\\').any(|s| s.ends_with([' ', '.']))
+            })
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let name = HSTRING::from(path);
+        // SAFETY: 在当前写线程上配对初始化/释放 STA，所有 COM 对象在释放前
+        // 析构。name 在创建 Shell 项期间有效，只提交一个项目且不递归解析联接点。
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let result = (|| -> windows::core::Result<bool> {
+                let item: IShellItem = SHCreateItemFromParsingName(&name, None)?;
+                let op: IFileOperation =
+                    CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+                op.SetOperationFlags(
+                    FOFX_RECYCLEONDELETE
+                        | FOFX_EARLYFAILURE
+                        | FOF_NO_UI
+                        | FOF_NO_CONNECTED_ELEMENTS
+                        | FOF_NORECURSEREPARSE,
+                )?;
+                let outcome = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
+                    windows::Win32::Foundation::E_ABORT.0,
+                ));
+                let sink: IFileOperationProgressSink = guard::RecycleOnly(outcome.clone()).into();
+                op.DeleteItem(&item, &sink)?;
+                op.PerformOperations()?;
+                let aborted = op.GetAnyOperationsAborted()?.as_bool();
+                let status =
+                    windows_core::HRESULT(outcome.load(std::sync::atomic::Ordering::Acquire));
+                status.ok()?;
+                Ok(!aborted && status.0 == 0)
+            })();
+            CoUninitialize();
+            match result {
+                Ok(true) => Ok(()),
+                Err(e) if e.code().0 as u32 == 0x80070020 => {
+                    Err(io::ErrorKind::ResourceBusy.into())
+                }
+                _ => Err(io::ErrorKind::Other.into()),
+            }
+        }
+    }
+}
+
+// Shell 可能因磁盘策略或容量限制改变操作。缺少回收标志时在执行前中止，
+// 并单独记录这个项目的结果，不能只依据 PerformOperations 的返回值提交。
+#[cfg(windows)]
+mod guard {
+    use std::sync::{
+        atomic::{AtomicI32, Ordering},
+        Arc,
+    };
+    use windows::Win32::{
+        Foundation::E_ABORT,
+        UI::Shell::{
+            IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
+            TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        },
+    };
+    use windows_core::{implement, Ref, Result, HRESULT, PCWSTR};
+
+    #[implement(IFileOperationProgressSink)]
+    pub(super) struct RecycleOnly(pub(super) Arc<AtomicI32>);
+
+    #[allow(non_snake_case)]
+    impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
+        fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                return Err(E_ABORT.into());
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            status: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            self.0.store(status.0, Ordering::Release);
+            Ok(())
+        }
+        fn StartOperations(&self) -> Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostRenameItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+        ) -> Result<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostMoveItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+        ) -> Result<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostCopyItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostNewItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: &PCWSTR,
+            _: u32,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+    }
+}

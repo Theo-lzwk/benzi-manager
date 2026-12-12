@@ -45,3 +45,78 @@
   cursor: pointer;
   padding-block: 12px;
 }
+
+.duplicate-group header strong {
+  margin-right: auto;
+}
+.duplicate-group {
+  cursor: pointer;
+}
+.comparison {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  padding: 16px;
+  gap: 12px;
+}
+.comparison [aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.comparison-columns {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow-x: auto;
+}
+.comparison-column {
+  flex: 1 0 max(25%, 285px);
+  min-width: 0;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+.comparison .duplicate-member {
+  padding: 10px;
+  margin: 0;
+  gap: 8px;
+  font-size: 13px;
+  max-height: 46%;
+  overflow: auto;
+  flex-shrink: 0;
+}
+.comparison .duplicate-actions {
+  gap: 5px;
+}
+.comparison .duplicate-member button {
+  font-size: 12px;
+  padding: 5px;
+}
+.comparison-pages {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overflow-anchor: none;
+  padding-inline: 6px;
+  scrollbar-gutter: stable;
+}
+.comparison-pages > [role="alert"] {
+  overflow-wrap: anywhere;
+}
+.comparison-grid {
+  display: grid;
+}
+.comparison-grid figure {
+  margin: 4px;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 22px;
+  text-align: center;
+  font-size: 12px;
+}
+.comparison-grid img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--panel);
+}

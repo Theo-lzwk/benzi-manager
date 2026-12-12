@@ -119,7 +119,11 @@ function dismissLayer() {
     );
     return true;
   }
-  if (root === document) return false;
+  if (root === document) {
+    const back = document.querySelector<HTMLButtonElement>(".comparison-back");
+    back?.click();
+    return !!back;
+  }
   root.dispatchEvent(new Event("cancel", { cancelable: true }));
   return true;
 }

@@ -55,6 +55,8 @@ afterEach(() => {
 const fields = [
   ["theme", "主题", "浅色", "light"],
   ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
+  ["duplicates.confirmDelete", "删除重复作品前确认", null, "false"],
+  ["duplicates.size", "对比缩略图大小", "大", "large"],
   ["coverFit", "封面显示方式", "完整", "contain"],
   ["display.fullTitles", "显示完整标题", null, "true"],
   ["search.expandIp", "搜索包括关联原作", null, "false"],

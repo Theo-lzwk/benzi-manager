@@ -6,16 +6,55 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
-import { EVENTS } from "../../ipc";
+import { EVENTS, type DuplicateGroup } from "../../ipc";
 import { emitMockEvent } from "../../ipc/mockEvents";
 import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
 let lifetime: AbortController;
-async function mount(count = 6) {
+async function mount(count = 6, fail?: string) {
   lifetime = new AbortController();
-  const invoke = vi.fn(createLibraryMock(count, lifetime.signal));
+  const mock = createLibraryMock(count, lifetime.signal);
+  let third = fail === "triple";
+  const invoke = vi.fn(async (...args: Parameters<typeof mock>) => {
+    if (args[0] === fail)
+      throw {
+        code: "busy",
+        message: "文件被占用",
+        detail: null,
+        retryable: true,
+      };
+    if (third && args[0] === "edition_trash") {
+      third = false;
+      return null;
+    }
+    const result = await mock(...args);
+    if (third && args[0] === "duplicates_list") {
+      const group = (result as DuplicateGroup[])[0];
+      group.members.push({
+        ...group.members[0],
+        editionId: 7,
+        title: "合成第三版",
+      });
+      group.memberIds.push(7);
+    }
+    if (
+      args[0] === "edition_open" &&
+      fail === "second" &&
+      (result as { editionId: number }).editionId === 2
+    )
+      throw {
+        code: "root_offline",
+        message: "根目录离线",
+        detail: null,
+        retryable: true,
+      };
+    if (args[0] === "edition_open")
+      return { ...(result as object), pageCount: 300 };
+    return result;
+  });
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App preview={previewCover} />);
   fireEvent.click(
@@ -29,6 +68,7 @@ async function mount(count = 6) {
   return invoke;
 }
 afterEach(() => {
+  vi.unstubAllGlobals();
   lifetime.abort();
   cleanup();
   clearMocks();
@@ -95,4 +135,141 @@ test("没有重复组时不显示侧栏数字", async () => {
       .getByRole("button", { name: "重复作品" })
       .querySelector(".sidebar-count"),
   ).toBeNull();
+});
+
+test("对比入口、版本信息、虚拟页面、同步滚动与三种返回方式", async () => {
+  const invoke = await mount();
+  const visibility = new Map<Element, (visible: boolean) => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(
+        private callback: (entries: { isIntersecting: boolean }[]) => void,
+      ) {}
+      observe(el: Element) {
+        visibility.set(el, (visible) =>
+          this.callback([{ isIntersecting: visible }]),
+        );
+      }
+      disconnect() {}
+    },
+  );
+  const list = document.querySelector<HTMLElement>(".duplicates-page")!;
+  list.scrollTop = 102;
+  fireEvent.click(screen.getByText("对比"));
+  const view = within(screen.getByRole("region", { name: "版本对比" }));
+  expect(view.getAllByText("建议保留")).toHaveLength(1);
+  expect(view.getAllByText(/中文.*无修正/)).toHaveLength(2);
+  expect(view.getAllByText(/加入于/)).toHaveLength(2);
+  expect(view.getAllByText("阅读")).toHaveLength(2);
+  expect(view.getAllByText("在资源管理器中显示")).toHaveLength(2);
+  await waitFor(() =>
+    expect(document.querySelectorAll(".comparison-grid")).toHaveLength(2),
+  );
+  expect(invoke).toHaveBeenCalledWith("edition_open", {
+    args: { editionId: 2 },
+  });
+  const [a, b] = Array.from(
+    document.querySelectorAll<HTMLElement>(".comparison-pages"),
+  );
+  for (const el of [a, b])
+    Object.defineProperties(el, {
+      clientHeight: { value: 200 },
+      clientWidth: { value: 250 },
+      scrollHeight: { value: el === a ? 30200 : 15200 },
+    });
+  fireEvent.scroll(a);
+  expect(a.querySelector("img")).toBeNull();
+  act(() => visibility.get(a)!(true));
+  const first = a.querySelector("img")!;
+  expect(first.hasAttribute("src")).toBe(true);
+  expect(a.querySelectorAll("img")).toHaveLength(4);
+  a.scrollTop = 15000;
+  fireEvent.scroll(a);
+  expect(b.scrollTop).toBe(7500);
+  act(() => visibility.get(a)!(false));
+  expect(a.querySelector("img")).toBeNull();
+  act(() => visibility.get(a)!(true));
+  expect(first.hasAttribute("src")).toBe(false);
+  expect(a.querySelectorAll("img").length).toBeLessThan(10);
+  fireEvent.click(view.getByText("同步滚动"));
+  a.scrollTop = 3000;
+  fireEvent.scroll(a);
+  expect(b.scrollTop).toBe(7500);
+  fireEvent.click(view.getByText("大"));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(list.hidden).toBe(false);
+  expect(list.scrollTop).toBe(102);
+  fireEvent.click(document.querySelector(".duplicate-group")!);
+  expect(screen.getByText("大").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.mouseDown(window, { button: 3 });
+  expect(list.hidden).toBe(false);
+  fireEvent.click(screen.getByText("对比"));
+  fireEvent.click(screen.getByText("← 返回"));
+  expect(list.hidden).toBe(false);
+});
+test("离线列独立提示", async () => {
+  await mount(6, "second");
+  fireEvent.click(screen.getByText("对比"));
+  await screen.findByText("根目录离线");
+  expect(document.querySelectorAll(".comparison-grid")).toHaveLength(1);
+});
+test("取消不删除，确认后自动返回，跳过确认可在设置中恢复", async () => {
+  const invoke = await mount();
+  fireEvent.click(screen.getAllByText("删除")[0]);
+  const dialog = within(screen.getByRole("dialog"));
+  dialog.getByText(/文件会移到 Windows 回收站，可以在回收站里还原/);
+  fireEvent.click(dialog.getByText("以后不再询问"));
+  fireEvent.click(dialog.getByText("取消"));
+  expect(invoke.mock.calls.some((c) => c[0] === "edition_trash")).toBe(false);
+  fireEvent.click(screen.getByText("对比"));
+  fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
+  fireEvent.click(screen.getByText("以后不再询问"));
+  fireEvent.click(screen.getByText("移到回收站"));
+  await screen.findByText("已移到回收站");
+  expect(screen.queryByText("← 返回")).toBeNull();
+  expect(screen.getByText("完全相同（0）")).toBeTruthy();
+  expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).toBe(
+    "false",
+  );
+  expect(invoke).toHaveBeenCalledWith("edition_trash", {
+    args: { editionId: 1 },
+  });
+  fireEvent.click(screen.getByText("同一作品的多个版本（1）"));
+  fireEvent.click(screen.getAllByText("删除")[0]);
+  await screen.findByText("同一作品的多个版本（0）");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  fireEvent.click(
+    await screen.findByRole("switch", { name: "删除重复作品前确认" }),
+  );
+  expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).toBe(
+    "true",
+  );
+});
+test("删除失败不改列表或偏好", async () => {
+  await mount(6, "edition_trash");
+  fireEvent.click(screen.getAllByText("删除")[0]);
+  fireEvent.click(screen.getByText("以后不再询问"));
+  fireEvent.click(screen.getByText("移到回收站"));
+  await screen.findByText("文件被占用");
+  expect(screen.getAllByText("删除")).toHaveLength(2);
+  expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).not.toBe(
+    "false",
+  );
+});
+
+test("三个版本回收一个后继续对比剩下两列", async () => {
+  const invoke = await mount(7, "triple");
+  fireEvent.click(screen.getByText("对比"));
+  const view = within(screen.getByRole("region", { name: "版本对比" }));
+  expect(view.getAllByText("删除")).toHaveLength(3);
+  fireEvent.click(view.getAllByText("删除")[2]);
+  fireEvent.click(screen.getByText("移到回收站"));
+  await screen.findByText("已移到回收站");
+  expect(invoke).toHaveBeenCalledWith("edition_trash", {
+    args: { editionId: 7 },
+  });
+  expect(view.getAllByText("删除")).toHaveLength(2);
+  expect(view.queryByText("合成第三版")).toBeNull();
 });
