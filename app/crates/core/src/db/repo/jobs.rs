@@ -10,7 +10,7 @@ text_enum! {
     JobKind {
         Fingerprint => "fingerprint", Cover => "cover", ScanFull => "scan_full",
         ScanIncremental => "scan_incremental", Verify => "verify",
-        ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc",
+        ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc", Backup => "backup",
         SuggestTags => "suggest_tags", RestoreIndex => "restore_index",
     }
 }

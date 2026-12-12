@@ -91,6 +91,18 @@ macro_rules! tauri_command {
             })
         }
     };
+    (restart_command $name:ident($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name<R: Runtime>(
+            app: tauri::AppHandle<R>,
+            state: State<'_, AppState>,
+            args: $args,
+        ) -> Result<$returns, IpcError> {
+            background(state.service()?, move |service| service.$name(args)).await?;
+            app.request_restart();
+            Ok(())
+        }
+    };
     (settings_command $name:ident($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn $name(
