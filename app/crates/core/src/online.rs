@@ -96,15 +96,19 @@ pub fn namespace(ns: &str, raw: &str) -> Option<Ns> {
     {
         return None;
     }
+    // 用户 12-13：除未成年标签外都导入（S003 D6.3 §10.2.3）。
     match (ns, key) {
-        ("parody", "original") | ("language", "translated" | "rewrite") => None,
+        ("parody", "original") => Some(Ns::Attribute),
         ("parody", _) => Some(Ns::Ip),
         ("character", _) => Some(Ns::Character),
-        ("artist", _) => Some(Ns::Author),
+        ("artist" | "cosplayer", _) => Some(Ns::Author),
         ("group", _) => Some(Ns::Circle),
-        ("language", "speechless" | "text cleaned") => Some(Ns::Attribute),
+        ("language", "translated" | "rewrite" | "speechless" | "text cleaned") => {
+            Some(Ns::Attribute)
+        }
         ("language", _) => Some(Ns::Language),
-        ("female" | "male" | "mixed" | "other", _) => Some(Ns::Content),
+        ("female" | "male" | "mixed" | "other" | "location" | "temp", _) => Some(Ns::Content),
+        ("reclass", _) => Some(Ns::Attribute),
         _ => None,
     }
 }
@@ -282,11 +286,16 @@ impl<'a> Classifier<'a> {
         if let Some(id) = names.clone().find_map(|s| self.find(n, s)) {
             return Target::Existing(id);
         }
-        let canonical = names.find_map(|s| match n {
-            Ns::Ip => naming::canonical_ip(s),
-            Ns::Content => naming::dictionary::canonical_content(s),
-            _ => None,
-        });
+        // parody:original 固定归属性「原创」，不随词表和显示名设置变化。
+        let canonical = if ns == "parody" && normalize(raw).trim() == "original" {
+            Some("原创")
+        } else {
+            names.find_map(|s| match n {
+                Ns::Ip => naming::canonical_ip(s),
+                Ns::Content => naming::dictionary::canonical_content(s),
+                _ => None,
+            })
+        };
         if let Some(id) = canonical.and_then(|s| self.find(n, s)) {
             return Target::Existing(id);
         }
