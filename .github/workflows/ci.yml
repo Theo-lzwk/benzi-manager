@@ -4,7 +4,19 @@ on:
   push:
     branches:
       - main
-      - "task/**"
+    # 只改文档、规格、审查记录时不跑；本地合并前已跑同样的门禁。
+    paths-ignore:
+      - "**/*.md"
+      - "review/**"
+      - "本子管理器/**"
+      - "LICENSE"
+      - ".gitignore"
+  workflow_dispatch:
+
+# 新的推送到来时取消同一分支上还在跑的旧检查。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
