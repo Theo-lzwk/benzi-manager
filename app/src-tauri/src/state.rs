@@ -157,14 +157,24 @@ impl AppState {
         data_ready(&info.data_dir);
         let lock = paths::lock(&info.data_dir).inspect_err(|e| report_error("锁定数据目录", e))?;
         let restore_failed = match crate::backup::apply_pending(&info.data_dir, probe.as_ref()) {
-            Ok(Some(restored)) => {
+            crate::backup::Restore::Done(restored) => {
                 entries = restored;
                 false
             }
-            Ok(None) => false,
-            Err(e) => {
+            crate::backup::Restore::Nothing => false,
+            crate::backup::Restore::Failed(e) => {
                 report_error("恢复备份", &e);
                 true
+            }
+            crate::backup::Restore::Fatal(e) => {
+                // 数据目录不可信：不打开主库，避免新建空库或继续写入。
+                report_error("恢复备份", &e);
+                drop(lock);
+                let schema_version = paths::read_existing_db(&info.data_dir.join("library.db"))
+                    .ok()
+                    .and_then(|db| paths::schema_version(&db).ok())
+                    .unwrap_or_default();
+                return Ok(Self::fault(info, schema_version, e));
             }
         };
         let library = LibraryDb::open(&info.data_dir)
