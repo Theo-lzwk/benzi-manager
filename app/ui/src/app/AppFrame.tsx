@@ -553,6 +553,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {showDuplicates && (
                 <DuplicatesPage
+                  store={store}
                   groups={duplicates.value}
                   error={duplicates.error}
                   reload={duplicates.reload}
