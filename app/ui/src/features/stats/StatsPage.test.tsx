@@ -38,8 +38,9 @@ function mount(data: StatsOverview) {
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
   const buttons = nav.getAllByRole("button");
   const entry = nav.getByRole("button", { name: "数据统计" });
-  expect(buttons[buttons.indexOf(entry) - 1]).toBe(
-    nav.getByRole("button", { name: "阅读历史" }),
+  // §8.5：数据统计排在「文件夹」组之后。
+  expect(buttons.indexOf(entry)).toBeGreaterThan(
+    buttons.indexOf(nav.getByRole("button", { name: "文件夹含义" })),
   );
   fireEvent.click(entry);
   return invoke;

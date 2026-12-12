@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { commands } from "../../ipc";
+import { commands, type TagDto } from "../../ipc";
 import { useResource } from "../../state/useResource";
 import { AutoAcceptSettings } from "./AutoAcceptSettings";
 import { ExistingTags } from "./ExistingTags";
 import { TagAliases } from "./TagAliases";
 
 export function TagSettingsPage({
+  onFilterTag,
   libraryRevision,
   refreshSuggestions,
 }: {
+  onFilterTag: (tag: TagDto) => void;
   libraryRevision: number;
   refreshSuggestions: () => void;
 }) {
@@ -30,6 +32,7 @@ export function TagSettingsPage({
         changed={changed}
       />
       <ExistingTags
+        onFilterTag={onFilterTag}
         aliases={aliases.value}
         revision={revision + libraryRevision}
         changed={changed}
