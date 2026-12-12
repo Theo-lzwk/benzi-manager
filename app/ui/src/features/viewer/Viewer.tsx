@@ -246,9 +246,9 @@ export function Viewer({
     setZoom((value) => {
       const current = value ?? scale;
       return step > 0
-        ? (levels.find((level) => level > current + 0.001) ?? 400)
+        ? (levels.find((level) => level > current + 0.001) ?? value)
         : ([...levels].reverse().find((level) => level < current - 0.001) ??
-            25);
+            value);
     });
   }
   const wanted = useMemo(() => {
@@ -336,12 +336,15 @@ export function Viewer({
       else changeZoom(event.key === "-" ? -1 : 1);
       return;
     }
+    const slider =
+      target instanceof HTMLInputElement && target.type === "range";
     if (
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
       (target instanceof Element &&
-        target.closest("input, textarea, select")) ||
+        target.closest("input, textarea, select") &&
+        !(slider && ["Escape", "F11"].includes(event.key))) ||
       hasEditingMenu(target) ||
       (event.key === " " && target instanceof HTMLButtonElement)
     )

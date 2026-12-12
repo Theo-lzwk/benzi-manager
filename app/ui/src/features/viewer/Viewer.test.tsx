@@ -489,6 +489,36 @@ test("固定工具栏后两处控件保持显示，图标按钮均有提示和�
   expect(progress?.getAttribute("data-hidden")).toBe("true");
 });
 
+test("适应比例超出手动档位时，缩放不会反向跳档", async () => {
+  await open();
+  const stage = viewport();
+  stage.dataset.scale = "12";
+  fireEvent.click(button("缩小"));
+  expect(button("切换适应方式，当前适应窗口")).toBeTruthy();
+  fireEvent.click(button("放大"));
+  expect(button("切换适应方式，当前25%")).toBeTruthy();
+  press("f");
+  stage.dataset.scale = "500";
+  fireEvent.click(button("放大"));
+  expect(button("切换适应方式，当前适应窗口")).toBeTruthy();
+  fireEvent.click(button("缩小"));
+  expect(button("切换适应方式，当前400%")).toBeTruthy();
+});
+
+test("进度条有焦点时保留方向键，F11 和 Esc 仍可用", async () => {
+  const { onClose } = await open();
+  const slider = screen.getByRole("slider");
+  act(() => slider.focus());
+  expect(fireEvent.keyDown(slider, { key: "ArrowRight" })).toBe(true);
+  await act(async () => press("F11"));
+  expect(button("退出全屏")).toBeTruthy();
+  await act(async () => press("Escape"));
+  expect(button("全屏")).toBeTruthy();
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => press("Escape"));
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 test("F11 调用全屏，第一次 Esc 退出全屏，第二次 Esc 才关闭", async () => {
   const { invoke, onClose } = await open();
   await act(async () => press("F11"));
