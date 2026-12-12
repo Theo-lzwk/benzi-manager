@@ -49,7 +49,18 @@ async function open(
 ) {
   const onClose = vi.fn();
   const writes: ProgressArgs[] = [];
+  let saved: number | undefined;
   const invoke = vi.fn((name, payload) => {
+    if (name === "favorites_of_edition")
+      return saved === undefined ? [] : [{ id: 1, page: saved }];
+    if (name === "favorites_add") {
+      saved = (payload as { args: ProgressArgs }).args.page;
+      return { id: 1, page: saved };
+    }
+    if (name === "favorites_remove") {
+      saved = undefined;
+      return null;
+    }
     if (name === "edition_open") {
       expect(payload).toEqual({ args: { editionId } });
       return { editionId, pageCount, startPage, rev };
@@ -91,6 +102,30 @@ async function open(
   return { ...viewer, writes, onClose, invoke };
 }
 
+test("书签菜单和 B 切换收藏、显示实心图标并从本作品收藏跳页", async () => {
+  const { invoke } = await open();
+  fireEvent.click(button("书签"));
+  fireEvent.click(screen.getByRole("menuitem", { name: /收藏这一页/ }));
+  const mark = await screen.findByRole("img", { name: "已收藏" });
+  expect(mark.getAttribute("fill")).toBe("currentColor");
+  expect(invoke).toHaveBeenCalledWith("favorites_add", {
+    args: { editionId, page: 3 },
+  });
+  press("End");
+  expectPage(8);
+  fireEvent.click(button("书签"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "第 4 页" }));
+  expectPage(4);
+  fireEvent.click(button("书签"));
+  fireEvent.click(screen.getByRole("menuitem", { name: /取消收藏/ }));
+  await act(async () => {});
+  expect(screen.queryByRole("img", { name: "已收藏" })).toBeNull();
+  await act(async () => press("b"));
+  expect(screen.getByRole("img", { name: "已收藏" })).toBeTruthy();
+  await act(async () => press("B"));
+  expect(screen.queryByRole("img", { name: "已收藏" })).toBeNull();
+});
+
 function press(key: string) {
   fireEvent.keyDown(document.activeElement ?? document.body, { key });
 }
@@ -108,6 +143,16 @@ function expectPage(page: number) {
 const viewport = () => screen.getByRole("region", { name: "阅读页面" });
 const range = (label: string) =>
   screen.getByText("[" + label.replace("–", "-") + "/8]");
+
+test("双页从第二页恢复时 B 收藏阅读方向的第一页", async () => {
+  writeUiPref("reader.spread", "double");
+  writeUiPref("reader.direction", "rtl");
+  const { invoke } = await open(4);
+  await act(async () => press("b"));
+  expect(invoke).toHaveBeenCalledWith("favorites_add", {
+    args: { editionId, page: 3 },
+  });
+});
 
 test("双页封面单独，RTL 以右页为先，预加载前后各一屏", async () => {
   writeUiPref("reader.spread", "double");

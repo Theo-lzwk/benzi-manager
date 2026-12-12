@@ -768,7 +768,7 @@ fn alias_dto(alias: tag_aliases::TagAlias) -> Result<wire::TagAliasDto, IpcError
     })
 }
 
-fn check_reader_edition(
+pub(crate) fn check_reader_edition(
     tx: &Transaction<'_>,
     observed: &editions::Edition,
     source: &EditionSource,

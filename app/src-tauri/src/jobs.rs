@@ -327,12 +327,22 @@ fn restore_index(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOu
             return Err(JobError::Code(ErrorCode::Cancelled));
         }
         let removing = service.removing_roots.clone();
-        let (matched, works) = ctx.write_unless_cancelled(move |tx| {
+        let ((matched, works), favorites_changed) = ctx.write_unless_cancelled(move |tx| {
             if !active_root(tx, &removing, root)? {
                 return Err(DbError::NotFound);
             }
-            benzi_core::index_copy::restore(tx, root, &copy)
+            let count = || {
+                tx.query_row("SELECT count(*) FROM page_favorites", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+            };
+            let before = count()?;
+            let result = benzi_core::index_copy::restore(tx, root, &copy)?;
+            Ok((result, count()? != before))
         })?;
+        if favorites_changed {
+            service.events.send(crate::events::Event::Favorites);
+        }
         service.events.suggestions_changed(&service.db);
         log::info!(
             "索引恢复完成 root={} 对上版本={} 恢复作品={}",

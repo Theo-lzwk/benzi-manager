@@ -161,6 +161,8 @@ fn invokes_every_command_through_the_registered_handler() {
     let (app, window) = mock_app(state);
     for command in COMMANDS {
         let body = match command.args_type() {
+            Some(args) if args == "FavoriteArgs" => json!({"args":{"id":1}}),
+            Some(args) if args == "FavoritesListArgs" => json!({"args":{"offset":0,"limit":10}}),
             Some(args) if args == "TextGlossArgs" => json!({"args":{"texts":["メイド"]}}),
             Some(args) if args == "PageCopyArgs" => {
                 json!({"args":{"editionId":1,"page":0,"dir":"synthetic"}})
@@ -224,7 +226,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        5
+        6
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -302,7 +304,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        5
+        6
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1565,7 +1567,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        5
+        6
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -3271,6 +3273,112 @@ impl VolumeProbe for ScanTestProbe {
     fn volume_of(&self, path: &Path) -> Result<VolumeInfo, PlatformError> {
         benzi_platform::volume_of(path)
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn favorites_round_trip_and_relocate_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("synthetic");
+    for (folder, names) in [
+        ("a", vec!["1", "2", "3"]),
+        ("b", vec!["2", "4"]),
+        ("c", vec!["3"]),
+    ] {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        for name in names {
+            fs::write(dir.join(format!("{name}.bmp")), synthetic_bmp()).unwrap();
+        }
+    }
+    let (mount, rel) = benzi_platform::split_volume_path(&root.canonicalize().unwrap()).unwrap();
+    let probe = Arc::new(ScanTestProbe {
+        volume: benzi_platform::MountedVolume { mount, serial: 42 },
+        pause: Default::default(),
+    });
+    let (changed, events) = mpsc::channel();
+    let state = AppState::open_with_probe(
+        app_config(&tmp.path().join("data")),
+        move |event| {
+            if matches!(event, crate::events::Event::Favorites) {
+                let _ = changed.send(());
+            }
+        },
+        probe,
+    )
+    .unwrap();
+    let service = state.service().unwrap();
+    service.db.write(move |tx| {
+        tx.execute_batch("INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,42,0);
+        INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'Synthetic','synthetic',0,0);")?;
+        tx.execute("INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES(1,1,?1,'Synthetic',0)",[rel])?;
+        tx.execute_batch("INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,page_count,added_at,updated_at,seen_scan_id)
+        VALUES(1,1,1,'a','a','folder',100,0,3,0,0,0),(2,1,1,'b','b','folder',100,0,2,0,0,0),(3,1,1,'c','c','folder',100,0,1,0,0,0);")?;
+        Ok(())
+    }).unwrap();
+    let (_app, window) = mock_app(state);
+    let add = |edition, page| {
+        call::<FavoriteDto>(
+            &window,
+            "favorites_add",
+            json!({"args":{"editionId":edition,"page":page}}),
+        )
+    };
+    let list = |offset| {
+        call::<FavoritesPage>(
+            &window,
+            "favorites_list",
+            json!({"args":{"offset":offset,"limit":1}}),
+        )
+    };
+    let open = |id| {
+        call::<Option<FavoriteTarget>>(&window, "favorites_open", json!({"args":{"id":id}}))
+            .map(|t| (t.edition_id.0, t.page))
+    };
+    let change = |sql: &'static str| {
+        service
+            .db
+            .write(move |tx| {
+                tx.execute_batch(sql)?;
+                Ok(())
+            })
+            .unwrap()
+    };
+    let first = add(1, 1);
+    let last = add(1, 2);
+    assert_eq!(first, add(2, 0));
+    assert_eq!(list(0).total, 2);
+    assert_eq!(list(0).items.as_slice(), std::slice::from_ref(&last));
+    assert_eq!(list(1).items.as_slice(), std::slice::from_ref(&first));
+    assert_eq!(open(last.id), Some((1, 2)));
+    let pages: Vec<FavoritePage> = call(
+        &window,
+        "favorites_of_edition",
+        json!({"args":{"editionId":1}}),
+    );
+    assert_eq!(pages.iter().map(|p| p.page).collect::<Vec<_>>(), [1, 2]);
+    change("DELETE FROM editions WHERE id=1");
+    assert_eq!(open(first.id), Some((2, 0)));
+    assert_eq!(open(last.id), Some((3, 0)));
+    change("DELETE FROM editions WHERE id=3");
+    assert_eq!(open(last.id), Some((2, 1)));
+    fs::rename(root.join("b/2.bmp"), root.join("b/5.bmp")).unwrap();
+    assert_eq!(open(first.id), Some((2, 1)));
+    change("UPDATE editions SET status='missing',missing_since=1");
+    assert_eq!(open(last.id), None);
+    assert!(!list(0).items[0].available);
+    call::<()>(&window, "favorites_remove", json!({"args":{"id":last.id}}));
+    assert_eq!(list(0).total, 1);
+    // 两次新增和一次删除，跨版本的重复收藏不发事件。
+    for _ in 0..3 {
+        events.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+    assert!(events.try_recv().is_err());
+    service
+        .db
+        .write(|tx| benzi_core::db::repo::roots::delete(tx, benzi_core::db::repo::RootId(1)))
+        .unwrap();
+    assert_eq!(list(0).total, 0);
 }
 
 #[cfg(windows)]

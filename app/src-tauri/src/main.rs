@@ -5,6 +5,7 @@ mod bench;
 mod dto;
 mod error;
 mod events;
+mod favorites;
 mod folders;
 mod index_copies;
 mod ipc;
@@ -45,6 +46,7 @@ fn main() -> anyhow::Result<()> {
                 let result = match event {
                     Event::Progress(event) => handle.emit("scan:progress", event),
                     Event::Finished(event) => handle.emit("scan:finished", event),
+                    Event::Favorites => handle.emit("favorites:changed", ()),
                     Event::Library(event) => handle.emit("library:changed", event),
                     Event::Suggestions(event) => handle.emit("suggestions:changed", event),
                     Event::Thumbs(event) => handle.emit("thumb:ready", event),

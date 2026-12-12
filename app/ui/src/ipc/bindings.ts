@@ -35,6 +35,18 @@ export type ErrorCode = "invalid_argument" | "not_found" | "already_exists" | "c
 
 export type FacetStatus = "ok" | "missing";
 
+export type FavoriteArgs = { id: number, };
+
+export type FavoriteDto = { id: number, workId: WorkId, workTitle: string, editionId: EditionId | null, page: number, pageName: string, createdAt: number, available: boolean, };
+
+export type FavoritePage = { id: number, page: number, };
+
+export type FavoriteTarget = { editionId: EditionId, page: number, };
+
+export type FavoritesListArgs = { offset: number, limit: number, };
+
+export type FavoritesPage = { total: number, items: Array<FavoriteDto>, };
+
 export type FolderMeaning = "none" | "acquired" | "event" | "rating" | "author" | "circle" | "type" | "personal_tag" | "series" | "single" | "author_container" | "topic_container" | "ignore";
 
 export type FolderNodeDto = { rootId: RootId, relPath: string, name: string, kind: DirKind, bookCount: number, hasChildren: boolean, rule: FolderRuleDto | null, suggested: FolderRuleDto | null, suggestedTags?: Array<string>, };
@@ -297,6 +309,11 @@ export const commands = {
   pagesCopyTo: (args: PageCopyArgs): Promise<PageCopyResult> => call("pages_copy_to", { args }),
   pagesOpenCopyDir: (args: PageCopyResult): Promise<null> => call("pages_open_copy_dir", { args }),
   progressSet: (args: ProgressArgs): Promise<null> => call("progress_set", { args }),
+  favoritesAdd: (args: ProgressArgs): Promise<FavoriteDto> => call("favorites_add", { args }),
+  favoritesRemove: (args: FavoriteArgs): Promise<null> => call("favorites_remove", { args }),
+  favoritesList: (args: FavoritesListArgs): Promise<FavoritesPage> => call("favorites_list", { args }),
+  favoritesOfEdition: (args: EditionArgs): Promise<Array<FavoritePage>> => call("favorites_of_edition", { args }),
+  favoritesOpen: (args: FavoriteArgs): Promise<FavoriteTarget | null> => call("favorites_open", { args }),
   historyList: (args: HistoryArgs): Promise<HistoryPage> => call("history_list", { args }),
   historyDelete: (args: HistoryDeleteArgs): Promise<null> => call("history_delete", { args }),
   historyClear: (): Promise<null> => call("history_clear"),
@@ -319,6 +336,7 @@ export const commands = {
 export const EVENTS = {
   scanProgress: "scan:progress",
   scanFinished: "scan:finished",
+  favoritesChanged: "favorites:changed",
   libraryChanged: "library:changed",
   suggestionsChanged: "suggestions:changed",
   thumbReady: "thumb:ready",
@@ -331,6 +349,7 @@ export const EVENTS = {
 export type EventPayloads = {
   [EVENTS.scanProgress]: ScanProgress;
   [EVENTS.scanFinished]: ScanSummary;
+  [EVENTS.favoritesChanged]: null;
   [EVENTS.libraryChanged]: LibraryChanged;
   [EVENTS.suggestionsChanged]: SuggestionsChanged;
   [EVENTS.thumbReady]: ThumbReady;
