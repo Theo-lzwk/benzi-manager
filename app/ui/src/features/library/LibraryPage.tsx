@@ -119,7 +119,7 @@ export function LibraryPage({
   filters: LibraryFilters;
   scanningFound?: number;
   goToRoots: () => void;
-  open: (id: WorkId) => void;
+  open: (id: WorkId | undefined) => void;
   openViewer: (id: EditionId, title: string) => void;
   preview?: PreviewCover;
 }) {
@@ -290,6 +290,7 @@ export function LibraryPage({
     open: openDetail,
     read: (id: WorkId) => void read(id),
     activate,
+    dismiss: () => open(undefined),
   });
   const { cancel: cancelClick } = clicks;
   useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);

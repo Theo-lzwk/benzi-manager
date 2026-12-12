@@ -769,7 +769,15 @@ export function Viewer({
           <header
             data-tauri-drag-region={frameless ? "" : undefined}
             className="viewer-toolbar viewer-glass"
-            {...controls.control("top", !!panel && panel !== "list")}
+            {...controls.control(
+              "top",
+              panel === "file" ||
+                panel === "info" ||
+                panel === "view" ||
+                panel === "bookmarks" ||
+                panel === "context" ||
+                panel === "detail",
+            )}
           >
             <h2
               data-tauri-drag-region={frameless ? "" : undefined}

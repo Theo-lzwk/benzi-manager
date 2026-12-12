@@ -589,6 +589,21 @@ test("卡片批量请求尚未返回时双击仍可直接打开查看器", async
   expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
 });
 
+test("单击立即打开详情，第二次按下落在详情上仍按双击打开查看器", async () => {
+  const mock = createLibraryMock(3, lifetime.signal);
+  mockIPC(mock, { shouldMockEvents: true });
+  render(<App />);
+  const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
+  const [tile] = await grid.findAllByRole("option");
+  fireEvent.click(tile, { detail: 1 });
+  const detail = await screen.findByRole("dialog", { name: "作品详情" });
+  fireEvent.mouseDown(detail, { button: 0 });
+  fireEvent.mouseUp(document.body, { button: 0 });
+  const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  expect(await viewer.findByRole("slider")).toHaveProperty("value", "1");
+  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+});
+
 test.each(["封面墙", "文字列表"] as const)(
   "%s 右键设为当前项，快捷键可重新打开菜单并执行三个操作",
   async (view) => {
