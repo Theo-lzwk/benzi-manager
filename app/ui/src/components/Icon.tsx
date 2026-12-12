@@ -1,7 +1,11 @@
 import type { SVGProps } from "react";
 
 const paths = {
-  bookmark: "M6 3h12v18l-6-4-6 4z",
+  star: "M12 2l3.1 6.4 7.1 1-5.1 5 1.2 7L12 18l-6.3 3.4 1.2-7-5.1-5 7.1-1z",
+  heart: "M12 21 3 12C-2 5 7-1 12 6 17-1 26 5 21 12Z",
+  minimize: "M4 18h16",
+  maximize: "M4 4h16v16H4z",
+  restore: "M4 8h12v12H4z M8 8V4h12v12h-4",
   library: "M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z",
   list: "M9 5h12 M9 12h12 M9 19h12 M3 5h2 M3 12h2 M3 19h2",
   folder: "M3 7V5h6l3 3h9v12H3z",

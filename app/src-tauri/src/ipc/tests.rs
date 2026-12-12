@@ -62,6 +62,7 @@ fn open_app(data_dir: &Path) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
 fn mock_app(state: AppState) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
     let app = register(mock_builder())
         .manage(state)
+        .manage(crate::window::WindowMode::default())
         .manage(crate::window::CloseRequests::default())
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -161,6 +162,7 @@ fn invokes_every_command_through_the_registered_handler() {
     let (app, window) = mock_app(state);
     for command in COMMANDS {
         let body = match command.args_type() {
+            Some(args) if args == "WindowDecorationsArgs" => json!({"args":{"decorated":false}}),
             Some(args) if args == "FavoriteArgs" => json!({"args":{"id":1}}),
             Some(args) if args == "FavoritesListArgs" => json!({"args":{"offset":0,"limit":10}}),
             Some(args) if args == "TextGlossArgs" => json!({"args":{"texts":["メイド"]}}),
@@ -179,7 +181,11 @@ fn invokes_every_command_through_the_registered_handler() {
             assert_eq!(info.version, "0.1.6-test");
         } else if matches!(
             command.name,
-            "app_log" | "app_open_data_dir" | "app_window_close" | "window_set_fullscreen"
+            "app_log"
+                | "app_open_data_dir"
+                | "app_window_close"
+                | "app_window_decorations"
+                | "window_set_fullscreen"
         ) {
             call::<()>(&window, command.name, body);
         } else if command.name == "window_is_fullscreen" {
@@ -1669,6 +1675,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
 
     let open_body = json!({"args": {"editionId": edition}});
     let reading: OpenEditionResult = call(&window, "edition_open", open_body.clone());
+    assert_eq!(reading.work_id, Some(work));
     assert_eq!((reading.page_count, reading.start_page), (1, 0));
     call::<()>(
         &window,

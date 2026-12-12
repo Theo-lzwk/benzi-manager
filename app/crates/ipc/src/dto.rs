@@ -18,6 +18,12 @@ pub struct WindowCloseArgs {
     pub action: CloseAction,
 }
 
+/// 设置非全屏时的窗口装饰。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WindowDecorationsArgs {
+    pub decorated: bool,
+}
+
 /// 设置主窗口全屏状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -306,6 +312,9 @@ wire_structs! {
         suggested_tags: Option<Vec<String>>,
     }
     OpenEditionResult {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        work_id: Option<WorkId>,
         edition_id: EditionId,
         page_count: u32,
         start_page: u32,
