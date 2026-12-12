@@ -11,6 +11,9 @@ import {
   type FolderNodeDto,
   type FolderRuleArgs,
   type FoldersArgs,
+  type FavoriteDto,
+  type FavoriteArgs,
+  type FavoritesListArgs,
   type HistoryDeleteArgs,
   type HistoryEntry,
   type HistoryPage,
@@ -282,6 +285,20 @@ export function createLibraryMock(
       };
     });
 
+  let nextFavorite = history.length;
+  let favorites: FavoriteDto[] = history.map((h, i) => ({
+    id: i + 1,
+    workId: h.workId,
+    workTitle: h.title,
+    editionId: h.editionId,
+    page: h.endPage,
+    pageName: `${h.endPage + 1}.jpg`,
+    createdAt: h.endedAt,
+    available: h.available,
+  }));
+  function favoritesChanged() {
+    void emitMockEvent(EVENTS.favoritesChanged, null);
+  }
   function jobs(): JobsSummary {
     const phases: JobsSummary["phases"] = [];
     if (scans.size > 0)
@@ -971,6 +988,7 @@ export function createLibraryMock(
         for (const [id, root] of rootOf) {
           if (root !== rootId) continue;
           cards.delete(id);
+          favorites = favorites.filter((f) => f.workId !== id);
           coverQueue.delete(id);
           rootOf.delete(id);
           workTags.delete(id);
@@ -1187,6 +1205,55 @@ export function createLibraryMock(
         card.lastReadAt = Date.now();
         update([editionId]);
         return null;
+      }
+      case "favorites_list": {
+        const { offset, limit } = args as FavoritesListArgs;
+        return {
+          total: favorites.length,
+          items: favorites.slice(offset, offset + limit),
+        };
+      }
+      case "favorites_open": {
+        const f = favorites.find((f) => f.id === (args as FavoriteArgs).id);
+        return f?.available ? { editionId: f.editionId, page: f.page } : null;
+      }
+      case "favorites_of_edition":
+        return favorites
+          .filter((f) => f.editionId === (args as EditionArgs).editionId)
+          .map(({ id, page }) => ({ id, page }))
+          .sort((a, b) => a.page - b.page);
+      case "favorites_remove": {
+        const i = favorites.findIndex(
+          (f) => f.id === (args as FavoriteArgs).id,
+        );
+        if (i >= 0) {
+          favorites.splice(i, 1);
+          favoritesChanged();
+        }
+        return null;
+      }
+      case "favorites_add": {
+        const { editionId, page } = args as ProgressArgs;
+        const card = required(cards.get(editionId), "找不到示例版本");
+        if (page < 0 || page >= card.pageCount)
+          fail("invalid_argument", "页码超出范围");
+        const existing = favorites.find(
+          (f) => f.workId === card.id && f.page === page,
+        );
+        if (existing) return existing;
+        const item = {
+          id: ++nextFavorite,
+          workId: card.id,
+          workTitle: card.title,
+          editionId,
+          page,
+          pageName: `${page + 1}.jpg`,
+          createdAt: Date.now(),
+          available: card.status === "ok",
+        };
+        favorites.unshift(item);
+        favoritesChanged();
+        return item;
       }
       case "history_list":
         return { entries: history, next: null } satisfies HistoryPage;

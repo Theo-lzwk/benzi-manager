@@ -515,6 +515,23 @@ wire_structs! {
         modified_at: Option<i64>,
     }
     ProgressArgs { edition_id: EditionId, page: u32 }
+    FavoriteArgs { #[ts(type = "number")] id: i64 }
+    FavoritesListArgs { offset: u32, limit: u32 }
+    FavoritePage { #[ts(type = "number")] id: i64, page: u32 }
+    FavoriteTarget { edition_id: EditionId, page: u32 }
+    FavoriteDto {
+        #[ts(type = "number")]
+        id: i64,
+        work_id: WorkId,
+        work_title: String,
+        edition_id: Option<EditionId>,
+        page: u32,
+        page_name: String,
+        #[ts(type = "number")]
+        created_at: i64,
+        available: bool,
+    }
+    FavoritesPage { #[ts(type = "number")] total: u64, items: Vec<FavoriteDto> }
     HistoryCursor {
         #[ts(type = "number")]
         ended_at: i64,
