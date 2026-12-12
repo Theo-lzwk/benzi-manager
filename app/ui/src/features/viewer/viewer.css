@@ -361,3 +361,9 @@
     display: none;
   }
 }
+
+/* 适应方式和缩放比例的文字长短不同，固定宽度避免后面的按钮跟着移动。 */
+.viewer-fit-button {
+  min-width: 6.5em;
+  justify-content: center;
+}

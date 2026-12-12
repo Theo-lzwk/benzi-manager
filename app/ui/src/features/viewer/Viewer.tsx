@@ -703,6 +703,7 @@ export function Viewer({
                 </button>
                 <button
                   type="button"
+                  className="viewer-fit-button"
                   aria-label={"切换适应方式，当前" + fitText}
                   title="切换适应方式 (F)"
                   onClick={cycleFit}
