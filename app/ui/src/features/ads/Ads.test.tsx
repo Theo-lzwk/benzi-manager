@@ -1,0 +1,94 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { AdPreferences, HiddenAds } from "./Ads";
+import type { AdSettings } from "../../ipc";
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+test("展开详情广告列表，按原始页码否决", async () => {
+  const invoke = vi.fn((name: string) => (name === "ads_pages" ? [2, 4] : [4]));
+  mockIPC(invoke);
+  const changed = vi.fn();
+  render(<HiddenAds editionId={3} rev="ab" onChange={changed} />);
+  fireEvent.click(await screen.findByText("已隐藏 2 页广告"));
+  expect(screen.getByAltText("第 3 页").getAttribute("src")).toContain(
+    "/page/3/2?v=ab",
+  );
+  await act(async () => fireEvent.click(screen.getAllByText("不是广告")[0]));
+  expect(invoke).toHaveBeenCalledWith("ads_unmark", {
+    args: { editionId: 3, page: 2 },
+  });
+  expect(changed).toHaveBeenCalledWith(3, [4]);
+  expect(screen.getByText("已隐藏 1 页广告")).toBeTruthy();
+});
+
+test("广告设置管理指纹、检查队列、原样传递 JSON", async () => {
+  const settings: AdSettings = {
+    enabled: true,
+    signatures: [
+      {
+        id: 7,
+        group: "示例组",
+        sampleEditionId: 5,
+        samplePage: 2,
+        createdAt: 1000,
+        hits: 3,
+      },
+    ],
+  };
+  const json =
+    '{"version":1,"signatures":[{"hash":9223372036854775807,"group":null}]}';
+  const invoke = vi.fn((name: string) => {
+    if (name === "ads_settings") return { ...settings };
+    if (name === "ads_enable") settings.enabled = false;
+    if (name === "ads_delete") settings.signatures = [];
+    if (name === "ads_export") return json;
+    return null;
+  });
+  mockIPC(invoke);
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+  const blob = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+  render(<AdPreferences />);
+  const toggle = await screen.findByRole("switch", { name: "自动识别广告页" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  await act(async () => fireEvent.click(toggle));
+  expect(invoke).toHaveBeenCalledWith("ads_enable", {
+    args: { enabled: false },
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText("示例组")).toBeTruthy();
+  expect(screen.getByText(/命中 3 次/)).toBeTruthy();
+  expect(screen.getByAltText("样例页")).toBeTruthy();
+  const run = async (name: string) =>
+    act(async () => fireEvent.click(screen.getByRole("button", { name })));
+  await run("检查全部作品");
+  await run("取消检查");
+  expect(invoke.mock.calls.map((c) => c[0])).toContain("ads_scan");
+  expect(invoke.mock.calls.map((c) => c[0])).toContain("ads_cancel");
+  await run("导出指纹库");
+  expect(click).toHaveBeenCalled();
+  expect(await (blob.mock.calls[0][0] as Blob).text()).toBe(json);
+  await run("删除");
+  expect(invoke).toHaveBeenCalledWith("ads_delete", { args: { id: 7 } });
+  expect(screen.queryByText("示例组")).toBeNull();
+  await act(async () =>
+    fireEvent.change(screen.getByLabelText("指纹库 JSON"), {
+      target: { files: [new File([json], "test.json")] },
+    }),
+  );
+  expect(invoke).toHaveBeenCalledWith("ads_import", { args: { json } });
+});

@@ -1,3 +1,4 @@
+import { HiddenAds } from "../ads/Ads";
 import { OnlineLookup } from "../tags/OnlineLookup";
 import { GlossTitle } from "../../components/GlossTitle";
 import { useCallback, useState } from "react";
@@ -46,7 +47,9 @@ export function DetailDrawer({
   refreshSuggestions,
   store,
   preview,
+  onAdsChanged,
 }: {
+  onAdsChanged?: (id: EditionId, pages: number[]) => void;
   workId: WorkId;
   close: () => void;
   onFilterSeries: (series: { seriesId: number; name: string }) => void;
@@ -315,6 +318,18 @@ export function DetailDrawer({
             <h3>
               版本 <span className="muted">{detail.editions.length}</span>
             </h3>
+            {detail.editions.map((e) => (
+              <HiddenAds
+                key={e.id}
+                editionId={e.id}
+                rev={
+                  e.id === card.primaryEditionId
+                    ? card.coverRev
+                    : e.addedAt.toString(16)
+                }
+                onChange={onAdsChanged}
+              />
+            ))}
             <ul className="detail-entries detail-editions">
               {detail.editions.map((edition) => (
                 <li key={edition.id}>

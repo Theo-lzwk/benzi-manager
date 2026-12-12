@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ads;
 pub mod clock;
 pub mod config;
 pub mod db;

@@ -50,6 +50,8 @@ async function open(
   allowCopy = false,
   failFavorite = false,
   failWorkOnce = false,
+  ads: number[] = [],
+  check?: Promise<number[]>,
 ) {
   const onClose = vi.fn();
   let rating: number | null = null;
@@ -112,6 +114,15 @@ async function open(
       saved = undefined;
       return null;
     }
+    if (name === "ads_check" && check)
+      return check.then((pages) => (ads = [...ads, ...pages]));
+    if (name === "ads_check" || name === "ads_pages") return ads;
+    if (name === "ads_mark" || name === "ads_unmark") {
+      const { page } = (payload as { args: ProgressArgs }).args;
+      ads =
+        name === "ads_mark" ? [...ads, page] : ads.filter((p) => p !== page);
+      return ads;
+    }
     if (name === "edition_open") {
       expect(payload).toEqual({ args: { editionId } });
       return { editionId, workId: 71, pageCount, startPage, rev };
@@ -155,6 +166,76 @@ async function open(
   await act(async () => {});
   return { ...viewer, writes, onClose, invoke, drawer };
 }
+
+test("检查期间手动标记后仍隐藏后台新识别的其他广告", async () => {
+  let finish!: (pages: number[]) => void;
+  const check = new Promise<number[]>((resolve) => {
+    finish = resolve;
+  });
+  await open(0, null, 8, false, false, false, [], check);
+  await act(async () => press("a"));
+  expect(screen.getByText("[1/7]")).toBeTruthy();
+  await act(async () => finish([7]));
+  expect(screen.getByText("[1/6]")).toBeTruthy();
+});
+
+test("跳过广告、原始页收藏、页面列表和 A 切换标记", async () => {
+  const { invoke } = await open(0, null, 8, false, false, false, [1]);
+  expect(screen.getByText("[1/7]")).toBeTruthy();
+  press("ArrowRight");
+  expect(screen.getByText("[2/7]")).toBeTruthy();
+  await act(async () => press("b"));
+  expect(invoke).toHaveBeenCalledWith("favorites_add", {
+    args: { editionId, page: 2 },
+  });
+  press("g");
+  expect(screen.getByText("广告").closest("button")?.style.opacity).toBe(
+    "0.55",
+  );
+  press("Escape");
+  fireEvent.click(viewOption("显示广告页"));
+  expectPage(3);
+  press("ArrowLeft");
+  expect(screen.getByText("广告")).toBeTruthy();
+  await act(async () => press("A"));
+  expect(invoke).toHaveBeenCalledWith("ads_unmark", {
+    args: { editionId, page: 1 },
+  });
+  expect(screen.queryByText("广告")).toBeNull();
+  await act(async () => press("a"));
+  expect(invoke).toHaveBeenCalledWith("ads_mark", {
+    args: { editionId, page: 1 },
+  });
+  expect(screen.getByText("广告")).toBeTruthy();
+  fireEvent.click(viewOption("显示广告页"));
+  expect(screen.getByText("[2/7]")).toBeTruthy();
+});
+
+test("隐藏广告后的进度条、保存进度和双页使用正确的索引", async () => {
+  vi.useFakeTimers();
+  const { writes, container } = await open(
+    0,
+    null,
+    8,
+    false,
+    false,
+    false,
+    [0, 2, 7],
+  );
+  const slider = screen.getByRole("slider", { name: "阅读进度" });
+  expect(slider.getAttribute("max")).toBe("5");
+  expect(screen.getByText("[1/5]")).toBeTruthy();
+  press("ArrowRight");
+  await act(async () => vi.advanceTimersByTimeAsync(501));
+  expect(writes).toContainEqual({ editionId, page: 3 });
+  await act(async () => press("d"));
+  expect(screen.getByText("[2-3/5]")).toBeTruthy();
+  expect(
+    Array.from(container.querySelectorAll(".viewer-page img"), (img) =>
+      img.getAttribute("src"),
+    ),
+  ).toEqual([pageUrl(editionId, 3, rev), pageUrl(editionId, 4, rev)]);
+});
 
 test("收藏菜单和 B 切换收藏、显示实心图标并从本作品收藏跳页", async () => {
   const { invoke } = await open();
@@ -551,6 +632,7 @@ test("页名、双页首图、菜单键盘选择、信息、复制拒绝", async
   press("Escape");
   fireEvent.click(button("文件"));
   press("End");
+  press("ArrowUp");
   expect(document.activeElement?.textContent).toBe("复制到…");
   await act(async () => fireEvent.click(document.activeElement!));
   expect(invoke).toHaveBeenCalledWith("pages_copy_to", {
@@ -1060,10 +1142,12 @@ test("右键菜单完整、组合键分开显示、键盘选择与执行", async
     "封面单独",
     "阅读方向：从左到右",
     "阅读方向：从右到左",
+    "显示广告页",
     "翻页动画",
     "打开所在位置",
     "复制图片",
     "复制到…",
+    "标记为广告页",
     "图像信息",
     "固定控件",
     "全屏",

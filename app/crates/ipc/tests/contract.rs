@@ -120,6 +120,11 @@ fn dto_json_round_trips_match_wire_fixtures() {
         FoldersArgs,
         FolderRuleArgs,
         EditionArgs,
+        AdSettings,
+        AdSignature,
+        AdEnableArgs,
+        AdDeleteArgs,
+        AdImportArgs,
         ProgressArgs,
         HistoryArgs,
         HistoryCursor,
@@ -236,7 +241,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 88);
+    assert_eq!(COMMANDS.len(), 99);
     assert_eq!(EVENTS.len(), 11);
     let mut names = HashSet::new();
     for command in COMMANDS {

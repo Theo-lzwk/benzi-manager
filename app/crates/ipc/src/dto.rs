@@ -75,7 +75,7 @@ wire_enums! {
     ScanPhase { Listing, Checking, Ingesting, Fingerprinting }
     ScanStatus { Ok, Partial, Failed, Cancelled }
     ServicesState { Starting, Ready, Failed }
-    JobPhase { Scan, Cover, Fingerprint, Verify, FolderRules, ThumbsGc, RestoreIndex }
+    JobPhase { Scan, Cover, Fingerprint, Verify, FolderRules, ThumbsGc, RestoreIndex, AdCheck }
     AppLogLevel { Error, Warn, Info }
     LogLevel { Info, Debug }
     RootOfflineReason { VolumeOffline, RootMissing }
@@ -583,6 +583,18 @@ wire_structs! {
         #[serde(deserialize_with = "Deserialize::deserialize")]
         value: Option<String>,
     }
+    AdSignature {
+        #[ts(type = "number")] id: i64,
+        group: Option<String>,
+        sample_edition_id: Option<EditionId>,
+        sample_page: Option<u32>,
+        #[ts(type = "number")] created_at: i64,
+        hits: u32,
+    }
+    AdSettings { enabled: bool, signatures: Vec<AdSignature> }
+    AdEnableArgs { enabled: bool }
+    AdDeleteArgs { #[ts(type = "number")] id: i64 }
+    AdImportArgs { json: String }
     EditionArgs { edition_id: EditionId }
     PageCopyArgs { edition_id: EditionId, page: u32, dir: String }
     PageCopyResult { path: String }

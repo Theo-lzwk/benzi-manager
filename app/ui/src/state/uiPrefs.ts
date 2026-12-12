@@ -19,6 +19,7 @@ export const uiPrefValues = {
   "reader.animation": ["true", "false"],
   "reader.sideButtons": ["back", "page"],
   "reader.hideTitleBar": ["false", "true"],
+  "reader.showAds": ["false", "true"],
   "reader.pinned": ["false", "true"],
 } as const;
 
