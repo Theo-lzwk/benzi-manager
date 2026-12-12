@@ -235,7 +235,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        6
+        7
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -313,7 +313,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        6
+        7
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1579,7 +1579,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        6
+        7
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(

@@ -1,0 +1,1 @@
+ALTER TABLE covers ADD COLUMN dhash INTEGER;

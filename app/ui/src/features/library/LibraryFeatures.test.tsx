@@ -941,6 +941,7 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
     "根目录",
     "文件夹含义",
     "数据统计",
+    "重复作品",
   ]);
   fireEvent.click(nav.getByRole("button", { name: "标签设置" }));
   const tags = nav.getByRole("button", { name: "标签" });

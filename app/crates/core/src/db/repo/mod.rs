@@ -1,6 +1,7 @@
 //! 基于读连接或写事务的类型化数据库操作。
 //! 将写操作的错误传回事务调用方，由调用方回滚整个事务。
 
+pub mod duplicates;
 pub mod editions;
 pub mod favorites;
 pub mod folders;

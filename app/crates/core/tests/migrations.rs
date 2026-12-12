@@ -27,6 +27,7 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("work_tags", "work_id:INTEGER tag_id:INTEGER source:TEXT confidence:REAL confirmed:INTEGER created_at:INTEGER"),
     ("tag_vetoes", "work_id:INTEGER tag_id:INTEGER created_at:INTEGER"),
     ("tag_suggestions", "id:INTEGER work_id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT confidence:REAL origin:TEXT state:TEXT created_at:INTEGER updated_at:INTEGER"),
+    ("duplicate_ignores", "kind:TEXT key:TEXT members:TEXT created_at:INTEGER"),
     ("page_favorites", "id:INTEGER work_id:INTEGER edition_id:INTEGER page_name:TEXT page_index:INTEGER created_at:INTEGER"),
     ("tag_aliases", "id:INTEGER pattern:TEXT pattern_norm:TEXT namespace:TEXT name:TEXT created_at:INTEGER updated_at:INTEGER"),
     ("series", "id:INTEGER name:TEXT name_norm:TEXT source:TEXT created_at:INTEGER search_key:TEXT"),
@@ -39,11 +40,18 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
 ];
 
 const THUMBS_TABLES: &[(&str, &str)] = &[
-    ("covers", "edition_id:INTEGER rev:TEXT page_index:INTEGER width:INTEGER height:INTEGER bytes:BLOB created_at:INTEGER"),
+    ("covers", "edition_id:INTEGER rev:TEXT page_index:INTEGER width:INTEGER height:INTEGER bytes:BLOB created_at:INTEGER dhash:INTEGER"),
     ("cover_failures", "edition_id:INTEGER rev:TEXT code:TEXT failed_at:INTEGER"),
 ];
 
 const INDEXES: &[(&str, &str, &str, bool, bool)] = &[
+    (
+        "duplicate_ignores",
+        "sqlite_autoindex_duplicate_ignores_1",
+        "kind key",
+        true,
+        false,
+    ),
     (
         "page_favorites",
         "page_favorites_created",
@@ -239,7 +247,10 @@ fn check_schema(
         assert!(strict, "{table}");
         assert_eq!(
             without_rowid,
-            matches!(table, "work_tags" | "tag_vetoes" | "work_series")
+            matches!(
+                table,
+                "duplicate_ignores" | "work_tags" | "tag_vetoes" | "work_series"
+            )
         );
         let mut stmt = conn
             .prepare("SELECT name, \"unique\", partial FROM pragma_index_list(?1) ORDER BY name")
@@ -300,7 +311,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 6);
+        assert_eq!(integer_pragma(conn, "user_version"), 7);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
@@ -321,7 +332,7 @@ fn current_schemas_match_tables_and_indexes() {
         .read(|conn| {
             check_schema(conn, THUMBS_TABLES, &[]);
             assert_eq!(integer_pragma(conn, "application_id"), 1_113_216_049);
-            assert_eq!(integer_pragma(conn, "user_version"), 1);
+            assert_eq!(integer_pragma(conn, "user_version"), 2);
             Ok(())
         })
         .unwrap();
@@ -377,7 +388,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 6);
+        assert_eq!(integer_pragma(conn, "user_version"), 7);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -476,7 +487,7 @@ fn tag_suggestions_migration_leaves_v3_library_empty() {
     drop(conn);
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 6);
+        assert_eq!(integer_pragma(conn, "user_version"), 7);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(
             conn.query_row("SELECT id FROM works", [], |row| row.get::<_, i64>(0))?,
@@ -512,7 +523,7 @@ fn tag_aliases_migration_leaves_v4_library_empty() {
 
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 6);
+        assert_eq!(integer_pragma(conn, "user_version"), 7);
         assert!(benzi_core::db::repo::tag_aliases::list(conn)?.is_empty());
         Ok(())
     })
@@ -547,15 +558,16 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
     assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
     assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 6);
+        assert_eq!(integer_pragma(conn, "user_version"), 7);
         for &(table, _) in LIBRARY_TABLES {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
             match table {
-                "page_favorites" | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
+                "duplicate_ignores" | "page_favorites" | "reading_sessions" | "tag_suggestions"
+                | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 4),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 5),
                 _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
             }
         }
@@ -841,7 +853,7 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 6);
+    assert_eq!(integer_pragma(&conn, "user_version"), 7);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 

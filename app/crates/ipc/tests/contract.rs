@@ -73,6 +73,9 @@ fn dto_json_round_trips_match_wire_fixtures() {
         PhaseProgress,
         AppLogArgs,
         Settings,
+        DuplicatesListArgs,
+        DuplicatesIgnoreArgs,
+        DuplicatesUnignoreArgs,
         StatsArgs,
         StatsOverview,
         AddRootArgs,
@@ -203,7 +206,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 65);
+    assert_eq!(COMMANDS.len(), 68);
     assert_eq!(EVENTS.len(), 10);
     let mut names = HashSet::new();
     for command in COMMANDS {

@@ -34,6 +34,9 @@ import {
   type RootDto,
   type ScanSummary,
   type Settings,
+  type DuplicateGroup,
+  type DuplicatesListArgs,
+  type DuplicatesUnignoreArgs,
   type StatsArgs,
   type StatsOverview,
   type SetRatingArgs,
@@ -142,6 +145,7 @@ export function createLibraryMock(
   const now = Date.now();
   const day = 86_400_000;
   const roots = new Map<number, RootDto>();
+  const ignoredDuplicates = new Set<string>();
   const cards = new Map<WorkId, WorkCard>();
   const tags = new Map(
     [...tagCatalog, ...tagSettingsSamples].map((tag) => [tag.id, { ...tag }]),
@@ -1426,6 +1430,59 @@ export function createLibraryMock(
       case "settings_set":
         settings = { ...(args as Settings) };
         return { ...settings };
+      case "duplicates_list": {
+        const { kind, includeIgnored } = args as DuplicatesListArgs;
+        const result: DuplicateGroup[] = [];
+        const samples = [...cards.values()]
+          .filter((c) => c.status === "ok")
+          .slice(0, 6);
+        for (const [index, category] of (
+          ["exact", "versions", "suspected"] as const
+        ).entries()) {
+          const pair = samples.slice(index * 2, index * 2 + 2);
+          const ignored = ignoredDuplicates.has(category);
+          if (
+            pair.length < 2 ||
+            (kind && kind !== category) ||
+            (!includeIgnored && ignored)
+          )
+            continue;
+          const members = pair.map((c) => {
+            const edition = detail(c.id).editions[0];
+            return {
+              editionId: c.primaryEditionId,
+              workId: category === "versions" ? pair[0].id : c.id,
+              title: c.title,
+              format: c.format,
+              pageCount: c.pageCount,
+              sizeBytes: edition.sizeBytes,
+              languages: ["中文"],
+              attributes: ["无修正"],
+              rootName: roots.get(edition.rootId)?.displayName ?? "示例",
+              relPath: edition.relPath,
+              addedAt: c.addedAt,
+              rating: c.rating,
+              coverRev: c.coverRev,
+            };
+          });
+          result.push({
+            kind: category,
+            key: category,
+            ignored,
+            members,
+            suggested: members[1].editionId,
+            memberIds: members.map((m) => m.editionId),
+          });
+        }
+        return result;
+      }
+      case "duplicates_ignore":
+      case "duplicates_unignore": {
+        const { key } = args as DuplicatesUnignoreArgs;
+        if (name === "duplicates_ignore") ignoredDuplicates.add(key);
+        else ignoredDuplicates.delete(key);
+        return null;
+      }
       case "stats_overview": {
         const { utcOffsetMinutes } = args as StatsArgs;
         if (
