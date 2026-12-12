@@ -155,26 +155,30 @@ pub fn restore(
                 }
             }
         }
-        for id in matches
+        let work_ids = matches
             .values()
             .map(|m| m.1)
-            .collect::<std::collections::BTreeSet<_>>()
-        {
+            .collect::<std::collections::BTreeSet<_>>();
+        for &id in &work_ids {
             restore_work(tx, id, w, now)?;
             suggestions::prune_blocked(tx, id, &aliases)?;
             restored += 1;
         }
         for f in &w.favorites {
-            if let Some(&(edition, work, _)) = matches.get(&f.rel_path) {
-                crate::db::repo::favorites::insert(
-                    tx,
-                    work,
-                    edition,
-                    &f.page_name,
-                    f.page_index,
-                    f.created_at,
-                )?;
-            }
+            // 原版本丢失时，只要能唯一确定作品，仍可按页名找回收藏。
+            let (work, edition) = match matches.get(&f.rel_path) {
+                Some(&(edition, work, _)) => (work, Some(edition)),
+                None if work_ids.len() == 1 => (primary, None),
+                None => continue,
+            };
+            crate::db::repo::favorites::insert(
+                tx,
+                work,
+                edition,
+                &f.page_name,
+                f.page_index,
+                f.created_at,
+            )?;
         }
         for p in &w.progress {
             if let Some((id, _, _)) = matches.get(&p.rel_path) {

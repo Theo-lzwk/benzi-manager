@@ -235,7 +235,7 @@ fn synthetic_round_trip_and_merge() {
       INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at) VALUES(1,1,'filename',1,0),(1,2,'filename',0,0);
       INSERT INTO tag_vetoes VALUES(1,3,0);
       INSERT INTO page_favorites VALUES(1,1,1,'synthetic.jpg',0,81);
-        INSERT INTO progress VALUES(1,0,1,80);
+      INSERT INTO progress VALUES(1,0,1,80);
       INSERT INTO reading_sessions(edition_id,started_at,ended_at,start_page,end_page,max_page,page_count,pages_turned) VALUES(1,1,10001,0,0,0,1,2);
       INSERT INTO series(name,name_norm,source,created_at) VALUES('系列','系列','manual',0);
       INSERT INTO work_series VALUES(1,1,2.5,'manual');
@@ -410,6 +410,37 @@ fn only_identical_files_reuse_fingerprints_and_siblings_rejoin_one_work() {
         3
     );
     assert_eq!(number(&db, "SELECT count(*) FROM progress"), 0);
+}
+
+#[test]
+fn restores_work_favorite_when_original_edition_is_missing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    for book in ["a", "b"] {
+        page(&root, book, b"synthetic");
+    }
+    let source = db_at(&temp.path().join("source"));
+    scan(&source, &root, ScanMode::Full);
+    sql(&source, "UPDATE editions SET work_id=1; DELETE FROM works WHERE id<>1;
+        INSERT INTO page_favorites SELECT 1,work_id,id,'01.jpg',0,81 FROM editions WHERE rel_path='a'");
+    set_enabled(&source, true);
+    index_copy::save(&source, ROOT, &root).unwrap();
+    let copy = index_copy::load(&root).unwrap().unwrap();
+    fs::rename(root.join("a"), temp.path().join("removed")).unwrap();
+    let db = db_at(&temp.path().join("target"));
+    db.write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
+        .unwrap();
+    scan(&db, &root, ScanMode::Full);
+    db.write(move |tx| index_copy::restore(tx, ROOT, &copy))
+        .unwrap();
+    assert_eq!(
+        number(
+            &db,
+            "SELECT count(*) FROM page_favorites f JOIN editions e USING(work_id)
+        WHERE e.rel_path='b' AND f.edition_id IS NULL AND f.page_name='01.jpg' AND f.created_at=81"
+        ),
+        1
+    );
 }
 
 #[test]

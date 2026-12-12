@@ -50,6 +50,28 @@ test("从侧栏收藏打开指定页，书签菜单返回收藏页", async () =>
   expect(screen.getByRole("region", { name: "收藏" })).toBeTruthy();
 });
 
+test("旧请求晚到不会把已刷新的第二页重置到第一页", async () => {
+  let finish!: () => void;
+  const stale = new Promise((resolve) => {
+    finish = () => resolve({ total: 60, items: [] });
+  });
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce({ total: 61, items: [] })
+    .mockReturnValueOnce(stale)
+    .mockResolvedValue({ total: 62, items: [] });
+  mockIPC(invoke);
+  const props = { openViewer: vi.fn(), openDetail: vi.fn() };
+  const { rerender } = render(<FavoritesPage revision={0} {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  rerender(<FavoritesPage revision={1} {...props} />);
+  await screen.findByText("2 / 2");
+  await act(async () => finish());
+  expect(screen.getByText("2 / 2")).toBeTruthy();
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
 test("仅在接近视口时取图，不可用可打开详情、取消收藏并显示空状态", async () => {
   let notify: ((visible: boolean) => void) | undefined;
   vi.stubGlobal(
@@ -99,6 +121,9 @@ test("仅在接近视口时取图，不可用可打开详情、取消收藏并�
   );
   await waitFor(() => expect(container.querySelector("img")).toBeTruthy());
   expect(container.querySelector("img")?.src).toContain("/page/2/0?");
+  expect(
+    screen.getByRole("button", { name: /合成收藏.*第 1 页/ }),
+  ).toBeTruthy();
   await act(async () => notify?.(false));
   expect(container.querySelector("img")).toBeNull();
   fireEvent.contextMenu(screen.getByText("合成离线"));
