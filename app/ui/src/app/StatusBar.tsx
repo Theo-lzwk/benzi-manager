@@ -9,10 +9,9 @@ import type {
 } from "../ipc";
 
 const phaseLabels: Record<
-  Exclude<JobPhase, "scan" | "thumbs_gc" | "restore_index">,
+  Exclude<JobPhase, "scan" | "thumbs_gc" | "restore_index" | "ad_check">,
   string
 > = {
-  ad_check: "检查广告页",
   cover: "封面",
   fingerprint: "指纹",
   verify: "校验",
@@ -82,27 +81,21 @@ export function StatusBar({
 
   return (
     <footer className="status-bar" aria-label="后台状态">
-      {jobs &&
-        (jobs.paused ||
-          phases.some(
-            (p) => p.phase === "ad_check" && p.queued + p.running > 0,
-          )) && (
-          <button
-            type="button"
-            onClick={() =>
-              void commands
-                .jobsSetPaused({ paused: !jobs.paused })
-                .catch(report)
-            }
-          >
-            {jobs.paused ? "继续后台任务" : "暂停后台任务"}
-          </button>
-        )}
+      {jobs?.paused && (
+        <button
+          type="button"
+          onClick={() =>
+            void commands.jobsSetPaused({ paused: false }).catch(report)
+          }
+        >
+          继续后台任务
+        </button>
+      )}
       {jobs?.paused ? (
         <span role="status">后台已暂停</span>
       ) : (
         !active &&
-        phases.length === 0 &&
+        phases.every(({ phase }) => phase === "ad_check") &&
         otherJobs <= 0 &&
         jobs && <span>后台空闲</span>
       )}
@@ -122,7 +115,8 @@ export function StatusBar({
         />
       )}
       {phases.map(({ phase, queued, running, done, failed }) => {
-        if (phase === "scan" || phase === "thumbs_gc") return null;
+        if (phase === "scan" || phase === "thumbs_gc" || phase === "ad_check")
+          return null;
         if (phase === "restore_index") {
           return queued + running > 0 ? (
             <span key={phase} role="status">

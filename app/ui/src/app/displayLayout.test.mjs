@@ -56,3 +56,11 @@ test("完整标题的封面墙和列表分别限制为六行和三行", () => {
     /\[data-full-titles="true"\] \.row-title \{[^}]*-webkit-line-clamp: 3/,
   );
 });
+
+test("主页的进度样式不覆盖卡片标题，注音标题共用资料库行距", () => {
+  expect(styles).not.toMatch(/\.recent-grid\s+p\s*\{/);
+  expect(styles).toMatch(/\.recent-grid \.recent-progress\s*\{/);
+  expect(styles).toContain(
+    ":is(.library-page, .home-page) .tile-title:has(.title-gloss)",
+  );
+});

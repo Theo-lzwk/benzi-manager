@@ -9,7 +9,7 @@ afterEach(() => {
   clearMocks();
 });
 
-test("广告检查显示完成量并可暂停和继续后台任务", () => {
+test("广告检查不影响空闲状态、其他进度和恢复按钮", () => {
   const invoke = vi.fn(() => null);
   mockIPC(invoke);
   const jobs: JobsSummary = {
@@ -21,12 +21,25 @@ test("广告检查显示完成量并可暂停和继续后台任务", () => {
     phases: [{ phase: "ad_check", queued: 3, running: 1, done: 6, failed: 0 }],
   };
   const { rerender } = render(<StatusBar scans={[]} jobs={jobs} />);
-  const bar = screen.getByRole("progressbar", { name: "检查广告页 6 / 10" });
-  expect(bar.getAttribute("value")).toBe("6");
-  fireEvent.click(screen.getByRole("button", { name: "暂停后台任务" }));
-  expect(invoke).toHaveBeenCalledWith("jobs_set_paused", {
-    args: { paused: true },
-  });
+  expect(screen.getByText("后台空闲")).toBeTruthy();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  rerender(
+    <StatusBar
+      scans={[]}
+      jobs={{
+        ...jobs,
+        running: 2,
+        phases: [
+          ...jobs.phases,
+          { phase: "cover", queued: 0, running: 1, done: 2, failed: 0 },
+        ],
+      }}
+    />,
+  );
+  expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+  expect(screen.getByText("封面 2 / 3")).toBeTruthy();
+  expect(screen.queryByText(/后台任务|检查广告页/)).toBeNull();
   rerender(<StatusBar scans={[]} jobs={{ ...jobs, paused: true }} />);
   fireEvent.click(screen.getByRole("button", { name: "继续后台任务" }));
   expect(invoke).toHaveBeenCalledWith("jobs_set_paused", {

@@ -7,7 +7,7 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --scroll-thumb: rgb(230 230 227 / 42%);
+  --scroll-thumb: rgb(230 230 227);
   --reader-bg: #1f1f1f;
   --reader-glass: rgb(44 44 46 / 0.86);
   --bg: #1c1d1f;
@@ -23,7 +23,7 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --scroll-thumb: rgb(36 41 48 / 42%);
+  --scroll-thumb: rgb(36 41 48);
   --reader-bg: #e6e6e6;
   --reader-glass: rgb(255 255 255 / 0.86);
   --bg: #e9e9e6;

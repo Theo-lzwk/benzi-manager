@@ -10,7 +10,6 @@ import { DetailDrawer } from "../detail/DetailDrawer";
 import { useReaderWindow, WindowButtons } from "./ReaderWindow";
 import { GlossTitle } from "../../components/GlossTitle";
 import {
-  Fragment,
   type ComponentProps,
   useCallback,
   useEffect,
@@ -95,8 +94,16 @@ export function Viewer({
   const [error, setError] = useState<IpcError>();
   const [rawPage, setPage] = useState(0);
   const [showAds, setShowAds] = useUiPref("reader.showAds");
-  const [ads, setAds] = useState<ReadonlySet<number>>(new Set());
-  const [marking, setMarking] = useState(false);
+  const [savedAds, setAds] = useState<ReadonlySet<number>>(new Set());
+  const [marking, setMarking] = useState<{ page: number; marked: boolean }>();
+  // 只覆盖正在操作的这一页，后台检查返回的其他页仍然有效。
+  const ads = useMemo(() => {
+    if (!marking) return savedAds;
+    const next = new Set(savedAds);
+    if (marking.marked) next.add(marking.page);
+    else next.delete(marking.page);
+    return next;
+  }, [savedAds, marking]);
   const [checkedEdition, setCheckedEdition] = useState<OpenEditionResult>();
   const adRevision = useRef(0);
   // 检查和手工操作可能交错完成。发生交错时重读已提交的标记，
@@ -155,7 +162,6 @@ export function Viewer({
     | "contextList"
     | "list"
     | "bookmarks"
-    | "bottomView"
     | "rating"
     | "detail"
     | "context"
@@ -382,7 +388,7 @@ export function Viewer({
   );
   const page = useMemo(() => indexOfPage(rawPage), [indexOfPage, rawPage]);
   const actual = visible[page] ?? rawPage;
-  if (actual !== rawPage) setPage(actual);
+  if (actual !== rawPage && marking?.page !== rawPage) setPage(actual);
   useEffect(() => {
     currentPage.current = actual;
   }, [actual]);
@@ -408,15 +414,17 @@ export function Viewer({
   async function toggleAd() {
     if (!count || marking) return;
     dismiss();
-    setMarking(true);
+    const marked = !ads.has(firstPage);
+    setMarking({ page: firstPage, marked });
+    setCheckedEdition(edition);
     const started = adRevision.current;
     try {
-      const change = ads.has(firstPage) ? commands.adsUnmark : commands.adsMark;
+      const change = marked ? commands.adsMark : commands.adsUnmark;
       await applyAds(started, await change({ editionId, page: firstPage }));
     } catch (error) {
       report(error);
     } finally {
-      setMarking(false);
+      setMarking(undefined);
     }
   }
   function goOriginal(raw: number) {
@@ -668,30 +676,6 @@ export function Viewer({
   const label = (index: number) => pageLabel(locate(index), count);
   const name = result?.info?.name.split(/[\\/]/u).pop() ?? "…";
   const fitText = zoom ? zoom + "%" : fitLabels[fit];
-  function option(
-    text: string,
-    checked: boolean,
-    action: () => void,
-    disabled = false,
-    shortcut?: string,
-  ) {
-    return (
-      <button
-        key={text}
-        type="button"
-        role="menuitemcheckbox"
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={() => {
-          action();
-          dismiss();
-        }}
-      >
-        {text}
-        {shortcut && <Kbd keys={shortcut} />}
-      </button>
-    );
-  }
   const frameless = useReaderWindow(fullscreen, escape, (offset) =>
     move(rtl ? (offset === 1 ? -1 : 1) : offset),
   );
@@ -761,24 +745,6 @@ export function Viewer({
       setZoom(undefined);
     },
   }));
-  const viewMenu = (
-    <Menu>
-      {fitItems.map((item) => option(item.label, item.checked, item.run))}
-      <hr />
-      {[...layoutItems, ...displayItems].map((item) => (
-        <Fragment key={item.label}>
-          {item.label === "从左到右" && <hr />}
-          {option(
-            item.label,
-            item.checked,
-            item.run,
-            item.disabled,
-            item.shortcut,
-          )}
-        </Fragment>
-      ))}
-    </Menu>
-  );
   const fullscreenLabel = fullscreen ? "退出全屏" : "全屏";
   const pinLabel = pinned === "true" ? "取消固定" : "固定工具栏";
 
@@ -1070,67 +1036,6 @@ export function Viewer({
                     </Menu>
                   )}
                 </div>
-                <button
-                  type="button"
-                  aria-label={"适应方式，当前" + fitText}
-                  onClick={cycleFit}
-                >
-                  <Icon
-                    name={
-                      fit === "window"
-                        ? "fitWindow"
-                        : fit === "width"
-                          ? "fitWidth"
-                          : "fitOriginal"
-                    }
-                  />
-                  <Hint
-                    text={
-                      "当前：" + fitText + "，点击切换为 " + fitLabels[nextFit]
-                    }
-                    keys="F"
-                  />
-                </button>
-                <button
-                  type="button"
-                  aria-label={"单双页，当前" + spreadLabels[spreadMode]}
-                  onClick={toggleSpread}
-                >
-                  <Icon
-                    name={
-                      spreadMode === 0
-                        ? "singlePage"
-                        : spreadMode === 1
-                          ? "doublePage"
-                          : "coverAlone"
-                    }
-                  />
-                  <Hint
-                    text={
-                      "当前：" +
-                      spreadLabels[spreadMode] +
-                      "，点击切换为 " +
-                      spreadLabels[nextSpread]
-                    }
-                    keys="D"
-                  />
-                </button>
-                <button
-                  type="button"
-                  aria-label={
-                    "阅读方向，当前" + (rtl ? "从右到左" : "从左到右")
-                  }
-                  onClick={() => setDirection(rtl ? "ltr" : "rtl")}
-                >
-                  <Icon name={rtl ? "arrowLeft" : "arrow"} />
-                  <Hint
-                    text={
-                      rtl
-                        ? "当前：从右到左，点击切换为 从左到右"
-                        : "当前：从左到右，点击切换为 从右到左"
-                    }
-                  />
-                </button>
               </>
             )}
             {count > 0 && (
@@ -1278,10 +1183,7 @@ export function Viewer({
                 className="viewer-progress viewer-glass"
                 {...controls.control(
                   "bottom",
-                  panel === "list" ||
-                    panel === "rating" ||
-                    panel === "bottomView" ||
-                    panel === "detail",
+                  panel === "list" || panel === "rating" || panel === "detail",
                 )}
               >
                 <button
@@ -1316,12 +1218,19 @@ export function Viewer({
                     type="button"
                     className="viewer-fit-button"
                     aria-label={"切换适应方式，当前" + fitText}
-
                     onClick={cycleFit}
                   >
                     <Icon name="search" />
                     {fitText}
-                    <Hint text="切换适应方式" keys="F" />
+                    <Hint
+                      text={
+                        "当前：" +
+                        fitText +
+                        "，点击切换为 " +
+                        fitLabels[nextFit]
+                      }
+                      keys="F"
+                    />
                   </button>
                   <button
                     type="button"
@@ -1344,21 +1253,46 @@ export function Viewer({
                 </button>
 
                 <div className="viewer-group">
-                  <div className="viewer-anchor">
-                    <button
-                      type="button"
-                      aria-label="视图"
-                      aria-haspopup="menu"
-                      aria-expanded={panel === "bottomView"}
-                      onClick={() => toggle("bottomView")}
-                    >
-                      <Icon
-                        name={spread === "double" ? "doublePage" : "singlePage"}
-                      />
-                      <Hint text="视图" />
-                    </button>
-                    {panel === "bottomView" && viewMenu}
-                  </div>
+                  <button
+                    type="button"
+                    aria-label={"单双页，当前" + spreadLabels[spreadMode]}
+                    onClick={toggleSpread}
+                  >
+                    <Icon
+                      name={
+                        spreadMode === 0
+                          ? "singlePage"
+                          : spreadMode === 1
+                            ? "doublePage"
+                            : "coverAlone"
+                      }
+                    />
+                    <Hint
+                      text={
+                        "当前：" +
+                        spreadLabels[spreadMode] +
+                        "，点击切换为 " +
+                        spreadLabels[nextSpread]
+                      }
+                      keys="D"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={
+                      "阅读方向，当前" + (rtl ? "从右到左" : "从左到右")
+                    }
+                    onClick={() => setDirection(rtl ? "ltr" : "rtl")}
+                  >
+                    <Icon name={rtl ? "arrowLeft" : "arrow"} />
+                    <Hint
+                      text={
+                        rtl
+                          ? "当前：从右到左，点击切换为 从左到右"
+                          : "当前：从左到右，点击切换为 从右到左"
+                      }
+                    />
+                  </button>
                   <button
                     type="button"
                     className="viewer-favorite"
