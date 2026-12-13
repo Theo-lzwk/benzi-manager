@@ -20,6 +20,7 @@ export function placeGlosses(words: Word[], limit: number) {
     while (true) {
       const j = line.at(-1);
       const prev = j === undefined ? undefined : result[j];
+      const previousWord = j === undefined ? undefined : words[j];
       let placed = false;
       const minimum = Math.min(8, word.size);
       for (
@@ -29,8 +30,9 @@ export function placeGlosses(words: Word[], limit: number) {
       ) {
         const width = Math.ceil((word.width * size) / word.size);
         const prevSize = prev ? Math.min(prev.size, size) : 0;
-        const prevWidth = prev
-          ? Math.ceil((prev.width * prevSize) / prev.size)
+        // 从原始测量值缩放，避免重复向上取整挤掉相邻注音。
+        const prevWidth = previousWord
+          ? Math.ceil((previousWord.width * prevSize) / previousWord.size)
           : 0;
         const start = prev ? prev.left + prevWidth + 1 : 0;
         const left = Math.max(

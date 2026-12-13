@@ -38,3 +38,11 @@ test("下一行独立布局，视口外的词和过宽注音不挤掉可见词",
   expect(result[2]?.left).toBe(0);
   expect(result[3]).toBeUndefined();
 });
+
+test("小数宽度缩小后恰好能放下两条注音时都保留", () => {
+  const word = { left: 0, right: 30, top: 0, width: 46.1, size: 10, length: 4 };
+  expect(placeGlosses([word, { ...word, left: 30, right: 55 }], 75)).toEqual([
+    { left: 0, width: 37, size: 8 },
+    { left: 38, width: 37, size: 8 },
+  ]);
+});
