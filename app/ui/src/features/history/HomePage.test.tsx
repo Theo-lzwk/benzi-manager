@@ -134,18 +134,20 @@ test("主页单击详情，翻看按版本懒加载并标记广告，点击指�
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("progress_set");
   fireEvent.click(dialog.getByRole("button", { name: "打开第 9 页" }));
   const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
-  expect((await viewer.findByRole<HTMLInputElement>("slider")).value).toBe("8"); // 原始第 9 页，阅读进度不计隐藏的第 2 页。
+  const slider = await viewer.findByRole<HTMLInputElement>("slider");
+  // 原始第 9 页，阅读进度不计隐藏的第 2 页；广告页列表异步到达，等它换算完。
+  await waitFor(() => expect(slider.value).toBe("8"));
   expect(invoke).toHaveBeenCalledWith("edition_open", {
     args: { editionId: 2 },
   });
-});
+}, 20_000); // 翻看和阅读器都要挂载，全量并行跑时较慢。
 
 test("直接点击广告页时阅读器显示该页", async () => {
   const { dialog } = await browse();
   fireEvent.click(dialog.getByRole("button", { name: "打开第 2 页 广告" }));
   const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
   expect((await viewer.findByRole<HTMLInputElement>("slider")).value).toBe("2");
-});
+}, 20_000); // 翻看和阅读器都要挂载，全量并行跑时较慢。
 
 test("离开主页后停止请求后续历史和卡片", async () => {
   const mock = createLibraryMock(20);

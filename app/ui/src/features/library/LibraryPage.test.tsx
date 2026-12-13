@@ -266,10 +266,11 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   const panel = () => screen.getByRole("dialog", { name: "评分下限" });
   const slider = () =>
     within(panel()).getByRole("slider", { name: "最低评分" });
-  const open = () => {
+  const open = async () => {
     fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(slider());
+    // 焦点在面板挂载后的下一帧移入，机器忙时会晚一点。
+    await waitFor(() => expect(document.activeElement).toBe(slider()));
   };
   const closed = () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -278,7 +279,7 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
 
   expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
   expect(trigger.textContent).toContain("评分不限");
-  open();
+  await open();
   const fourth = slider().children[3];
   vi.spyOn(fourth, "getBoundingClientRect").mockReturnValue(
     new DOMRect(10, 0, 40, 36),
@@ -302,7 +303,7 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   expect(limits.slice(beforeConfirm)).toEqual([7]);
   expect(document.activeElement).toBe(trigger);
 
-  open();
+  await open();
   const whole = slider().children[3];
   vi.spyOn(whole, "getBoundingClientRect").mockReturnValue(
     new DOMRect(10, 0, 40, 36),
@@ -310,7 +311,7 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   fireEvent.click(whole, { clientX: 40 });
   await waitFor(() => expect(limits.at(-1)).toBe(8));
   await waitFor(closed);
-  open();
+  await open();
   fireEvent.keyDown(slider(), { key: "ArrowLeft" });
   expect(slider().getAttribute("aria-valuenow")).toBe("7.5");
   fireEvent.keyDown(slider(), { key: "ArrowRight" });
@@ -321,18 +322,18 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   closed();
   expect(trigger.textContent).toContain("≥ 7.5");
 
-  open();
+  await open();
   fireEvent.keyDown(slider(), { key: "ArrowRight" });
   fireEvent.keyDown(slider(), { key: "Escape" });
   closed();
   expect(limits.at(-1)).toBe(7.5);
 
-  open();
+  await open();
   fireEvent.click(screen.getByRole("combobox", { name: "搜索作品" }));
   closed();
   expect(limits.at(-1)).toBe(7.5);
   for (const next of [6, 7, 8, 9, null]) {
-    open();
+    await open();
     fireEvent.click(
       within(panel()).getByRole("button", {
         name: new RegExp(next === null ? "^不限" : `^≥ ${next}(?: ·|$)`),
