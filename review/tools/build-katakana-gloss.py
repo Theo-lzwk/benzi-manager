@@ -6,6 +6,11 @@ KATA = re.compile(r'^[\u30A1-\u30FA\u30FC\u30FD\u30FE\u30FB]+$')
 def clean(g):
     g = re.sub(r'\s*\([^)]*\)', '', g).strip()
     return re.sub(r'\s+', ' ', g)
+# 去掉说明性前缀（S003 §14.7）：「Japanese idol」→「idol」、「to master」→「master」、冠词；去掉后为空就保留原文。
+PREFIX = re.compile(r'^(?:Japanese|to|a|an|the)\s+', re.I)
+def trim_prefix(g):
+    t = PREFIX.sub('', g, count=1).strip()
+    return t or g
 best = {}  # kana -> (rank, gloss)
 order = 0
 for ev, el in ET.iterparse(gzip.open(src), events=('end',)):
@@ -32,6 +37,7 @@ for ev, el in ET.iterparse(gzip.open(src), events=('end',)):
         if gl:
             short = [g for g in gl if len(g) <= 32]
             gloss = short[0] if short else min(gl, key=len)[:32].rstrip()
+            gloss = trim_prefix(gloss)
     if gloss:
         for t, pri in forms:
             for key in {t, t.replace('\u30FB', '')}:
