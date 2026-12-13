@@ -67,7 +67,7 @@ function RatingCaption({ value }: { value: number }) {
   );
 }
 
-const Tile = memo(function Tile({
+export const Tile = memo(function Tile({
   card,
   store,
   preview,

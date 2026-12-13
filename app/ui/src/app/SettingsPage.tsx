@@ -1,3 +1,4 @@
+import { SettingsSearch } from "./SettingsSearch";
 import { useId, useState } from "react";
 import { displayPath } from "../components/displays";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
@@ -169,238 +170,244 @@ export function SettingsPage({
 
   return (
     <section className="content-page settings-page">
-      <div className="page-heading">
-        <h2>设置</h2>
-      </div>
-      <SettingsGroup
-        id="general"
-        icon="settings"
-        title="常规"
-        description="主题和窗口关闭行为"
-      >
-        <PrefControl
-          name="theme"
-          label="主题"
-          description="选择应用的配色"
-          labels={{ dark: "深色", light: "浅色" }}
-        />
-        <PrefControl
-          name="closeAction"
-          label="关闭窗口时"
-          description="选择关闭主窗口后的操作"
-          labels={closeActionLabels}
-        />
-      </SettingsGroup>
-      <SettingsGroup
-        id="library"
-        icon="library"
-        title="资料库显示"
-        description="封面墙和列表的显示选项"
-      >
-        <PrefSwitch
-          name="duplicates.confirmDelete"
-          label="删除重复作品前确认"
-          description="移到 Windows 回收站前显示版本信息并请求确认。"
-        />
-        <PrefControl
-          name="duplicates.size"
-          label="对比缩略图大小"
-          description="重复作品对比视图的页面缩略图大小"
-          labels={{ small: "小", medium: "中", large: "大" }}
-        />
-        <PrefControl
-          name="coverFit"
-          label="封面显示方式"
-          description="裁切封面以填满方格，或显示完整封面"
-          labels={{ crop: "裁切", contain: "完整" }}
-        />
-        <PrefControl
-          name="gridDensity"
-          label="封面密度"
-          description="设置封面墙每行显示的封面数"
-          labels={{ auto: "自动", "5": "5", "6": "6", "8": "8" }}
-        />
-        <PrefSwitch
-          name="display.fullTitles"
-          label="显示完整标题"
-          description="封面墙标题最多显示 6 行，列表标题最多显示 3 行。"
-        />
-        <PrefSwitch
-          name="search.expandIp"
-          label="搜索包括关联原作"
-          description="例如搜『明日方舟』也会找到 Arknights、アークナイツ、Arknights: Endfield，以及你给标签加的其他名字。"
-        />
-        <SettingsRow
-          pref="display.katakanaGloss"
-          title="片假名终结者"
-          description="在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。"
+      <SettingsSearch>
+        <SettingsGroup
+          id="general"
+          icon="settings"
+          title="常规"
+          description="主题和窗口关闭行为"
         >
-          {gloss.error ? (
-            <button type="button" onClick={gloss.reload}>
-              重试读取注音设置
-            </button>
-          ) : (
-            <SettingsSwitch
-              label="片假名终结者"
-              checked={enabled === "true"}
-              disabled={!gloss.value || busy}
-              onChange={(on) => void saveGloss(on, source)}
-            />
-          )}
-        </SettingsRow>
-        <SettingsRow
-          title="注音来源"
-          description={
-            source === "google"
-              ? "只把标题里的片假名词发给 Google 翻译，查过的词保存在本机，不会重复发送。没有网络时改用本地词典。"
-              : "使用本机的 JMdict 词典。"
-          }
+          <PrefControl
+            name="theme"
+            label="主题"
+            description="选择应用的配色"
+            labels={{ dark: "深色", light: "浅色" }}
+          />
+          <PrefControl
+            name="closeAction"
+            label="关闭窗口时"
+            description="选择关闭主窗口后的操作"
+            labels={closeActionLabels}
+          />
+        </SettingsGroup>
+        <SettingsGroup
+          id="library"
+          icon="library"
+          title="资料库显示"
+          description="封面墙和列表的显示选项"
         >
-          <select
-            aria-label="注音来源"
-            disabled={!gloss.value || busy || enabled !== "true"}
-            value={source}
-            onChange={(e) =>
-              void saveGloss(
-                true,
-                e.target.value === "google" ? "google" : "dictionary",
-              )
+          <PrefSwitch
+            name="duplicates.confirmDelete"
+            label="删除重复作品前确认"
+            description="移到 Windows 回收站前显示版本信息并请求确认。"
+          />
+          <PrefControl
+            name="duplicates.size"
+            label="对比缩略图大小"
+            description="重复作品对比视图的页面缩略图大小"
+            labels={{ small: "小", medium: "中", large: "大" }}
+          />
+          <PrefControl
+            name="coverFit"
+            label="封面显示方式"
+            description="裁切封面以填满方格，或显示完整封面"
+            labels={{ crop: "裁切", contain: "完整" }}
+          />
+          <PrefControl
+            name="gridDensity"
+            label="封面密度"
+            description="设置封面墙每行显示的封面数"
+            labels={{ auto: "自动", "5": "5", "6": "6", "8": "8" }}
+          />
+          <PrefSwitch
+            name="display.fullTitles"
+            label="显示完整标题"
+            description="封面墙标题最多显示 6 行，列表标题最多显示 3 行。"
+          />
+          <PrefSwitch
+            name="search.expandIp"
+            label="搜索包括关联原作"
+            description="例如搜『明日方舟』也会找到 Arknights、アークナイツ、Arknights: Endfield，以及你给标签加的其他名字。"
+          />
+          <SettingsRow
+            keywords="注音 Google"
+            pref="display.katakanaGloss"
+            title="片假名终结者"
+            description="在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。"
+          >
+            {gloss.error ? (
+              <button type="button" onClick={gloss.reload}>
+                重试读取注音设置
+              </button>
+            ) : (
+              <SettingsSwitch
+                label="片假名终结者"
+                checked={enabled === "true"}
+                disabled={!gloss.value || busy}
+                onChange={(on) => void saveGloss(on, source)}
+              />
+            )}
+          </SettingsRow>
+          <SettingsRow
+            keywords="片假名"
+            title="注音来源"
+            description={
+              source === "google"
+                ? "只把标题里的片假名词发给 Google 翻译，查过的词保存在本机，不会重复发送。没有网络时改用本地词典。"
+                : "使用本机的 JMdict 词典。"
             }
           >
-            <option value="dictionary">本地词典（离线）</option>
-            <option value="google">Google 翻译（联网）</option>
-          </select>
-        </SettingsRow>
-        <SettingsRow
-          title="注音缓存"
-          description="清除后，再次使用 Google 翻译时会重新查询。"
-        >
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void clearGloss()}
+            <select
+              aria-label="注音来源"
+              disabled={!gloss.value || busy || enabled !== "true"}
+              value={source}
+              onChange={(e) =>
+                void saveGloss(
+                  true,
+                  e.target.value === "google" ? "google" : "dictionary",
+                )
+              }
+            >
+              <option value="dictionary">本地词典（离线）</option>
+              <option value="google">Google 翻译（联网）</option>
+            </select>
+          </SettingsRow>
+          <SettingsRow
+            title="注音缓存"
+            description="清除后，再次使用 Google 翻译时会重新查询。"
           >
-            清除注音缓存
-          </button>
-        </SettingsRow>
-        <SettingsRow
-          title="列表列"
-          description="恢复资料库列表的默认列和顺序"
-          pref="listColumns"
-        >
-          <button type="button" onClick={() => setColumns(defaultListColumns)}>
-            恢复默认列
-          </button>
-        </SettingsRow>
-      </SettingsGroup>
-      <SettingsGroup
-        id="reader"
-        icon="doublePage"
-        title="阅读器"
-        description="翻页方向、缩放和页面布局"
-      >
-        <PrefControl
-          name="reader.direction"
-          label="阅读方向"
-          description="设置阅读顺序和翻页方向"
-          labels={{ ltr: "从左到右", rtl: "从右到左" }}
-        />
-        <PrefControl
-          name="reader.fit"
-          label="适应方式"
-          description="设置页面图片在窗口中的缩放方式"
-          labels={{
-            window: "适应窗口",
-            width: "适应宽度",
-            original: "原始大小",
-          }}
-        />
-        <PrefControl
-          name="reader.spread"
-          label="页面布局"
-          description="每次显示一页或两页"
-          labels={{ single: "单页", double: "双页" }}
-        />
-        <PrefSwitch
-          name="reader.coverAlone"
-          label="封面单独"
-          description="双页阅读时，封面独占一页"
-        />
-        <PrefSwitch
-          name="reader.animation"
-          label="翻页动画"
-          description="翻页时显示过渡动画"
-        />
-        <PrefSwitch
-          name="reader.showAds"
-          label="显示广告页"
-          description="翻页和页数统计包含标为广告的页面"
-        />
-        <PrefSwitch
-          name="reader.pinned"
-          label="固定工具栏"
-          description="普通阅读时始终显示工具栏"
-        />
-        <PrefControl
-          name="reader.sideButtons"
-          label="鼠标侧键"
-          description="返回时后退键关闭当前层，翻页时两个侧键跟随阅读方向"
-          labels={{ back: "返回", page: "翻页" }}
-        />
-        <PrefSwitch
-          name="reader.hideTitleBar"
-          label="阅读时隐藏窗口标题栏"
-          description="非全屏阅读时使用阅读器顶栏控制窗口"
-        />
-      </SettingsGroup>
-      <OnlineSettingsGroup />
-      <BackupSettingsGroup />
-      {settings.value ? (
-        <BackendSettings initial={settings.value} logs={logs} />
-      ) : settings.error ? (
-        <>
-          <div role="alert">
-            <p>{errorMessage(settings.error)}</p>
-            <button type="button" onClick={settings.reload}>
-              重试
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void clearGloss()}
+            >
+              清除注音缓存
             </button>
-          </div>
-          <SettingsGroup
-            id="logs"
-            icon="file"
-            title="日志"
-            description="日志详细程度和存放位置"
+          </SettingsRow>
+          <SettingsRow
+            title="列表列"
+            description="恢复资料库列表的默认列和顺序"
+            pref="listColumns"
           >
-            {logs}
-          </SettingsGroup>
-        </>
-      ) : (
-        <p role="status" className="loading">
-          正在读取设置…
-        </p>
-      )}
-      <SettingsGroup
-        id="about"
-        icon="alert"
-        title="关于"
-        description="应用版本、数据目录和数据库版本"
-      >
-        <SettingsRow
-          title="词典"
-          description="片假名释义来自 JMdict（EDRDG），CC BY-SA 4.0"
+            <button
+              type="button"
+              onClick={() => setColumns(defaultListColumns)}
+            >
+              恢复默认列
+            </button>
+          </SettingsRow>
+        </SettingsGroup>
+        <SettingsGroup
+          id="reader"
+          icon="doublePage"
+          title="阅读器"
+          description="翻页方向、缩放和页面布局"
         >
-          {null}
-        </SettingsRow>
-        <SettingsRow title="版本" description="当前应用版本">
-          {info?.version ?? __APP_VERSION__}
-        </SettingsRow>
-        <SettingsRow title="数据目录" description="设置与数据库的存放位置">
-          <span className="path">{info ? displayPath(info.dataDir) : "—"}</span>
-        </SettingsRow>
-        <SettingsRow title="数据库版本" description="当前数据库结构版本">
-          {info?.schemaVersion ?? "—"}
-        </SettingsRow>
-      </SettingsGroup>
+          <PrefControl
+            name="reader.direction"
+            label="阅读方向"
+            description="设置阅读顺序和翻页方向"
+            labels={{ ltr: "从左到右", rtl: "从右到左" }}
+          />
+          <PrefControl
+            name="reader.fit"
+            label="适应方式"
+            description="设置页面图片在窗口中的缩放方式"
+            labels={{
+              window: "适应窗口",
+              width: "适应宽度",
+              original: "原始大小",
+            }}
+          />
+          <PrefControl
+            name="reader.spread"
+            label="页面布局"
+            description="每次显示一页或两页"
+            labels={{ single: "单页", double: "双页" }}
+          />
+          <PrefSwitch
+            name="reader.coverAlone"
+            label="封面单独"
+            description="双页阅读时，封面独占一页"
+          />
+          <PrefSwitch
+            name="reader.animation"
+            label="翻页动画"
+            description="翻页时显示过渡动画"
+          />
+          <PrefSwitch
+            name="reader.showAds"
+            label="显示广告页"
+            description="翻页和页数统计包含标为广告的页面"
+          />
+          <PrefSwitch
+            name="reader.pinned"
+            label="固定工具栏"
+            description="普通阅读时始终显示工具栏"
+          />
+          <PrefControl
+            name="reader.sideButtons"
+            label="鼠标侧键"
+            description="返回时后退键关闭当前层，翻页时两个侧键跟随阅读方向"
+            labels={{ back: "返回", page: "翻页" }}
+          />
+          <PrefSwitch
+            name="reader.hideTitleBar"
+            label="阅读时隐藏窗口标题栏"
+            description="非全屏阅读时使用阅读器顶栏控制窗口"
+          />
+        </SettingsGroup>
+        <OnlineSettingsGroup />
+        <BackupSettingsGroup />
+        {settings.value ? (
+          <BackendSettings initial={settings.value} logs={logs} />
+        ) : settings.error ? (
+          <>
+            <div role="alert">
+              <p>{errorMessage(settings.error)}</p>
+              <button type="button" onClick={settings.reload}>
+                重试
+              </button>
+            </div>
+            <SettingsGroup
+              id="logs"
+              icon="file"
+              title="日志"
+              description="日志详细程度和存放位置"
+            >
+              {logs}
+            </SettingsGroup>
+          </>
+        ) : (
+          <p role="status" className="loading">
+            正在读取设置…
+          </p>
+        )}
+        <SettingsGroup
+          id="about"
+          icon="alert"
+          title="关于"
+          description="应用版本、数据目录和数据库版本"
+        >
+          <SettingsRow
+            title="词典"
+            description="片假名释义来自 JMdict（EDRDG），CC BY-SA 4.0"
+          >
+            {null}
+          </SettingsRow>
+          <SettingsRow title="版本" description="当前应用版本">
+            {info?.version ?? __APP_VERSION__}
+          </SettingsRow>
+          <SettingsRow title="数据目录" description="设置与数据库的存放位置">
+            <span className="path">
+              {info ? displayPath(info.dataDir) : "—"}
+            </span>
+          </SettingsRow>
+          <SettingsRow title="数据库版本" description="当前数据库结构版本">
+            {info?.schemaVersion ?? "—"}
+          </SettingsRow>
+        </SettingsGroup>
+      </SettingsSearch>
       <button
         type="button"
         disabled={busy || !gloss.value}

@@ -507,3 +507,32 @@ test("数字编辑仅提交合法值，回车后失焦不重复提交", async ()
   expect(screen.getByRole("alert").textContent).toContain("0.5");
   expect(set).toHaveBeenCalledTimes(1);
 });
+
+test("设置搜索聚焦、匹配名称说明和选项、全半角关键词、空状态与清空", async () => {
+  mount();
+  const input = screen.getByRole<HTMLInputElement>("searchbox", {
+    name: "搜索设置",
+  });
+  fireEvent.keyDown(window, { ctrlKey: true, key: "f" });
+  expect(document.activeElement).toBe(input);
+  const search = (value: string) =>
+    fireEvent.change(input, { target: { value } });
+  search("主题");
+  expect(screen.getByRole("group", { name: "主题" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "资料库显示" })).toBeNull();
+  search("配色");
+  expect(screen.getByRole("group", { name: "主题" })).toBeTruthy();
+  search("浅色");
+  expect(screen.getByRole("group", { name: "主题" })).toBeTruthy();
+  search("ＧｏＯＧｌＥ");
+  expect(screen.getByRole("switch", { name: "片假名终结者" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "注音来源" })).toBeTruthy();
+  expect(screen.queryByText(/没有找到/)).toBeNull();
+  search("无此设置");
+  expect(screen.getByText("没有找到「无此设置」相关的设置")).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(input.value).toBe("");
+  expect(
+    await screen.findByRole("heading", { name: "资料库显示" }),
+  ).toBeTruthy();
+});

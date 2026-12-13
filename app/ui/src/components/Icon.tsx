@@ -1,6 +1,7 @@
 import type { SVGProps } from "react";
 
 const paths = {
+  home: "M3 10l9-7 9 7v11h-7v-7h-4v7H3z",
   star: "M12 2l3.1 6.4 7.1 1-5.1 5 1.2 7L12 18l-6.3 3.4 1.2-7-5.1-5 7.1-1z",
   heart: "M12 21 3 12C-2 5 7-1 12 6 17-1 26 5 21 12Z",
   minimize: "M4 18h16",
