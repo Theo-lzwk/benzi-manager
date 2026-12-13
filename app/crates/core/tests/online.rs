@@ -276,6 +276,40 @@ fn gallery_links_are_strict() {
 }
 
 #[test]
+fn normalized_duplicates_do_not_consume_content_limit() {
+    use benzi_core::db::repo::{suggestions, WorkId};
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'合成','合成',0,0)",
+            [],
+        )?;
+        let mut opts = settings(tx)?;
+        opts.enabled = true;
+        opts.content_limit = 5;
+        save_settings(tx, &opts, 1)?;
+        let gallery = Gallery::parse("https://exhentai.org/g/4000000001/abcde00001/").unwrap();
+        // NFKC 将间隔浊点分解为空格和组合浊点。去重必须在截取前完成。
+        let raw = [
+            "\u{309b}synthetic",
+            "\u{3099}synthetic",
+            "synthetic two",
+            "synthetic three",
+            "synthetic four",
+            "synthetic five",
+        ]
+        .map(String::from);
+        import(tx, WorkId(1), &gallery, &raw, &Dictionary::default(), 1)?;
+        let items = suggestions::for_work(tx, WorkId(1))?;
+        assert_eq!(items.len(), 5);
+        assert!(items.iter().any(|item| item.name == "synthetic five"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn ranked_gallery_import_and_acceptance() {
     use benzi_core::db::repo::{settings as general, suggestions, WorkId};
     let dir = tempfile::tempdir().unwrap();
