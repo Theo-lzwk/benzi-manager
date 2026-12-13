@@ -27,6 +27,8 @@ function mount(count = 20, ads: () => Promise<number[]> = async () => [1]) {
     async (name: string, payload: Parameters<typeof mock>[1]) => {
       const result = await mock(name, payload);
       if (name === "ads_pages") return ads();
+      if (name === "ads_reasons")
+        return (await ads()).map((page) => ({ page, reason: "qr" }));
       if (name === "work_get") {
         const detail = result as WorkDetail;
         return {

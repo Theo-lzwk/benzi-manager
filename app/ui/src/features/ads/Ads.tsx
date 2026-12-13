@@ -28,7 +28,11 @@ export function HiddenAds({
   );
   const pages = useResource(load);
   useEffect(() => {
-    if (pages.value) onLoad?.(editionId, pages.value);
+    if (pages.value)
+      onLoad?.(
+        editionId,
+        pages.value.map(({ page }) => page),
+      );
     else if (pages.error) onLoad?.(editionId, pages.reload);
   }, [editionId, pages.value, pages.error, pages.reload, onLoad]);
   if (!pages.value?.length) return null;
