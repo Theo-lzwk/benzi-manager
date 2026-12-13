@@ -84,10 +84,18 @@ export function DetailDrawer({
   );
   const [selected, select] = useState<EditionId>();
   const current = detail?.editions.find((e) => e.id === selected) ?? primary;
-  const [ads, setAds] = useState(new Map<EditionId, Set<number>>());
+  const [ads, setAds] = useState(
+    new Map<EditionId, Set<number> | (() => void)>(),
+  );
+  const currentAds = current && ads.get(current.id);
   const updateAds = useCallback(
-    (id: EditionId, pages: number[]) =>
-      setAds((old) => new Map(old).set(id, new Set(pages))),
+    (id: EditionId, result: number[] | (() => void)) =>
+      setAds((old) =>
+        new Map(old).set(
+          id,
+          typeof result === "function" ? result : new Set(result),
+        ),
+      ),
     [],
   );
   const groups = namespaces
@@ -270,22 +278,28 @@ export function DetailDrawer({
                   ))}
                 </select>
               )}
-              {current.status === "ok" ? (
+              {current.status !== "ok" ? (
+                <p className="muted">该版本暂时无法翻看</p>
+              ) : typeof currentAds === "function" ? (
+                <button type="button" onClick={currentAds}>
+                  重试读取广告页
+                </button>
+              ) : !currentAds ? (
+                <p role="status">正在读取广告页…</p>
+              ) : (
                 <EditionPages
                   key={current.id}
                   id={current.id}
                   size={96}
                   preview={preview}
-                  ads={ads.get(current.id)}
+                  ads={currentAds}
                   open={(page) => {
                     // 与阅读器跳到已隐藏的广告页保持一致。
-                    if (ads.get(current.id)?.has(page))
+                    if (currentAds.has(page))
                       writeUiPref("reader.showAds", "true");
                     openViewer(current.id, card.title, page);
                   }}
                 />
-              ) : (
-                <p className="muted">该版本暂时无法翻看</p>
               )}
             </section>
           )}

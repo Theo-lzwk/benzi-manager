@@ -16,6 +16,7 @@ import {
   writeUiPref,
   type PrefName,
 } from "../state/uiPrefs";
+import { SettingsSearch } from "./SettingsSearch";
 import { SettingsPage } from "./SettingsPage";
 
 const initial: Settings = {
@@ -535,4 +536,34 @@ test("设置搜索聚焦、匹配名称说明和选项、全半角关键词、�
   expect(
     await screen.findByRole("heading", { name: "资料库显示" }),
   ).toBeTruthy();
+});
+
+test("全半角归一化后高亮原文完整字符", () => {
+  const matches: Range[] = [];
+  vi.stubGlobal(
+    "Highlight",
+    class {
+      constructor(...ranges: Range[]) {
+        matches.splice(0, matches.length, ...ranges);
+      }
+    },
+  );
+  vi.stubGlobal("CSS", { highlights: new Map() });
+  try {
+    render(
+      <SettingsSearch>
+        <section className="settings-group">
+          <div className="settings-field">ｶﾞｲﾄﾞ設定</div>
+        </section>
+      </SettingsSearch>,
+    );
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "ガイド" } });
+    expect(matches.map(String)).toEqual(["ｶﾞｲﾄﾞ"]);
+    fireEvent.change(input, { target: { value: "設定" } });
+    expect(matches.map(String)).toEqual(["設定"]);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
 });

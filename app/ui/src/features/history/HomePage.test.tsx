@@ -1,5 +1,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
+  act,
+  waitFor,
   cleanup,
   fireEvent,
   render,
@@ -19,12 +21,12 @@ afterEach(() => {
   localStorage.clear();
 });
 const title = "サンプル作品 00001";
-function mount(count = 20) {
+function mount(count = 20, ads: () => Promise<number[]> = async () => [1]) {
   const mock = createLibraryMock(count);
   const invoke = vi.fn(
     async (name: string, payload: Parameters<typeof mock>[1]) => {
       const result = await mock(name, payload);
-      if (name === "ads_pages") return [1];
+      if (name === "ads_pages") return ads();
       if (name === "work_get") {
         const detail = result as WorkDetail;
         return {
@@ -102,7 +104,11 @@ async function browse() {
   );
   const select = await dialog.findByRole("combobox", { name: "翻看版本" });
   fireEvent.change(select, { target: { value: "2" } });
-  const grid = document.querySelector(".browse-pages .comparison-pages")!;
+  const grid = await waitFor(() => {
+    const el = document.querySelector(".browse-pages .comparison-pages");
+    expect(el).toBeTruthy();
+    return el!;
+  });
   Object.defineProperties(grid, {
     clientWidth: { value: 192 },
     clientHeight: { value: 164 },
@@ -137,4 +143,59 @@ test("直接点击广告页时阅读器显示该页", async () => {
   fireEvent.click(dialog.getByRole("button", { name: "打开第 2 页 广告" }));
   const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
   expect((await viewer.findByRole<HTMLInputElement>("slider")).value).toBe("2");
+});
+
+test("离开主页后停止请求后续历史和卡片", async () => {
+  const mock = createLibraryMock(20);
+  let finish!: (page: HistoryPage) => void;
+  const first = new Promise<HistoryPage>((resolve) => {
+    finish = resolve;
+  });
+  const history = vi
+    .fn()
+    .mockReturnValueOnce(first)
+    .mockResolvedValue({ entries: [], next: null });
+  const cards = vi.fn();
+  mockIPC(
+    async (name, payload) => {
+      if (name === "history_list") return history();
+      if (name === "library_cards") cards();
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  const app = render(<App preview={previewCover} />);
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(1));
+  app.unmount();
+  await act(async () => {
+    const page = (await mock("history_list", {})) as HistoryPage;
+    finish({ entries: page.entries.slice(0, 1), next: { endedAt: 1, id: 1 } });
+  });
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(cards).not.toHaveBeenCalled();
+});
+
+test("广告列表未就绪时不能误开隐藏页，失败后可重试翻看", async () => {
+  let fail!: (e: Error) => void;
+  const pending = new Promise<number[]>((_, reject) => {
+    fail = reject;
+  });
+  const invoke = mount(
+    20,
+    vi.fn().mockReturnValueOnce(pending).mockResolvedValue([1]),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: title }));
+  expect(await screen.findByText("正在读取广告页…")).toBeTruthy();
+  expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+    "edition_preview",
+  );
+  fail(new Error("读取失败"));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "重试读取广告页" }),
+  );
+  await waitFor(() =>
+    expect(invoke.mock.calls.map(([name]) => name)).toContain(
+      "edition_preview",
+    ),
+  );
 });

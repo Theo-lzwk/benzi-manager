@@ -11,6 +11,31 @@ function fold(text: string) {
   return text.normalize("NFKC").toLowerCase();
 }
 
+// NFKC 可能合并半角假名和浊音符，或将一个字符展开成多个字符。
+// Range 的偏移量必须落在原文对应的字素边界上。
+function matchRange(node: Text, start: number, end: number) {
+  const range = new Range();
+  if (
+    node.data === node.data.normalize("NFKC") &&
+    node.length === fold(node.data).length
+  ) {
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    return range;
+  }
+  let offset = 0;
+  for (const { segment, index } of new Intl.Segmenter().segment(node.data)) {
+    const next = offset + fold(segment).length;
+    if (offset <= start && start < next) range.setStart(node, index);
+    if (end <= next) {
+      range.setEnd(node, index + segment.length);
+      break;
+    }
+    offset = next;
+  }
+  return range;
+}
+
 // 搜索实际渲染的文案，包含动态选项。用 Range 高亮，避免改写 React 管理的文本节点。
 function filter(root: HTMLElement, query: string) {
   const ranges: Range[] = [];
@@ -31,10 +56,7 @@ function filter(root: HTMLElement, query: string) {
           continue;
         }
         while (index >= 0) {
-          const range = new Range();
-          range.setStart(node, Math.min(index, node.length));
-          range.setEnd(node, Math.min(index + query.length, node.length));
-          ranges.push(range);
+          ranges.push(matchRange(node, index, index + query.length));
           index = text.indexOf(query, index + query.length);
         }
       }
