@@ -123,9 +123,9 @@ test.each(["保存完成", "等待超时", "再次关窗"])(
         ([name]) => name === "progress_set" || name === "app_window_close",
       );
     fireEvent.click(await screen.findByText("サンプル作品 00001"));
-    const drawer = await screen.findByRole("dialog", { name: "作品详情" });
+    const drawer = await screen.findByRole("dialog", { name: "作品摘要" });
     fireEvent.click(
-      await within(drawer).findByRole("button", { name: "打开" }),
+      await within(drawer).findByRole("button", { name: "阅读" }),
     );
     const reader = await screen.findByRole("dialog", { name: "查看器" });
     await within(reader).findByRole("slider");

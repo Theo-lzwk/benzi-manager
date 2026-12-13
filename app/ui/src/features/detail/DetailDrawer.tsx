@@ -1,221 +1,75 @@
-import { writeUiPref } from "../../state/uiPrefs";
-import { EditionPages } from "../../components/EditionPages";
-import { HiddenAds } from "../ads/Ads";
-import { OnlineLookup } from "../tags/OnlineLookup";
-import { GlossTitle } from "../../components/GlossTitle";
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { Cover, type PreviewCover } from "../../components/Cover";
+import { EditionPages } from "../../components/EditionPages";
 import {
   displayDate,
   displaySize,
   formatLabels,
   statusLabels,
 } from "../../components/displays";
-import { ConfirmDialog, errorMessage, Modal } from "../../components/Feedback";
+import { errorMessage, Modal } from "../../components/Feedback";
+import { GlossTitle } from "../../components/GlossTitle";
 import { Icon } from "../../components/Icon";
-import { Rating } from "../../components/Rating";
-import {
-  commands,
-  type EditionId,
-  type TagDto,
-  type TagId,
-  type TagNamespace,
-  type WorkDetail,
-  type WorkId,
-  type WorkTagDto,
-} from "../../ipc";
-import { useFeedback } from "../../state/feedback";
+import { commands, type EditionId, type TagDto, type WorkId } from "../../ipc";
 import type { LibraryStore } from "../../state/libraryStore";
-import { useResource } from "../../state/useResource";
-import { SuggestionTags } from "../suggestions/SuggestionTags";
-import {
-  decideSuggestions,
-  useSuggestionAction,
-} from "../suggestions/suggestionActions";
-import { TagEditor } from "./TagEditor";
-import { namespaces, normalizeTag, tagNames } from "./tagNames";
 
-type Edit = (detail: WorkDetail) => WorkDetail;
+import { writeUiPref } from "../../state/uiPrefs";
+import { useResource } from "../../state/useResource";
+import { tagNames } from "./tagNames";
+
+function useSummaryAds(currentId: EditionId | undefined, refresh: number) {
+  const loadAds = useCallback(
+    async () =>
+      currentId === undefined
+        ? undefined
+        : {
+            id: currentId,
+            pages: new Set(await commands.adsPages({ editionId: currentId })),
+          },
+    [currentId],
+  );
+  return useResource(loadAds, refresh);
+}
 
 export function DetailDrawer({
   workId,
+  editionId,
   close,
   onFilterTag,
-  onFilterSeries,
-  onChanged,
+  openDetail,
   openViewer,
   refresh,
-  suggestionsRevision,
-  refreshSuggestions,
   store,
   preview,
-  onAdsChanged,
 }: {
-  onAdsChanged?: (id: EditionId, pages: number[]) => void;
   workId: WorkId;
+  editionId?: EditionId;
   close: () => void;
-  onFilterSeries: (series: { seriesId: number; name: string }) => void;
   onFilterTag: (tag: TagDto) => void;
-  onChanged: (id: WorkId) => void;
-  openViewer?: (id: EditionId, title: string, startPage?: number) => void;
+  openDetail: (id: WorkId) => void;
+  openViewer: (id: EditionId, title: string, startPage?: number) => void;
   refresh: number;
-  suggestionsRevision: number;
-  refreshSuggestions: () => void;
   store: LibraryStore;
   preview?: PreviewCover;
 }) {
-  const { report } = useFeedback();
   const load = useCallback(() => commands.workGet({ workId }), [workId]);
-  const resource = useResource(load, refresh);
-  const loadSuggestions = useCallback(
-    () => commands.suggestionsForWork({ workId }),
-    [workId],
-  );
-  const suggestions = useResource(loadSuggestions, suggestionsRevision);
-  const suggestionAction = useSuggestionAction();
-  const [optimistic, setOptimistic] = useState<{ edit: Edit }>();
-  const [confirmTag, setConfirmTag] = useState<WorkTagDto>();
-  const [highlightedTag, setHighlightedTag] = useState<TagId>();
-  const detail =
-    resource.value && (optimistic?.edit(resource.value) ?? resource.value);
+  const { value: detail, error } = useResource(load, refresh);
   const card = detail?.card;
-  const primary = detail?.editions.find(
-    (edition) => edition.id === card?.primaryEditionId,
+  const current = detail?.editions.find(
+    (e) => e.id === (editionId ?? card?.primaryEditionId),
   );
-  const [selected, select] = useState<EditionId>();
-  const current = detail?.editions.find((e) => e.id === selected) ?? primary;
-  const [ads, setAds] = useState(
-    new Map<EditionId, Set<number> | (() => void)>(),
-  );
-  const currentAds = current && ads.get(current.id);
-  const updateAds = useCallback(
-    (id: EditionId, result: number[] | (() => void)) =>
-      setAds((old) =>
-        new Map(old).set(
-          id,
-          typeof result === "function" ? result : new Set(result),
-        ),
-      ),
-    [],
-  );
-  const groups = namespaces
-    .map((namespace) => ({
-      namespace,
-      tags:
-        detail?.tags.filter((entry) => entry.tag.namespace === namespace) ?? [],
-    }))
-    .filter(({ tags }) => tags.length > 0);
-  const lastTag = groups.at(-1)?.tags.at(-1);
-
-  function decideSuggestion(id: number, accept: boolean) {
-    void suggestionAction.run(
-      () => decideSuggestions([id], accept),
-      1,
-      (complete, count) => {
-        if (complete)
-          suggestions.update((items) => items.filter((item) => item.id !== id));
-        refreshSuggestions();
-        if (accept && count > 0) {
-          resource.reload();
-          onChanged(workId);
-        }
-      },
-    );
-  }
-
-  function backspaceTag() {
-    if (!lastTag) return;
-    if (highlightedTag === lastTag.tag.id) {
-      setHighlightedTag(undefined);
-      removeTag(lastTag);
-    } else {
-      setHighlightedTag(lastTag.tag.id);
-      document
-        .getElementById("detail-tag-" + lastTag.tag.id)
-        ?.scrollIntoView?.({ block: "nearest" });
-    }
-  }
-
-  async function mutate(
-    edit: Edit,
-    save: () => Promise<Edit>,
-  ): Promise<boolean> {
-    if (optimistic) return false;
-    setOptimistic({ edit });
-    try {
-      resource.update(await save());
-      onChanged(workId);
-      resource.reload();
-      return true;
-    } catch (error) {
-      report(error);
-      return false;
-    } finally {
-      setOptimistic(undefined);
-    }
-  }
-
-  function rate(rating: number | null) {
-    const edit: Edit = (current) => ({
-      ...current,
-      card: { ...current.card, rating },
-      ratingSource: rating === null ? null : "manual",
-    });
-    void mutate(edit, async () => {
-      await commands.workSetRating({ workId, rating });
-      return edit;
-    });
-  }
-
-  function addTag(namespace: TagNamespace, name: string) {
-    const match = (entry: WorkTagDto) =>
-      entry.tag.namespace === namespace &&
-      normalizeTag(entry.tag.name) === normalizeTag(name);
-    const pending: WorkTagDto = {
-      tag: { id: -1, namespace, name, workCount: 1 },
-      source: "manual",
-      confirmed: true,
-      confidence: 1,
-    };
-    const withTag =
-      (tag: WorkTagDto): Edit =>
-      (current) => ({
-        ...current,
-        tags: [
-          ...current.tags.filter(
-            (entry) => !match(entry) && entry.tag.id !== tag.tag.id,
-          ),
-          tag,
-        ],
-      });
-    return mutate(withTag(pending), async () =>
-      withTag(await commands.workAddTag({ workId, namespace, name })),
-    );
-  }
-
-  function removeTag(entry: WorkTagDto) {
-    setConfirmTag(undefined);
-    const tagId = entry.tag.id;
-    const edit: Edit = (current) => ({
-      ...current,
-      tags: current.tags.filter((item) => item.tag.id !== tagId),
-    });
-    void mutate(edit, async () => {
-      await commands.workRemoveTag({ workId, tagId });
-      return edit;
-    });
-  }
-
+  const currentId = current?.status === "ok" ? current.id : undefined;
+  const ads = useSummaryAds(currentId, refresh);
   return (
-    <Modal title="作品详情" onClose={close} className="detail-drawer">
+    <Modal title="作品摘要" onClose={close} className="detail-drawer">
       <div className="drawer-bar">
-        <h2>作品详情</h2>
+        <h2>作品摘要</h2>
         <button
           type="button"
           autoFocus
           className="icon-button"
           onClick={close}
-          aria-label="关闭详情"
+          aria-label="关闭摘要"
         >
           <Icon name="close" />
         </button>
@@ -228,229 +82,94 @@ export function DetailDrawer({
               <h3>
                 <GlossTitle text={card.title} />
               </h3>
-              <Rating
-                value={card.rating}
-                fromFolder={detail.ratingSource === "folder"}
-                disabled={!!optimistic}
-                onChange={rate}
-              />
               <dl className="metadata">
+                <dt>评分</dt>
+                <dd>
+                  {card.rating === null ? "未评分" : card.rating + " / 10"}
+                </dd>
+                <dt>版本</dt>
+                <dd>{detail.editions.length}</dd>
                 <dt>页数</dt>
-                <dd>{card.pageCount}</dd>
+                <dd>{current?.pageCount ?? card.pageCount}</dd>
                 <dt>格式</dt>
-                <dd>{formatLabels[card.format]}</dd>
+                <dd>{formatLabels[current?.format ?? card.format]}</dd>
                 <dt>大小</dt>
-                <dd>{primary ? displaySize(primary.sizeBytes) : "—"}</dd>
+                <dd>{current ? displaySize(current.sizeBytes) : "—"}</dd>
                 <dt>加入时间</dt>
                 <dd>{displayDate(card.addedAt)}</dd>
                 <dt>上次阅读</dt>
                 <dd>{displayDate(card.lastReadAt)}</dd>
               </dl>
-              {openViewer && (
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={card.status !== "ok"}
-                  onClick={() => openViewer(card.primaryEditionId, card.title)}
-                >
-                  打开 <Icon name="arrow" />
-                </button>
-              )}
-              {card.status === "offline" && <p className="muted">请接上硬盘</p>}
-              {card.status !== "offline" && card.status !== "ok" && (
-                <p className="muted">{statusLabels[card.status]}</p>
-              )}
+              <dl className="summary-tags">
+                <dt>标签</dt>
+                <dd>
+                  {detail.tags.length === 0
+                    ? "暂无标签"
+                    : detail.tags.map(({ tag }) => (
+                        <button
+                          key={tag.id}
+                          className="library-link"
+                          aria-label={"筛选标签 " + tag.name}
+                          onClick={() => onFilterTag(tag)}
+                        >
+                          {tag.namespace === "ip"
+                            ? "原作"
+                            : tagNames[tag.namespace]}
+                          ：{tag.name}
+                        </button>
+                      ))}
+                </dd>
+              </dl>
             </div>
           </div>
-          {openViewer && current && (
-            <section className="detail-section browse-pages">
-              <h3>翻看</h3>
-              {detail.editions.length > 1 && (
-                <select
-                  aria-label="翻看版本"
-                  value={current.id}
-                  onChange={(e) => select(Number(e.currentTarget.value))}
-                >
-                  {detail.editions.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.relPath}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {current.status !== "ok" ? (
-                <p className="muted">该版本暂时无法翻看</p>
-              ) : typeof currentAds === "function" ? (
-                <button type="button" onClick={currentAds}>
-                  重试读取广告页
-                </button>
-              ) : !currentAds ? (
-                <p role="status">正在读取广告页…</p>
-              ) : (
-                <EditionPages
-                  key={current.id}
-                  id={current.id}
-                  size={96}
-                  preview={preview}
-                  ads={currentAds}
-                  open={(page) => {
-                    // 与阅读器跳到已隐藏的广告页保持一致。
-                    if (currentAds.has(page))
-                      writeUiPref("reader.showAds", "true");
-                    openViewer(current.id, card.title, page);
-                  }}
-                />
-              )}
-            </section>
-          )}
-          <section className="detail-section">
-            <h3>标签</h3>
-            <OnlineLookup
-              key={workId}
-              ids={[workId]}
-              changed={refreshSuggestions}
-            />
-            <div className="detail-tags">
-              {groups.map(({ namespace, tags }) => (
-                <div key={namespace} className="tag-group">
-                  <h4>{tagNames[namespace]}</h4>
-                  <ul>
-                    {tags.map((entry) => (
-                      <li
-                        key={entry.tag.id}
-                        id={"detail-tag-" + entry.tag.id}
-                        data-highlighted={highlightedTag === entry.tag.id}
-                        className={
-                          entry.source === "manual" ? "tag" : "tag automatic"
-                        }
-                      >
-                        <button
-                          type="button"
-                          className="tag-filter-link"
-                          aria-label={"筛选标签 " + entry.tag.name}
-                          disabled={entry.tag.id < 1}
-                          onClick={() => onFilterTag(entry.tag)}
-                        >
-                          {entry.tag.name}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!!optimistic}
-                          aria-label={"删除标签 " + entry.tag.name}
-                          onClick={() =>
-                            entry.source === "manual"
-                              ? removeTag(entry)
-                              : setConfirmTag(entry)
-                          }
-                        >
-                          <Icon name="close" width="13" height="13" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-            <TagEditor
-              disabled={!!optimistic}
-              add={addTag}
-              onEmptyBackspace={backspaceTag}
-              onResetBackspace={() => setHighlightedTag(undefined)}
-            />
-            <span className="visually-hidden" role="status">
-              {highlightedTag === lastTag?.tag.id &&
-                lastTag &&
-                "再按一次退格键删除「" + lastTag.tag.name + "」"}
-            </span>
-          </section>
-          {suggestions.value && suggestions.value.length > 0 && (
-            <section className="detail-section">
-              <h3>建议</h3>
-              <SuggestionTags
-                items={suggestions.value}
-                busy={suggestionAction.busy || !!optimistic}
-                decide={decideSuggestion}
-              />
-            </section>
-          )}
-          <section className="detail-section">
-            <h3>
-              版本 <span className="muted">{detail.editions.length}</span>
-            </h3>
-            {detail.editions.map((e) => (
-              <HiddenAds
-                key={e.id}
-                editionId={e.id}
-                rev={
-                  e.id === card.primaryEditionId
-                    ? card.coverRev
-                    : e.addedAt.toString(16)
-                }
-                onLoad={updateAds}
-                onChange={onAdsChanged}
-              />
-            ))}
-            <ul className="detail-entries detail-editions">
-              {detail.editions.map((edition) => (
-                <li key={edition.id}>
-                  <span>{edition.relPath}</span>
-                  <span className={"status-" + edition.status}>
-                    {statusLabels[edition.status]}
-                  </span>
-                  <code>{edition.fingerprint?.slice(0, 8) ?? "—"}</code>
-                </li>
-              ))}
-            </ul>
-          </section>
-          <section className="detail-section">
-            <h3>文件夹</h3>
-            {detail.folderPath.length ? (
-              <ol className="breadcrumbs" aria-label="相对文件夹路径">
-                {detail.folderPath.map((segment, index) => (
-                  <li key={index}>{segment}</li>
-                ))}
-              </ol>
+          {current?.status === "ok" ? (
+            ads.error ? (
+              <button onClick={ads.reload}>重试读取广告页</button>
+            ) : ads.value?.id !== current.id ? (
+              <p role="status">正在读取缩略图…</p>
             ) : (
-              <p className="muted">根目录</p>
-            )}
-          </section>
-          <section className="detail-section">
-            <h3>系列</h3>
-            {detail.series.length ? (
-              <ul className="detail-entries">
-                {detail.series.map((series) => (
-                  <li key={series.seriesId}>
-                    <button
-                      type="button"
-                      className="library-link"
-                      onClick={() => onFilterSeries(series)}
-                    >
-                      {series.name}
-                    </button>
-                    {series.ordinal !== null && (
-                      <span className="muted"> #{series.ordinal}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted">未归入系列</p>
-            )}
-          </section>
+              <EditionPages
+                key={current.id}
+                id={current.id}
+                mode="summary"
+                preview={preview}
+                ads={ads.value.pages}
+                open={(page) => {
+                  if (
+                    editionId === undefined &&
+                    ads.value?.id === current.id &&
+                    ads.value.pages.has(page)
+                  )
+                    writeUiPref("reader.showAds", "true");
+                  openViewer(current.id, card.title, page);
+                }}
+              />
+            )
+          ) : (
+            <p className="muted">
+              {current?.status === "offline"
+                ? "请接上硬盘"
+                : current
+                  ? statusLabels[current.status]
+                  : "版本不可用"}
+            </p>
+          )}
+          <div className="summary-actions">
+            <button
+              disabled={current?.status !== "ok"}
+              onClick={() => current && openViewer(current.id, card.title)}
+            >
+              阅读
+            </button>
+            <button className="primary" onClick={() => openDetail(workId)}>
+              进入详情页
+            </button>
+          </div>
         </div>
       ) : (
         <p className="loading" role="status">
-          {resource.error ? errorMessage(resource.error) : "正在读取作品详情…"}
+          {error ? errorMessage(error) : "正在读取作品摘要…"}
         </p>
-      )}
-      {confirmTag && (
-        <ConfirmDialog
-          title={"删除标签「" + confirmTag.tag.name + "」"}
-          message="删除后，以后不会再自动加回此标签。"
-          action="删除标签"
-          onCancel={() => setConfirmTag(undefined)}
-          onConfirm={() => removeTag(confirmTag)}
-        />
       )}
     </Modal>
   );
