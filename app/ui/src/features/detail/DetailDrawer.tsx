@@ -177,6 +177,7 @@ export function DetailDrawer({
                 key={current.id}
                 id={current.id}
                 mode="summary"
+                refresh={refresh}
                 preview={preview}
                 ads={ads.value.pages}
                 open={(page) => {
