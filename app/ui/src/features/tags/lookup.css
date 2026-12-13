@@ -21,7 +21,7 @@
 }
 .gallery-lookup input:not([type="radio"]) {
   width: 100%;
-  margin: 10px 4px 10px 0;
+  margin-block: 10px;
 }
 .gallery-lookup label {
   display: flex;

@@ -133,6 +133,7 @@ test("多个候选必须手选，选择后仍要明确确认", async () => {
   await click("按标题搜索");
   await click("搜索");
   const radios = await screen.findAllByRole("radio");
+  expect(screen.getByTitle("合成乙").textContent).toContain("合成乙");
   const apply = screen.getByText("使用") as HTMLButtonElement;
   expect(apply.disabled).toBe(true);
   fireEvent.click(radios[1]);
