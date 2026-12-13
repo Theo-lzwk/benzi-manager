@@ -50,6 +50,7 @@ export function DuplicatesPage({
   store,
   error,
   reload,
+  onTrashed,
   openViewer,
   openDetail,
   preview,
@@ -58,6 +59,7 @@ export function DuplicatesPage({
   store: LibraryStore;
   error?: IpcError;
   reload: () => void;
+  onTrashed: (id: WorkId) => void;
   openViewer: (id: EditionId, title: string) => void;
   openDetail: (id: WorkId) => void;
   preview?: PreviewCover;
@@ -126,6 +128,7 @@ export function DuplicatesPage({
       await commands.editionTrash({ editionId: m.editionId });
       if (target && skip) setConfirm("false");
       setRemoved((ids) => [...ids, m.editionId]);
+      onTrashed(m.workId);
       notify("已移到回收站");
       reload();
     } catch (e) {

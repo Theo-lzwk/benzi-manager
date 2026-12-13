@@ -470,6 +470,7 @@ select:focus,
 }
 .active-filters > span {
   display: flex;
+  padding-inline-end: 10px;
   min-width: 0;
   max-width: 100%;
   border: 1px solid var(--accent-ink);
@@ -487,8 +488,12 @@ select:focus,
   padding-inline-end: 0;
 }
 .active-filters > span button:last-child {
-  flex: 0 0 24px;
+  flex: 0 0 20px;
   padding: 0;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+  font-size: 16px;
 }
 .active-filters > span button:last-child:hover,
 .tag button:not(.tag-filter-link):hover {
@@ -620,24 +625,24 @@ select:focus,
   width: 38px;
   padding: 0;
 }
-.view-switch button:not(:first-child),
-.status-segments button:not(:first-child),
+:is(.view-switch, .status-segments) > button:not(:first-child),
 .order-button {
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
-.view-switch button:not(:last-child),
-.status-segments button:not(:last-child),
+:is(.view-switch, .status-segments) > button:not(:last-child),
 .sort-tools .toolbar-popover > button {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
-.status-segments button + button,
-.view-switch button + button {
+:is(.status-segments, .view-switch) > button + button {
   margin-inline-start: -1px;
 }
+.status-segments > button[aria-pressed="true"] .work-count {
+  color: inherit;
+}
 .library-toolbar > button[aria-expanded="true"],
-.view-switch button[aria-pressed="true"] {
+:is(.view-switch, .status-segments) > button[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
@@ -2242,11 +2247,11 @@ button.danger {
   pointer-events: none;
   user-select: none;
 }
-.library-page .tile-title {
+:is(.library-page, .home-page) .tile-title {
   line-height: var(--title-line);
   min-height: calc(2 * var(--title-line));
 }
-.library-page[data-full-titles="true"] .tile-title {
+:is(.library-page, .home-page)[data-full-titles="true"] .tile-title {
   -webkit-line-clamp: 6;
   min-height: calc(6 * var(--title-line));
 }
@@ -2267,14 +2272,14 @@ button.danger {
   bottom: calc(100% - 0.32em);
 }
 /* 只有带注音的标题加大行距，首行上方留 4px 给注音，其他标题不变。 */
-.library-page .tile-title:has(.title-gloss),
+:is(.library-page, .home-page) .tile-title:has(.title-gloss),
 .library-page[data-full-titles="true"] .row-title:has(.title-gloss) {
   line-height: var(--title-line);
   padding-top: 4px;
   /* 被截掉的下一行的注音会伸进最后一行的下行距，裁掉这 4px。 */
   clip-path: inset(0 0 4px 0);
 }
-.library-page .tile-title:not(:has(.title-gloss)),
+:is(.library-page, .home-page) .tile-title:not(:has(.title-gloss)),
 .library-page[data-full-titles="true"] .row-title:not(:has(.title-gloss)) {
   line-height: 16px;
 }
@@ -2356,8 +2361,8 @@ input[type="radio"]:checked {
 
 /* 原生轨道始终保留同样宽度，透明边框只改变滑块的可见宽度。 */
 :where(*:not(.viewer, .viewer *))::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 :where(*:not(.viewer, .viewer *))::-webkit-scrollbar-button {
   display: none;
@@ -2366,23 +2371,17 @@ input[type="radio"]:checked {
 :where(*:not(.viewer, .viewer *))::-webkit-scrollbar-corner {
   background: transparent;
 }
-:where(*:not(.viewer, .viewer *)) {
-  --thumb-inset: 3px;
-  --thumb-color: color-mix(in srgb, var(--scroll-thumb) 45%, transparent);
-}
-:where(*:not(.viewer, .viewer *)):is(:hover, [data-scrolling]) {
-  --thumb-inset: 0px;
-  --thumb-color: var(--scroll-thumb);
-}
+
 :where(*:not(.viewer, .viewer *))::-webkit-scrollbar-thumb {
-  background: var(--thumb-color);
+  background-color: color-mix(in srgb, var(--scroll-thumb) 45%, transparent);
   background-clip: padding-box;
-  border: var(--thumb-inset) solid transparent;
-  border-radius: var(--radius-sm);
+  border: 4px solid transparent;
+  border-radius: 6px;
 }
+:where(*:not(.viewer, .viewer *))::-webkit-scrollbar-thumb:hover,
 :where(*:not(.viewer, .viewer *))::-webkit-scrollbar-thumb:active {
-  background: var(--scroll-thumb);
-  border: 0;
+  background-color: var(--scroll-thumb);
+  border-width: 2px;
 }
 
 .recent-grid {
@@ -2393,7 +2392,7 @@ input[type="radio"]:checked {
   border-radius: var(--radius-lg);
   overflow: hidden;
 }
-.recent-grid p {
+.recent-grid .recent-progress {
   margin: 6px 0;
   font-size: 12px;
 }
@@ -2403,6 +2402,29 @@ input[type="radio"]:checked {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+}
+
+.home-page .history-link {
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--text-dim);
+}
+.home-page .history-link:hover:enabled {
+  background: transparent;
+  color: var(--accent);
+}
+/* 让绝对定位的辅助文字随设置页滚动，避免撑高文档。 */
+.settings-page {
+  position: relative;
+}
+.settings-page .page-heading {
+  max-width: 920px;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+}
+.settings-page .page-heading input {
+  width: 240px;
 }
 .settings-page:has(input[type="search"]:not(:placeholder-shown)) > button,
 .settings-results [hidden] {
