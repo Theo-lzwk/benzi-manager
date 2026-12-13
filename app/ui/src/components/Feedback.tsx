@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { commands, isIpcError, toIpcError, type IpcError } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { Icon } from "./Icon";
@@ -58,6 +58,9 @@ export interface Notice {
   error?: IpcError;
 }
 
+/** 普通提示自动消失的时间；错误提示要用户自己关。 */
+export const NOTICE_DURATION = 3000;
+
 export function Toasts({
   notices,
   dismiss,
@@ -67,29 +70,52 @@ export function Toasts({
 }) {
   return (
     <div className="toasts" aria-label="通知">
-      {notices.map(({ id, message, error }) => (
-        <article key={id} className="toast">
-          <div role={error ? "alert" : "status"}>
-            <span>{message}</span>
-          </div>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="关闭通知"
-            onClick={() => dismiss(id)}
-          >
-            <Icon name="close" />
-          </button>
-          {error && (error.detail || error.message !== message) && (
-            <details>
-              <summary>详情</summary>
-              {error.message !== message && <div>{error.message}</div>}
-              {error.detail && <pre>{error.detail}</pre>}
-            </details>
-          )}
-        </article>
+      {notices.map((notice) => (
+        <Toast key={notice.id} notice={notice} dismiss={dismiss} />
       ))}
     </div>
+  );
+}
+
+function Toast({
+  notice: { id, message, error },
+  dismiss,
+}: {
+  notice: Notice;
+  dismiss: (id: number) => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  useEffect(() => {
+    // 鼠标停在提示上时暂停计时，移开后重新计时。
+    if (error || hovered) return;
+    const timer = window.setTimeout(() => dismiss(id), NOTICE_DURATION);
+    return () => window.clearTimeout(timer);
+  }, [dismiss, error, hovered, id]);
+  return (
+    <article
+      className="toast"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <div role={error ? "alert" : "status"}>
+        <span>{message}</span>
+      </div>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="关闭通知"
+        onClick={() => dismiss(id)}
+      >
+        <Icon name="close" />
+      </button>
+      {error && (error.detail || error.message !== message) && (
+        <details>
+          <summary>详情</summary>
+          {error.message !== message && <div>{error.message}</div>}
+          {error.detail && <pre>{error.detail}</pre>}
+        </details>
+      )}
+    </article>
   );
 }
 
