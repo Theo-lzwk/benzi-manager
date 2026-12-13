@@ -1,0 +1,178 @@
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useEffect,
+} from "react";
+import {
+  commands,
+  type HistoryEntry,
+  type HistoryCursor,
+  type WorkId,
+  type EditionId,
+} from "../../ipc";
+import { Tile } from "../library/LibraryPage";
+import { TILE_WIDTH, TILE_GAP } from "../../components/VirtualGrid";
+import { useWorkClicks } from "../../components/useWorkClicks";
+import type { PreviewCover } from "../../components/Cover";
+import { EmptyState, errorMessage } from "../../components/Feedback";
+import type { LibraryStore } from "../../state/libraryStore";
+import { useResource } from "../../state/useResource";
+
+type Props = {
+  store: LibraryStore;
+  preview?: PreviewCover;
+  refresh: number;
+  showLibrary: () => void;
+  showHistory: () => void;
+  open: (id?: WorkId) => void;
+  openViewer: (id: EditionId, title: string) => void;
+};
+
+export function HomePage(props: Props) {
+  return (
+    <section className="content-page home-page" aria-label="主页">
+      <RecentWorks {...props} />
+    </section>
+  );
+}
+
+// 历史倒序分页，每部作品只取最近一次。
+async function recentWorks(limit: number, signal: AbortSignal) {
+  const recent = new Map<WorkId, HistoryEntry>();
+  let before: HistoryCursor | null = null;
+  do {
+    const page = await commands.historyList({ before, limit: 50 });
+    if (signal.aborted) return [];
+    for (const entry of [...page.entries].sort(
+      (a, b) => b.endedAt - a.endedAt,
+    )) {
+      if (!recent.has(entry.workId)) recent.set(entry.workId, entry);
+      if (recent.size === limit) break;
+    }
+    before = page.next;
+  } while (before && recent.size < limit);
+  if (!recent.size) return [];
+  const cards = await commands.libraryCards({ ids: [...recent.keys()] });
+  const byId = new Map(cards.map((card) => [card.id, card]));
+  return [...recent.values()].flatMap((entry) => {
+    const card = byId.get(entry.workId);
+    return card ? [{ card, entry }] : [];
+  });
+}
+
+function elapsed(ms: number) {
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return minutes + " 分钟前";
+  if (minutes < 1440) return Math.floor(minutes / 60) + " 小时前";
+  return Math.floor(minutes / 1440) + " 天前";
+}
+
+function RecentWorks({
+  store,
+  preview,
+  refresh,
+  showHistory,
+  showLibrary,
+  open,
+  openViewer,
+}: Props) {
+  const section = useRef<HTMLElement>(null);
+  const [columns, setColumns] = useState(4);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+  useLayoutEffect(() => {
+    const el = section.current!;
+    const resize = () => {
+      if (el.clientWidth)
+        setColumns(
+          Math.max(
+            1,
+            Math.floor((el.clientWidth + TILE_GAP) / (TILE_WIDTH + TILE_GAP)),
+          ),
+        );
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [columns, refresh]);
+  const load = useCallback(() => {
+    pending.current?.abort();
+    pending.current = new AbortController();
+    return recentWorks(columns * 2, pending.current.signal);
+  }, [columns]);
+  const { value, error, reload } = useResource(load, refresh, queueMicrotask);
+  const clicks = useWorkClicks({
+    open,
+    dismiss: () => open(undefined),
+    activate: () => {},
+    read: (id) => {
+      const card = value?.find((item) => item.card.id === id)?.card;
+      if (card) openViewer(card.primaryEditionId, card.title);
+    },
+  });
+  return (
+    <section ref={section}>
+      <div className="page-heading">
+        <h2>最近看过</h2>
+        <button type="button" onClick={showHistory}>
+          查看全部
+        </button>
+      </div>
+      {error ? (
+        <EmptyState title={errorMessage(error)}>
+          <button onClick={reload}>重试</button>
+        </EmptyState>
+      ) : !value ? (
+        <p role="status">正在加载阅读历史…</p>
+      ) : !value.length ? (
+        <EmptyState title="还没有看过的作品">
+          <button className="primary" onClick={showLibrary}>
+            去资料库
+          </button>
+        </EmptyState>
+      ) : (
+        <div
+          className="recent-grid"
+          style={{
+            gridTemplateColumns: "repeat(" + columns + ",minmax(0,1fr))",
+            gap: TILE_GAP,
+          }}
+        >
+          {value.slice(0, columns * 2).map(({ card, entry }) => (
+            <div key={card.id}>
+              <div
+                className="cover-tile"
+                role="button"
+                tabIndex={0}
+                aria-label={card.title}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    clicks.open(card.id);
+                  }
+                }}
+                onClick={(e) => clicks.click(e, card.id)}
+                onDoubleClick={(e) => clicks.doubleClick(e, card.id)}
+              >
+                <Tile card={card} store={store} preview={preview} />
+              </div>
+              <p className="muted">
+                读到 {entry.endPage + 1} / {entry.pageCount} 页 ·{" "}
+                {elapsed(now - entry.endedAt)}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

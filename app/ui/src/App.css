@@ -2384,3 +2384,71 @@ input[type="radio"]:checked {
   background: var(--scroll-thumb);
   border: 0;
 }
+
+.recent-grid {
+  display: grid;
+}
+.recent-grid .cover-tile {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.recent-grid p {
+  margin: 6px 0;
+  font-size: 12px;
+}
+.home-page .page-heading,
+.settings-page .page-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.settings-page:has(input[type="search"]:not(:placeholder-shown)) > button,
+.settings-results [hidden] {
+  display: none;
+}
+.settings-results .settings-field[data-matched-options]::after {
+  content: attr(data-matched-options);
+  font-size: 13px;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+::highlight(settings-match) {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.settings-page .settings-group-toggle:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.browse-pages select {
+  max-width: 100%;
+  margin-bottom: 8px;
+}
+.browse-pages .comparison-pages {
+  height: clamp(180px, 38vh, 450px);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+.comparison-grid .page-thumbnail {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 22px;
+  min-width: 0;
+  padding: 3px;
+  font-size: 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+.comparison-grid .page-thumbnail:hover {
+  border-color: var(--accent);
+}
+.page-thumbnail img[data-ad="true"] {
+  opacity: 0.45;
+}
+.page-thumbnail strong {
+  color: var(--accent);
+}

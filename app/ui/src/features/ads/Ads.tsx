@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from "react";
+import { useContext, useEffect, useCallback, useRef, useState } from "react";
 import {
+  SearchingSettings,
   SettingsGroup,
   SettingsRow,
   SettingsSwitch,
@@ -12,10 +13,12 @@ import { useSettingsGroup } from "../../state/uiPrefs";
 export function HiddenAds({
   editionId,
   rev,
+  onLoad,
   onChange,
 }: {
   editionId: EditionId;
   rev: string;
+  onLoad?: (id: EditionId, result: number[] | (() => void)) => void;
   onChange?: (id: EditionId, pages: number[]) => void;
 }) {
   const { report } = useFeedback();
@@ -24,6 +27,10 @@ export function HiddenAds({
     [editionId],
   );
   const pages = useResource(load);
+  useEffect(() => {
+    if (pages.value) onLoad?.(editionId, pages.value);
+    else if (pages.error) onLoad?.(editionId, pages.reload);
+  }, [editionId, pages.value, pages.error, pages.reload, onLoad]);
   if (!pages.value?.length) return null;
   async function reject(page: number) {
     try {
@@ -72,6 +79,7 @@ export function HiddenAds({
 }
 
 export function AdPreferences() {
+  const searching = useContext(SearchingSettings);
   const [expanded] = useSettingsGroup("ads");
   return (
     <SettingsGroup
@@ -80,7 +88,7 @@ export function AdPreferences() {
       title="广告页"
       description="自动识别、检查作品和管理指纹库"
     >
-      {expanded && <AdControls />}
+      {(expanded || searching) && <AdControls />}
     </SettingsGroup>
   );
 }

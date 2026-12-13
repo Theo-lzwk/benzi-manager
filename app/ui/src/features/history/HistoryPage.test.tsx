@@ -319,6 +319,7 @@ test.each([false, true])(
     mockIPC(invoke, { shouldMockEvents: true });
     vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
     render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
     if (history) {
       fireEvent.click(screen.getByRole("button", { name: "阅读历史" }));
       fireEvent.click(

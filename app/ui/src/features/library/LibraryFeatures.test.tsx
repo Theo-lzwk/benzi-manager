@@ -75,6 +75,7 @@ function setup(
   );
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   return {
     invoke,
     sent: <T,>(name: string) =>
@@ -932,6 +933,7 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
   expect(
     nav.getAllByRole("button").map((el) => el.textContent?.replace(/\d+/g, "")),
   ).toEqual([
+    "主页",
     "资料库",
     "合集",
     "阅读历史",
@@ -957,6 +959,7 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
   expect(localStorage.getItem("benzi.ui.sidebar.groups")).toBeTruthy();
   cleanup();
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   expect(button(/^标签/).getAttribute("aria-expanded")).toBe("false");
   expect(button("文件夹").getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("button", { name: "根目录" })).toBeNull();

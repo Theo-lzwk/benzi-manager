@@ -1,3 +1,5 @@
+import { writeUiPref } from "../../state/uiPrefs";
+import { EditionPages } from "../../components/EditionPages";
 import { HiddenAds } from "../ads/Ads";
 import { OnlineLookup } from "../tags/OnlineLookup";
 import { GlossTitle } from "../../components/GlossTitle";
@@ -55,7 +57,7 @@ export function DetailDrawer({
   onFilterSeries: (series: { seriesId: number; name: string }) => void;
   onFilterTag: (tag: TagDto) => void;
   onChanged: (id: WorkId) => void;
-  openViewer?: (id: EditionId, title: string) => void;
+  openViewer?: (id: EditionId, title: string, startPage?: number) => void;
   refresh: number;
   suggestionsRevision: number;
   refreshSuggestions: () => void;
@@ -79,6 +81,22 @@ export function DetailDrawer({
   const card = detail?.card;
   const primary = detail?.editions.find(
     (edition) => edition.id === card?.primaryEditionId,
+  );
+  const [selected, select] = useState<EditionId>();
+  const current = detail?.editions.find((e) => e.id === selected) ?? primary;
+  const [ads, setAds] = useState(
+    new Map<EditionId, Set<number> | (() => void)>(),
+  );
+  const currentAds = current && ads.get(current.id);
+  const updateAds = useCallback(
+    (id: EditionId, result: number[] | (() => void)) =>
+      setAds((old) =>
+        new Map(old).set(
+          id,
+          typeof result === "function" ? result : new Set(result),
+        ),
+      ),
+    [],
   );
   const groups = namespaces
     .map((namespace) => ({
@@ -244,6 +262,47 @@ export function DetailDrawer({
               )}
             </div>
           </div>
+          {openViewer && current && (
+            <section className="detail-section browse-pages">
+              <h3>翻看</h3>
+              {detail.editions.length > 1 && (
+                <select
+                  aria-label="翻看版本"
+                  value={current.id}
+                  onChange={(e) => select(Number(e.currentTarget.value))}
+                >
+                  {detail.editions.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.relPath}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {current.status !== "ok" ? (
+                <p className="muted">该版本暂时无法翻看</p>
+              ) : typeof currentAds === "function" ? (
+                <button type="button" onClick={currentAds}>
+                  重试读取广告页
+                </button>
+              ) : !currentAds ? (
+                <p role="status">正在读取广告页…</p>
+              ) : (
+                <EditionPages
+                  key={current.id}
+                  id={current.id}
+                  size={96}
+                  preview={preview}
+                  ads={currentAds}
+                  open={(page) => {
+                    // 与阅读器跳到已隐藏的广告页保持一致。
+                    if (currentAds.has(page))
+                      writeUiPref("reader.showAds", "true");
+                    openViewer(current.id, card.title, page);
+                  }}
+                />
+              )}
+            </section>
+          )}
           <section className="detail-section">
             <h3>标签</h3>
             <OnlineLookup
@@ -327,6 +386,7 @@ export function DetailDrawer({
                     ? card.coverRev
                     : e.addedAt.toString(16)
                 }
+                onLoad={updateAds}
                 onChange={onAdsChanged}
               />
             ))}
