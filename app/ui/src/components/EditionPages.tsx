@@ -73,7 +73,8 @@ function PreviewGrid({
   open,
   preview,
   preloadSeconds = 0,
-}: PagesProps & { edition: OpenEditionResult }) {
+  enteredAt,
+}: PagesProps & { edition: OpenEditionResult; enteredAt: number }) {
   const [expanded, setExpanded] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(3);
@@ -117,10 +118,14 @@ function PreviewGrid({
       };
       image.src = source(index);
     }
-    const timer = window.setTimeout(() => {
-      loadNext();
-      loadNext();
-    }, preloadSeconds * 1000);
+    const elapsed = performance.now() - enteredAt;
+    const timer = window.setTimeout(
+      () => {
+        loadNext();
+        loadNext();
+      },
+      Math.max(0, preloadSeconds * 1000 - elapsed),
+    );
     return () => {
       window.clearTimeout(timer);
       for (const image of pending) {
@@ -129,7 +134,7 @@ function PreviewGrid({
       }
       pending.clear();
     };
-  }, [mode, preloadSeconds, count, source]);
+  }, [mode, preloadSeconds, count, source, enteredAt]);
 
   const limit = expanded ? count : columns * 3;
   const collapsed = count > limit;
@@ -168,6 +173,8 @@ export function EditionPages(props: PagesProps) {
 
 function PagesContent(props: PagesProps) {
   const { id, mode, size = 96, sync, ads, open, preview } = props;
+  // 版本切换会重新挂载，等待 edition_preview 的时间也计入停留时间。
+  const [enteredAt] = useState(() => performance.now());
   const [edition, setEdition] = useState<OpenEditionResult>();
   const [failure, setFailure] = useState<string>();
   const ref = useRef<HTMLDivElement>(null);
@@ -221,7 +228,7 @@ function PagesContent(props: PagesProps) {
   if (mode) {
     if (failure) return <p role="alert">{failure}</p>;
     if (!edition) return <p role="status">正在打开…</p>;
-    return <PreviewGrid {...props} edition={edition} />;
+    return <PreviewGrid {...props} edition={edition} enteredAt={enteredAt} />;
   }
   const end = Math.min(
     count,
