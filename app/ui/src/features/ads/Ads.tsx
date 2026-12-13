@@ -18,7 +18,7 @@ export function HiddenAds({
 }: {
   editionId: EditionId;
   rev: string;
-  onLoad?: (id: EditionId, pages: number[]) => void;
+  onLoad?: (id: EditionId, result: number[] | (() => void)) => void;
   onChange?: (id: EditionId, pages: number[]) => void;
 }) {
   const { report } = useFeedback();
@@ -26,7 +26,8 @@ export function HiddenAds({
   const pages = useResource(load);
   useEffect(() => {
     if (pages.value) onLoad?.(editionId, pages.value);
-  }, [editionId, pages.value, onLoad]);
+    else if (pages.error) onLoad?.(editionId, pages.reload);
+  }, [editionId, pages.value, pages.error, pages.reload, onLoad]);
   if (!pages.value?.length) return null;
   async function reject(page: number) {
     try {

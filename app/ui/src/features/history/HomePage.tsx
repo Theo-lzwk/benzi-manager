@@ -39,11 +39,12 @@ export function HomePage(props: Props) {
 }
 
 // 历史倒序分页，每部作品只取最近一次。
-async function recentWorks(limit: number) {
+async function recentWorks(limit: number, signal: AbortSignal) {
   const recent = new Map<WorkId, HistoryEntry>();
   let before: HistoryCursor | null = null;
   do {
     const page = await commands.historyList({ before, limit: 50 });
+    if (signal.aborted) return [];
     for (const entry of [...page.entries].sort(
       (a, b) => b.endedAt - a.endedAt,
     )) {
@@ -101,7 +102,13 @@ function RecentWorks({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const load = useCallback(() => recentWorks(columns * 2), [columns]);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [columns, refresh]);
+  const load = useCallback(() => {
+    pending.current?.abort();
+    pending.current = new AbortController();
+    return recentWorks(columns * 2, pending.current.signal);
+  }, [columns]);
   const { value, error, reload } = useResource(load, refresh, queueMicrotask);
   const clicks = useWorkClicks({
     open,
