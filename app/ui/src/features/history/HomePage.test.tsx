@@ -26,7 +26,7 @@ function mount(count = 20, ads: () => Promise<number[]> = async () => [1]) {
   const invoke = vi.fn(
     async (name: string, payload: Parameters<typeof mock>[1]) => {
       const result = await mock(name, payload);
-      if (name === "ads_pages") return [1];
+      if (name === "ads_pages" || name === "ads_check") return [1];
       if (name === "ads_reasons")
         return (await ads()).map((page) => ({ page, reason: "qr" }));
       if (name === "work_get") {
