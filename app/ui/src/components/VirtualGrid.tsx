@@ -117,11 +117,13 @@ export function VirtualGrid({
               data-active={index === current}
               aria-posinset={index + 1}
               aria-setsize={ids.length}
+              onMouseDown={(event) => {
+                if (event.button === 2) event.preventDefault();
+              }}
               onContextMenu={(event) => {
                 event.preventDefault();
                 work.cancel();
                 window.focus();
-                setActive(index);
                 onMenu(id, {
                   x: event.clientX,
                   y: event.clientY,

@@ -614,11 +614,16 @@ export function LibraryPage({
             { label: "打开详情", run: () => openDetail(menu.id) },
             { label: "阅读", run: () => void read(menu.id) },
             {
-              label: "在资源管理器中显示",
-              disabledReason: revealDisabledReason,
-              run: () => {
-                if (menuCard) void reveal(menuCard.primaryEditionId);
-              },
+              label: "文件",
+              children: [
+                {
+                  label: "在资源管理器中显示",
+                  disabledReason: revealDisabledReason,
+                  run: () => {
+                    if (menuCard) void reveal(menuCard.primaryEditionId);
+                  },
+                },
+              ],
             },
           ]}
         />

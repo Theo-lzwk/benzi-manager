@@ -1,4 +1,4 @@
-.viewer {
+dialog.viewer:not(.detail-drawer) {
   position: fixed;
   inset: 0;
   width: 100%;
@@ -10,6 +10,9 @@
   overflow: hidden;
   overscroll-behavior: none;
   background: var(--reader-bg);
+}
+dialog.viewer:not(.detail-drawer) > .modal-content {
+  padding: 0;
 }
 .viewer > .modal-content,
 .viewer-layout {
@@ -230,6 +233,8 @@
 .viewer-layout[data-panel] .viewer-dismiss {
   z-index: 3;
 }
+.viewer-layout[data-panel="contextInfo"] > .viewer-info,
+.viewer-layout[data-panel="contextList"] .viewer-list,
 .viewer-layout[data-panel] .viewer-toolbar,
 .viewer-layout[data-panel="list"] :is(.viewer-list, .viewer-progress) {
   z-index: 4;
@@ -418,7 +423,7 @@
     transform: rotate(360deg);
   }
 }
-.viewer :is(.viewer-menu, .context-menu) {
+.viewer .viewer-menu {
   padding: 6px;
   min-width: 190px;
   border-radius: 12px;
@@ -427,10 +432,11 @@
 .viewer .context-menu {
   z-index: 6;
   max-height: calc(100vh - 8px);
-  min-width: 246px;
+  border-radius: var(--radius);
+  min-width: 190px;
   display: block;
 }
-.viewer :is(.viewer-menu, .context-menu) button {
+.viewer .viewer-menu button {
   display: flex;
   width: 100%;
   flex-wrap: nowrap;
@@ -445,23 +451,23 @@
   border-radius: 7px;
   white-space: nowrap;
 }
-.viewer :is(.viewer-menu, .context-menu) small {
+.viewer .viewer-menu small {
   display: block;
   padding: 4px 10px;
   color: var(--text-dim);
   font-size: 12px;
   line-height: 20px;
 }
-.viewer .context-menu small {
-  margin: 4px 10px 0;
-  padding: 4px 0 0 24px;
-  border-top: 1px solid var(--border);
+.viewer .context-menu button {
+  width: 100%;
+  white-space: nowrap;
 }
-.viewer .context-menu button:not([aria-checked]) {
-  padding-left: 34px;
+.viewer .context-menu button:not([aria-checked])::before {
+  content: "";
 }
+.viewer .context-menu button:not([aria-checked])::before,
 .viewer .menu-check {
-  width: 18px;
+  width: 14px;
 }
 .viewer .viewer-menu hr {
   margin: 4px 10px;

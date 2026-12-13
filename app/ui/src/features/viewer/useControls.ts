@@ -2,7 +2,7 @@ import { useEffect, useState, useRef, type MouseEvent } from "react";
 
 export type Edge = "top" | "bottom" | "left" | "right";
 const edges: Edge[] = ["top", "bottom", "left", "right"];
-export function useControls(pinned: boolean) {
+export function useControls(pinned: boolean, suspended: boolean) {
   // 打开时控件直接隐藏，鼠标移到边缘才出现。
   const [intro, setIntro] = useState(false);
   const [pointer, setPointer] = useState<Edge[]>([]);
@@ -74,7 +74,7 @@ export function useControls(pinned: boolean) {
       (edge === "bottom" && dragging)
     );
     return {
-      "data-hidden": hidden,
+      "data-hidden": suspended || hidden,
       "data-edge": edge,
       onFocus: () => setFocused(edge),
       onBlur: () => setFocused(undefined),

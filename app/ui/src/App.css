@@ -2005,17 +2005,35 @@ button.danger {
   background: var(--panel);
   box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
 }
-.context-menu button {
+.context-menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.context-menu .menu-arrow {
+  margin-left: auto;
+}
+.context-menu button,
+.viewer .context-menu button {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding: 8px 12px;
+  align-items: center;
+  min-height: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  gap: 6px;
+  padding: 4px 12px;
   border: 0;
   background: transparent;
   text-align: left;
   justify-content: flex-start;
   white-space: normal;
 }
+.context-menu button[aria-expanded="true"],
 .context-menu button:hover,
 .context-menu button:focus-visible {
   background: var(--bg);

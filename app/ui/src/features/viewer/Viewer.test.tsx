@@ -229,6 +229,7 @@ test("隐藏广告后的进度条、保存进度和双页使用正确的索引",
   await act(async () => vi.advanceTimersByTimeAsync(501));
   expect(writes).toContainEqual({ editionId, page: 3 });
   await act(async () => press("d"));
+  await act(async () => press("d"));
   expect(screen.getByText("[2-3/5]")).toBeTruthy();
   expect(
     Array.from(container.querySelectorAll(".viewer-page img"), (img) =>
@@ -269,7 +270,7 @@ function button(name: string) {
   return screen.getByRole("button", { name });
 }
 function viewOption(name: string) {
-  fireEvent.click(screen.getAllByRole("button", { name: "视图" })[0]);
+  fireEvent.click(context().getByRole("menuitem", { name: "视图" }));
   return screen.getByRole("menuitemcheckbox", { name });
 }
 function expectPage(page: number) {
@@ -327,9 +328,12 @@ test("切换单双页保留当前页，横版页确认后单独显示并从下�
   await open(2);
   expectPage(3);
   await act(async () => press("D"));
+  expect(range("3–4")).toBeTruthy();
+  await act(async () => press("D"));
   expect(range("2–3")).toBeTruthy();
   await act(async () => press("D"));
   expectPage(3);
+  await act(async () => press("D"));
   await act(async () => press("D"));
   await act(async () => finish());
   expectPage(3);
@@ -619,6 +623,7 @@ test("页名、双页首图、菜单键盘选择、信息、复制拒绝", async
   const { invoke, container } = await open();
   expect(container.querySelector("h2")?.title).toBe("查看器 › 4.jpg [4/8]");
   await act(async () => press("d"));
+  await act(async () => press("d"));
   expect(container.querySelector("h2")?.title).toBe("查看器 › 4.jpg [4-5/8]");
   fireEvent.click(button("文件"));
   expect(document.activeElement?.textContent).toBe("打开所在位置");
@@ -650,7 +655,7 @@ test("固定工具栏后两处控件保持显示，图标按钮均有提示和�
   const iconButtons = Array.from(
     layout?.querySelectorAll("button") ?? [],
   ).filter((button) => button.querySelector("svg"));
-  expect(iconButtons).toHaveLength(16);
+  expect(iconButtons).toHaveLength(19);
   for (const button of iconButtons) {
     expect(button.getAttribute("aria-label")).toBeTruthy();
     expect(button.title || button.querySelector(".viewer-hint")).toBeTruthy();
@@ -1037,7 +1042,7 @@ test("双页等待 300 ms 才显示一个加载提示", async () => {
   expect(screen.getAllByText("正在加载页面…")).toHaveLength(1);
 });
 
-test("图钉在顶栏，底部视图与顶栏共用选项和快捷键", async () => {
+test("图钉在顶栏，底部视图保留选项和快捷键", async () => {
   const { container } = await open();
   expect(button("固定工具栏").closest("header")).toBeTruthy();
   fireEvent.click(
@@ -1048,7 +1053,7 @@ test("图钉在顶栏，底部视图与顶栏共用选项和快捷键", async ()
   const double = screen.getByRole("menuitemcheckbox", { name: "双页" });
   expect(double.querySelector("kbd")?.textContent).toBe("D");
   fireEvent.click(double);
-  expect(range("4-5")).toBeTruthy();
+  expect(range("3-4")).toBeTruthy();
 });
 
 test("星形收藏成功、取消和两秒提示", async () => {
@@ -1123,65 +1128,96 @@ function context() {
 test("右键菜单完整、组合键分开显示、键盘选择与执行", async () => {
   const { onClose, invoke } = await open();
   const menu = context();
-  const names = [
-    "上一页",
-    "下一页",
-    "跳到第一页",
-    "跳到最后一页",
+  const hidden = () => {
+    for (const node of document.querySelectorAll(
+      ".viewer-toolbar,.viewer-progress",
+    ))
+      expect(node.getAttribute("data-hidden")).toBe("true");
+  };
+  hidden();
+  expect(
+    Array.from(screen.getByRole("menu").querySelectorAll("button"), (node) =>
+      node.getAttribute("aria-label"),
+    ),
+  ).toEqual([
     "页面列表",
     "收藏这一页",
-    "评分…",
-    "作品详情",
-    "放大",
-    "缩小",
-    "回到适应",
-    "切换适应方式",
-    "旋转",
-    "单页",
-    "双页",
-    "封面单独",
-    "阅读方向：从左到右",
-    "阅读方向：从右到左",
-    "显示广告页",
-    "翻页动画",
-    "打开所在位置",
-    "复制图片",
-    "复制到…",
+    "评分",
     "标记为广告页",
-    "图像信息",
-    "固定控件",
+    "跳转",
+    "视图",
+    "文件",
+    "作品详情",
     "全屏",
+    "固定控件",
     "关闭阅读器",
-  ];
+  ]);
+  const view = menu.getByRole("menuitem", { name: "视图" });
+  vi.useFakeTimers();
+  fireEvent.mouseEnter(view);
+  await act(() => vi.advanceTimersByTimeAsync(149));
+  expect(screen.getAllByRole("menu")).toHaveLength(1);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  vi.useRealTimers();
+  const sub = within(screen.getByRole("menu", { name: "视图" }));
   expect(
-    Array.from(screen.getByRole("menu").querySelectorAll("button")).map(
-      (node) => node.getAttribute("aria-label"),
-    ),
-  ).toEqual(names);
-  expect(
-    menu.getByRole("menuitemcheckbox", { name: "单页" }).textContent,
+    sub.getByRole("menuitemcheckbox", { name: "单页" }).textContent,
   ).toContain("✓");
   expect(
     Array.from(
-      menu.getByRole("menuitem", { name: "回到适应" }).querySelectorAll("kbd"),
+      sub.getByRole("menuitem", { name: "回到适应" }).querySelectorAll("kbd"),
       (k) => k.textContent,
     ),
   ).toEqual(["Ctrl", "0"]);
+  fireEvent.mouseMove(sub.getByText("单页"), { clientY: 1 });
+  hidden();
+  press("ArrowRight");
+  expect(document.activeElement).toBe(
+    sub.getByRole("menuitemcheckbox", { name: "适应窗口" }),
+  );
+  press("ArrowLeft");
+  expect(document.activeElement).toBe(view);
+  expect(screen.getAllByRole("menu")).toHaveLength(1);
+  press("ArrowRight");
+  press("Escape");
+  expect(document.activeElement).toBe(view);
+  press("ArrowUp");
+  press("ArrowRight");
   press("ArrowDown");
   press("Enter");
   expectPage(5);
+  hidden();
   const favorite = context().getByRole("menuitem", { name: "收藏这一页" });
   await act(async () => fireEvent.click(favorite));
   expect(invoke).toHaveBeenCalledWith("favorites_add", {
     args: { editionId, page: 4 },
   });
-  fireEvent.click(context().getByRole("menuitemcheckbox", { name: "双页" }));
-  expect(range("4-5")).toBeTruthy();
-  fireEvent.click(context().getByRole("menuitemcheckbox", { name: "单页" }));
+  fireEvent.click(viewOption("双页"));
+  expect(range("5-6")).toBeTruthy();
+  fireEvent.click(viewOption("单页"));
   expectPage(5);
-  fireEvent.click(context().getByRole("menuitem", { name: "评分…" }));
-  expect(button("4 颗心")).toBeTruthy();
-  press("Escape");
+  fireEvent.click(context().getByRole("menuitem", { name: "评分" }));
+  await act(async () =>
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "★4" })),
+  );
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 8 },
+  });
+  expect(screen.queryByRole("button", { name: "4 颗心" })).toBeNull();
+  hidden();
+  fireEvent.click(context().getByRole("menuitem", { name: "评分" }));
+  expect(
+    screen
+      .getByRole("menuitemcheckbox", { name: "★4" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  await act(async () =>
+    fireEvent.click(screen.getByRole("menuitem", { name: "清除评分" })),
+  );
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 71, rating: null },
+  });
+  hidden();
   context();
   press("Escape");
   expect(onClose).not.toHaveBeenCalled();
@@ -1285,4 +1321,59 @@ test("打开评分或底部视图浮层时只显示底部，不带出顶栏", as
   fireEvent.click(button("评分"));
   expect(progress.getAttribute("data-hidden")).toBe("false");
   expect(toolbar.getAttribute("data-hidden")).toBe("true");
+});
+
+test("顶部三个按钮直接切换，F、D 与按钮顺序一致", async () => {
+  await open();
+  for (const key of ["", "F"]) {
+    for (const mode of ["适应窗口", "适应宽度", "原始大小"]) {
+      const node = button("适应方式，当前" + mode);
+      expect(node.textContent).toContain("点击切换为");
+      if (key) press(key);
+      else fireEvent.click(node);
+    }
+    expect(button("适应方式，当前适应窗口")).toBeTruthy();
+  }
+  for (const key of ["", "D"]) {
+    for (const mode of ["单页", "双页", "双页（封面单独）"]) {
+      const node = button("单双页，当前" + mode);
+      if (key) press(key);
+      else fireEvent.click(node);
+    }
+    expect(button("单双页，当前单页")).toBeTruthy();
+  }
+  fireEvent.click(button("阅读方向，当前从左到右"));
+  expect(viewport().getAttribute("dir")).toBe("rtl");
+  fireEvent.click(button("阅读方向，当前从右到左"));
+  expect(viewport().getAttribute("dir")).toBe("ltr");
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("右键打开页面列表、图像信息和作品详情时只显示对应面板，关闭恢复固定控件", async () => {
+  const { container } = await open();
+  fireEvent.click(button("固定工具栏"));
+  const controls = () =>
+    Array.from(
+      container.querySelectorAll(".viewer-toolbar,.viewer-progress"),
+      (node) => node.getAttribute("data-hidden"),
+    );
+  expect(controls()).toEqual(["false", "false"]);
+  const menu = context();
+  expect(controls()).toEqual(["true", "true"]);
+  fireEvent.click(menu.getByRole("menuitem", { name: "页面列表" }));
+  expect(screen.getByRole("spinbutton", { name: "跳转页码" })).toBeTruthy();
+  expect(controls()).toEqual(["true", "true"]);
+  press("Escape");
+  expect(controls()).toEqual(["false", "false"]);
+  fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "图像信息" }));
+  expect(screen.getByRole("region", { name: "图像信息" })).toBeTruthy();
+  expect(controls()).toEqual(["true", "true"]);
+  press("Escape");
+  const details = context().getByRole("menuitem", { name: "作品详情" });
+  await act(async () => fireEvent.click(details));
+  expect(screen.getByRole("dialog", { name: "作品详情" })).toBeTruthy();
+  expect(controls()).toEqual(["true", "true"]);
+  fireEvent.keyDown(button("关闭详情"), { key: "Escape" });
+  expect(controls()).toEqual(["false", "false"]);
 });

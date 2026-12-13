@@ -607,7 +607,7 @@ test("单击稍候打开详情，快速双击详情不闪，慢一点按在详�
 });
 
 test.each(["封面墙", "文字列表"] as const)(
-  "%s 右键设为当前项，快捷键可重新打开菜单并执行三个操作",
+  "%s 右键不改变高亮、选中或详情，快捷键可重新打开菜单并执行三个操作",
   async (view) => {
     const mock = createLibraryMock(3, lifetime.signal);
     const invoke = vi.fn(mock);
@@ -624,13 +624,24 @@ test.each(["封面墙", "文字列表"] as const)(
     const menu = () => within(screen.getByRole("menu", { name: "作品操作" }));
     const action = (name: string) => menu().getByRole("menuitem", { name });
 
+    const attr = view === "封面墙" ? "data-active" : "aria-current";
+    const state = () =>
+      Array.from(viewport.querySelectorAll("[aria-selected]"), (node) => [
+        node.getAttribute(attr),
+        node.getAttribute("aria-selected"),
+      ]);
+    const before = state();
+    fireEvent.mouseDown(item, { button: 2 });
     fireEvent.contextMenu(item, { clientX: 120, clientY: 140 });
-    expect(
-      item.getAttribute(view === "封面墙" ? "data-active" : "aria-current"),
-    ).toBe("true");
+    expect(state()).toEqual(before);
+    expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
     expect(document.activeElement).toBe(action("打开详情"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
-    expect(document.activeElement).toBe(action("在资源管理器中显示"));
+    expect(document.activeElement).toBe(action("文件"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "在资源管理器中显示" }),
+    );
     fireEvent.keyDown(document.activeElement!, { key: "Enter" });
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("edition_reveal", {
@@ -640,6 +651,9 @@ test.each(["封面墙", "文字列表"] as const)(
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(viewport);
 
+    fireEvent.keyDown(viewport, {
+      key: view === "封面墙" ? "ArrowRight" : "ArrowDown",
+    });
     fireEvent.keyDown(viewport, { key: "F10", shiftKey: true });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(document.activeElement).toBe(action("阅读"));
@@ -689,7 +703,8 @@ test("离线和失效的主版本禁用定位并显示原因", async () => {
   ]) {
     const tile = (await screen.findByText(title)).closest('[role="option"]')!;
     fireEvent.contextMenu(tile);
-    const menu = within(screen.getByRole("menu"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "文件" }));
+    const menu = within(screen.getByRole("menu", { name: "文件" }));
     const reveal = menu.getByRole("menuitem", {
       name: "在资源管理器中显示",
       description: reason,
@@ -699,8 +714,9 @@ test("离线和失效的主版本禁用定位并显示原因", async () => {
     fireEvent.click(reveal);
     fireEvent.keyDown(document.activeElement!, { key: "End" });
     fireEvent.keyDown(reveal, { key: "Enter" });
-    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.getAllByRole("menu")).toHaveLength(2);
     fireEvent.keyDown(reveal, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
   }
   expect(
