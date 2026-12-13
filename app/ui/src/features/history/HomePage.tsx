@@ -1,3 +1,4 @@
+import { useTitleLayout } from "../library/useTitleLayout";
 import {
   useCallback,
   useLayoutEffect,
@@ -31,8 +32,13 @@ type Props = {
 };
 
 export function HomePage(props: Props) {
+  const { titleProps } = useTitleLayout();
   return (
-    <section className="content-page home-page" aria-label="主页">
+    <section
+      className="content-page home-page"
+      aria-label="主页"
+      {...titleProps}
+    >
       <RecentWorks {...props} />
     </section>
   );
@@ -123,8 +129,8 @@ function RecentWorks({
     <section ref={section}>
       <div className="page-heading">
         <h2>最近看过</h2>
-        <button type="button" onClick={showHistory}>
-          查看全部
+        <button className="history-link" type="button" onClick={showHistory}>
+          查看全部 ›
         </button>
       </div>
       {error ? (
@@ -165,7 +171,7 @@ function RecentWorks({
               >
                 <Tile card={card} store={store} preview={preview} />
               </div>
-              <p className="muted">
+              <p className="muted recent-progress">
                 读到 {entry.endPage + 1} / {entry.pageCount} 页 ·{" "}
                 {elapsed(now - entry.endedAt)}
               </p>

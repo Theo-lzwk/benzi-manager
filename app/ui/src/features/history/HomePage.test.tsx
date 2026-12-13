@@ -79,8 +79,12 @@ test("启动在主页，最近看过去重后倒序且限两行，查看全部�
     "07",
     "08",
   ]);
-  expect(screen.getByText("读到 7 / 17 页 · 刚刚")).toBeTruthy();
-  fireEvent.click(screen.getByText("查看全部"));
+  expect(
+    screen.getByText("读到 7 / 17 页 · 刚刚").matches(".recent-progress"),
+  ).toBe(true);
+  expect(cards[0].querySelector(".tile-title")).toBeTruthy();
+  expect(cards[0].querySelector(".recent-progress")).toBeNull();
+  fireEvent.click(screen.getByText("查看全部 ›"));
   expect(await screen.findByRole("heading", { name: "阅读历史" })).toBeTruthy();
   fireEvent.mouseDown(window, { button: 3 });
   expect(await screen.findByRole("heading", { name: "最近看过" })).toBeTruthy();

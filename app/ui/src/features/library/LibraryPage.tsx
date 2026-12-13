@@ -1,3 +1,4 @@
+import { useTitleLayout } from "./useTitleLayout";
 import { GlossTitle } from "../../components/GlossTitle";
 import {
   memo,
@@ -101,10 +102,6 @@ export const Tile = memo(function Tile({
     </>
   );
 });
-
-// 注音标题的行距和首行上方留白，与 App.css 的 .title-gloss 规则一致。
-const GLOSS_LINE = 22;
-const GLOSS_TOP = 4;
 
 export function LibraryPage({
   store,
@@ -294,14 +291,9 @@ export function LibraryPage({
   const { cancel: cancelClick } = clicks;
   useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);
   const grid = view === "grid";
-  const [fullTitles] = useUiPref("display.fullTitles");
-  const [gloss] = useUiPref("display.katakanaGloss");
+  const { full, lineHeight, glossTop, titleProps } = useTitleLayout();
   const [density] = useUiPref("gridDensity");
   const [visibleColumns, setColumns] = useListColumns();
-  const full = fullTitles === "true";
-  // 只有带注音的标题用这个行距（CSS 按 :has 判断），给 10px 的注音留出位置。
-  const lineHeight = gloss === "true" ? GLOSS_LINE : 16;
-  const glossTop = gloss === "true" ? GLOSS_TOP : 0;
   // 网格基准高度含两行 16px 的标题，列表多行时另留上下边距。
   const tileHeight = TILE_HEIGHT - 32 + (full ? 6 : 2) * lineHeight + glossTop;
   const listHeight = full ? 3 * lineHeight + 16 + glossTop : LIST_ROW_HEIGHT;
@@ -434,12 +426,7 @@ export function LibraryPage({
         : undefined;
 
   return (
-    <section
-      className="library-page"
-      data-full-titles={full}
-      style={{ "--title-line": lineHeight + "px" } as React.CSSProperties}
-      onKeyDown={selectionKeys}
-    >
+    <section className="library-page" {...titleProps} onKeyDown={selectionKeys}>
       <div className="page-heading">
         <h2>资料库</h2>
         {result.value && (
