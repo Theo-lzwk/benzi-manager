@@ -197,6 +197,36 @@ test("标记命令返回前即隐藏当前页，不等待末尾检查", async ()
   expect(screen.getByText("[1/7]")).toBeTruthy();
 });
 
+test("标记失败后回到原页，恢复总页数", async () => {
+  let fail!: (error: Error) => void;
+  const save = new Promise<number[]>((_, reject) => {
+    fail = reject;
+  });
+  await open(2, null, 8, false, false, false, [], undefined, save);
+  press("a");
+  expect(screen.getByText("[3/7]")).toBeTruthy();
+  expect(await screen.findByRole("img", { name: "第 4 页" })).toBeTruthy();
+  await act(async () => fail(new Error("保存失败")));
+  expect(screen.getByText("[3/8]")).toBeTruthy();
+  expect(await screen.findByRole("img", { name: "第 3 页" })).toBeTruthy();
+});
+
+test("取消广告标记立即生效，失败时恢复原标记", async () => {
+  let fail!: (error: Error) => void;
+  const save = new Promise<number[]>((_, reject) => {
+    fail = reject;
+  });
+  await open(0, null, 8, false, false, false, [1], undefined, save);
+  fireEvent.click(viewOption("显示广告页"));
+  press("ArrowRight");
+  expect(screen.getByText("广告")).toBeTruthy();
+  press("a");
+  expect(screen.queryByText("广告")).toBeNull();
+  expect(screen.queryByText("正在检查广告页…")).toBeNull();
+  await act(async () => fail(new Error("保存失败")));
+  expect(screen.getByText("广告")).toBeTruthy();
+});
+
 test("检查期间手动标记后仍隐藏后台新识别的其他广告", async () => {
   let finish!: (pages: number[]) => void;
   const check = new Promise<number[]>((resolve) => {
