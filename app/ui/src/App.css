@@ -2488,6 +2488,33 @@ input[type="radio"]:checked {
   flex-wrap: wrap;
   gap: 6px;
 }
+:is(.detail-drawer, .detail-page) .tag {
+  max-width: 100%;
+  padding: 2px 6px;
+  min-height: 0;
+  line-height: 18px;
+}
+:is(.detail-drawer, .detail-page) .tag button {
+  min-height: 18px;
+  width: auto;
+  font-size: 12px;
+}
+:is(.detail-drawer, .detail-page) .suggestion-tags,
+.summary-tags dd,
+.detail-tags,
+.tag-group ul {
+  gap: 4px 6px;
+}
+.detail-drawer .suggestion-tags button {
+  color: var(--accent-ink);
+  padding-inline: 2px;
+}
+[data-theme="dark"] .detail-drawer .suggestion-tags button {
+  color: var(--accent);
+}
+.detail-drawer .suggestion-tags span {
+  min-width: 0;
+}
 .summary-tags button {
   overflow-wrap: anywhere;
   white-space: normal;
@@ -2500,13 +2527,9 @@ input[type="radio"]:checked {
 .preview-grid {
   position: relative;
   display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(auto-fill, minmax(min(112px, 100%), 1fr));
 }
 .summary-grid {
   margin-top: 20px;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 4px;
 }
 .preview-grid .page-thumbnail {
   align-content: start;
@@ -2539,7 +2562,7 @@ input[type="radio"]:checked {
   display: flex;
   align-items: end;
   justify-content: center;
-  height: 120px;
+  height: 33.333%;
   padding-bottom: 8px;
   background: linear-gradient(transparent, var(--bg));
   pointer-events: none;

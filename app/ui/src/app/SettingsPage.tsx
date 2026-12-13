@@ -16,6 +16,7 @@ import {
   resetUiPrefs,
   uiPrefValues,
   useListColumns,
+  usePreloadSeconds,
   useUiPref,
   type PrefName,
   type PrefValue,
@@ -109,6 +110,7 @@ export function SettingsPage({
 }) {
   const settings = useResource(readSettings);
   const gloss = useResource(commands.glossSettingsGet);
+  const [seconds, setSeconds] = usePreloadSeconds();
   const [enabled, setEnabled] = useUiPref("display.katakanaGloss");
   const [busy, setBusy] = useState(false);
   const source = gloss.value?.source ?? "dictionary";
@@ -219,6 +221,23 @@ export function SettingsPage({
             description="设置封面墙每行显示的封面数"
             labels={{ auto: "自动", "5": "5", "6": "6", "8": "8" }}
           />
+          <SettingsRow
+            title="详情页预加载缩略图"
+            htmlFor="preload-seconds"
+            description="在详情页停留指定秒数后，后台加载当前版本的全部缩略图。"
+          >
+            <select
+              id="preload-seconds"
+              value={seconds}
+              onChange={(event) => setSeconds(Number(event.target.value))}
+            >
+              {Array.from({ length: 31 }, (_, n) => (
+                <option key={n} value={n}>
+                  {n === 0 ? "关闭" : n + " 秒"}
+                </option>
+              ))}
+            </select>
+          </SettingsRow>
           <PrefSwitch
             name="display.fullTitles"
             label="显示完整标题"

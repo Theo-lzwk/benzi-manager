@@ -304,6 +304,35 @@ export function copyDirectory(dir?: string) {
   }
 }
 
+const preloadKey = prefix + "detail.preloadSeconds";
+let unsavedSeconds: number | undefined;
+
+function readSeconds() {
+  if (unsavedSeconds !== undefined) return unsavedSeconds;
+  try {
+    const saved = localStorage.getItem(preloadKey);
+    if (saved && /^(?:[0-9]|[12][0-9]|30)$/u.test(saved)) return Number(saved);
+  } catch {
+    // 存储不可用时沿用默认值。
+  }
+  return 3;
+}
+
+export function usePreloadSeconds() {
+  const seconds = useSyncExternalStore(subscribe, readSeconds);
+  function save(value: number) {
+    if (!Number.isInteger(value) || value < 0 || value > 30) return;
+    try {
+      localStorage.setItem(preloadKey, String(value));
+      unsavedSeconds = undefined;
+    } catch {
+      unsavedSeconds = value;
+    }
+    listeners.forEach((listener) => listener());
+  }
+  return [seconds, save] as const;
+}
+
 export function resetUiPrefs() {
   try {
     for (let index = localStorage.length - 1; index >= 0; index--) {
@@ -314,6 +343,7 @@ export function resetUiPrefs() {
     // 存储不可用时仍清空会话内的偏好值。
   }
   unsaved.clear();
+  unsavedSeconds = undefined;
   unsavedQuery = unsavedTags = unsavedColumns = undefined;
   unsavedGroups.clear();
   listeners.forEach((listener) => listener());
