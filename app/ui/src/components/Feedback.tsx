@@ -176,7 +176,7 @@ export function ConfirmDialog({
       className="confirm-dialog"
     >
       <h2>{title}</h2>
-      <p>{message}</p>
+      <div className="dialog-message">{message}</div>
       <div className="dialog-actions">
         <button type="button" autoFocus disabled={busy} onClick={onCancel}>
           {cancelAction}

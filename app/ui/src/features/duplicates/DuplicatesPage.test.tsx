@@ -218,6 +218,12 @@ test("取消不删除，确认后自动返回，跳过确认可在设置中恢�
   const invoke = await mount();
   fireEvent.click(screen.getAllByText("删除")[0]);
   const dialog = within(screen.getByRole("dialog"));
+  dialog.getByRole("heading", { name: "删除重复作品" });
+  dialog.getByText(/MB · \d+ 页/);
+  expect(dialog.getAllByRole("button").map((b) => b.textContent)).toEqual([
+    "取消",
+    "移到回收站",
+  ]);
   dialog.getByText(/文件会移到 Windows 回收站，可以在回收站里还原/);
   fireEvent.click(dialog.getByText("以后不再询问"));
   fireEvent.click(dialog.getByText("取消"));

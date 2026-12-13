@@ -50,6 +50,7 @@ export function LibraryToolbar({
         aria-controls={filterOpen ? filterId : undefined}
         onClick={toggleFilters}
       >
+        <Icon name="filter" />
         筛选
         {filterCount > 0 && <span className="filter-count">{filterCount}</span>}
       </button>

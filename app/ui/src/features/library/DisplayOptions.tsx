@@ -23,6 +23,7 @@ export function DisplayOptions() {
   return (
     <ToolbarPopover
       label="显示"
+      tooltip="显示选项"
       className="icon-button"
       trigger={<Icon name="display" />}
     >

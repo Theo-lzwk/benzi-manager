@@ -158,7 +158,9 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
   await queryIs({ includeTags: [], excludeTags: [1] });
   fireEvent.click(button("作者：示例作者，改为包含"));
   await queryIs({ includeTags: [1], excludeTags: [] });
-  fireEvent.click(button("移除条件 包含 作者：示例作者"));
+  const removeAuthor = button("移除条件 包含 作者：示例作者");
+  expect(removeAuthor.textContent).toBe("×");
+  fireEvent.click(removeAuthor);
   await queryIs({ includeTags: [], excludeTags: [] });
 
   const tag = within(bar).getByRole("combobox", { name: "筛选标签" });
@@ -1027,6 +1029,13 @@ test("正在筛选在面板外同步所有条件，单项移除和全部清除�
 
 function saveCollection(name: string) {
   fireEvent.click(button("保存为合集"));
+  const modal = within(screen.getByRole("dialog"));
+  modal.getByRole("heading", { name: "保存为合集" });
+  modal.getByRole("textbox", { name: "合集名称" });
+  expect(modal.getAllByRole("button").map((b) => b.textContent)).toEqual([
+    "取消",
+    "保存",
+  ]);
   fillName(name);
 }
 function fillName(name: string) {

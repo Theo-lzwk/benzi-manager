@@ -9,6 +9,7 @@ import {
 
 export function ToolbarPopover({
   label,
+  tooltip,
   className,
   trigger,
   children,
@@ -16,6 +17,7 @@ export function ToolbarPopover({
   fitViewport = false,
 }: {
   label: string;
+  tooltip?: string;
   className?: string;
   trigger: ReactNode;
   children: (close: () => void) => ReactNode;
@@ -145,7 +147,7 @@ export function ToolbarPopover({
         aria-label={
           typeof trigger === "string" ? label + "：" + trigger : label
         }
-        title={label}
+        title={tooltip ?? label}
         aria-haspopup={menu ? "menu" : "dialog"}
         aria-expanded={open}
         aria-controls={open ? id : undefined}

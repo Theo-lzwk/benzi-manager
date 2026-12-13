@@ -1,3 +1,4 @@
+import { displaySize } from "../components/displays";
 import { useState } from "react";
 import {
   SettingsGroup,
@@ -20,10 +21,10 @@ export function BackupSettingsGroup() {
   const resource = useResource(commands.backupSettings);
   const settings = resource.value;
   const [preview, setPreview] = useState<BackupPreview>();
-  const [pending, setPending] = useState("");
+  const [pending, setPending] = useState<string>();
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
-  const disabled = !!pending;
+  const disabled = pending !== undefined;
   async function run(label: string, operation: () => Promise<void>) {
     setPending(label);
     setFailure("");
@@ -38,7 +39,7 @@ export function BackupSettingsGroup() {
           : error.detail || error.message,
       );
     } finally {
-      setPending("");
+      setPending(undefined);
     }
   }
   async function save(change: Partial<BackupSettings>) {
@@ -62,7 +63,7 @@ export function BackupSettingsGroup() {
             <button
               disabled={disabled}
               onClick={() =>
-                void run("正在选择位置…", async () => {
+                void run("", async () => {
                   const directory = await pickFolder();
                   if (directory) await save({ directory });
                 })
@@ -144,8 +145,7 @@ export function BackupSettingsGroup() {
                     "备份完成 · " +
                       result.path +
                       " · " +
-                      result.bytes.toLocaleString() +
-                      " 字节",
+                      displaySize(result.bytes),
                   );
                 })
               }
