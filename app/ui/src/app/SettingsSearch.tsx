@@ -1,0 +1,127 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { SearchingSettings } from "../components/SettingsCards";
+
+function fold(text: string) {
+  return text.normalize("NFKC").toLowerCase();
+}
+
+// 搜索实际渲染的文案，包含动态选项。用 Range 高亮，避免改写 React 管理的文本节点。
+function filter(root: HTMLElement, query: string) {
+  const ranges: Range[] = [];
+  for (const group of root.querySelectorAll<HTMLElement>(".settings-group")) {
+    let found = false;
+    for (const row of group.querySelectorAll<HTMLElement>(".settings-field")) {
+      let match = fold(row.dataset.keywords ?? "").includes(query);
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      const options: string[] = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        const text = fold(node.data);
+        let index = text.indexOf(query);
+        if (index < 0) continue;
+        match = true;
+        if (node.parentElement?.closest("option")) {
+          options.push(node.data);
+          continue;
+        }
+        while (index >= 0) {
+          const range = new Range();
+          range.setStart(node, Math.min(index, node.length));
+          range.setEnd(node, Math.min(index + query.length, node.length));
+          ranges.push(range);
+          index = text.indexOf(query, index + query.length);
+        }
+      }
+      if (options.length) row.dataset.matchedOptions = options.join("、");
+      else delete row.dataset.matchedOptions;
+      row.hidden = !match;
+      found ||= match;
+    }
+    group.hidden = !found;
+  }
+  if (typeof Highlight !== "undefined")
+    CSS.highlights.set("settings-match", new Highlight(...ranges));
+}
+
+export function SettingsSearch({ children }: { children: ReactNode }) {
+  const [empty, setEmpty] = useState(false);
+  const [value, setValue] = useState("");
+  const query = fold(value.trim());
+  const input = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      if (e.ctrlKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        input.current?.select();
+        input.current?.focus();
+      } else if (e.key === "Escape" && input.current?.value) {
+        e.preventDefault();
+        setValue("");
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+  useLayoutEffect(() => {
+    if (!query) return;
+    const el = root.current!;
+    const update = () => {
+      filter(el, query);
+      setEmpty(!el.querySelector(".settings-group:not([hidden])"));
+    };
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(el, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+    return () => {
+      observer.disconnect();
+      if (typeof Highlight !== "undefined")
+        CSS.highlights.delete("settings-match");
+      for (const item of el.querySelectorAll<HTMLElement>(
+        ".settings-group,.settings-field",
+      )) {
+        item.hidden = false;
+        delete item.dataset.matchedOptions;
+      }
+    };
+  }, [query]);
+  return (
+    <SearchingSettings.Provider value={!!query}>
+      <div className="page-heading">
+        <h2>设置</h2>
+        <input
+          type="search"
+          ref={input}
+          aria-label="搜索设置"
+          placeholder="搜索设置"
+          value={value}
+          onChange={(e) => setValue(e.currentTarget.value)}
+        />
+      </div>
+      <div ref={root} className="settings-results">
+        {children}
+      </div>
+      {query && empty && (
+        <p className="settings-empty" role="status">
+          没有找到「{value.trim()}」相关的设置
+        </p>
+      )}
+    </SearchingSettings.Provider>
+  );
+}

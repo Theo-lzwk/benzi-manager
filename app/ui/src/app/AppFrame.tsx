@@ -16,6 +16,7 @@ import { WorkCountWidth } from "../components/WorkCount";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
 import { FavoritesPage } from "../features/favorites/FavoritesPage";
+import { HomePage } from "../features/history/HomePage";
 import { HistoryPage } from "../features/history/HistoryPage";
 import { useCollections } from "../features/library/Collections";
 import { LibraryPage } from "../features/library/LibraryPage";
@@ -131,6 +132,7 @@ function dismissLayer() {
 }
 
 type Page =
+  | "home"
   | "library"
   | "suggestions"
   | "tags"
@@ -152,7 +154,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [jobs, setJobs] = useState<JobsSummary>();
   const [scans, setScans] = useState<Map<JobId, ScanProgress>>(() => new Map());
   const [store] = useState(() => new LibraryStore(report));
-  const [page, changePage] = useState<Page>("library");
+  const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
   const themeLabel = theme === "dark" ? "切换到浅色" : "切换到深色";
   const [detail, setDetail] = useState<WorkId>();
@@ -409,6 +411,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       <div className="workspace">
         <aside className="sidebar">
           <nav aria-label="主导航">
+            {link("home", "主页", "home")}
             {link("library", "资料库", "library")}
             {collections.sidebar}
             {link("history", "阅读历史", "history")}
@@ -512,6 +515,17 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           )}
           {startup?.state !== "failed" && (
             <>
+              {page === "home" && (
+                <HomePage
+                  store={store}
+                  preview={preview}
+                  refresh={libraryRefresh + historyRefresh}
+                  showLibrary={() => setPage("library")}
+                  showHistory={() => setPage("history")}
+                  open={setDetail}
+                  openViewer={openViewer}
+                />
+              )}
               {page === "library" && (
                 <WorkCountWidth>
                   <LibraryPage

@@ -53,6 +53,7 @@ function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
 test("列表表头拖动及左右移动会持久化，隐藏和恢复列时表头与作品行同步", async () => {
   mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
   const grid = within(screen.getByRole("grid", { name: "作品列表" }));
@@ -119,6 +120,7 @@ test.each([
   localStorage.setItem("benzi.ui.listColumns", raw);
   mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
   expect(
@@ -153,6 +155,7 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
     { shouldMockEvents: true },
   );
   const { unmount } = render(<App preview={previewCover} />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00001");
   expect(observe).toHaveBeenCalledWith(grid);
@@ -224,6 +227,7 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
 test("显示浮层设为完整显示后，封面墙和详情都应用偏好", async () => {
   mockIPC(createLibraryMock(20, lifetime.signal), { shouldMockEvents: true });
   render(<App preview={previewCover} />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00001");
   expect(grid.querySelector(".cover-fit-crop img")).toBeTruthy();
@@ -255,6 +259,7 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   fireEvent.click(screen.getByRole("button", { name: "筛选" }));
   const trigger = screen.getByRole("button", { name: /^评分下限/ });
@@ -353,6 +358,7 @@ test("2.5 万项宽屏滚动时封面节点少于 300，只取新窗口内未缓
     { shouldMockEvents: true },
   );
   render(<App preview={previewCover} />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   expect(await within(grid).findByText("サンプル作品 00001")).toBeTruthy();
   expect(grid.querySelectorAll(".cover-tile").length).toBeLessThan(300);
@@ -399,6 +405,7 @@ test("2.5 万项宽屏滚动时封面节点少于 300，只取新窗口内未缓
 test("键盘移动至后续行并滚入视口，Enter 打开当前作品", async () => {
   mockIPC(createLibraryMock(100, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00001");
   scroll(grid, 0, 400, TILE_HEIGHT * 2);
@@ -429,6 +436,7 @@ test("文字列表虚拟化，列标题排序，搜索防抖后重置滚动", as
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
   const table = screen.getByRole("grid", { name: "作品列表" });
@@ -487,6 +495,7 @@ test("普通变更只使对应卡片失效，reset 清空窗口缓存并保持�
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00001");
   title = "修改后的示例标题";
@@ -544,6 +553,7 @@ test("十次变更合并为两次查询，补查使用最新筛选条件和结�
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await act(() => vi.advanceTimersByTimeAsync(100));
   expect(screen.getByText("サンプル作品 00001")).toBeTruthy();
   queries.length = 0;
@@ -578,6 +588,7 @@ test("卡片批量请求尚未返回时双击仍可直接打开查看器", async
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
   const [tile] = await grid.findAllByRole("option");
   expect(within(tile).getByLabelText("正在读取卡片")).toBeTruthy();
@@ -593,6 +604,7 @@ test("单击稍候打开详情，快速双击详情不闪，慢一点按在详�
   const mock = createLibraryMock(3, lifetime.signal);
   mockIPC(mock, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
   const [tile] = await grid.findAllByRole("option");
   fireEvent.click(tile, { detail: 1 });
@@ -613,6 +625,7 @@ test.each(["封面墙", "文字列表"] as const)(
     const invoke = vi.fn(mock);
     mockIPC(invoke, { shouldMockEvents: true });
     render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
     if (view === "文字列表")
       fireEvent.click(screen.getByRole("button", { name: view }));
 
@@ -666,6 +679,7 @@ test("列表视口尚未更新时，快捷键使用实际获得焦点的缓冲�
   const invoke = vi.fn(createLibraryMock(20, lifetime.signal));
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
   // 默认视口为 720px，只覆盖前 14 行，缓冲区已渲染第 15 行。
   const title = await screen.findByRole("button", {
@@ -682,6 +696,7 @@ test("离线和失效的主版本禁用定位并显示原因", async () => {
   const invoke = vi.fn(mock);
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
 
   for (const [title, reason] of [
     ["サンプル作品 00013", "资料库离线"],
@@ -719,6 +734,7 @@ test("菜单贴齐窗口边缘并在点击外部、滚动或窗口失焦时关�
   try {
     mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
     render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
     const grid = await screen.findByRole("listbox");
     const tile = (await within(grid).findAllByRole("option"))[0];
     const open = () =>
@@ -760,6 +776,7 @@ test("封面双击直接打开，原地重开时等待关闭进度写完", async
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   scroll(grid, TILE_HEIGHT * 4);
   async function doubleClick() {
@@ -793,6 +810,7 @@ test("封面双击直接打开，原地重开时等待关闭进度写完", async
 test("thumb:ready 只重试当前失败的封面并使用事件中的修订号", async () => {
   mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   const first = (await within(grid).findByText("サンプル作品 00001")).closest(
     ".cover-tile",
@@ -841,6 +859,7 @@ test("thumb:ready 只重试当前失败的封面并使用事件中的修订号",
 test("手动滚动后选中项、键盘焦点与回车打开的作品一致", async () => {
   mockIPC(createLibraryMock(100, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00001");
   scroll(grid, TILE_HEIGHT * 2, 400, TILE_HEIGHT * 2);
@@ -873,6 +892,7 @@ test("筛选失败后收起旧结果，重试使用当前筛选", async () => {
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByText("サンプル作品 00001");
   failQuery = true;
   fireEvent.click(screen.getByRole("button", { name: "筛选" }));
@@ -890,6 +910,7 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
   const lookup = vi.spyOn(commands, "textGloss");
   try {
     render(<App preview={previewCover} />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
     const wall = await screen.findByRole("listbox", { name: "封面墙" });
     await within(wall).findByText("サンプル作品 00006");
     await act(async () => {
@@ -950,6 +971,7 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
 test("侧键只在按下时关闭最上层或切换历史，阅读器松开不重复返回", async () => {
   mockIPC(createLibraryMock(8, lifetime.signal), { shouldMockEvents: true });
   render(<App preview={previewCover} />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   function side(button: number) {
     for (const type of ["mousedown", "mouseup", "auxclick"]) {
       const event = new MouseEvent(type, {
@@ -1008,6 +1030,7 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
     { shouldMockEvents: true },
   );
   render(<App preview={previewCover} />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByText(title);
   const toggle = (on: boolean) =>
     act(() => writeUiPref("display.fullTitles", on ? "true" : "false"));
@@ -1055,6 +1078,7 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
 test("侧栏只保留最近二十次跳转，后退后新跳转清空前进记录", async () => {
   mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   const library = screen.getByRole("button", { name: "资料库" });
   const stats = screen.getByRole("button", { name: "数据统计" });

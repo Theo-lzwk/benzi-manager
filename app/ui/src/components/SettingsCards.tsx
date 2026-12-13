@@ -1,7 +1,14 @@
-import { useId, type ComponentProps, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { useSettingsGroup } from "../state/uiPrefs";
 import { Icon } from "./Icon";
 
+export const SearchingSettings = createContext(false);
 export function SettingsGroup({
   id,
   icon,
@@ -17,7 +24,9 @@ export function SettingsGroup({
   description: string;
   children: ReactNode;
 }) {
-  const [expanded, toggle] = useSettingsGroup(id);
+  const [saved, toggle] = useSettingsGroup(id);
+  const searching = useContext(SearchingSettings);
+  const expanded = searching || saved;
   const panel = useId();
   const hint = useId();
   const heading = useId();
@@ -32,6 +41,7 @@ export function SettingsGroup({
           aria-labelledby={toggleLabel ? undefined : heading}
           aria-label={toggleLabel}
           aria-describedby={hint}
+          disabled={searching}
           onClick={toggle}
         >
           <span className="settings-group-icon">
@@ -59,6 +69,7 @@ export function SettingsRow({
   htmlFor,
   labelledBy,
   descriptionId,
+  keywords,
   pref,
   children,
 }: {
@@ -67,11 +78,12 @@ export function SettingsRow({
   htmlFor?: string;
   labelledBy?: string;
   descriptionId?: string;
+  keywords?: string;
   pref?: string;
   children: ReactNode;
 }) {
   return (
-    <div className="settings-field" data-pref={pref}>
+    <div className="settings-field" data-pref={pref} data-keywords={keywords}>
       <div className="settings-field-copy">
         {htmlFor ? (
           <label htmlFor={htmlFor} id={labelledBy}>
