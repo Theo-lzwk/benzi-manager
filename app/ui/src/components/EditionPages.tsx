@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { commands, pageUrl, toIpcError, type OpenEditionResult } from "../ipc";
 function Thumbnail({
   src,
@@ -48,15 +54,7 @@ function Thumbnail({
   );
 }
 
-export function EditionPages({
-  ads,
-  open,
-  preview,
-  id,
-  size = 96,
-  mode,
-  sync,
-}: {
+interface PagesProps {
   id: number;
   size?: number;
   mode?: "summary" | "detail";
@@ -64,8 +62,112 @@ export function EditionPages({
   open?: (page: number) => void;
   preview?: (id: number, rev: string) => string;
   sync?: (el: HTMLDivElement) => void;
-}) {
+  preloadSeconds?: number;
+}
+
+function PreviewGrid({
+  id,
+  mode,
+  edition,
+  ads,
+  open,
+  preview,
+  preloadSeconds = 0,
+}: PagesProps & { edition: OpenEditionResult }) {
   const [expanded, setExpanded] = useState(false);
+  const grid = useRef<HTMLDivElement>(null);
+  const [columns, setColumns] = useState(3);
+  const gap = mode === "summary" ? 6 : 8;
+  const minWidth = mode === "summary" ? 86 : 112;
+  useLayoutEffect(() => {
+    const el = grid.current!;
+    const measure = () => {
+      if (!el.clientWidth) return;
+      setColumns(
+        Math.max(1, Math.floor((el.clientWidth + gap) / (minWidth + gap))),
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [gap, minWidth]);
+
+  const { pageCount: count, rev } = edition;
+  const source = useCallback(
+    (index: number) => {
+      return preview ? preview(id + index, rev) : pageUrl(id, index, rev);
+    },
+    [id, rev, preview],
+  );
+
+  useEffect(() => {
+    if (mode !== "detail" || !preloadSeconds) return;
+    // edition_preview 已提供版本号和页数。复用展示时的 URL，交给浏览器缓存。
+    let next = 0;
+    const pending = new Set<HTMLImageElement>();
+    function loadNext() {
+      if (next >= count) return;
+      const index = next++;
+      const image = new Image();
+      pending.add(image);
+      image.fetchPriority = "low";
+      image.onload = image.onerror = () => {
+        if (pending.delete(image)) loadNext();
+      };
+      image.src = source(index);
+    }
+    const timer = window.setTimeout(() => {
+      loadNext();
+      loadNext();
+    }, preloadSeconds * 1000);
+    return () => {
+      window.clearTimeout(timer);
+      for (const image of pending) {
+        image.onload = image.onerror = null;
+        image.removeAttribute("src");
+      }
+      pending.clear();
+    };
+  }, [mode, preloadSeconds, count, source]);
+
+  const limit = expanded ? count : columns * 3;
+  const collapsed = count > limit;
+  return (
+    <div
+      ref={grid}
+      style={{
+        gap,
+        gridTemplateColumns: "repeat(" + columns + ", minmax(0, 1fr))",
+      }}
+      className={"preview-grid " + mode + "-grid"}
+    >
+      {Array.from({ length: Math.min(limit, count) }, (_, index) => (
+        <Thumbnail
+          key={index}
+          index={index}
+          ad={ads?.has(index)}
+          open={open}
+          src={source(index)}
+        />
+      ))}
+      {collapsed && (
+        <div className="preview-fade">
+          <button className="primary" onClick={() => setExpanded(true)}>
+            显示全部（共 {count} 页）
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function EditionPages(props: PagesProps) {
+  return <PagesContent key={props.id} {...props} />;
+}
+
+function PagesContent(props: PagesProps) {
+  const { id, mode, size = 96, sync, ads, open, preview } = props;
   const [edition, setEdition] = useState<OpenEditionResult>();
   const [failure, setFailure] = useState<string>();
   const ref = useRef<HTMLDivElement>(null);
@@ -119,32 +221,7 @@ export function EditionPages({
   if (mode) {
     if (failure) return <p role="alert">{failure}</p>;
     if (!edition) return <p role="status">正在打开…</p>;
-    const collapsed = mode === "detail" && !expanded && count > 20;
-    const limit = mode === "summary" ? 6 : collapsed ? 20 : count;
-    return (
-      <div className={"preview-grid " + mode + "-grid"}>
-        {Array.from({ length: Math.min(limit, count) }, (_, index) => (
-          <Thumbnail
-            key={index}
-            index={index}
-            ad={ads?.has(index)}
-            open={open}
-            src={
-              preview
-                ? preview(id + index, edition.rev)
-                : pageUrl(id, index, edition.rev)
-            }
-          />
-        ))}
-        {collapsed && (
-          <div className="preview-fade">
-            <button className="primary" onClick={() => setExpanded(true)}>
-              显示全部（共 {count} 页）
-            </button>
-          </div>
-        )}
-      </div>
-    );
+    return <PreviewGrid {...props} edition={edition} />;
   }
   const end = Math.min(
     count,

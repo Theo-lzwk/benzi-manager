@@ -1,4 +1,4 @@
-import { writeUiPref } from "../../state/uiPrefs";
+import { usePreloadSeconds, writeUiPref } from "../../state/uiPrefs";
 import { EditionPages } from "../../components/EditionPages";
 import { HiddenAds } from "../ads/Ads";
 import { OnlineLookup } from "../tags/OnlineLookup";
@@ -64,6 +64,7 @@ export function DetailPage({
   store: LibraryStore;
   preview?: PreviewCover;
 }) {
+  const [preloadSeconds] = usePreloadSeconds();
   const { report } = useFeedback();
   const load = useCallback(() => commands.workGet({ workId }), [workId]);
   const resource = useResource(load, refresh);
@@ -386,6 +387,7 @@ export function DetailPage({
                   key={current.id}
                   id={current.id}
                   mode="detail"
+                  preloadSeconds={preloadSeconds}
                   preview={preview}
                   ads={currentAds}
                   open={(page) => {
