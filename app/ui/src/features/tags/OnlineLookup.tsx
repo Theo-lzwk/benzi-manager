@@ -314,7 +314,7 @@ function LookupDialog({
                         checked={selected === item}
                         onChange={() => setSelected(item)}
                       />
-                      <span>
+                      <span title={item.title}>
                         {item.title}
                         <br />
                         <small>

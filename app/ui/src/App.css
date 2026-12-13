@@ -2308,8 +2308,10 @@ input,
 .root-card {
   border-radius: var(--radius-lg);
 }
-label:has(> input:is([type="checkbox"], [type="radio"])) {
+:where(label:has(> input:is([type="checkbox"], [type="radio"]))) {
   display: inline-flex;
+}
+label:has(> input:is([type="checkbox"], [type="radio"])) {
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
