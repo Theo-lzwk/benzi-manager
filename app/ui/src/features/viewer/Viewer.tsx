@@ -905,6 +905,7 @@ export function Viewer({
           }}
           onClickCapture={(e) => {
             if (
+              panel !== "context" &&
               e.target instanceof Element &&
               e.target.closest("button") &&
               e.detail > 0

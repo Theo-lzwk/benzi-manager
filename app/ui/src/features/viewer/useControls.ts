@@ -75,6 +75,7 @@ export function useControls(pinned: boolean, suspended: boolean) {
     );
     return {
       "data-hidden": suspended || hidden,
+      inert: suspended,
       "data-edge": edge,
       onFocus: () => setFocused(edge),
       onBlur: () => setFocused(undefined),

@@ -223,7 +223,6 @@ export function ContextMenu({
           key={depth}
           className="context-menu"
           ref={nested ? child : menu}
-          onMouseLeave={cancelHover}
           onScroll={nested ? undefined : () => setExpanded(undefined)}
           role="menu"
           aria-label={name}
@@ -262,6 +261,7 @@ export function ContextMenu({
                 onFocus={() => {
                   if (!nested) setActive(index);
                 }}
+                onMouseLeave={cancelHover}
                 onMouseEnter={(event) => {
                   cancelHover();
                   event.currentTarget.focus({ preventScroll: true });
