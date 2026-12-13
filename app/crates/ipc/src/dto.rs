@@ -628,6 +628,7 @@ wire_structs! {
     AdEnableArgs { enabled: bool, qr: bool }
     AdDeleteArgs { #[ts(type = "number")] id: i64 }
     AdImportArgs { json: String }
+    AdRemoval { edition_id: EditionId, path: String, folder: bool, pages: Vec<u32>, revision: String }
     EditionArgs { edition_id: EditionId }
     PageCopyArgs { edition_id: EditionId, page: u32, dir: String }
     PageCopyResult { path: String }

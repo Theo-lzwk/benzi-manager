@@ -12,6 +12,7 @@
   "AdReason": {"page":4,"reason":"qr"},
   "AdSettings": {"enabled":true,"qr":true,"signatures":[]},
   "AdEnableArgs": {"enabled":false,"qr":true},
+  "AdRemoval": {"editionId":4,"path":"sample.cbz","folder":false,"pages":[0,2],"revision":"demo"},
   "AdDeleteArgs": {"id":1},
   "AdImportArgs": {"json":"{}"},
   "OnlineTag": { "namespace": "artist", "raw": "synthetic blue", "zh": null, "encounters": 0, "target": null, "pref": null },

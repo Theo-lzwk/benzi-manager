@@ -2,7 +2,7 @@
 use super::{EditionId, WorkId};
 use crate::error::{DbError, ErrorCode};
 use benzi_platform::{recycle::Recycle, volume_path};
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use std::{io, path::PathBuf};
 
 const INVALID: DbError = DbError::Recycle(ErrorCode::InvalidArgument, "版本状态或路径无效");
@@ -19,6 +19,16 @@ pub fn trash(
     mount_for: impl FnOnce(u32) -> Option<PathBuf>,
     bin: &dyn Recycle,
 ) -> Result<(WorkId, bool), DbError> {
+    let (work, root, target) = checked_target(tx, id, mount_for)?;
+    // 先执行可能失败的 SQL，回收失败由写线程回滚，成功后只需提交。
+    finish_trash(tx, id, bin, work, root, target)
+}
+
+pub(crate) fn checked_target(
+    tx: &Connection,
+    id: EditionId,
+    mount_for: impl FnOnce(u32) -> Option<PathBuf>,
+) -> Result<(WorkId, PathBuf, PathBuf), DbError> {
     let (work, serial, root_rel, rel, folder, ok, enabled) = tx
         .query_row(
             "SELECT e.work_id,v.serial,r.rel_path,e.rel_path,e.format='folder',e.status='ok',r.enabled
@@ -104,7 +114,16 @@ pub fn trash(
             }
         }
     }
-    // 先执行可能失败的 SQL，回收失败由写线程回滚，成功后只需提交。
+    Ok((work, root, target))
+}
+fn finish_trash(
+    tx: &Transaction<'_>,
+    id: EditionId,
+    bin: &dyn Recycle,
+    work: WorkId,
+    root: PathBuf,
+    target: PathBuf,
+) -> Result<(WorkId, bool), DbError> {
     tx.execute("DELETE FROM editions WHERE id=?1", [id])?;
     let removed = tx.execute(
         "DELETE FROM works WHERE id=?1 AND NOT EXISTS

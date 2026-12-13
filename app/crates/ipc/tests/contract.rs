@@ -129,6 +129,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
         AdSignature,
         AdReason,
         AdEnableArgs,
+        AdRemoval,
         AdDeleteArgs,
         AdImportArgs,
         ProgressArgs,
@@ -247,7 +248,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 105);
+    assert_eq!(COMMANDS.len(), 107);
     assert_eq!(EVENTS.len(), 11);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -306,6 +307,7 @@ fn command_and_event_names_are_unique() {
         assert!(names.contains(name), "命令缺失：{name}");
     }
     assert!(names.contains("edition_trash"));
+    assert!(names.contains("ads_removal_preview") && names.contains("ads_remove_pages"));
     assert!(names.contains("edition_reveal"));
     names.clear();
     for event in EVENTS {

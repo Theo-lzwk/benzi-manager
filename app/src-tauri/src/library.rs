@@ -25,8 +25,109 @@ fn duplicate_kind(kind: wire::DuplicateKind) -> duplicates::Kind {
     }
 }
 
+static REMOVING: std::sync::Mutex<std::collections::BTreeSet<i64>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+struct RemovalGuard(i64);
+impl RemovalGuard {
+    fn acquire(id: i64) -> Result<Self, IpcError> {
+        if !REMOVING
+            .lock()
+            .map_err(|_| error(ErrorCode::Busy))?
+            .insert(id)
+        {
+            return Err(error(ErrorCode::Busy));
+        }
+        Ok(Self(id))
+    }
+}
+impl Drop for RemovalGuard {
+    fn drop(&mut self) {
+        if let Ok(mut ids) = REMOVING.lock() {
+            ids.remove(&self.0);
+        }
+    }
+}
+#[test]
+fn removal_guard_blocks_concurrent_trash_and_releases() {
+    let guard = RemovalGuard::acquire(-100).unwrap();
+    assert!(RemovalGuard::acquire(-100).is_err());
+    drop(guard);
+    assert!(RemovalGuard::acquire(-100).is_ok());
+}
+fn removal_error(e: DbError) -> IpcError {
+    match e {
+        DbError::Recycle(code, message) => IpcError::new(crate::error::wire_code(code), message),
+        _ => database(e),
+    }
+}
 impl Service {
+    pub(crate) fn ads_removal_preview(
+        &self,
+        args: wire::EditionArgs,
+    ) -> Result<wire::AdRemoval, IpcError> {
+        let probe = self.probe.clone();
+        let plan = self
+            .db
+            .read(move |conn| {
+                benzi_core::ad_removal::preview(conn, EditionId(args.edition_id.0), |serial| {
+                    probe
+                        .mounted_volumes()
+                        .ok()?
+                        .volumes
+                        .into_iter()
+                        .find(|v| v.serial == serial)
+                        .map(|v| v.mount)
+                })
+            })
+            .map_err(removal_error)?;
+        Ok(wire::AdRemoval {
+            edition_id: wire::EditionId(plan.id.0),
+            path: plan
+                .path
+                .to_str()
+                .ok_or_else(|| error(ErrorCode::InvalidArgument))?
+                .into(),
+            folder: plan.folder,
+            pages: plan.pages,
+            revision: plan.revision,
+        })
+    }
+    pub(crate) fn ads_remove_pages(&self, args: wire::AdRemoval) -> Result<u32, IpcError> {
+        let _guard = RemovalGuard::acquire(args.edition_id.0)?;
+        let probe = self.probe.clone();
+        let count = args.pages.len() as u32;
+        let plan = benzi_core::ad_removal::Plan {
+            id: EditionId(args.edition_id.0),
+            path: args.path.into(),
+            folder: args.folder,
+            pages: args.pages,
+            revision: args.revision,
+        };
+        let work = self
+            .db
+            .write(move |tx| {
+                benzi_core::ad_removal::execute(
+                    tx,
+                    plan,
+                    |serial| {
+                        probe
+                            .mounted_volumes()
+                            .ok()?
+                            .volumes
+                            .into_iter()
+                            .find(|v| v.serial == serial)
+                            .map(|v| v.mount)
+                    },
+                    &benzi_platform::recycle::SystemRecycle,
+                )
+            })
+            .map_err(removal_error)?;
+        self.wake();
+        self.events.updated(wire::WorkId(work.0));
+        Ok(count)
+    }
     pub(crate) fn edition_trash(&self, args: wire::EditionArgs) -> Result<(), IpcError> {
+        let _guard = RemovalGuard::acquire(args.edition_id.0)?;
         let probe = self.probe.clone();
         let (work, removed) = self
             .db

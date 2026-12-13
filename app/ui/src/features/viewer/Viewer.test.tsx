@@ -122,6 +122,19 @@ async function open(
       saved = undefined;
       return null;
     }
+    if (name === "ads_removal_preview")
+      return {
+        editionId,
+        path: "样本.cbz",
+        folder: false,
+        pages: ads,
+        revision: rev,
+      };
+    if (name === "ads_remove_pages") {
+      const count = ads.length;
+      ads = [];
+      return count;
+    }
     if (name === "ads_check" && check)
       return check.then((pages) => (ads = [...ads, ...pages]));
     if (name === "ads_check" || name === "ads_pages") return ads;
@@ -1205,6 +1218,23 @@ test("详情筛选标签先关闭阅读器", async () => {
   );
 });
 
+test("阅读器文件菜单删除广告页后刷新版本", async () => {
+  const { invoke } = await open(0, null, 8, false, false, false, [1]);
+  fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
+  await act(async () =>
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "删除这个版本的广告页" }),
+    ),
+  );
+  expect(screen.getByText("样本.cbz")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByText("确认删除")));
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "ads_remove_pages"),
+  ).toHaveLength(1);
+  expect(invoke.mock.calls.some(([name]) => name === "edition_preview")).toBe(
+    true,
+  );
+});
 function context() {
   fireEvent.contextMenu(viewport(), { clientX: 900, clientY: 600 });
   return within(screen.getByRole("menu", { name: "阅读器菜单" }));
@@ -1464,6 +1494,11 @@ test("右键打开页面列表、图像信息和作品详情时只显示对应�
   expect(container.querySelector("[data-edge][inert]")).toBeNull();
   expect(controls()).toEqual(["false", "false"]);
   fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
+  expect(
+    screen
+      .getByRole("menuitem", { name: "删除这个版本的广告页" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
   fireEvent.click(screen.getByRole("menuitem", { name: "图像信息" }));
   expect(screen.getByRole("region", { name: "图像信息" })).toBeTruthy();
   expect(controls()).toEqual(["true", "true"]);

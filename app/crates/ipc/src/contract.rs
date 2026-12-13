@@ -64,6 +64,8 @@ macro_rules! ipc_commands {
             reveal_command edition_reveal(EditionArgs) -> ();
             reveal_command pages_reveal(ProgressArgs) -> ();
             async ads_reasons(EditionArgs) -> Vec<AdReason>;
+            async ads_removal_preview(EditionArgs) -> AdRemoval;
+            async ads_remove_pages(AdRemoval) -> u32;
             async ads_pages(EditionArgs) -> Vec<u32>;
             async ads_check(EditionArgs) -> Vec<u32>;
             async ads_mark(ProgressArgs) -> Vec<u32>;
