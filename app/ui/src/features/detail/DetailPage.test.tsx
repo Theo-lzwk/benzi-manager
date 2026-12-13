@@ -19,12 +19,12 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function summary(save?: Promise<void>) {
+async function summary(save?: () => Promise<void>) {
   const mock = createLibraryMock(30);
   let versions = 3;
   const invoke = vi.fn(
     async (name: string, payload: Parameters<typeof mock>[1]) => {
-      if (name === "progress_set" && save) return save;
+      if (name === "progress_set" && save) return save();
       const result = await mock(name, payload);
       if (name === "work_get") {
         const detail = result as WorkDetail;
@@ -128,9 +128,10 @@ test("详情翻看默认二十页，展开和切换版本，变化通知移除�
 test("摘要从指定页阅读，阅读器摘要等待进度保存后关闭并进入详情页", async () => {
   let finish!: () => void;
   const { drawer, invoke } = await summary(
-    new Promise<void>((resolve) => {
-      finish = resolve;
-    }),
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
   );
   fireEvent.click(drawer.getByRole("button", { name: "打开第 4 页" }));
   const viewer = await screen.findByRole("dialog", { name: "查看器" });
@@ -148,5 +149,24 @@ test("摘要从指定页阅读，阅读器摘要等待进度保存后关闭并�
   expect(screen.queryByRole("region", { name: "作品详情" })).toBeNull();
   await act(async () => finish());
   await screen.findByRole("region", { name: "作品详情" });
+  expect(viewer.isConnected).toBe(false);
+});
+test("进入详情页时保存失败保留阅读器，重试成功后再跳转", async () => {
+  const save = vi
+    .fn<() => Promise<void>>()
+    .mockRejectedValueOnce(new Error("进度写入失败"))
+    .mockResolvedValue(undefined);
+  const { drawer } = await summary(save);
+  fireEvent.click(drawer.getByRole("button", { name: "阅读" }));
+  const viewer = await screen.findByRole("dialog", { name: "查看器" });
+  fireEvent.click(await within(viewer).findByRole("button", { name: "详情" }));
+  const enter = await screen.findByRole("button", { name: "进入详情页" });
+  await act(async () => fireEvent.click(enter));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(viewer.isConnected).toBe(true);
+  expect(screen.queryByRole("region", { name: "作品详情" })).toBeNull();
+  fireEvent.click(enter);
+  await screen.findByRole("region", { name: "作品详情" });
+  expect(save).toHaveBeenCalledTimes(2);
   expect(viewer.isConnected).toBe(false);
 });
