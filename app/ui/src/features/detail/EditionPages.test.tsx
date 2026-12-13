@@ -8,10 +8,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { EditionPages } from "../../components/EditionPages";
+import { invalidateThumbs } from "../../components/thumbCache";
 import { usePreloadSeconds } from "../../state/uiPrefs";
 
 afterEach(() => {
   cleanup();
+  invalidateThumbs({ reset: true, added: [], removed: [], updated: [] });
   clearMocks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -22,6 +24,7 @@ afterEach(() => {
 test.each(["summary", "detail"] as const)(
   "%s 随宽度重算，正好三行时没有渐变或按钮",
   async (mode) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
     mockIPC(async () => ({ pageCount: 15, rev: "1" }));
     let resize!: () => void;
     vi.stubGlobal(
@@ -73,25 +76,40 @@ async function mount(previewDelay = 0) {
     expect(name).toBe("edition_preview");
     if (previewDelay)
       await new Promise((resolve) => setTimeout(resolve, previewDelay));
-    return { pageCount: 5, rev: "1" };
+    return { workId: 42, pageCount: 5, rev: "1" };
   });
   mockIPC(invoke);
-  const requests: HTMLImageElement[] = [];
+  // 暂不触发可见回调，单独观察后台读取。
   vi.stubGlobal(
-    "Image",
+    "IntersectionObserver",
     class {
-      constructor() {
-        const image = document.createElement("img");
-        requests.push(image);
-        return image;
-      }
+      observe() {}
+      disconnect() {}
     },
   );
+  const requests: {
+    src: string;
+    signal: AbortSignal;
+    finish: (ok?: boolean) => void;
+  }[] = [];
+  const fetchMock = vi.fn(
+    (src: string, { signal }: { signal: AbortSignal }) =>
+      new Promise((resolve) =>
+        requests.push({
+          src,
+          signal,
+          finish: (ok = true) => resolve({ ok, blob: async () => new Blob() }),
+        }),
+      ),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:test");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   const view = render(<Detail id={1} />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
-  return { invoke, requests, ...view };
+  return { invoke, requests, fetchMock, ...view };
 }
 
 test("默认三秒才预加载，按页序最多并发两张，失败继续，离开停止", async () => {
@@ -100,8 +118,9 @@ test("默认三秒才预加载，按页序最多并发两张，失败继续，�
   expect(requests).toHaveLength(0);
   vi.advanceTimersByTime(1);
   expect(requests).toHaveLength(2);
-  fireEvent.load(requests[1]);
-  fireEvent.error(requests[0]);
+  requests[1].finish();
+  requests[0].finish(false);
+  await vi.advanceTimersByTimeAsync(0);
   expect(requests.map((image) => image.src.split("/page/")[1])).toEqual([
     "1/0?v=1",
     "1/1?v=1",
@@ -109,9 +128,9 @@ test("默认三秒才预加载，按页序最多并发两张，失败继续，�
     "1/3?v=1",
   ]);
   unmount();
-  expect(requests[2].hasAttribute("src")).toBe(false);
-  fireEvent.load(requests[2]);
-  vi.advanceTimersByTime(30000);
+  expect(requests[2].signal.aborted).toBe(true);
+  requests[2].finish();
+  await vi.advanceTimersByTimeAsync(30000);
   expect(requests).toHaveLength(4);
   expect(invoke.mock.calls.map(([name]) => name)).toEqual(["edition_preview"]);
 });
@@ -141,13 +160,49 @@ test("切换版本取消在途请求并重新计时，加载至末页", async ()
   await act(async () => {
     rerender(<Detail id={2} />);
   });
-  expect(requests[0].hasAttribute("src")).toBe(false);
+  expect(requests[0].signal.aborted).toBe(true);
   vi.advanceTimersByTime(999);
   expect(requests).toHaveLength(2);
   vi.advanceTimersByTime(1);
-  for (let i = 2; i < 7; i++) fireEvent.load(requests[i]);
+  for (let i = 2; i < 7; i++) {
+    requests[i].finish();
+    await vi.advanceTimersByTimeAsync(0);
+  }
   expect(requests).toHaveLength(7);
   expect(requests[6].src).toContain("/page/2/4?v=1");
+});
+
+test("作品更新后中断在途读取，不再预加载旧版本的后续页", async () => {
+  const { requests } = await mount();
+  vi.advanceTimersByTime(3000);
+  expect(requests).toHaveLength(2);
+  invalidateThumbs({ reset: false, added: [], removed: [], updated: [42] });
+  for (const request of requests) {
+    expect(request.signal.aborted).toBe(true);
+    request.finish();
+  }
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(requests).toHaveLength(2);
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+});
+
+test("预加载完成再展开直接使用缓存，不重复读取", async () => {
+  const { requests, fetchMock } = await mount();
+  vi.advanceTimersByTime(3000);
+  for (let i = 0; i < 5; i++) {
+    requests[i].finish();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(5);
+  vi.stubGlobal("IntersectionObserver", undefined);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /显示全部/ }));
+  });
+  expect(
+    screen.getByRole("button", { name: "打开第 5 页" }).querySelector("img")
+      ?.src,
+  ).toBe("blob:test");
+  expect(fetchMock).toHaveBeenCalledTimes(5);
 });
 
 test("计时结束前离开不发起图片请求", async () => {

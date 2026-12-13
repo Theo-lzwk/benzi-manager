@@ -6,13 +6,19 @@ import {
   useState,
 } from "react";
 import { commands, pageUrl, toIpcError, type OpenEditionResult } from "../ipc";
+import { acquireThumb, watchPreload, type Thumb } from "./thumbCache";
+
 function Thumbnail({
   src,
+  size,
+  workId,
   index,
   ad,
   open,
 }: {
   src: string;
+  size?: number;
+  workId?: Thumb["workId"];
   index: number;
   ad?: boolean;
   open?: (page: number) => void;
@@ -21,9 +27,45 @@ function Thumbnail({
   useLayoutEffect(() => {
     const image = ref.current!;
     image.removeAttribute("data-failed");
-    image.src = src;
-    return () => image.removeAttribute("src");
-  }, [src]);
+    if (!size) {
+      image.src = src;
+      return () => image.removeAttribute("src");
+    }
+    let active = true;
+    let request: ReturnType<typeof acquireThumb> | undefined;
+    const load = () => {
+      if (!active || request) return;
+      request = acquireThumb({ src, size, workId });
+      void request.result.then(
+        (url) => {
+          if (active) image.src = url;
+        },
+        () => {
+          if (active) image.dataset.failed = "true";
+        },
+      );
+    };
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver(
+            ([entry]) => {
+              if (entry.isIntersecting) {
+                observer?.disconnect();
+                load();
+              }
+            },
+            { rootMargin: "300px" },
+          );
+    if (observer) observer.observe(image);
+    else load();
+    return () => {
+      active = false;
+      observer?.disconnect();
+      request?.release();
+      image.removeAttribute("src");
+    };
+  }, [src, size, workId]);
   if (open)
     return (
       <button
@@ -96,27 +138,35 @@ function PreviewGrid({
 
   const { pageCount: count, rev } = edition;
   const source = useCallback(
-    (index: number) => {
-      return preview ? preview(id + index, rev) : pageUrl(id, index, rev);
-    },
+    (index: number) =>
+      preview ? preview(id + index, rev) : pageUrl(id, index, rev),
     [id, rev, preview],
+  );
+  const thumb = useCallback(
+    (index: number) => ({
+      workId: edition.workId,
+      src: source(index),
+      size: minWidth,
+    }),
+    [edition.workId, source, minWidth],
   );
 
   useEffect(() => {
     if (mode !== "detail" || !preloadSeconds) return;
-    // edition_preview 已提供版本号和页数。复用展示时的 URL，交给浏览器缓存。
     let next = 0;
-    const pending = new Set<HTMLImageElement>();
+    let stopped = false;
+    const pending = new Set<ReturnType<typeof acquireThumb>>();
     function loadNext() {
-      if (next >= count) return;
-      const index = next++;
-      const image = new Image();
-      pending.add(image);
-      image.fetchPriority = "low";
-      image.onload = image.onerror = () => {
-        if (pending.delete(image)) loadNext();
+      if (stopped || next >= count) return;
+      const request = acquireThumb(thumb(next++));
+      pending.add(request);
+      const done = () => {
+        if (pending.delete(request)) {
+          request.release();
+          loadNext();
+        }
       };
-      image.src = source(index);
+      void request.result.then(done, done);
     }
     const elapsed = performance.now() - enteredAt;
     const timer = window.setTimeout(
@@ -126,15 +176,13 @@ function PreviewGrid({
       },
       Math.max(0, preloadSeconds * 1000 - elapsed),
     );
-    return () => {
+    return watchPreload(edition.workId, () => {
       window.clearTimeout(timer);
-      for (const image of pending) {
-        image.onload = image.onerror = null;
-        image.removeAttribute("src");
-      }
+      stopped = true;
+      for (const request of pending) request.release();
       pending.clear();
-    };
-  }, [mode, preloadSeconds, count, source, enteredAt]);
+    });
+  }, [mode, preloadSeconds, count, thumb, enteredAt, edition.workId]);
 
   const limit = expanded ? count : columns * 3;
   const collapsed = count > limit;
@@ -153,7 +201,7 @@ function PreviewGrid({
           index={index}
           ad={ads?.has(index)}
           open={open}
-          src={source(index)}
+          {...thumb(index)}
         />
       ))}
       {collapsed && (
