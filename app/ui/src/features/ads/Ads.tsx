@@ -19,13 +19,18 @@ export function HiddenAds({
   onChange?: (id: EditionId, pages: number[]) => void;
 }) {
   const { report } = useFeedback();
-  const load = useCallback(() => commands.adsPages({ editionId }), [editionId]);
+  const load = useCallback(
+    () => commands.adsReasons({ editionId }),
+    [editionId],
+  );
   const pages = useResource(load);
   if (!pages.value?.length) return null;
   async function reject(page: number) {
     try {
       const remaining = await commands.adsUnmark({ editionId, page });
-      pages.update(() => remaining);
+      pages.update(
+        () => pages.value?.filter(({ page }) => remaining.includes(page)) ?? [],
+      );
       onChange?.(editionId, remaining);
     } catch (error) {
       report(error);
@@ -35,7 +40,7 @@ export function HiddenAds({
     <details>
       <summary>已隐藏 {pages.value.length} 页广告</summary>
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-        {pages.value.map((page) => (
+        {pages.value.map(({ page, reason }) => (
           <div key={page}>
             <img
               loading="lazy"
@@ -45,6 +50,17 @@ export function HiddenAds({
               src={pageUrl(editionId, page, rev)}
               alt={`第 ${page + 1} 页`}
             />
+            <div>
+              {
+                {
+                  qr: "二维码",
+                  filename: "文件名",
+                  run: "前后都是广告",
+                  signature: "指纹",
+                  manual: "手工标记",
+                }[reason]
+              }
+            </div>
             <button type="button" onClick={() => void reject(page)}>
               不是广告
             </button>
@@ -98,20 +114,31 @@ export function AdControls() {
   }
   if (!settings.value)
     return <p role="status">{settings.error?.message ?? "正在读取指纹库…"}</p>;
-  const { enabled, signatures } = settings.value;
+  const { enabled, qr, signatures } = settings.value;
   return (
     <>
       <SettingsRow
         title="自动识别广告页"
-        description="打开作品时检查前 3 页和后 5 页。隐藏广告页不会修改文件。"
+        description="扫描或打开作品时检查前 3 页和后 10 页。隐藏广告页不会修改文件。"
       >
         <SettingsSwitch
           label="自动识别广告页"
           checked={enabled}
           disabled={busy}
           onChange={(enabled) =>
-            void run(() => commands.adsEnable({ enabled }))
+            void run(() => commands.adsEnable({ enabled, qr }))
           }
+        />
+      </SettingsRow>
+      <SettingsRow
+        title="用二维码识别广告页"
+        description="在末尾 10 页检查二维码，跳过白名单网站。"
+      >
+        <SettingsSwitch
+          label="用二维码识别广告页"
+          checked={qr}
+          disabled={busy}
+          onChange={(qr) => void run(() => commands.adsEnable({ enabled, qr }))}
         />
       </SettingsRow>
       <SettingsRow

@@ -167,6 +167,21 @@ async function open(
   return { ...viewer, writes, onClose, invoke, drawer };
 }
 
+test("末尾页最多等两秒，迟到的检查仍会隐藏广告", async () => {
+  vi.useFakeTimers();
+  let finish!: (pages: number[]) => void;
+  const check = new Promise<number[]>((resolve) => {
+    finish = resolve;
+  });
+  await open(12, null, 13, false, false, false, [], check);
+  await act(() => vi.advanceTimersByTimeAsync(1999));
+  expect(screen.getByText("正在检查广告页…")).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(screen.queryByText("正在检查广告页…")).toBeNull();
+  await act(async () => finish([12]));
+  expect(screen.getByText("[12/12]")).toBeTruthy();
+});
+
 test("检查期间手动标记后仍隐藏后台新识别的其他广告", async () => {
   let finish!: (pages: number[]) => void;
   const check = new Promise<number[]>((resolve) => {

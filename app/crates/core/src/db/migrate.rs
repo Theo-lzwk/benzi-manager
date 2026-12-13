@@ -70,6 +70,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "smart_collections",
         sql: include_str!("../../migrations/library/0012_smart_collections.sql"),
     },
+    Migration {
+        version: 13,
+        name: "ad_reason",
+        sql: include_str!("../../migrations/library/0013_ad_reason.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
@@ -87,6 +92,11 @@ const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
         version: 3,
         name: "page_hashes",
         sql: include_str!("../../migrations/thumbs/0003_page_hashes.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "ad_detection",
+        sql: include_str!("../../migrations/thumbs/0004_ad_detection.sql"),
     },
 ];
 
