@@ -388,6 +388,7 @@ export function DetailPage({
                   id={current.id}
                   mode="detail"
                   preloadSeconds={preloadSeconds}
+                  refresh={refresh}
                   preview={preview}
                   ads={currentAds}
                   open={(page) => {

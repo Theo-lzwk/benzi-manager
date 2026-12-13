@@ -47,7 +47,10 @@ async function summary(save?: () => Promise<void>) {
       if (name === "edition_preview") {
         const preview = result as OpenEditionResult;
         const id = (payload as { args: { editionId: number } }).args.editionId;
-        return { ...preview, pageCount: id === 3 ? 20 : 25 };
+        return {
+          ...preview,
+          pageCount: id === 3 ? 20 : versions === 2 ? 26 : 25,
+        };
       }
       return result;
     },
@@ -91,6 +94,9 @@ test("摘要只显示信息、可筛选的只读标签、前三行和阅读与�
   expect(drawer.getByRole("button", { name: "进入详情页" })).toBeTruthy();
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("edition_open");
   await refresh(2);
+  expect(
+    await drawer.findByRole("button", { name: "打开第 26 页" }),
+  ).toBeTruthy();
   expect(drawer.getByText("版本").nextElementSibling?.textContent).toBe("2");
   fireEvent.click(drawer.getByRole("button", { name: "筛选标签 示例作者" }));
   expect(
@@ -110,6 +116,10 @@ test("详情翻看默认三行，展开和切换版本，变化通知移除版�
   fireEvent.click(button);
   expect(pages()).toHaveLength(25);
   expect(document.querySelector(".preview-fade")).toBeNull();
+  await refresh(2);
+  await page.findByRole("button", { name: "打开第 26 页" });
+  await refresh(3);
+  await waitFor(() => expect(pages()).toHaveLength(25));
   const select = page.getByRole("combobox", { name: "翻看版本" });
   fireEvent.change(select, { target: { value: "2" } });
   await more();

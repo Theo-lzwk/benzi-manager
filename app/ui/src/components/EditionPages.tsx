@@ -105,6 +105,7 @@ interface PagesProps {
   preview?: (id: number, rev: string) => string;
   sync?: (el: HTMLDivElement) => void;
   preloadSeconds?: number;
+  refresh?: number;
 }
 
 function PreviewGrid({
@@ -115,6 +116,7 @@ function PreviewGrid({
   open,
   preview,
   preloadSeconds = 0,
+  refresh,
   enteredAt,
 }: PagesProps & { edition: OpenEditionResult; enteredAt: number }) {
   const [expanded, setExpanded] = useState(false);
@@ -148,7 +150,7 @@ function PreviewGrid({
       src: source(index),
       size: minWidth,
     }),
-    [edition.workId, source, minWidth],
+    [edition, source, minWidth],
   );
 
   useEffect(() => {
@@ -197,7 +199,7 @@ function PreviewGrid({
     >
       {Array.from({ length: Math.min(limit, count) }, (_, index) => (
         <Thumbnail
-          key={index}
+          key={refresh + ":" + index}
           index={index}
           ad={ads?.has(index)}
           open={open}
@@ -220,10 +222,11 @@ export function EditionPages(props: PagesProps) {
 }
 
 function PagesContent(props: PagesProps) {
-  const { id, mode, size = 96, sync, ads, open, preview } = props;
+  const { id, mode, size = 96, sync, ads, open, preview, refresh = 0 } = props;
   // 版本切换会重新挂载，等待 edition_preview 的时间也计入停留时间。
   const [enteredAt] = useState(() => performance.now());
   const [edition, setEdition] = useState<OpenEditionResult>();
+  const [loadedRefresh, setLoadedRefresh] = useState(refresh);
   const [failure, setFailure] = useState<string>();
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(
@@ -234,7 +237,11 @@ function PagesContent(props: PagesProps) {
     let active = true;
     commands.editionPreview({ editionId: id }).then(
       (result) => {
-        if (active) setEdition(result);
+        if (!active) return;
+        setFailure(undefined);
+        setEdition(result);
+        // 同一版本更新也可能取消在途图片。取得新 rev 后重建缩略图，保留展开状态。
+        setLoadedRefresh(refresh);
       },
       (e) => {
         if (active) setFailure(toIpcError(e).message);
@@ -243,7 +250,7 @@ function PagesContent(props: PagesProps) {
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, refresh]);
   useLayoutEffect(() => {
     if (mode) return;
     const el = ref.current!;
@@ -276,7 +283,14 @@ function PagesContent(props: PagesProps) {
   if (mode) {
     if (failure) return <p role="alert">{failure}</p>;
     if (!edition) return <p role="status">正在打开…</p>;
-    return <PreviewGrid {...props} edition={edition} enteredAt={enteredAt} />;
+    return (
+      <PreviewGrid
+        {...props}
+        refresh={loadedRefresh}
+        edition={edition}
+        enteredAt={enteredAt}
+      />
+    );
   }
   const end = Math.min(
     count,
