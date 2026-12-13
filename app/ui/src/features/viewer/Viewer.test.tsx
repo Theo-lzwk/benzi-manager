@@ -1155,6 +1155,12 @@ test("右键菜单完整、组合键分开显示、键盘选择与执行", async
   const view = menu.getByRole("menuitem", { name: "视图" });
   vi.useFakeTimers();
   fireEvent.mouseEnter(view);
+  fireEvent.mouseLeave(view, {
+    relatedTarget: menu.getAllByRole("separator")[0],
+  });
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  expect(screen.getAllByRole("menu")).toHaveLength(1);
+  fireEvent.mouseEnter(view);
   await act(() => vi.advanceTimersByTimeAsync(149));
   expect(screen.getAllByRole("menu")).toHaveLength(1);
   await act(() => vi.advanceTimersByTimeAsync(1));
@@ -1323,6 +1329,18 @@ test("打开评分或底部视图浮层时只显示底部，不带出顶栏", as
   expect(toolbar.getAttribute("data-hidden")).toBe("true");
 });
 
+test("鼠标点击禁用项后仍能用键盘返回父菜单", async () => {
+  await open();
+  const disabled = viewOption("封面单独");
+  fireEvent.mouseEnter(disabled);
+  fireEvent.click(disabled, { detail: 1 });
+  expect(document.activeElement).toBe(disabled);
+  press("Escape");
+  expect(document.activeElement).toBe(
+    screen.getByRole("menuitem", { name: "视图" }),
+  );
+});
+
 test("顶部三个按钮直接切换，F、D 与按钮顺序一致", async () => {
   await open();
   for (const key of ["", "F"]) {
@@ -1363,7 +1381,9 @@ test("右键打开页面列表、图像信息和作品详情时只显示对应�
   fireEvent.click(menu.getByRole("menuitem", { name: "页面列表" }));
   expect(screen.getByRole("spinbutton", { name: "跳转页码" })).toBeTruthy();
   expect(controls()).toEqual(["true", "true"]);
+  expect(container.querySelectorAll("[data-edge][inert]")).toHaveLength(4);
   press("Escape");
+  expect(container.querySelector("[data-edge][inert]")).toBeNull();
   expect(controls()).toEqual(["false", "false"]);
   fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "图像信息" }));
