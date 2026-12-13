@@ -241,7 +241,7 @@ test("显示浮层设为完整显示后，封面墙和详情都应用偏好", as
   expect(grid.querySelector(".cover-fit-contain img")).toBeTruthy();
 
   fireEvent.keyDown(grid, { key: "Enter" });
-  const detail = await screen.findByRole("dialog", { name: "作品详情" });
+  const detail = await screen.findByRole("dialog", { name: "作品摘要" });
   const cover = await within(detail).findByRole("img", { name: /的封面$/ });
   expect(cover.closest(".cover-fit-contain")).toBeTruthy();
 });
@@ -419,7 +419,7 @@ test("键盘移动至后续行并滚入视口，Enter 打开当前作品", async
   expect(grid.scrollTop).toBe(TILE_HEIGHT);
   expect(grid.getAttribute("aria-activedescendant")).toBe("work-5");
   fireEvent.keyDown(grid, { key: "Enter" });
-  const dialog = screen.getByRole("dialog", { name: "作品详情" });
+  const dialog = screen.getByRole("dialog", { name: "作品摘要" });
   expect(
     await within(dialog).findByRole("heading", { name: "サンプル作品 00005" }),
   ).toBeTruthy();
@@ -598,7 +598,7 @@ test("卡片批量请求尚未返回时双击仍可直接打开查看器", async
   fireEvent.doubleClick(tile);
   const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
   expect(await viewer.findByRole("slider")).toHaveProperty("value", "1");
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
 });
 
 test("单击稍候打开详情，快速双击详情不闪，慢一点按在详情上仍按双击打开查看器", async () => {
@@ -610,13 +610,13 @@ test("单击稍候打开详情，快速双击详情不闪，慢一点按在详�
   const [tile] = await grid.findAllByRole("option");
   fireEvent.click(tile, { detail: 1 });
   // 等待双击的 200 ms 内详情还没出现，快速双击时不会闪一下。
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
-  const detail = await screen.findByRole("dialog", { name: "作品详情" });
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
+  const detail = await screen.findByRole("dialog", { name: "作品摘要" });
   fireEvent.mouseDown(detail, { button: 0 });
   fireEvent.mouseUp(document.body, { button: 0 });
   const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
   expect(await viewer.findByRole("slider")).toHaveProperty("value", "1");
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
 });
 
 test.each(["封面墙", "文字列表"] as const)(
@@ -648,7 +648,7 @@ test.each(["封面墙", "文字列表"] as const)(
     fireEvent.mouseDown(item, { button: 2 });
     fireEvent.contextMenu(item, { clientX: 120, clientY: 140 });
     expect(state()).toEqual(before);
-    expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
     expect(document.activeElement).toBe(action("打开详情"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(action("文件"));
@@ -684,7 +684,7 @@ test.each(["封面墙", "文字列表"] as const)(
 
     fireEvent.keyDown(viewport, { key: "ContextMenu" });
     fireEvent.click(action("打开详情"));
-    const detail = await screen.findByRole("dialog", { name: "作品详情" });
+    const detail = await screen.findByRole("region", { name: "作品详情" });
     expect(await within(detail).findByText("サンプル作品 00002")).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("work_get", { args: { workId: 2 } });
   },
@@ -806,7 +806,7 @@ test("封面双击直接打开，原地重开时等待关闭进度写完", async
   }
   await doubleClick();
   let viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
   await viewer.findByRole("slider");
   fireEvent.click(viewer.getByRole("button", { name: "下一页" }));
   fireEvent.keyDown(viewer.getByRole("button", { name: "关闭" }), {
@@ -886,7 +886,7 @@ test("手动滚动后选中项、键盘焦点与回车打开的作品一致", as
   expect(grid.getAttribute("aria-activedescendant")).toBe("work-5");
   expect(grid.querySelector('[data-active="true"]')?.id).toBe("work-5");
   fireEvent.keyDown(grid, { key: "Enter" });
-  const drawer = screen.getByRole("dialog", { name: "作品详情" });
+  const drawer = screen.getByRole("dialog", { name: "作品摘要" });
   expect(
     await within(drawer).findByRole("heading", { name: "サンプル作品 00005" }),
   ).toBeTruthy();
@@ -961,8 +961,8 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
     await check(".row-title");
     fireEvent.keyDown(screen.getByRole("rowgroup"), { key: "Enter" });
     await check(".detail-overview h3");
-    const detail = screen.getByRole("dialog", { name: "作品详情" });
-    fireEvent.click(within(detail).getByRole("button", { name: "打开" }));
+    const detail = screen.getByRole("dialog", { name: "作品摘要" });
+    fireEvent.click(within(detail).getByRole("button", { name: "阅读" }));
     await check(".viewer-toolbar h2");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
@@ -1017,9 +1017,9 @@ test("侧键只在按下时关闭最上层或切换历史，阅读器松开不�
   side(3);
   expect(screen.queryByRole("menu")).toBeNull();
   fireEvent.keyDown(wall(), { key: "Enter" });
-  await screen.findByRole("dialog", { name: "作品详情" });
+  await screen.findByRole("dialog", { name: "作品摘要" });
   side(3);
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
   fireEvent.doubleClick(within(wall()).getAllByRole("option")[0]);
   await screen.findByRole("dialog", { name: "查看器" });
   side(4);

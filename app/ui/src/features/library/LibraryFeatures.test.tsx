@@ -645,10 +645,10 @@ test.each(["封面墙", "文字列表"] as const)(
     await screen.findByText(sample(1));
     expect(selected(1)).toBe("false");
     fireEvent.click(item(1), { detail: 1 });
-    const drawer = await screen.findByRole("dialog", { name: "作品详情" });
+    const drawer = await screen.findByRole("dialog", { name: "作品摘要" });
     await within(drawer).findByRole("heading", { name: sample(1) });
     expect(selection()).toBeNull();
-    fireEvent.click(within(drawer).getByRole("button", { name: "关闭详情" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "关闭摘要" }));
 
     fireEvent.click(item(2), { detail: 1 });
     fireEvent.click(item(2), { detail: 2 });
@@ -659,7 +659,7 @@ test.each(["封面墙", "文字列表"] as const)(
     expect(invoke).toHaveBeenCalledWith("edition_open", {
       args: { editionId: 2 },
     });
-    expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
   },
 );
 
@@ -681,7 +681,7 @@ test("全选后筛选返回前无法批量修改旧结果", async () => {
   const grid = screen.getByRole("listbox", { name: "封面墙" });
   fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
   await advance(500);
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
   expect(screen.getByText("已选 8 本")).toBeTruthy();
 
   fireEvent.click(button("筛选"));
@@ -804,6 +804,7 @@ test("详情悬停展示显示名和所有其他名字", async () => {
         : undefined,
   });
   fireEvent.click(await screen.findByText(sample(1)));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   const chip = await screen.findByRole("button", { name: "筛选标签 示例作者" });
   fireEvent.mouseOver(chip);
   await waitFor(() => expect(chip.title).toBe("示例作者 · 合成笔名 · 旧署名"));
@@ -833,8 +834,9 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
   const { sent, invoke } = setup();
   fireEvent.click(button("筛选"));
   fireEvent.click(await screen.findByText(sample(1)));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   const drawer = within(
-    await screen.findByRole("dialog", { name: "作品详情" }),
+    await screen.findByRole("region", { name: "作品详情" }),
   );
   expect(await drawer.findByRole("heading", { name: "标签" })).toBeTruthy();
   expect(drawer.getByRole("heading", { name: "版本 1" })).toBeTruthy();
@@ -867,7 +869,7 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
   expect(sent("work_remove_tag")).toEqual([{ workId: 1, tagId: 3 }]);
 
   fireEvent.click(drawer.getByRole("button", { name: "筛选标签 示例作者" }));
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "作品详情" })).toBeNull();
   expect(
     screen.getByRole("button", { name: "移除条件 包含 作者：示例作者" }),
   ).toBeTruthy();
@@ -893,10 +895,11 @@ test("详情删除独立，点标签或系列清除其他条件并保留排序",
   fireEvent.click(
     await screen.findByRole("button", { name: "打开" + sample(1) + "的详情" }),
   );
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "删除标签 示例属性" }),
   );
-  expect(screen.getByRole("dialog", { name: "作品详情" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "作品详情" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   fireEvent.click(button("筛选标签 示例作者"));
   const base = { ...defaultLibraryQuery, sort: "title" };
@@ -909,8 +912,9 @@ test("详情删除独立，点标签或系列清除其他条件并保留排序",
   expect(search()).toHaveProperty("value", "");
   expect(button("移除条件 包含 作者：示例作者")).toBeTruthy();
   fireEvent.click(await screen.findByText(sample(1)));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   const dialog = within(
-    await screen.findByRole("dialog", { name: "作品详情" }),
+    await screen.findByRole("region", { name: "作品详情" }),
   );
   fireEvent.click(await dialog.findByRole("button", { name: "示例系列" }));
   await waitFor(() =>

@@ -13,6 +13,7 @@ import { suppressBrowserMenu } from "../components/editable";
 import { reportFailure, Toasts, type Notice } from "../components/Feedback";
 import { Icon } from "../components/Icon";
 import { WorkCountWidth } from "../components/WorkCount";
+import { DetailPage } from "../features/detail/DetailPage";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
 import { FavoritesPage } from "../features/favorites/FavoritesPage";
@@ -132,6 +133,7 @@ function dismissLayer() {
 }
 
 type Page =
+  | { workId: WorkId }
   | "home"
   | "library"
   | "suggestions"
@@ -195,6 +197,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     setFavoritesRevision((n) => n + 1),
   );
   function openViewer(editionId: EditionId, title: string, startPage?: number) {
+    setDetail(undefined);
     setReading({ editionId, title, startPage });
   }
 
@@ -206,11 +209,17 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     store.invalidate(change);
     setLibraryRefresh((revision) => revision + 1);
     if (change.reset || change.removed.length > 0) refreshSuggestions();
-    if (detail !== undefined) {
-      if (change.removed.includes(detail)) setDetail(undefined);
-      else if (change.reset || change.updated.includes(detail))
-        setDetailRefresh((revision) => revision + 1);
-    }
+    if (detail !== undefined && change.removed.includes(detail))
+      setDetail(undefined);
+    const visibleWork = typeof page === "object" ? page.workId : detail;
+    if (
+      change.reset ||
+      reading ||
+      (visibleWork !== undefined &&
+        (change.updated.includes(visibleWork) ||
+          change.removed.includes(visibleWork)))
+    )
+      setDetailRefresh((revision) => revision + 1);
   }
 
   useIpcEvent(EVENTS.libraryChanged, changeLibrary);
@@ -309,7 +318,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     changePage(next);
   }
 
-  const navigate = useEffectEvent((button: number) => {
+  function openDetail(workId: WorkId) {
+    setDetail(undefined);
+    if (typeof page !== "object" || page.workId !== workId) setPage({ workId });
+  }
+
+  function navigate(button: number) {
     if (button === 3 && dismissLayer()) return;
     const [from, to] = button === 3 ? [back, forward] : [forward, back];
     const entry = from.current.pop();
@@ -319,7 +333,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     filters.restoreSnapshot(entry.snapshot);
     setJump((value) => value + 1);
     changePage(entry.page);
-  });
+  }
+  const navigateFromMouse = useEffectEvent(navigate);
 
   useEffect(() => {
     if (reading) return;
@@ -327,7 +342,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       if (event.button !== 3 && event.button !== 4) return;
       event.preventDefault();
       // 阅读器可能在按下时卸载，松开时只屏蔽 WebView 默认导航。
-      if (event.type === "mousedown") navigate(event.button);
+      if (event.type === "mousedown") navigateFromMouse(event.button);
     }
     const events = ["mousedown", "mouseup", "auxclick"] as const;
     for (const type of events) window.addEventListener(type, intercept, true);
@@ -359,7 +374,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     <span className="sidebar-count">{suggestionTotal}</span>
   );
   function link(
-    id: Page,
+    id: Extract<Page, string>,
     label: string,
     icon: React.ComponentProps<typeof Icon>["name"],
   ) {
@@ -529,6 +544,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               {page === "library" && (
                 <WorkCountWidth>
                   <LibraryPage
+                    openPage={openDetail}
                     key={jump}
                     store={store}
                     refresh={libraryRefresh}
@@ -575,14 +591,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 <FavoritesPage
                   revision={favoritesRevision + libraryRefresh}
                   openViewer={openViewer}
-                  openDetail={setDetail}
+                  openDetail={openDetail}
                 />
               )}
               {page === "history" && (
                 <HistoryPage
                   key={historyRefresh}
                   openViewer={openViewer}
-                  openDetail={setDetail}
+                  openDetail={openDetail}
                   preview={preview}
                 />
               )}
@@ -598,6 +614,29 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   openViewer={openViewer}
                   openDetail={setDetail}
                   preview={preview}
+                />
+              )}
+              {typeof page === "object" && (
+                <DetailPage
+                  key={page.workId}
+                  workId={page.workId}
+                  store={store}
+                  refresh={detailRefresh}
+                  suggestionsRevision={suggestionsRevision}
+                  refreshSuggestions={refreshSuggestions}
+                  close={() => navigate(3)}
+                  onFilterTag={showOnly}
+                  onFilterSeries={showOnly}
+                  preview={preview}
+                  openViewer={openViewer}
+                  onChanged={(id) =>
+                    changeLibrary({
+                      added: [],
+                      removed: [],
+                      updated: [id],
+                      reset: false,
+                    })
+                  }
                 />
               )}
               {page === "settings" && (
@@ -620,22 +659,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           workId={detail}
           store={store}
           refresh={detailRefresh}
-          suggestionsRevision={suggestionsRevision}
-          refreshSuggestions={refreshSuggestions}
           close={() => setDetail(undefined)}
           onFilterTag={showOnly}
-          onFilterSeries={showOnly}
           preview={preview}
+          openDetail={openDetail}
           openViewer={openViewer}
-          onChanged={(id) => {
-            store.invalidate({
-              added: [],
-              removed: [],
-              updated: [id],
-              reset: false,
-            });
-            setLibraryRefresh((revision) => revision + 1);
-          }}
         />
       )}
       {reading !== undefined && (
@@ -646,10 +674,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             store,
             preview,
             refresh: detailRefresh,
-            suggestionsRevision,
-            refreshSuggestions,
+            openDetail,
             onFilterTag: showOnly,
-            onFilterSeries: showOnly,
+
             onChanged: (id) =>
               changeLibrary({
                 added: [],
