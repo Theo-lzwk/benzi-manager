@@ -187,7 +187,7 @@ button.icon-button {
 .sidebar nav,
 .sidebar-children {
   display: grid;
-  gap: 8px;
+  gap: 2px;
 }
 .sidebar nav button[aria-expanded="false"] svg {
   transform: rotate(-90deg);
@@ -219,7 +219,7 @@ button.icon-button {
 }
 .sidebar button {
   width: 100%;
-  min-height: 42px;
+  min-height: 32px;
   justify-content: flex-start;
   gap: 13px;
   border: 1px solid transparent;
@@ -251,6 +251,34 @@ button.icon-button {
   min-height: 36px;
   justify-content: center;
   padding: 0;
+}
+.sidebar[data-collapsed="true"] {
+  width: 52px;
+  flex-basis: 52px;
+  padding: 6px;
+}
+.sidebar[data-collapsed="true"] .sidebar-children {
+  padding: 0;
+}
+.sidebar[data-collapsed="true"] nav button {
+  position: relative;
+  justify-content: center;
+  padding: 0;
+}
+.sidebar[data-collapsed="true"] .sidebar-actions {
+  flex-direction: column;
+  align-items: center;
+}
+.sidebar[data-collapsed="true"] .sidebar-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-radius: 10px;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 13px;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .sidebar-actions svg {
   flex-shrink: 0;
@@ -470,14 +498,17 @@ select:focus,
 }
 .active-filters > span {
   display: flex;
-  padding-inline-end: 10px;
   min-width: 0;
   max-width: 100%;
   border: 1px solid var(--accent-ink);
   border-radius: var(--radius-sm);
   background: var(--panel);
 }
-.active-filters > span button {
+.active-filters > span:hover {
+  background: var(--raised);
+}
+.active-filters > span button,
+.active-filters > span button:first-child:hover:enabled {
   border: none;
   background: transparent;
   min-height: 26px;
@@ -488,14 +519,19 @@ select:focus,
   padding-inline-end: 0;
 }
 .active-filters > span button:last-child {
-  flex: 0 0 20px;
+  flex: 0 0 18px;
+  align-self: center;
+  margin-inline: 6px;
   padding: 0;
-  display: grid;
-  place-items: center;
+  min-height: 18px;
+  height: 18px;
+  border-radius: 50%;
   line-height: 1;
   font-size: 16px;
 }
-.active-filters > span button:last-child:hover,
+.active-filters > span button:last-child:hover:enabled {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+}
 .tag button:not(.tag-filter-link):hover {
   color: var(--warn);
   background: transparent;
@@ -2091,39 +2127,6 @@ button.danger {
 }
 
 @media (max-width: 750px) {
-  .sidebar {
-    width: 56px;
-    flex-basis: 56px;
-    padding: 6px 5px 0;
-  }
-  .sidebar button {
-    padding: 0;
-    justify-content: center;
-    font-size: 0;
-    gap: 0;
-  }
-  .sidebar nav button[aria-current="page"] {
-    padding: 0;
-  }
-  .sidebar .sidebar-children button {
-    gap: 0;
-    padding: 0;
-    flex-wrap: wrap;
-  }
-  .sidebar-children {
-    padding: 0;
-  }
-  .sidebar-count {
-    font-size: 10px;
-    margin: 0;
-  }
-  .sidebar nav button[aria-expanded] {
-    font-size: 11px;
-    flex-wrap: wrap;
-  }
-  .sidebar-actions button {
-    width: 50%;
-  }
   .library-page,
   .content-page {
     padding-inline: 12px;
@@ -2253,7 +2256,7 @@ button.danger {
 }
 :is(.library-page, .home-page)[data-full-titles="true"] .tile-title {
   -webkit-line-clamp: 6;
-  min-height: calc(6 * var(--title-line));
+  min-height: 0;
 }
 .library-page[data-full-titles="true"] .row-title {
   display: -webkit-box;
@@ -2268,7 +2271,8 @@ button.danger {
   overflow-wrap: anywhere;
 }
 :is(.tile-title, .row-title, .detail-overview h3) .gloss-note {
-  left: var(--gloss-center, 50%);
+  left: 0;
+  transform: none;
   bottom: calc(100% - 0.32em);
 }
 /* 只有带注音的标题加大行距，首行上方留 4px 给注音，其他标题不变。 */
@@ -2387,6 +2391,13 @@ input[type="radio"]:checked {
 .recent-grid {
   display: grid;
 }
+.recent-grid > div {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 2;
+  row-gap: 0;
+  min-width: 0;
+}
 .recent-grid .cover-tile {
   position: relative;
   border-radius: var(--radius-lg);
@@ -2451,6 +2462,16 @@ input[type="radio"]:checked {
   margin-bottom: 8px;
 }
 
+.detail-page > .page-heading {
+  align-items: center;
+  gap: 8px;
+}
+.detail-back {
+  width: 36px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+}
 .detail-page {
   container-type: inline-size;
 }

@@ -37,6 +37,7 @@ const paths = {
   fitWindow: "M3 4h18v16H3z M8 8h8v8H8z",
   fitWidth: "M3 4v16 M21 4v16 M5 12h14 M8 9l-3 3 3 3 M16 9l3 3-3 3",
   fitOriginal: "M3 7V3h4 M17 3h4v4 M21 17v4h-4 M7 21H3v-4 M8 8h8v8H8z",
+  blockedImage: "M3 3l18 18 M3 7v13h13 M8 4h13v12 M4 17l5-5 M14 10l2-2 4 4",
   singlePage: "M6 3h12v18H6z",
   doublePage: "M2 4h9v16H2z M13 4h9v16h-9z",
   coverAlone: "M3 4h8v16H3z M14 6h7 M14 12h7 M14 18h7",

@@ -88,7 +88,7 @@ export function AdPreferences() {
   return (
     <SettingsGroup
       id="ads"
-      icon="singlePage"
+      icon="blockedImage"
       title="广告页"
       description="自动识别、检查作品和管理指纹库"
     >

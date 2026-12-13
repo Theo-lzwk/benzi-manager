@@ -1034,6 +1034,20 @@ test("侧键只在按下时关闭最上层或切换历史，阅读器松开不�
 });
 
 test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默认", async () => {
+  let resizeTiles: (() => void) | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      resize: () => void;
+      constructor(resize: () => void) {
+        this.resize = resize;
+      }
+      observe(node: Element) {
+        if (node.classList.contains("tile-content")) resizeTiles = this.resize;
+      }
+      disconnect() {}
+    },
+  );
   const title = "合成标题・長いタイトル".repeat(30);
   const mock = createLibraryMock(20, lifetime.signal);
   mockIPC(
@@ -1063,14 +1077,25 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
   toggle(true);
   check(".tile-title", true);
   expect(document.querySelector<HTMLElement>(".cover-tile")!.style.height).toBe(
-    "378px",
+    "314px",
   );
-  expect(space()).not.toBe(initial);
+  expect(space()).toBe(initial);
   const secondLine = () =>
     document.querySelectorAll<HTMLElement>(".cover-tile")[5].style.transform;
-  expect(secondLine()).toBe("translate(0px, 394px)");
+  expect(secondLine()).toBe("translate(0px, 330px)");
+  const contents = document.querySelectorAll<HTMLElement>(".tile-content");
+  contents.forEach((node, index) => {
+    vi.spyOn(node, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 178, index === 1 ? 350 : 290),
+    );
+  });
+  act(() => resizeTiles?.());
+  expect(contents[0].parentElement?.style.height).toBe("352px");
+  expect(contents[1].parentElement?.style.height).toBe("352px");
+  expect(contents[5].parentElement?.style.height).toBe("292px");
+  expect(secondLine()).toBe("translate(0px, 368px)");
   act(() => writeUiPref("display.katakanaGloss", "true"));
-  expect(secondLine()).toBe("translate(0px, 434px)");
+  expect(secondLine()).toBe("translate(0px, 346px)");
   act(() => writeUiPref("display.katakanaGloss", "false"));
   toggle(false);
   check(".tile-title", false);

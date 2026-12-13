@@ -9,7 +9,7 @@ import {
   type SmartCollection,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
-import { useSidebarGroup } from "../../state/uiPrefs";
+import { useSidebarGroup, useUiPref } from "../../state/uiPrefs";
 import type { LibraryFilters } from "./useLibraryFilters";
 
 function matches(a: LibraryQuery, b: LibraryQuery) {
@@ -28,7 +28,10 @@ export function useCollections(
   inLibrary: boolean,
   jump: () => void,
 ) {
-  const [open, toggle] = useSidebarGroup("collections");
+  const [expanded, toggle] = useSidebarGroup("collections");
+  const [sidebar] = useUiPref("sidebar.collapsed");
+  const collapsed = sidebar === "true";
+  const open = collapsed || expanded;
   const [items, setItems] = useState<SmartCollection[]>([]);
   const [reload, setReload] = useState(0);
   const [loaded, setLoaded] = useState<{ revision: number; reload: number }>();
@@ -162,10 +165,12 @@ export function useCollections(
       ) : null,
     sidebar: (
       <>
-        <button type="button" aria-expanded={open} onClick={toggle}>
-          <Icon name="chevron" />
-          合集
-        </button>
+        {!collapsed && (
+          <button type="button" aria-expanded={open} onClick={toggle}>
+            <Icon name="chevron" />
+            合集
+          </button>
+        )}
         {open && items.length > 0 && (
           <div className="sidebar-children collection-list">
             {items.map((item) => (
@@ -173,6 +178,7 @@ export function useCollections(
                 type="button"
                 key={item.id}
                 title={item.name}
+                aria-label={collapsed ? item.name : undefined}
                 disabled={stale}
                 aria-current={highlighted === item.id ? "page" : undefined}
                 onClick={() => choose(item)}
@@ -189,7 +195,7 @@ export function useCollections(
                   });
                 }}
               >
-                <span>{item.name}</span>
+                {collapsed ? <Icon name="folder" /> : <span>{item.name}</span>}
                 <span className="sidebar-count">{item.count}</span>
               </button>
             ))}

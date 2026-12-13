@@ -1037,6 +1037,7 @@ export function createLibraryMock(
         return false;
       case "plugin:window|minimize":
       case "plugin:window|toggle_maximize":
+      case "sync_caption":
       case "app_window_decorations":
       case "window_set_fullscreen":
         return null;

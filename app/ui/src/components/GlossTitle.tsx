@@ -4,6 +4,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { placeGlosses } from "./placeGlosses";
 import { commands, type Segment } from "../ipc";
 import { useUiPref } from "../state/uiPrefs";
 
@@ -52,36 +53,41 @@ function flush() {
     void request(texts.slice(i, i + 500));
 }
 
-function GlossWord({ text, gloss }: { text: string; gloss: string }) {
-  const word = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const node = word.current;
-    const title = node?.parentElement;
-    if (
-      !node ||
-      !title ||
-      title.closest(".viewer") ||
-      typeof ResizeObserver === "undefined"
-    )
-      return;
-    // 行内元素跨行时，绝对定位的 50% 不是首段的中心。
-    const observer = new ResizeObserver(() => {
-      const fragments = node.getClientRects();
-      if (fragments.length > 1)
-        node.style.setProperty("--gloss-center", fragments[0].width / 2 + "px");
-      else node.style.removeProperty("--gloss-center");
-    });
-    observer.observe(title);
-    return () => observer.disconnect();
-  }, [text]);
-  return (
-    <span ref={word} className="title-gloss">
-      {text}
-      <span className="gloss-note" aria-hidden="true">
-        {gloss}
-      </span>
-    </span>
-  );
+// 一个标题只做一次排版，跨行词以首段为准。
+function layoutTitle(title: HTMLElement) {
+  const bounds = title.getBoundingClientRect();
+  if (!bounds.width) return;
+  const notes = Array.from(title.querySelectorAll<HTMLElement>(".gloss-note"));
+  for (const note of notes) {
+    note.style.fontSize = "";
+    note.style.maxWidth = "";
+    note.style.visibility = "";
+    note.style.left = "0px";
+  }
+  const items = notes.map((note) => {
+    const word = note.parentElement!;
+    const rect = word.getClientRects()[0] ?? word.getBoundingClientRect();
+    const box = note.getBoundingClientRect();
+    return {
+      left: rect.left - bounds.left,
+      right: rect.right - bounds.left,
+      top: rect.top,
+      origin: box.left - bounds.left,
+      width: box.width,
+      size: parseFloat(getComputedStyle(note).fontSize),
+      length: Array.from(word.firstChild?.textContent ?? "").length,
+    };
+  });
+  const placements = placeGlosses(items, bounds.width);
+  notes.forEach((note, i) => {
+    const position = placements[i];
+    if (!position) note.style.visibility = "hidden";
+    else {
+      note.style.left = position.left - items[i].origin + "px";
+      note.style.fontSize = position.size + "px";
+      note.style.maxWidth = position.width + "px";
+    }
+  });
 }
 
 function AnnotatedTitle({ text }: { text: string }) {
@@ -102,10 +108,38 @@ function AnnotatedTitle({ text }: { text: string }) {
     [text],
   );
   const parts = useSyncExternalStore(subscribe, () => cache.get(text));
+  const annotated = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const title = annotated.current?.parentElement;
+    if (!title || title.closest(".viewer")) return;
+    const update = () => layoutTitle(title);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(title);
+    return () => observer.disconnect();
+  }, [parts]);
+  if (!parts?.some((part) => part.gloss)) return text;
+  const tooltip = parts
+    .map((part) =>
+      part.gloss ? part.text + "（" + part.gloss + "）" : part.text,
+    )
+    .join("");
   return (
-    parts?.map(({ text, gloss }, i) =>
-      gloss ? <GlossWord key={i} text={text} gloss={gloss} /> : text,
-    ) ?? text
+    <span ref={annotated} title={tooltip}>
+      {parts.map(({ text, gloss }, i) =>
+        gloss ? (
+          <span key={i} className="title-gloss">
+            {text}
+            <span className="gloss-note" aria-hidden="true">
+              {gloss}
+            </span>
+          </span>
+        ) : (
+          text
+        ),
+      )}
+    </span>
   );
 }
 

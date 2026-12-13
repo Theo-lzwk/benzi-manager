@@ -38,6 +38,7 @@ import {
   type ScanProgress,
   type ServicesStatus,
   type WorkId,
+  syncCaption,
 } from "../ipc";
 import { FeedbackContext, useFeedback } from "../state/feedback";
 import { LibraryStore } from "../state/libraryStore";
@@ -158,6 +159,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [store] = useState(() => new LibraryStore(report));
   const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
+  const [sidebar, setSidebar] = useUiPref("sidebar.collapsed");
+  const collapsed = sidebar === "true";
+  const sidebarLabel = collapsed ? "展开侧栏" : "收起侧栏";
   const themeLabel = theme === "dark" ? "切换到浅色" : "切换到深色";
   const [detail, setDetail] = useState<WorkId>();
   const [reading, setReading] = useState<{
@@ -203,6 +207,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
+    syncCaption(theme === "dark");
   }, [theme]);
 
   function changeLibrary(change: LibraryChanged) {
@@ -381,6 +386,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     return (
       <button
         type="button"
+        title={label}
+        aria-label={collapsed ? label : undefined}
         aria-current={
           page === id && !(id === "library" && collections.highlighted)
             ? "page"
@@ -392,7 +399,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         }}
       >
         <Icon name={icon} />
-        {label}
+        {!collapsed && label}
         {id === "suggestions" && count}
         {id === "duplicates" && duplicateCount > 0 && (
           <span className="sidebar-count">{duplicateCount}</span>
@@ -424,46 +431,50 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       )}
       {collections.dialog}
       <div className="workspace">
-        <aside className="sidebar">
+        <aside className="sidebar" data-collapsed={collapsed}>
           <nav aria-label="主导航">
             {link("home", "主页", "home")}
             {link("library", "资料库", "library")}
             {collections.sidebar}
             {link("history", "阅读历史", "history")}
             {link("favorites", "收藏", "star")}
-            <button
-              type="button"
-              aria-expanded={tagsOpen}
-              aria-current={
-                !tagsOpen && (page === "tags" || page === "suggestions")
-                  ? "page"
-                  : undefined
-              }
-              onClick={toggleTags}
-            >
-              <Icon name="chevron" />
-              标签{!tagsOpen && count}
-            </button>
-            {tagsOpen && (
+            {!collapsed && (
+              <button
+                type="button"
+                aria-expanded={tagsOpen}
+                aria-current={
+                  !tagsOpen && (page === "tags" || page === "suggestions")
+                    ? "page"
+                    : undefined
+                }
+                onClick={toggleTags}
+              >
+                <Icon name="chevron" />
+                标签{!tagsOpen && count}
+              </button>
+            )}
+            {(collapsed || tagsOpen) && (
               <div className="sidebar-children">
                 {link("suggestions", "待确认", "list")}
                 {link("tags", "标签设置", "tag")}
               </div>
             )}
-            <button
-              type="button"
-              aria-expanded={foldersOpen}
-              aria-current={
-                !foldersOpen && (page === "roots" || page === "folders")
-                  ? "page"
-                  : undefined
-              }
-              onClick={toggleFolders}
-            >
-              <Icon name="chevron" />
-              文件夹
-            </button>
-            {foldersOpen && (
+            {!collapsed && (
+              <button
+                type="button"
+                aria-expanded={foldersOpen}
+                aria-current={
+                  !foldersOpen && (page === "roots" || page === "folders")
+                    ? "page"
+                    : undefined
+                }
+                onClick={toggleFolders}
+              >
+                <Icon name="chevron" />
+                文件夹
+              </button>
+            )}
+            {(collapsed || foldersOpen) && (
               <div className="sidebar-children">
                 {link("roots", "根目录", "folder")}
                 {link("folders", "文件夹含义", "meaning")}
@@ -473,6 +484,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             {link("duplicates", "重复作品", "duplicates")}
           </nav>
           <div className="sidebar-actions">
+            <button
+              type="button"
+              aria-label={sidebarLabel}
+              title={sidebarLabel}
+              onClick={() => setSidebar(collapsed ? "false" : "true")}
+            >
+              <Icon name={collapsed ? "arrow" : "arrowLeft"} />
+            </button>
             <button
               type="button"
               aria-label={themeLabel}
@@ -532,6 +551,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             <>
               {page === "home" && (
                 <HomePage
+                  openPage={openDetail}
                   store={store}
                   preview={preview}
                   refresh={libraryRefresh + historyRefresh}

@@ -64,12 +64,14 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
 .viewer-page {
   position: relative;
 }
-.viewer-ad {
+.viewer-ad-badge {
   position: absolute;
   top: 8px;
-  right: 8px;
+  left: 8px;
+  font-size: 11px;
+  line-height: 14px;
   color: white;
-  background: #952e16;
+  background: rgb(120 36 16 / 75%);
   padding: 3px 8px;
   border-radius: 4px;
   pointer-events: none;
