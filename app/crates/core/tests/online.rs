@@ -16,10 +16,10 @@ fn dictionary_validation() {
     assert_eq!(d.zh(" artist ", " synthetic green "), Some("合成绿"));
     assert_eq!(d.zh("rows", "synthetic row"), None);
     assert_eq!(d.search("合成行").count(), 0);
-    assert_eq!(d.zh("female", "lolicon"), None);
+    assert_eq!(d.zh("female", "lolicon"), Some("合成项"));
     assert_eq!(d.zh("artist", "synthetic blue"), Some("合成蓝"));
     assert_eq!(d.search("合成蓝").count(), 1);
-    assert_eq!(d.search("loli").count(), 0);
+    assert_eq!(d.search("loli").count(), 1);
     let json = std::str::from_utf8(DATA).unwrap();
     for bad in [
         "{".to_owned(),
@@ -32,7 +32,7 @@ fn dictionary_validation() {
     }
 }
 #[test]
-fn namespaces_and_exclusions() {
+fn namespaces_and_content_variants() {
     for (ns, to) in [
         ("parody", Ns::Ip),
         ("character", Ns::Character),
@@ -56,7 +56,7 @@ fn namespaces_and_exclusions() {
     }
     assert_eq!(namespace("unknown", "anything"), None);
     assert_eq!(namespace("rows", "synthetic row"), None);
-    assert_eq!(namespace("female", "lolicon"), None);
+    assert_eq!(namespace("female", "lolicon"), Some(Ns::Content));
     assert_eq!(namespace("artist", ""), None);
     assert_eq!(namespace("artist", " \t　"), None);
     assert_eq!(namespace(" language ", " translated "), Some(Ns::Attribute));
@@ -82,7 +82,7 @@ fn namespaces_and_exclusions() {
         "shota-con",
         "under age",
     ] {
-        assert_eq!(namespace("other", raw), None)
+        assert_eq!(namespace("other", raw), Some(Ns::Content))
     }
 }
 #[test]
@@ -112,16 +112,17 @@ fn trimmed_keys_and_rejection_messages() {
         );
         assert_eq!(
             c.classify("female", "lolicon").target,
-            Target::Skip("不支持或已排除")
+            Target::New {
+                namespace: Ns::Content,
+                name: "合成项".into(),
+                alias: "lolicon".into()
+            }
         );
         assert!(matches!(
             set(tx, "rows", "sample", "add", None, 1),
             Err(DbError::InvalidArgument("不支持该标签"))
         ));
-        assert!(matches!(
-            set(tx, "female", "lolicon", "add", None, 1),
-            Err(DbError::InvalidArgument("标签已排除"))
-        ));
+        set(tx, "female", "lolicon", "add", None, 1)?;
         Ok(())
     })
     .unwrap();
@@ -177,10 +178,16 @@ fn check_priority(tx: &rusqlite::Transaction<'_>) -> Result<(), benzi_core::erro
     );
     record(tx, "female", "lolicon", true)?;
     let c = Classifier::load(tx, &d)?;
-    assert!(c.entries.is_empty());
+    assert_eq!(
+        c.entries[&("female".into(), "lolicon".into())].encounters,
+        1
+    );
     assert!(matches!(
         c.classify("female", "lolicon").target,
-        Target::Skip(_)
+        Target::New {
+            namespace: Ns::Content,
+            ..
+        }
     ));
     assert_eq!(
         c.classify("artist", "synthetic blue").target,
@@ -322,7 +329,7 @@ fn ranked_gallery_import_and_acceptance() {
         let mut opts=settings(tx)?;
         opts.enabled=true;
         save_settings(tx,&opts,1)?;
-        let bare = [" synthetic amber ", " temp : synthetic amber ", "temp: ", "  ", "female:lolicon"].map(String::from);
+        let bare = [" synthetic amber ", " temp : synthetic amber ", "temp: ", "  ", "rows:unsupported"].map(String::from);
         import(tx,WorkId(8),&g,&bare,&dict,1)?;
         let amber = suggestions::for_work(tx, WorkId(8))?;
         assert_eq!(amber.len(), 1);
@@ -340,7 +347,7 @@ fn ranked_gallery_import_and_acceptance() {
         let mut raw:Vec<_>=(0..12).map(|i|format!("other:custom{i}")).collect();
         raw.extend((0..12).map(|i|format!("character:person{i}")));
         raw.extend(["artist:synthetic blue","language:japanese","other:ignored","female:lolicon","other:elf","other:rare","other:often","other:star"].map(String::from));
-        for (id,limit,expected) in [(3,5,5),(4,10,10),(5,0,16)]{
+        for (id,limit,expected) in [(3,5,5),(4,10,10),(5,0,17)]{
             let work=WorkId(id);
             opts.content_limit=limit;
             save_settings(tx,&opts,1)?;
@@ -353,10 +360,11 @@ fn ranked_gallery_import_and_acceptance() {
             let mut contents:Vec<_>=items.iter().filter(|i|i.namespace==Ns::Content).collect();
             contents.sort_by_key(|i|i.id);
             assert_eq!(contents[..5].iter().map(|i|i.name.as_str()).collect::<Vec<_>>(),["star","often","rare","精灵","custom0"]);
-            assert!(!items.iter().any(|i|matches!(i.name.as_str(),"ignored"|"lolicon"|"person10")));
+            assert!(!items.iter().any(|i|matches!(i.name.as_str(),"ignored"|"person10")));
+            assert_eq!(items.iter().any(|i|i.name=="合成项"),limit==0);
         }
         assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='custom11'",[],|r|r.get::<_,i64>(0))?,3);
-        assert_eq!(tx.query_row("SELECT count(*) FROM online_tags WHERE raw='lolicon'",[],|r|r.get::<_,i64>(0))?,0);
+        assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='lolicon'",[],|r|r.get::<_,i64>(0))?,3);
         let mut prefs=general::get(tx)?;
         prefs.suggest_auto_accept=vec![Ns::Author];
         general::set(tx,&prefs,3)?;

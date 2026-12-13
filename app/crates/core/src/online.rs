@@ -10,10 +10,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, Transaction};
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::LazyLock,
-};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -69,18 +66,7 @@ pub fn save_settings(tx: &Transaction<'_>, s: &Settings, now: i64) -> Result<(),
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct Exclusions {
-    version: u32,
-    terms: Vec<String>,
-    variants: Vec<String>,
-}
-static EXCLUDED: LazyLock<Option<Exclusions>> = LazyLock::new(|| {
-    serde_json::from_str::<Exclusions>(include_str!("../../../dictionaries/online_exclusions.json"))
-        .ok()
-        .filter(|x| x.version == 1)
-});
-/// 过滤不导入的写法并转换命名空间。
+/// 根据来源命名空间和非空标签名确定本地命名空间。
 pub fn namespace(ns: &str, raw: &str) -> Option<Ns> {
     let ns = ns.trim();
     let key = normalize(raw.trim());
@@ -88,25 +74,6 @@ pub fn namespace(ns: &str, raw: &str) -> Option<Ns> {
     if key.is_empty() {
         return None;
     }
-    let excluded = EXCLUDED.as_ref()?;
-    let compact: String = key.chars().filter(|c| c.is_alphanumeric()).collect();
-    if key
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| excluded.terms.iter().any(|s| s == w))
-        || excluded.variants.iter().any(|s| compact.contains(s))
-    {
-        return None;
-    }
-    supported_namespace(ns, key)
-}
-
-fn unsupported(ns: &str, raw: &str) -> bool {
-    let key = normalize(raw);
-    key.trim().is_empty() || supported_namespace(ns, key.trim()).is_none()
-}
-
-fn supported_namespace(ns: &str, key: &str) -> Option<Ns> {
-    // 用户 12-13：除未成年标签外都导入（S003 D6.3 §10.2.3）。
     match (ns, key) {
         ("parody", "original") => Some(Ns::Attribute),
         ("parody", _) => Some(Ns::Ip),
@@ -285,11 +252,7 @@ impl<'a> Classifier<'a> {
     fn resolve(&self, ns: &str, raw: &str) -> Target {
         let (ns, raw) = (ns.trim(), raw.trim());
         let Some(n) = namespace(ns, raw) else {
-            return Target::Skip(if unsupported(ns, raw) {
-                "不支持该标签"
-            } else {
-                "不支持或已排除"
-            });
+            return Target::Skip("不支持该标签");
         };
         if let Some(entry) = self.entries.get(&(ns.into(), raw.into())) {
             if entry.pref.as_deref() == Some("skip") {
@@ -348,13 +311,7 @@ pub fn set(
     now: i64,
 ) -> Result<(), DbError> {
     let (ns, raw) = (ns.trim(), raw.trim());
-    if namespace(ns, raw).is_none() {
-        return Err(DbError::InvalidArgument(if unsupported(ns, raw) {
-            "不支持该标签"
-        } else {
-            "标签已排除"
-        }));
-    }
+    namespace(ns, raw).ok_or(DbError::InvalidArgument("不支持该标签"))?;
     record(tx, ns, raw, false)?;
     match action {
         "add" => {}
