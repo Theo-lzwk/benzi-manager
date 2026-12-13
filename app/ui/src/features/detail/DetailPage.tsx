@@ -341,6 +341,7 @@ export function DetailPage({
             </h3>
             {detail.editions.map((e) => (
               <HiddenAds
+                allowRemoval={e.status === "ok"}
                 key={e.id}
                 editionId={e.id}
                 rev={

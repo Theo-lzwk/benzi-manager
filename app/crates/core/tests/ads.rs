@@ -454,6 +454,145 @@ fn qr_modes_and_filename_exceptions() {
 }
 
 #[test]
+fn remove_ads_checks_archive_and_folder() {
+    use benzi_core::{
+        ad_removal::{execute, preview},
+        pages::zip_index,
+    };
+    use std::{io::Write, path::PathBuf};
+    struct Bin(PathBuf);
+    impl benzi_platform::recycle::Recycle for Bin {
+        fn recycle(&self, path: &Path) -> std::io::Result<()> {
+            fs::rename(path, self.0.join(path.file_name().unwrap()))
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let folder = root.join("folder");
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let archive = root.join("archive.cbz");
+    let tmp = root.join("archive.cbz.benzi-tmp");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    for name in ["10.png", "1.png", "2.png", "notes.txt"] {
+        fs::write(folder.join(name), name).unwrap();
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if name == "10.png" {
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(name.as_bytes()).unwrap();
+            zip.write_all(&encoder.finish().unwrap()).unwrap();
+        } else {
+            zip.write_all(name.as_bytes()).unwrap();
+        }
+    }
+    drop(zip.finish().unwrap());
+    // zip 未启用压缩特性，按真实 Deflate 条目写回首项方法、原始长度和 CRC。
+    let mut before = fs::read(&archive).unwrap();
+    let central = zip_index(&archive).unwrap().central_range.start as usize;
+    let crc = crc32fast::hash(b"10.png").to_le_bytes();
+    for offset in [0, central + 2] {
+        before[offset + 8..offset + 10].copy_from_slice(&8u16.to_le_bytes());
+        before[offset + 14..offset + 18].copy_from_slice(&crc);
+        before[offset + 22..offset + 26].copy_from_slice(&6u32.to_le_bytes());
+    }
+    fs::write(&archive, &before).unwrap();
+    let db = LibraryDb::open(temp.path().join("db")).unwrap();
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let books = ids(&db);
+    assert_eq!(books.len(), 2);
+    for id in books {
+        db.write(move |tx| ads::mark(tx, id, 1, 42)).unwrap();
+        let plan = db.read(|c| preview(c, id, |_| Some(root.clone()))).unwrap();
+        let run = |p, failed: bool| {
+            let mount = root.clone();
+            let output = if failed {
+                temp.path().join("missing")
+            } else {
+                bin.clone()
+            };
+            db.write(move |tx| execute(tx, p, |_| Some(mount), &Bin(output)))
+        };
+        let mut stale = plan.clone();
+        stale.pages = vec![0];
+        assert!(run(stale, false).is_err());
+        if !plan.folder {
+            assert!(db.read(|c| preview(c, id, |_| None)).is_err());
+            assert!(run(plan.clone(), true).is_err());
+            assert!(!tmp.exists());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            fs::write(&tmp, b"existing").unwrap();
+            assert!(run(plan.clone(), false).is_err());
+            assert_eq!(fs::read(&tmp).unwrap(), b"existing");
+            fs::rename(&tmp, temp.path().join("prior")).unwrap();
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            // 不支持的扩展名、版本内容变化时均在回收前停止。
+            let other = root.join("archive.rar");
+            fs::rename(&archive, &other).unwrap();
+            db.write(move |tx| {
+                tx.execute(
+                    "UPDATE editions SET rel_path='archive.rar' WHERE id=?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            assert!(run(plan.clone(), false).is_err());
+            assert_eq!(fs::read(&other).unwrap(), before);
+            fs::rename(&other, &archive).unwrap();
+            db.write(move |tx| {
+                tx.execute(
+                    "UPDATE editions SET rel_path='archive.cbz' WHERE id=?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let saved = temp.path().join("saved");
+            fs::rename(&archive, &saved).unwrap();
+            fs::write(&archive, b"changed").unwrap();
+            assert!(run(plan.clone(), false).is_err());
+            assert_eq!(fs::read(&archive).unwrap(), b"changed");
+            assert!(!tmp.exists());
+            fs::rename(&archive, temp.path().join("changed")).unwrap();
+            fs::rename(saved, &archive).unwrap();
+            let copy = zip_index(&archive).unwrap();
+            run(plan.clone(), false).unwrap();
+            assert_eq!(fs::read(bin.join("archive.cbz")).unwrap(), before);
+            assert!(!tmp.exists());
+            let after = zip_index(&archive).unwrap();
+            assert_eq!(after.entries.len(), 3);
+            assert_eq!(after.entries[0].method, 8);
+            for (a, b) in copy
+                .entries
+                .iter()
+                .filter(|v| v.name != "2.png")
+                .zip(after.entries)
+            {
+                assert_eq!(
+                    (&a.name, a.crc32, a.compressed_size, a.modified_at),
+                    (&b.name, b.crc32, b.compressed_size, b.modified_at)
+                );
+            }
+        } else {
+            run(plan.clone(), false).unwrap();
+            assert_eq!(fs::read(bin.join("2.png")).unwrap(), b"2.png");
+            assert!(!folder.join("2.png").exists());
+            for name in ["10.png", "1.png", "notes.txt"] {
+                assert_eq!(fs::read(folder.join(name)).unwrap(), name.as_bytes());
+            }
+        }
+        let e = db.read(|c| editions::get(c, id)).unwrap().unwrap();
+        assert_eq!(e.file.page_count, 2);
+        assert!(db.read(|c| ads::pages(c, id)).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn zip_folder_stop_veto_and_runs() {
     use std::io::Write;
     let temp = tempfile::tempdir().unwrap();

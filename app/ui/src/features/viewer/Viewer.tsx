@@ -34,6 +34,7 @@ import {
   type OpenEditionResult,
 } from "../../ipc";
 import { useResource } from "../../state/useResource";
+import { useAdRemoval } from "../ads/useAdRemoval";
 import { useFeedback } from "../../state/feedback";
 import { useUiPref } from "../../state/uiPrefs";
 import { PageImage, usePageCache } from "./PageImage";
@@ -689,6 +690,21 @@ export function Viewer({
   const frameless = useReaderWindow(fullscreen, escape, (offset) =>
     move(rtl ? (offset === 1 ? -1 : 1) : offset),
   );
+  const removal = useAdRemoval(editionId, async (deleted) => {
+    ++adRevision.current;
+    setAds(new Set());
+    const updated = await commands.editionPreview({ editionId });
+    const previous = currentPage.current;
+    currentPage.current = Math.max(
+      0,
+      Math.min(
+        updated.pageCount - 1,
+        previous - deleted.filter((p) => p < previous).length,
+      ),
+    );
+    setPage(currentPage.current);
+    setEdition(updated);
+  });
   const adLabel = ads.has(firstPage) ? "取消广告标记" : "标记为广告页";
   const fileItems: MenuAction[] = [
     {
@@ -828,6 +844,11 @@ export function Viewer({
       label: "文件",
       children: [
         ...fileItems,
+        {
+          label: "删除这个版本的广告页",
+          disabled: !ads.size || !!marking || removal.busy,
+          run: removal.start,
+        },
         { label: "图像信息", shortcut: "I", run: () => toggle("contextInfo") },
       ],
     },
@@ -1394,6 +1415,7 @@ export function Viewer({
           {actions.notice}
         </div>
       </Modal>
+      {removal.dialog}
       {(panel === "detail" || panel === "contextDetail") &&
         drawer &&
         workId !== undefined && (

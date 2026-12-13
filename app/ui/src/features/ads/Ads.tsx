@@ -1,3 +1,4 @@
+import { useAdRemoval } from "./useAdRemoval";
 import { useContext, useEffect, useCallback, useRef, useState } from "react";
 import {
   SearchingSettings,
@@ -12,11 +13,13 @@ import { useSettingsGroup } from "../../state/uiPrefs";
 
 export function HiddenAds({
   editionId,
+  allowRemoval = false,
   rev,
   onLoad,
   onChange,
 }: {
   editionId: EditionId;
+  allowRemoval?: boolean;
   rev: string;
   onLoad?: (id: EditionId, result: number[] | (() => void)) => void;
   onChange?: (id: EditionId, pages: number[]) => void;
@@ -27,6 +30,10 @@ export function HiddenAds({
     [editionId],
   );
   const pages = useResource(load);
+  const removal = useAdRemoval(editionId, () => {
+    pages.update(() => []);
+    onChange?.(editionId, []);
+  });
   useEffect(() => {
     if (pages.value)
       onLoad?.(
@@ -50,6 +57,20 @@ export function HiddenAds({
   return (
     <details>
       <summary>已隐藏 {pages.value.length} 页广告</summary>
+      {allowRemoval && (
+        <>
+          <button
+            className="danger"
+            style={{ marginBlock: 10 }}
+            type="button"
+            disabled={removal.busy}
+            onClick={removal.start}
+          >
+            删除广告页
+          </button>
+          {removal.dialog}
+        </>
+      )}
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
         {pages.value.map(({ page, reason }) => (
           <div key={page}>
@@ -72,7 +93,11 @@ export function HiddenAds({
                 }[reason]
               }
             </div>
-            <button type="button" onClick={() => void reject(page)}>
+            <button
+              type="button"
+              disabled={removal.busy}
+              onClick={() => void reject(page)}
+            >
               不是广告
             </button>
           </div>

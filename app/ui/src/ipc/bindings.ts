@@ -11,6 +11,8 @@ export type AdImportArgs = { json: string, };
 
 export type AdReason = { page: number, reason: string, };
 
+export type AdRemoval = { editionId: EditionId, path: string, folder: boolean, pages: Array<number>, revision: string, };
+
 export type AdSettings = { enabled: boolean, qr: boolean, signatures: Array<AdSignature>, };
 
 export type AdSignature = { id: number, group: string | null, sampleEditionId: EditionId | null, samplePage: number | null, createdAt: number, hits: number, };
@@ -406,6 +408,8 @@ export const commands = {
   editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
   pagesReveal: (args: ProgressArgs): Promise<null> => call("pages_reveal", { args }),
   adsReasons: (args: EditionArgs): Promise<Array<AdReason>> => call("ads_reasons", { args }),
+  adsRemovalPreview: (args: EditionArgs): Promise<AdRemoval> => call("ads_removal_preview", { args }),
+  adsRemovePages: (args: AdRemoval): Promise<number> => call("ads_remove_pages", { args }),
   adsPages: (args: EditionArgs): Promise<Array<number>> => call("ads_pages", { args }),
   adsCheck: (args: EditionArgs): Promise<Array<number>> => call("ads_check", { args }),
   adsMark: (args: ProgressArgs): Promise<Array<number>> => call("ads_mark", { args }),
