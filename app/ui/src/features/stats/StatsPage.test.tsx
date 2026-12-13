@@ -93,7 +93,7 @@ test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最�
     ["作品", "1,234"],
     ["版本", "5"],
     ["页数", "321"],
-    ["占用空间", "2.0 KB"],
+    ["占用空间", "<0.1 MB"],
     ["失效版本", "2"],
     ["会话数", "3"],
     ["翻页数", "9"],
@@ -108,7 +108,7 @@ test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最�
     "最近 90 天阅读时长，合计 1 分 5 秒，最高 2026-12-06 1 分 5 秒",
   ])
     expect(screen.getByRole("img", { name })).toBeTruthy();
-  expect(screen.getByTitle("CBZ · 5 个版本 · 2.0 KB")).toBeTruthy();
+  expect(screen.getByTitle("CBZ · 5 个版本 · <0.1 MB")).toBeTruthy();
   expect(screen.getByTitle("2026-12-06 · 1 分 5 秒 · 翻页 9 次")).toBeTruthy();
   expect(
     screen

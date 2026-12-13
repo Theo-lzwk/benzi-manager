@@ -908,11 +908,15 @@ test("默认不查词，打开后封面墙批量注音，列表、详情和阅�
     const check = (selector: string) =>
       waitFor(() =>
         expect(
-          document.querySelector(selector + " .gloss-note")?.textContent,
+          document.querySelector(selector + " .title-gloss > .gloss-note")
+            ?.textContent,
           selector,
         ).toBe("sample"),
       );
     await check(".tile-title");
+    expect(wall.querySelector(".title-gloss")?.firstChild?.textContent).toBe(
+      "サンプル",
+    );
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(lookup.mock.calls[0][0].texts).toHaveLength(6);
     fireEvent.click(screen.getByRole("button", { name: "文字列表" }));

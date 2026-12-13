@@ -45,24 +45,23 @@ function Panel({
     <section className="tag-settings-panel">
       <h3>在线标签对照</h3>
       <form
-        className="online-tools"
+        className="online-tools mapping-search"
         onSubmit={(e) => {
           e.preventDefault();
           submit(query.trim());
         }}
       >
-        <label>
-          从词表添加{" "}
-          <input
-            type="search"
-            placeholder="原始名或中文名"
-            value={query}
-            onChange={(e) => {
-              search(e.target.value);
-              if (!e.target.value) submit("");
-            }}
-          />
-        </label>
+        <label htmlFor="mapping-term">从词表添加</label>
+        <input
+          id="mapping-term"
+          type="search"
+          placeholder="原始名或中文名"
+          value={query}
+          onChange={(e) => {
+            search(e.target.value);
+            if (!e.target.value) submit("");
+          }}
+        />
         <button type="submit" disabled={!query.trim()}>
           搜索词表
         </button>

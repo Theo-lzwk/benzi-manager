@@ -257,7 +257,9 @@ function LookupDialog({
               换一个画廊
             </button>
           )}
-          <button onClick={cancel}>完成</button>
+          <div className="dialog-actions">
+            <button onClick={cancel}>完成</button>
+          </div>
         </>
       ) : (
         <>
@@ -339,20 +341,22 @@ function LookupDialog({
               </button>
             </fieldset>
           )}
-          {batch && !busy && (
-            <>
-              <button onClick={() => void advance(index + 1)}>跳过</button>
-              <button
-                onClick={() => {
-                  skipAll.current = true;
-                  void advance(index + 1);
-                }}
-              >
-                全部跳过需要选择的
-              </button>
-            </>
-          )}
-          <button onClick={cancel}>取消</button>
+          <div className="dialog-actions">
+            {batch && !busy && (
+              <>
+                <button onClick={() => void advance(index + 1)}>跳过</button>
+                <button
+                  onClick={() => {
+                    skipAll.current = true;
+                    void advance(index + 1);
+                  }}
+                >
+                  全部跳过需要选择的
+                </button>
+              </>
+            )}
+            <button onClick={cancel}>取消</button>
+          </div>
         </>
       )}
     </Modal>

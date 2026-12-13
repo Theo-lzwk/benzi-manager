@@ -28,7 +28,7 @@
   flex-direction: column;
   gap: 8px;
   aspect-ratio: 3/4;
-  border-radius: 12px;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
