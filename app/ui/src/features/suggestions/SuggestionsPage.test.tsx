@@ -339,7 +339,10 @@ test("封面和标题能打开详情，接受后建议进入标签区并隐藏�
     coverUrl(1, "1"),
   );
   fireEvent.click(cover);
-  const drawer = within(await screen.findByRole("dialog"));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  const drawer = within(
+    await screen.findByRole("region", { name: "作品详情" }),
+  );
   await drawer.findByRole("heading", { name: "建议" });
   expect(
     drawer.queryByRole("button", { name: "筛选标签 测试署名" }),
@@ -352,13 +355,14 @@ test("封面和标题能打开详情，接受后建议进入标签区并隐藏�
   expect(invoke).toHaveBeenCalledWith("suggestions_for_work", {
     args: { workId: 1 },
   });
-  fireEvent(
-    screen.getByRole("dialog"),
-    new Event("cancel", { cancelable: true }),
-  );
-  fireEvent.click(within(group(2)).getByRole("button", { name: title(2) }));
+  fireEvent.click(drawer.getByRole("button", { name: "返回" }));
+
+  fireEvent.click(await screen.findByRole("button", { name: title(2) }));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   expect(
-    await within(await screen.findByRole("dialog")).findByRole("button", {
+    await within(
+      await screen.findByRole("region", { name: "作品详情" }),
+    ).findByRole("button", {
       name: "拒绝建议 示例主题",
     }),
   ).toBeTruthy();

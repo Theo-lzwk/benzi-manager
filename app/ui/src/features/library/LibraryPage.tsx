@@ -112,6 +112,7 @@ export function LibraryPage({
   scanningFound,
   goToRoots,
   open,
+  openPage,
   openViewer,
   preview,
 }: {
@@ -122,6 +123,7 @@ export function LibraryPage({
   collectionActions?: (hasConditions: boolean) => React.ReactNode;
   scanningFound?: number;
   goToRoots: () => void;
+  openPage?: (id: WorkId) => void;
   open: (id: WorkId | undefined) => void;
   openViewer: (id: EditionId, title: string) => void;
   preview?: PreviewCover;
@@ -152,10 +154,11 @@ export function LibraryPage({
     [],
   );
 
-  function openDetail(id: WorkId) {
+  function openDetail(id: WorkId, showPage = false) {
     pendingOpen.current = undefined;
     clearSelection(id);
-    open(id);
+    if (showPage && openPage) openPage(id);
+    else open(id);
   }
 
   async function read(id: WorkId) {
@@ -598,7 +601,7 @@ export function LibraryPage({
           label="作品操作"
           onClose={closeMenu}
           items={[
-            { label: "打开详情", run: () => openDetail(menu.id) },
+            { label: "打开详情", run: () => openDetail(menu.id, true) },
             { label: "阅读", run: () => void read(menu.id) },
             {
               label: "文件",

@@ -438,7 +438,8 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
-  const drawer = await screen.findByRole("dialog", { name: "作品详情" });
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  const drawer = await screen.findByRole("region", { name: "作品详情" });
   const input = await within(drawer).findByRole("combobox", {
     name: "标签名称",
   });
@@ -484,7 +485,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   expect(
     await within(drawer).findByRole("button", { name: "删除标签 示例作者" }),
   ).toBeTruthy();
-  expect(within(drawer).getByRole("alert").textContent).toBe("标签写入失败");
+  expect(screen.getByRole("alert").textContent).toBe("标签写入失败");
   const detail = mock("work_get", { args: { workId: 1 } }) as WorkDetail;
   expect(detail.tags.some((tag) => tag.tag.name === "待读")).toBe(true);
 });
@@ -494,7 +495,8 @@ test("详情可打开查看器且 Esc 返回详情，离线详情保留封面并
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
-  const drawer = await screen.findByRole("dialog", { name: "作品详情" });
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  const drawer = await screen.findByRole("region", { name: "作品详情" });
   fireEvent.click(await within(drawer).findByRole("button", { name: "打开" }));
   const viewer = await screen.findByRole("dialog", { name: "查看器" });
   const slider = await within(viewer).findByRole<HTMLInputElement>("slider");
@@ -505,11 +507,12 @@ test("详情可打开查看器且 Esc 返回详情，离线详情保留封面并
     }),
   );
   expect(Boolean(screen.queryByRole("dialog", { name: "查看器" }))).toBe(false);
-  fireEvent.click(within(drawer).getByRole("button", { name: "关闭详情" }));
-  const grid = within(screen.getByRole("listbox", { name: "封面墙" }));
+  fireEvent.click(within(drawer).getByRole("button", { name: "返回" }));
+  const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
   await waitFor(() => fireEvent.click(grid.getByText("サンプル作品 00013")));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   const offline = within(
-    await screen.findByRole("dialog", { name: "作品详情" }),
+    await screen.findByRole("region", { name: "作品详情" }),
   );
   expect(await offline.findByText("请接上硬盘")).toBeTruthy();
   expect(
@@ -597,7 +600,8 @@ test("reset 后作品消失时移除旧详情和打开按钮", async () => {
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
-  const drawer = screen.getByRole("dialog", { name: "作品详情" });
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  const drawer = screen.getByRole("region", { name: "作品详情" });
   await within(drawer).findByRole("button", { name: "打开" });
   removed = true;
   await act(() =>
@@ -608,7 +612,7 @@ test("reset 后作品消失时移除旧详情和打开按钮", async () => {
       reset: true,
     }),
   );
-  await within(drawer).findByRole("alert");
+  await screen.findByRole("alert");
   expect(within(drawer).queryByRole("button", { name: "打开" })).toBeNull();
   expect(within(drawer).queryByRole("group", { name: "评分" })).toBeNull();
 });
@@ -626,7 +630,8 @@ test("评分写入失败时乐观值回滚，并恢复文件夹来源", async ()
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
-  const drawer = screen.getByRole("dialog", { name: "作品详情" });
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  const drawer = screen.getByRole("region", { name: "作品详情" });
   await within(drawer).findByText("来自文件夹");
   fireEvent.click(within(drawer).getByRole("button", { name: "4 颗心" }));
   expect(invoke).toHaveBeenCalledWith("work_set_rating", {
@@ -646,7 +651,7 @@ test("评分写入失败时乐观值回滚，并恢复文件夹来源", async ()
     "4.5 / 10",
   );
   expect(within(drawer).getByText("来自文件夹")).toBeTruthy();
-  expect(within(drawer).getByRole("alert").textContent).toBe("评分写入失败");
+  expect(screen.getByRole("alert").textContent).toBe("评分写入失败");
 });
 
 test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", async () => {

@@ -59,11 +59,10 @@ async function open(
   const drawer = {
     store: new LibraryStore(vi.fn()),
     refresh: 0,
-    suggestionsRevision: 0,
-    refreshSuggestions: vi.fn(),
+    openDetail: vi.fn(),
+
     onChanged: vi.fn(),
     onFilterTag: vi.fn(),
-    onFilterSeries: vi.fn(),
   };
   const writes: ProgressArgs[] = [];
   let saved: number | undefined;
@@ -88,7 +87,15 @@ async function open(
           lastReadAt: null,
           rating,
         },
-        editions: [],
+        editions: [
+          {
+            id: editionId,
+            status: "ok",
+            format: "folder",
+            pageCount,
+            sizeBytes: 0,
+          },
+        ],
         tags: [
           {
             tag: { id: 10, name: "示例", namespace: "author" },
@@ -125,6 +132,8 @@ async function open(
         name === "ads_mark" ? [...ads, page] : ads.filter((p) => p !== page);
       return ads;
     }
+    if (name === "edition_preview")
+      return { editionId, workId: 71, pageCount, startPage, rev };
     if (name === "edition_open") {
       expect(payload).toEqual({ args: { editionId } });
       return { editionId, workId: 71, pageCount, startPage, rev };
@@ -1151,7 +1160,7 @@ test("收藏失败恢复空心星形", async () => {
   expect(screen.queryByText("已收藏这一页")).toBeNull();
 });
 
-test("工具栏立即保存作品评分，详情中修改也同步，Esc 逐层关闭", async () => {
+test("工具栏立即保存作品评分，摘要同步显示，Esc 逐层关闭", async () => {
   const { invoke, onClose } = await open();
   fireEvent.click(button("评分"));
   await act(async () => fireEvent.click(button("4 颗心")));
@@ -1161,12 +1170,16 @@ test("工具栏立即保存作品评分，详情中修改也同步，Esc 逐层�
   expect(button("评分").textContent).toContain("8");
   press("Escape");
   await act(async () => fireEvent.click(button("详情")));
-  const detail = screen.getByRole("dialog", { name: "作品详情" });
-  expect(within(detail).queryByRole("button", { name: "打开" })).toBeNull();
-  await act(async () => fireEvent.click(button("3 颗心")));
-  expect(button("评分").textContent).toContain("6");
-  fireEvent.keyDown(button("关闭详情"), { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  const detail = screen.getByRole("dialog", { name: "作品摘要" });
+  expect(
+    within(detail).queryByRole("button", { name: "删除标签 示例" }),
+  ).toBeNull();
+  expect(
+    within(detail).getByRole("button", { name: "进入详情页" }),
+  ).toBeTruthy();
+  expect(within(detail).getByText("8 / 10")).toBeTruthy();
+  fireEvent.keyDown(button("关闭摘要"), { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
   expect(onClose).not.toHaveBeenCalled();
   press("Escape");
   expect(onClose).toHaveBeenCalledOnce();
@@ -1321,17 +1334,11 @@ test("侧键阻止默认导航，后退逐层关闭，前进忽略", async () =>
   sideButton(3);
   expect(screen.queryByRole("group", { name: "评分" })).toBeNull();
   await act(async () => fireEvent.click(button("详情")));
-  fireEvent.click(button("删除标签 示例"));
-  const first = screen.getByRole("dialog", { name: /删除标签/ });
-  fireEvent(first, new Event("cancel", { cancelable: true }));
-  expect(first.isConnected).toBe(false);
-  fireEvent.click(button("删除标签 示例"));
-  const confirm = screen.getByRole("dialog", { name: /删除标签/ });
+  expect(screen.queryByRole("button", { name: "删除标签 示例" })).toBeNull();
+
+  expect(screen.getByRole("dialog", { name: "作品摘要" })).toBeTruthy();
   sideButton(3);
-  expect(confirm.isConnected).toBe(false);
-  expect(screen.getByRole("dialog", { name: "作品详情" })).toBeTruthy();
-  sideButton(3);
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
   sideButton(4);
   expectPage(4);
   expect(onClose).not.toHaveBeenCalled();
@@ -1462,8 +1469,8 @@ test("右键打开页面列表、图像信息和作品详情时只显示对应�
   press("Escape");
   const details = context().getByRole("menuitem", { name: "作品详情" });
   await act(async () => fireEvent.click(details));
-  expect(screen.getByRole("dialog", { name: "作品详情" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "作品摘要" })).toBeTruthy();
   expect(controls()).toEqual(["true", "true"]);
-  fireEvent.keyDown(button("关闭详情"), { key: "Escape" });
+  fireEvent.keyDown(button("关闭摘要"), { key: "Escape" });
   expect(controls()).toEqual(["false", "false"]);
 });

@@ -29,6 +29,7 @@ import {
   commands,
   toIpcError,
   type EditionId,
+  type WorkId,
   type IpcError,
   type OpenEditionResult,
 } from "../../ipc";
@@ -84,7 +85,7 @@ export function Viewer({
   drawer?: Omit<
     ComponentProps<typeof DetailDrawer>,
     "workId" | "close" | "openViewer"
-  >;
+  > & { onChanged: (id: WorkId) => void };
   openFavorites?: () => void;
   onClose: (save?: Promise<void>) => void;
   ref?: Ref<ViewerHandle>;
@@ -226,7 +227,7 @@ export function Viewer({
   const detailHost = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const progress = useRef<Promise<void>>(undefined);
+  const progress = useRef<Promise<boolean>>(undefined);
 
   useEffect(() => {
     let active = true;
@@ -281,8 +282,10 @@ export function Viewer({
     const write = async () => {
       try {
         await commands.progressSet(args);
+        return true;
       } catch (failure) {
         report(failure);
+        return false;
       }
     };
     // 顺序写入，保证较早的进度不会覆盖关闭时保存的页。
@@ -309,7 +312,9 @@ export function Viewer({
     return edition?.pageCount ? saveProgress() : undefined;
   }
 
-  useImperativeHandle(ref, () => ({ saveProgress: flushProgress }));
+  useImperativeHandle(ref, () => ({
+    saveProgress: () => flushProgress()?.then(() => undefined),
+  }));
 
   async function setWindowFullscreen(next: boolean) {
     if (fullscreenPending.current) return false;
@@ -328,14 +333,19 @@ export function Viewer({
     }
   }
 
-  async function close(afterClose?: () => void) {
+  async function close(afterClose?: () => void, waitForSave = false) {
     if (closing.current || fullscreenPending.current) return;
     closing.current = true;
     if (fullscreen && !(await setWindowFullscreen(false))) {
       closing.current = false;
       return;
     }
-    onClose(flushProgress());
+    const save = flushProgress();
+    if (waitForSave && save && !(await save)) {
+      closing.current = false;
+      return;
+    }
+    onClose(save?.then(() => undefined));
     afterClose?.();
   }
 
@@ -1407,22 +1417,15 @@ export function Viewer({
           >
             <DetailDrawer
               {...drawer}
-              onAdsChanged={(id, pages) => {
-                if (id === editionId) {
-                  adRevision.current++;
-                  setAds(new Set(pages));
-                }
-              }}
+              editionId={editionId}
               workId={workId}
               close={dismiss}
-              onChanged={(id) => {
-                drawer.onChanged(id);
-                work.reload();
+              openViewer={(_id, _title, page) => {
+                dismiss();
+                if (page !== undefined) goOriginal(page);
               }}
+              openDetail={(id) => void close(() => drawer.openDetail(id), true)}
               onFilterTag={(tag) => void close(() => drawer.onFilterTag(tag))}
-              onFilterSeries={(series) =>
-                void close(() => drawer.onFilterSeries(series))
-              }
             />
           </div>
         )}
