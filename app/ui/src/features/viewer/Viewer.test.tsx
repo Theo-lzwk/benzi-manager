@@ -52,6 +52,7 @@ async function open(
   failWorkOnce = false,
   ads: number[] = [],
   check?: Promise<number[]>,
+  saveAd?: Promise<number[]>,
 ) {
   const onClose = vi.fn();
   let rating: number | null = null;
@@ -118,6 +119,7 @@ async function open(
       return check.then((pages) => (ads = [...ads, ...pages]));
     if (name === "ads_check" || name === "ads_pages") return ads;
     if (name === "ads_mark" || name === "ads_unmark") {
+      if (saveAd) return saveAd;
       const { page } = (payload as { args: ProgressArgs }).args;
       ads =
         name === "ads_mark" ? [...ads, page] : ads.filter((p) => p !== page);
@@ -182,6 +184,49 @@ test("末尾页最多等两秒，迟到的检查仍会隐藏广告", async () =>
   expect(screen.getByText("[12/12]")).toBeTruthy();
 });
 
+test("标记命令返回前即隐藏当前页，不等待末尾检查", async () => {
+  let finish!: (pages: number[]) => void;
+  const save = new Promise<number[]>((resolve) => {
+    finish = resolve;
+  });
+  await open(0, null, 8, false, false, false, [], new Promise(() => {}), save);
+  press("a");
+  expect(screen.getByText("[1/7]")).toBeTruthy();
+  expect(screen.queryByText("正在检查广告页…")).toBeNull();
+  await act(async () => finish([0]));
+  expect(screen.getByText("[1/7]")).toBeTruthy();
+});
+
+test("标记失败后回到原页，恢复总页数", async () => {
+  let fail!: (error: Error) => void;
+  const save = new Promise<number[]>((_, reject) => {
+    fail = reject;
+  });
+  await open(2, null, 8, false, false, false, [], undefined, save);
+  press("a");
+  expect(screen.getByText("[3/7]")).toBeTruthy();
+  expect(await screen.findByRole("img", { name: "第 4 页" })).toBeTruthy();
+  await act(async () => fail(new Error("保存失败")));
+  expect(screen.getByText("[3/8]")).toBeTruthy();
+  expect(await screen.findByRole("img", { name: "第 3 页" })).toBeTruthy();
+});
+
+test("取消广告标记立即生效，失败时恢复原标记", async () => {
+  let fail!: (error: Error) => void;
+  const save = new Promise<number[]>((_, reject) => {
+    fail = reject;
+  });
+  await open(0, null, 8, false, false, false, [1], undefined, save);
+  fireEvent.click(viewOption("显示广告页"));
+  press("ArrowRight");
+  expect(screen.getByText("广告")).toBeTruthy();
+  press("a");
+  expect(screen.queryByText("广告")).toBeNull();
+  expect(screen.queryByText("正在检查广告页…")).toBeNull();
+  await act(async () => fail(new Error("保存失败")));
+  expect(screen.getByText("广告")).toBeTruthy();
+});
+
 test("检查期间手动标记后仍隐藏后台新识别的其他广告", async () => {
   let finish!: (pages: number[]) => void;
   const check = new Promise<number[]>((resolve) => {
@@ -190,6 +235,7 @@ test("检查期间手动标记后仍隐藏后台新识别的其他广告", async
   await open(0, null, 8, false, false, false, [], check);
   await act(async () => press("a"));
   expect(screen.getByText("[1/7]")).toBeTruthy();
+  expect(screen.queryByText("正在检查广告页…")).toBeNull();
   await act(async () => finish([7]));
   expect(screen.getByText("[1/6]")).toBeTruthy();
 });
@@ -580,7 +626,8 @@ test("底栏顺序、实际比例缩放、滚轮、旋转和拖动不翻页", as
     "切换适应方式，当前适应窗口",
     "放大",
     "旋转",
-    "视图",
+    "单双页，当前单页",
+    "阅读方向，当前从左到右",
     "收藏这一页",
     "评分",
     "上一页",
@@ -670,7 +717,7 @@ test("固定工具栏后两处控件保持显示，图标按钮均有提示和�
   const iconButtons = Array.from(
     layout?.querySelectorAll("button") ?? [],
   ).filter((button) => button.querySelector("svg"));
-  expect(iconButtons).toHaveLength(19);
+  expect(iconButtons).toHaveLength(17);
   for (const button of iconButtons) {
     expect(button.getAttribute("aria-label")).toBeTruthy();
     expect(button.title || button.querySelector(".viewer-hint")).toBeTruthy();
@@ -1057,17 +1104,25 @@ test("双页等待 300 ms 才显示一个加载提示", async () => {
   expect(screen.getAllByText("正在加载页面…")).toHaveLength(1);
 });
 
-test("图钉在顶栏，底部视图保留选项和快捷键", async () => {
+test("顶栏保留图钉，底栏直接切换，提示当前及下一项", async () => {
   const { container } = await open();
-  expect(button("固定工具栏").closest("header")).toBeTruthy();
-  fireEvent.click(
-    within(container.querySelector("footer")!).getByRole("button", {
-      name: "视图",
-    }),
-  );
-  const double = screen.getByRole("menuitemcheckbox", { name: "双页" });
-  expect(double.querySelector("kbd")?.textContent).toBe("D");
-  fireEvent.click(double);
+  const top = within(container.querySelector("header")!);
+  const bottom = within(container.querySelector("footer")!);
+  expect(top.getByRole("button", { name: "固定工具栏" })).toBeTruthy();
+  expect(
+    top.queryByRole("button", { name: /适应方式|单双页|阅读方向/ }),
+  ).toBeNull();
+  expect(bottom.queryByRole("button", { name: "视图" })).toBeNull();
+  for (const [name, text, key] of [
+    ["切换适应方式，当前适应窗口", "当前：适应窗口，点击切换为 适应宽度", "F"],
+    ["单双页，当前单页", "当前：单页，点击切换为 双页", "D"],
+    ["阅读方向，当前从左到右", "当前：从左到右，点击切换为 从右到左", ""],
+  ]) {
+    const node = bottom.getByRole("button", { name });
+    expect(node.textContent).toContain(text);
+    if (key) expect(node.querySelector("kbd")?.textContent).toBe(key);
+  }
+  fireEvent.click(button("单双页，当前单页"));
   expect(range("3-4")).toBeTruthy();
 });
 
@@ -1333,7 +1388,7 @@ test("后退按下即卸载后仍然拦截松开和辅助点击", async () => {
   }
 });
 
-test("打开评分或底部视图浮层时只显示底部，不带出顶栏", async () => {
+test("打开评分浮层时只显示底部，不带出顶栏", async () => {
   vi.useFakeTimers();
   const { container } = await open();
   const toolbar = container.querySelector(".viewer-toolbar")!;
@@ -1356,16 +1411,16 @@ test("鼠标点击禁用项后仍能用键盘返回父菜单", async () => {
   );
 });
 
-test("顶部三个按钮直接切换，F、D 与按钮顺序一致", async () => {
+test("底部三个按钮直接切换，F、D 与按钮顺序一致", async () => {
   await open();
   for (const key of ["", "F"]) {
     for (const mode of ["适应窗口", "适应宽度", "原始大小"]) {
-      const node = button("适应方式，当前" + mode);
+      const node = button("切换适应方式，当前" + mode);
       expect(node.textContent).toContain("点击切换为");
       if (key) press(key);
       else fireEvent.click(node);
     }
-    expect(button("适应方式，当前适应窗口")).toBeTruthy();
+    expect(button("切换适应方式，当前适应窗口")).toBeTruthy();
   }
   for (const key of ["", "D"]) {
     for (const mode of ["单页", "双页", "双页（封面单独）"]) {

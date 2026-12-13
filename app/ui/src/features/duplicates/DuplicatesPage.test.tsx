@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { LibraryStore } from "../../state/libraryStore";
 import { App } from "../../App";
 import { EVENTS, type DuplicateGroup } from "../../ipc";
 import { emitMockEvent } from "../../ipc/mockEvents";
@@ -68,6 +69,7 @@ async function mount(count = 6, fail?: string) {
   return invoke;
 }
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   lifetime.abort();
   cleanup();
@@ -216,6 +218,7 @@ test("离线列独立提示", async () => {
 });
 test("取消不删除，确认后自动返回，跳过确认可在设置中恢复", async () => {
   const invoke = await mount();
+  const invalidate = vi.spyOn(LibraryStore.prototype, "invalidate");
   fireEvent.click(screen.getAllByText("删除")[0]);
   const dialog = within(screen.getByRole("dialog"));
   dialog.getByRole("heading", { name: "删除重复作品" });
@@ -233,6 +236,10 @@ test("取消不删除，确认后自动返回，跳过确认可在设置中恢�
   fireEvent.click(screen.getByText("以后不再询问"));
   fireEvent.click(screen.getByText("移到回收站"));
   await screen.findByText("已移到回收站");
+  await screen.findByRole("button", { name: /重复作品\s*2/ });
+  expect(invalidate).toHaveBeenCalledWith(
+    expect.objectContaining({ updated: [1] }),
+  );
   expect(screen.queryByText("← 返回")).toBeNull();
   expect(screen.getByText("完全相同（0）")).toBeTruthy();
   expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).toBe(

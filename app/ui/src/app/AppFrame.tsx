@@ -595,6 +595,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   groups={duplicates.value}
                   error={duplicates.error}
                   reload={duplicates.reload}
+                  onTrashed={(id) =>
+                    changeLibrary({
+                      ...resetLibrary,
+                      reset: false,
+                      updated: [id],
+                    })
+                  }
                   openViewer={openViewer}
                   openDetail={setDetail}
                   preview={preview}

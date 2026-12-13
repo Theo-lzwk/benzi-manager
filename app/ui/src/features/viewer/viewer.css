@@ -495,8 +495,7 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
 .viewer .viewer-favorite[aria-pressed="true"]:enabled {
   background: transparent;
 }
-.viewer-layout:is([data-panel="rating"], [data-panel="bottomView"])
-  .viewer-progress {
+.viewer-layout[data-panel="rating"] .viewer-progress {
   z-index: 4;
 }
 .viewer-progress :is(.viewer-menu, .viewer-rating) {
