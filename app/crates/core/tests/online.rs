@@ -12,6 +12,11 @@ const DATA: &[u8] = include_bytes!("online.json");
 #[test]
 fn dictionary_validation() {
     let d = Dictionary::parse(DATA).unwrap();
+    assert_eq!(d.zh("artist", "synthetic green"), Some("合成绿"));
+    assert_eq!(d.zh(" artist ", " synthetic green "), Some("合成绿"));
+    assert_eq!(d.zh("rows", "synthetic row"), None);
+    assert_eq!(d.search("合成行").count(), 0);
+    assert_eq!(d.zh("female", "lolicon"), None);
     assert_eq!(d.zh("artist", "synthetic blue"), Some("合成蓝"));
     assert_eq!(d.search("合成蓝").count(), 1);
     assert_eq!(d.search("loli").count(), 0);
@@ -50,6 +55,11 @@ fn namespaces_and_exclusions() {
         assert_eq!(namespace(ns, "anything"), Some(to));
     }
     assert_eq!(namespace("unknown", "anything"), None);
+    assert_eq!(namespace("rows", "synthetic row"), None);
+    assert_eq!(namespace("female", "lolicon"), None);
+    assert_eq!(namespace("artist", ""), None);
+    assert_eq!(namespace("artist", " \t　"), None);
+    assert_eq!(namespace(" language ", " translated "), Some(Ns::Attribute));
     for raw in ["speechless", "text cleaned", "translated", "rewrite"] {
         assert_eq!(namespace("language", raw), Some(Ns::Attribute))
     }
@@ -75,6 +85,76 @@ fn namespaces_and_exclusions() {
         assert_eq!(namespace("other", raw), None)
     }
 }
+#[test]
+fn trimmed_keys_and_rejection_messages() {
+    use benzi_core::error::DbError;
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx| {
+        let dict = Dictionary::parse(DATA)?;
+        record(tx, " artist ", " synthetic green ", true)?;
+        set(tx, " artist ", " synthetic green ", "favorite", None, 1)?;
+        let c = Classifier::load(tx, &dict)?;
+        let entry = &c.entries[&("artist".into(), "synthetic green".into())];
+        assert_eq!(entry.encounters, 1);
+        assert_eq!(entry.pref.as_deref(), Some("favorite"));
+        assert_eq!(
+            c.classify(" artist ", " synthetic green ").target,
+            Target::New {
+                namespace: Ns::Author,
+                name: "合成绿".into(),
+                alias: "synthetic green".into(),
+            }
+        );
+        assert_eq!(
+            c.classify("rows", "sample").target,
+            Target::Skip("不支持该标签")
+        );
+        assert_eq!(
+            c.classify("female", "lolicon").target,
+            Target::Skip("不支持或已排除")
+        );
+        assert!(matches!(
+            set(tx, "rows", "sample", "add", None, 1),
+            Err(DbError::InvalidArgument("不支持该标签"))
+        ));
+        assert!(matches!(
+            set(tx, "female", "lolicon", "add", None, 1),
+            Err(DbError::InvalidArgument("标签已排除"))
+        ));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn normalized_manual_alias_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx| {
+        let dict = Dictionary::default();
+        let target = Some((Ns::Circle, "合成社团"));
+        let alias = tag_aliases::upsert(tx, None, "Synthetic Mint", target, 1)?;
+        for raw in [" synthetic mint ", "SYNTHETIC MINT", "synthetic mint"] {
+            set(tx, " artist ", raw, "map", target, 2)?;
+        }
+        let aliases = tag_aliases::list(tx)?;
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].id, alias.id);
+        let id = tags::get_or_create(tx, Ns::Circle, "合成社团", 2)?;
+        let classify = || -> Result<_, benzi_core::error::DbError> {
+            Ok(Classifier::load(tx, &dict)?
+                .classify(" artist ", " SYNTHETIC MINT ")
+                .target)
+        };
+        assert_eq!(classify()?, Target::Existing(id));
+        tag_aliases::upsert(tx, Some(alias.id), "renamed mint", target, 3)?;
+        assert!(matches!(classify()?, Target::New { .. }));
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn classification_priority_settings_and_prefs() {
     let dir = tempfile::tempdir().unwrap();
@@ -208,6 +288,15 @@ fn ranked_gallery_import_and_acceptance() {
         let mut opts=settings(tx)?;
         opts.enabled=true;
         save_settings(tx,&opts,1)?;
+        let bare = [" synthetic amber ", " temp : synthetic amber ", "temp: ", "  ", "female:lolicon"].map(String::from);
+        import(tx,WorkId(8),&g,&bare,&dict,1)?;
+        let amber = suggestions::for_work(tx, WorkId(8))?;
+        assert_eq!(amber.len(), 1);
+        assert_eq!(amber[0].namespace, Ns::Content);
+        assert_eq!(amber[0].name, "synthetic amber");
+        let classifier = Classifier::load(tx,&dict)?;
+        assert_eq!(classifier.entries.len(), 1);
+        assert_eq!(classifier.entries[&("temp".into(),"synthetic amber".into())].encounters, 2);
         for (name,count) in [("rare",1),("often",2)]{
             let id=tags::get_or_create(tx,Ns::Content,name,1)?;
             for n in 1..=count{tags::add_manual(tx,WorkId(n),id,1)?}

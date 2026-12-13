@@ -2,6 +2,14 @@
   "version": 6,
   "data": [
     {
+      "namespace": " rows ",
+      "data": { "synthetic row": { "name": "合成行" } }
+    },
+    {
+      "namespace": " artist ",
+      "data": { " synthetic green ": { "name": "合成绿" } }
+    },
+    {
       "namespace": "artist",
       "data": {
         "synthetic blue": {

@@ -82,7 +82,8 @@ static EXCLUDED: LazyLock<Option<Exclusions>> = LazyLock::new(|| {
 });
 /// 过滤不导入的写法并转换命名空间。
 pub fn namespace(ns: &str, raw: &str) -> Option<Ns> {
-    let key = normalize(raw);
+    let ns = ns.trim();
+    let key = normalize(raw.trim());
     let key = key.trim();
     if key.is_empty() {
         return None;
@@ -96,6 +97,15 @@ pub fn namespace(ns: &str, raw: &str) -> Option<Ns> {
     {
         return None;
     }
+    supported_namespace(ns, key)
+}
+
+fn unsupported(ns: &str, raw: &str) -> bool {
+    let key = normalize(raw);
+    key.trim().is_empty() || supported_namespace(ns, key.trim()).is_none()
+}
+
+fn supported_namespace(ns: &str, key: &str) -> Option<Ns> {
     // 用户 12-13：除未成年标签外都导入（S003 D6.3 §10.2.3）。
     match (ns, key) {
         ("parody", "original") => Some(Ns::Attribute),
@@ -146,12 +156,14 @@ impl Dictionary {
             ..Self::default()
         };
         for section in file.data {
+            let ns = section.namespace.trim();
             for (raw, item) in section.data {
-                if namespace(&section.namespace, &raw).is_some() {
+                let raw = raw.trim();
+                if namespace(ns, raw).is_some() {
                     dict.entries
-                        .entry(section.namespace.clone())
+                        .entry(ns.into())
                         .or_default()
-                        .insert(raw, item.name.trim().into());
+                        .insert(raw.into(), item.name.trim().into());
                 }
             }
         }
@@ -163,8 +175,8 @@ impl Dictionary {
     /// 查找非空中文名。
     pub fn zh(&self, ns: &str, raw: &str) -> Option<&str> {
         self.entries
-            .get(ns)?
-            .get(raw)
+            .get(ns.trim())?
+            .get(raw.trim())
             .map(String::as_str)
             .filter(|s| !s.is_empty())
     }
@@ -223,9 +235,9 @@ impl<'a> Classifier<'a> {
             .collect::<Result<HashMap<_, _>, _>>()?;
         let mut entries = BTreeMap::new();
         let mut stmt = conn.prepare(
-            "SELECT o.namespace,o.raw,o.encounters,p.pref,a.namespace,a.name
+            "SELECT o.namespace,o.raw,o.encounters,p.pref,a.namespace,a.name,a.pattern_norm
              FROM online_tags o LEFT JOIN online_tag_prefs p USING(namespace,raw)
-             LEFT JOIN tag_aliases a ON a.id=o.alias_id AND a.pattern=o.raw",
+             LEFT JOIN tag_aliases a ON a.id=o.alias_id",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
@@ -234,14 +246,15 @@ impl<'a> Classifier<'a> {
             if namespace(&ns, &raw).is_none() {
                 continue;
             }
-            let manual = match (r.get(4)?, r.get::<_, Option<String>>(5)?) {
-                (Some(n), Some(name)) => {
+            let pattern: Option<String> = r.get(6)?;
+            let manual = match (r.get(4)?, r.get::<_, Option<String>>(5)?, pattern) {
+                (Some(n), Some(name), Some(pattern)) if pattern == normalize(raw.trim()).trim() => {
                     existing.get(&(n, normalize(&name).trim().into())).copied()
                 }
                 _ => None,
             };
             entries.insert(
-                (ns, raw),
+                (ns.trim().into(), raw.trim().into()),
                 Entry {
                     encounters: r.get(2)?,
                     pref: r.get(3)?,
@@ -270,8 +283,13 @@ impl<'a> Classifier<'a> {
         }
     }
     fn resolve(&self, ns: &str, raw: &str) -> Target {
+        let (ns, raw) = (ns.trim(), raw.trim());
         let Some(n) = namespace(ns, raw) else {
-            return Target::Skip("不支持或已排除");
+            return Target::Skip(if unsupported(ns, raw) {
+                "不支持该标签"
+            } else {
+                "不支持或已排除"
+            });
         };
         if let Some(entry) = self.entries.get(&(ns.into(), raw.into())) {
             if entry.pref.as_deref() == Some("skip") {
@@ -310,6 +328,7 @@ impl<'a> Classifier<'a> {
 
 /// 预先添加用零次，在线查找遇到时递增。
 pub fn record(tx: &Transaction<'_>, ns: &str, raw: &str, seen: bool) -> Result<(), DbError> {
+    let (ns, raw) = (ns.trim(), raw.trim());
     if namespace(ns, raw).is_some() {
         tx.execute(
             "INSERT INTO online_tags(namespace,raw,encounters) VALUES(?1,?2,?3)
@@ -328,7 +347,14 @@ pub fn set(
     target: Option<(Ns, &str)>,
     now: i64,
 ) -> Result<(), DbError> {
-    namespace(ns, raw).ok_or(DbError::InvalidArgument("标签已排除"))?;
+    let (ns, raw) = (ns.trim(), raw.trim());
+    if namespace(ns, raw).is_none() {
+        return Err(DbError::InvalidArgument(if unsupported(ns, raw) {
+            "不支持该标签"
+        } else {
+            "标签已排除"
+        }));
+    }
     record(tx, ns, raw, false)?;
     match action {
         "add" => {}
@@ -337,9 +363,10 @@ pub fn set(
             let id = tags::get_or_create(tx, n, name.trim(), now)?;
             let tag = tags::get(tx, id)?;
             let old = tx.query_row(
-                "SELECT a.id FROM online_tags o LEFT JOIN tag_aliases a
-                 ON a.id=o.alias_id AND a.pattern=o.raw WHERE o.namespace=?1 AND o.raw=?2",
-                params![ns, raw],
+                "SELECT COALESCE(a.id, (SELECT id FROM tag_aliases WHERE pattern_norm=?3))
+                 FROM online_tags o LEFT JOIN tag_aliases a
+                 ON a.id=o.alias_id AND a.pattern_norm=?3 WHERE o.namespace=?1 AND o.raw=?2",
+                params![ns, raw, normalize(raw).trim()],
                 |r| r.get(0),
             )?;
             let alias = tag_aliases::upsert(tx, old, raw, Some((n, &tag.name)), now)?;
@@ -434,10 +461,11 @@ pub fn import(
     let classifier = Classifier::load(tx, dict)?;
     let mut ranked = Vec::new();
     for tag in raw_tags {
-        let Some((ns, raw)) = tag.split_once(':') else {
+        let (ns, raw) = tag.split_once(':').unwrap_or(("temp", tag));
+        let (ns, raw) = (ns.trim(), raw.trim());
+        if raw.is_empty() {
             continue;
-        };
-        let raw = raw.trim();
+        }
         record(tx, ns, raw, true)?;
         let (target, name, count, alias) = match classifier.classify(ns, raw).target {
             Target::Skip(_) => continue,
@@ -478,7 +506,7 @@ pub fn import(
         .into_iter()
         .map(|x| x.1)
         .filter(|(ns, name, _)| {
-            if !seen.insert((ns.as_str(), normalize(name))) {
+            if !seen.insert((ns.as_str(), normalize(name).trim().to_owned())) {
                 return false;
             }
             match ns {
