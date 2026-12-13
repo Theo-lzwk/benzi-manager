@@ -30,6 +30,7 @@ import {
   commands,
   toIpcError,
   type EditionId,
+  type WorkId,
   type IpcError,
   type OpenEditionResult,
 } from "../../ipc";
@@ -85,7 +86,7 @@ export function Viewer({
   drawer?: Omit<
     ComponentProps<typeof DetailDrawer>,
     "workId" | "close" | "openViewer"
-  >;
+  > & { onChanged: (id: WorkId) => void };
   openFavorites?: () => void;
   onClose: (save?: Promise<void>) => void;
   ref?: Ref<ViewerHandle>;
@@ -322,14 +323,16 @@ export function Viewer({
     }
   }
 
-  async function close(afterClose?: () => void) {
+  async function close(afterClose?: () => void, waitForSave = false) {
     if (closing.current || fullscreenPending.current) return;
     closing.current = true;
     if (fullscreen && !(await setWindowFullscreen(false))) {
       closing.current = false;
       return;
     }
-    onClose(flushProgress());
+    const save = flushProgress();
+    if (waitForSave) await save;
+    onClose(save);
     afterClose?.();
   }
 
@@ -1473,22 +1476,15 @@ export function Viewer({
           >
             <DetailDrawer
               {...drawer}
-              onAdsChanged={(id, pages) => {
-                if (id === editionId) {
-                  adRevision.current++;
-                  setAds(new Set(pages));
-                }
-              }}
+              editionId={editionId}
               workId={workId}
               close={dismiss}
-              onChanged={(id) => {
-                drawer.onChanged(id);
-                work.reload();
+              openViewer={(_id, _title, page) => {
+                dismiss();
+                if (page !== undefined) goOriginal(page);
               }}
+              openDetail={(id) => void close(() => drawer.openDetail(id), true)}
               onFilterTag={(tag) => void close(() => drawer.onFilterTag(tag))}
-              onFilterSeries={(series) =>
-                void close(() => drawer.onFilterSeries(series))
-              }
             />
           </div>
         )}

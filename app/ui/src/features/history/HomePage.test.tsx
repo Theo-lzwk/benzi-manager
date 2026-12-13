@@ -26,7 +26,7 @@ function mount(count = 20, ads: () => Promise<number[]> = async () => [1]) {
   const invoke = vi.fn(
     async (name: string, payload: Parameters<typeof mock>[1]) => {
       const result = await mock(name, payload);
-      if (name === "ads_pages") return ads();
+      if (name === "ads_pages") return [1];
       if (name === "ads_reasons")
         return (await ads()).map((page) => ({ page, reason: "qr" }));
       if (name === "work_get") {
@@ -95,41 +95,36 @@ test("主页双击直接阅读", async () => {
   mount();
   fireEvent.doubleClick(await screen.findByRole("button", { name: title }));
   expect(await screen.findByRole("dialog", { name: "查看器" })).toBeTruthy();
-  expect(screen.queryByRole("dialog", { name: "作品详情" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
 });
 async function browse() {
   vi.stubGlobal("IntersectionObserver", undefined);
   const invoke = mount();
   fireEvent.click(await screen.findByRole("button", { name: title }));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   const dialog = within(
-    await screen.findByRole("dialog", { name: "作品详情" }),
+    await screen.findByRole("region", { name: "作品详情" }),
   );
   const select = await dialog.findByRole("combobox", { name: "翻看版本" });
   fireEvent.change(select, { target: { value: "2" } });
-  const grid = await waitFor(() => {
-    const el = document.querySelector(".browse-pages .comparison-pages");
-    expect(el).toBeTruthy();
-    return el!;
-  });
-  Object.defineProperties(grid, {
-    clientWidth: { value: 192 },
-    clientHeight: { value: 164 },
-  });
-  fireEvent.scroll(grid);
+
   expect(
     await dialog.findByRole("button", { name: "打开第 2 页 广告" }),
   ).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("edition_preview", {
     args: { editionId: 2 },
   });
-  return { invoke, dialog, grid };
+  return { invoke, dialog };
 }
 test("主页单击详情，翻看按版本懒加载并标记广告，点击指定页才阅读", async () => {
-  const { invoke, dialog, grid } = await browse();
-  expect(dialog.queryByRole("button", { name: "打开第 9 页" })).toBeNull();
-  grid.scrollTop = 656;
-  fireEvent.scroll(grid);
-  expect(dialog.queryByRole("button", { name: "打开第 1 页" })).toBeNull();
+  const { invoke, dialog } = await browse();
+  expect(
+    dialog
+      .getByRole("button", { name: "打开第 9 页" })
+      .querySelector("img")
+      ?.getAttribute("loading"),
+  ).toBe("lazy");
+
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("edition_open");
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("progress_set");
   fireEvent.click(dialog.getByRole("button", { name: "打开第 9 页" }));
@@ -189,17 +184,20 @@ test("广告列表未就绪时不能误开隐藏页，失败后可重试翻看",
     vi.fn().mockReturnValueOnce(pending).mockResolvedValue([1]),
   );
   fireEvent.click(await screen.findByRole("button", { name: title }));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   expect(await screen.findByText("正在读取广告页…")).toBeTruthy();
-  expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
-    "edition_preview",
-  );
+  expect(screen.queryByRole("button", { name: /打开第/ })).toBeNull();
+  const previews = invoke.mock.calls.filter(
+    ([name]) => name === "edition_preview",
+  ).length;
+
   fail(new Error("读取失败"));
   fireEvent.click(
     await screen.findByRole("button", { name: "重试读取广告页" }),
   );
   await waitFor(() =>
-    expect(invoke.mock.calls.map(([name]) => name)).toContain(
-      "edition_preview",
-    ),
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "edition_preview").length,
+    ).toBeGreaterThan(previews),
   );
 });

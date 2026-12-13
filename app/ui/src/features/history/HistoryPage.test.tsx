@@ -327,9 +327,9 @@ test.each([false, true])(
       );
     } else {
       fireEvent.click(await screen.findByText("サンプル作品 00001"));
-      const detail = await screen.findByRole("dialog", { name: "作品详情" });
+      const detail = await screen.findByRole("dialog", { name: "作品摘要" });
       fireEvent.click(
-        await within(detail).findByRole("button", { name: "打开" }),
+        await within(detail).findByRole("button", { name: "阅读" }),
       );
     }
     const viewer = within(
