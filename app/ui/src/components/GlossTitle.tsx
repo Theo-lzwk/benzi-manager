@@ -1,4 +1,9 @@
-import { useCallback, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { commands, type Segment } from "../ipc";
 import { useUiPref } from "../state/uiPrefs";
 
@@ -47,6 +52,38 @@ function flush() {
     void request(texts.slice(i, i + 500));
 }
 
+function GlossWord({ text, gloss }: { text: string; gloss: string }) {
+  const word = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const node = word.current;
+    const title = node?.parentElement;
+    if (
+      !node ||
+      !title ||
+      title.closest(".viewer") ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    // 行内元素跨行时，绝对定位的 50% 不是首段的中心。
+    const observer = new ResizeObserver(() => {
+      const fragments = node.getClientRects();
+      if (fragments.length > 1)
+        node.style.setProperty("--gloss-center", fragments[0].width / 2 + "px");
+      else node.style.removeProperty("--gloss-center");
+    });
+    observer.observe(title);
+    return () => observer.disconnect();
+  }, [text]);
+  return (
+    <span ref={word} className="title-gloss">
+      {text}
+      <span className="gloss-note" aria-hidden="true">
+        {gloss}
+      </span>
+    </span>
+  );
+}
+
 function AnnotatedTitle({ text }: { text: string }) {
   const subscribe = useCallback(
     (notify: () => void) => {
@@ -67,17 +104,7 @@ function AnnotatedTitle({ text }: { text: string }) {
   const parts = useSyncExternalStore(subscribe, () => cache.get(text));
   return (
     parts?.map(({ text, gloss }, i) =>
-      gloss ? (
-        // 注音浮在原文上方，不参与排版，原文字距和行距不变。
-        <span key={i} className="title-gloss">
-          {text}
-          <span className="gloss-note" aria-hidden="true">
-            {gloss}
-          </span>
-        </span>
-      ) : (
-        text
-      ),
+      gloss ? <GlossWord key={i} text={text} gloss={gloss} /> : text,
     ) ?? text
   );
 }

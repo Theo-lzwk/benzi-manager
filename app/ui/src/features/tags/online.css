@@ -22,3 +22,18 @@
   font-weight: 700;
   outline: 2px solid currentColor;
 }
+
+.mapping-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.mapping-search > label:first-child {
+  grid-column: 1 / -1;
+  font-weight: 600;
+}
+.mapping-search input[type="search"] {
+  width: 100%;
+}
+.mapping-search > label:last-child {
+  min-height: 36px;
+}

@@ -72,6 +72,21 @@ test("默认值、保存周期和保留份数、拒绝根目录内的备份位�
   expect(screen.getByText(defaults.directory)).toBeTruthy();
 });
 
+test("更改备份位置仅更新路径，不显示进度或保存提示", async () => {
+  mockIPC((name, payload) => {
+    if (name === "backup_settings") return defaults;
+    if (name === "plugin:dialog|open") return "synthetic/new";
+    if (name === "backup_configure")
+      return (payload as { args: BackupSettings }).args;
+  });
+  render(<BackupSettingsGroup />);
+  await screen.findByText(defaults.directory);
+  click("更改位置…");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  await screen.findByText("synthetic/new");
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
 test("立即备份导出偏好、显示进度和文件，恢复前展示预览并要求确认", async () => {
   let finish!: (file: BackupFile) => void;
   const pending = new Promise<BackupFile>((resolve) => {
@@ -100,7 +115,7 @@ test("立即备份导出偏好、显示进度和文件，恢复前展示预览�
   const preferences = { entries: [["benzi.ui.theme", "dark"]] };
   expect(invoke).toHaveBeenCalledWith("backup_create", { args: preferences });
   finish({ path: "sample.bzbak", bytes: 512 });
-  await screen.findByText(/备份完成.*sample.bzbak.*512/);
+  await screen.findByText(/备份完成.*sample.bzbak.*<0.1 MB/);
   click("从备份恢复…");
   await screen.findByText(
     /2026-01-01.*0.2.0.*42 部作品.*恢复后程序会重启。恢复前会先把当前数据备份一次。/,
