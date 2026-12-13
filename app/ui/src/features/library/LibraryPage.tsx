@@ -14,7 +14,8 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
+import { WorkMenu } from "./WorkMenu";
+import type { MenuAnchor } from "../../components/ContextMenu";
 import { Cover, type PreviewCover } from "../../components/Cover";
 import {
   displayDate,
@@ -188,14 +189,6 @@ export function LibraryPage({
     setMenu({ id, anchor });
   }
 
-  async function reveal(editionId: EditionId) {
-    try {
-      await commands.editionReveal({ editionId });
-    } catch (error) {
-      report(error);
-    }
-  }
-
   const queryLibrary = useCallback(
     async () => ({ query, data: await commands.libraryQuery(query) }),
     [query],
@@ -298,7 +291,7 @@ export function LibraryPage({
   const [density] = useUiPref("gridDensity");
   const [visibleColumns, setColumns] = useListColumns();
   // 网格基准高度含两行 16px 的标题，列表多行时另留上下边距。
-  const tileHeight = TILE_HEIGHT - 32 + (full ? 6 : 2) * lineHeight + glossTop;
+  const tileHeight = TILE_HEIGHT - 32 + 2 * lineHeight + glossTop;
   const listHeight = full ? 3 * lineHeight + 16 + glossTop : LIST_ROW_HEIGHT;
   const window = useVirtualWindow(
     ids.length,
@@ -306,25 +299,26 @@ export function LibraryPage({
     grid ? TILE_WIDTH : undefined,
     TILE_GAP,
     grid && density !== "auto" ? Number(density) : undefined,
+    grid && full ? ids : undefined,
   );
-  const {
-    start,
-    end,
+  const { start, end, visibleStart, visibleEnd, top, columns, setTop, rowTop } =
+    window;
+  const previous = useRef({
+    value: result.value,
     visibleStart,
-    visibleEnd,
-    top,
-    columns,
-    setTop,
-    rowHeight,
-  } = window;
-  const previous = useRef(result.value);
+    offset: top - rowTop(visibleStart / columns),
+  });
 
   useLayoutEffect(() => setTop(0), [query, setTop]);
 
   useLayoutEffect(() => {
-    const old = previous.current;
+    const { value: old, visibleStart: firstIndex, offset } = previous.current;
     const current = result.value;
-    previous.current = current;
+    previous.current = {
+      value: current,
+      visibleStart,
+      offset: top - rowTop(visibleStart / columns),
+    };
     if (
       !top ||
       !old ||
@@ -336,11 +330,10 @@ export function LibraryPage({
       return;
 
     // 同一查询更新时，以原视口首行的作品作为滚动锚点。
-    const first = old.data.ids[Math.floor(top / rowHeight) * columns];
+    const first = old.data.ids[firstIndex];
     const index = current.data.ids.indexOf(first);
-    if (index >= 0)
-      setTop(Math.floor(index / columns) * rowHeight + (top % rowHeight));
-  }, [columns, query, result.value, rowHeight, setTop, top]);
+    if (index >= 0) setTop(rowTop(Math.floor(index / columns)) + offset);
+  }, [columns, query, result.value, rowTop, setTop, top, visibleStart]);
   const cardVersion = useSyncExternalStore(store.subscribe, store.getVersion);
 
   function resetNavigation() {
@@ -416,17 +409,6 @@ export function LibraryPage({
   useEffect(() => {
     if (grid) return () => store.setViewport([]);
   }, [grid, store]);
-
-  const menuCard = menu && store.getCard(menu.id);
-  const revealDisabledReason = !menuCard
-    ? menuCard === null
-      ? "作品已移除"
-      : "正在读取…"
-    : menuCard.status === "offline"
-      ? "资料库离线"
-      : menuCard.status === "missing"
-        ? "文件已失效"
-        : undefined;
 
   return (
     <section className="library-page" {...titleProps} onKeyDown={selectionKeys}>
@@ -596,26 +578,12 @@ export function LibraryPage({
         }}
       />
       {menu && (
-        <ContextMenu
+        <WorkMenu
           anchor={menu.anchor}
-          label="作品操作"
-          onClose={closeMenu}
-          items={[
-            { label: "打开详情", run: () => openDetail(menu.id, true) },
-            { label: "阅读", run: () => void read(menu.id) },
-            {
-              label: "文件",
-              children: [
-                {
-                  label: "在资源管理器中显示",
-                  disabledReason: revealDisabledReason,
-                  run: () => {
-                    if (menuCard) void reveal(menuCard.primaryEditionId);
-                  },
-                },
-              ],
-            },
-          ]}
+          card={store.getCard(menu.id)}
+          close={closeMenu}
+          open={() => openDetail(menu.id, true)}
+          read={() => void read(menu.id)}
         />
       )}
       {ids.length === 0 &&

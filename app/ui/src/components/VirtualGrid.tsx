@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { MenuAnchor } from "./ContextMenu";
@@ -33,12 +34,35 @@ export function VirtualGrid({
     columns,
     columnWidth,
     columnGap,
-    rowHeight,
+    rowTop,
+    measureRows,
     reveal,
     attach,
     onScroll,
     height,
   } = window;
+  const space = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const container = space.current;
+    if (!container || !measureRows) return;
+    const tiles = container.querySelectorAll<HTMLElement>(".tile-content");
+    function resize() {
+      const sizes = new Map<number, number>();
+      tiles.forEach((tile, i) => {
+        const h = tile.getBoundingClientRect().height;
+        if (!h || !tile.querySelector(".tile-label")) return;
+        const row = Math.floor((start + i) / columns);
+        sizes.set(
+          row,
+          Math.max(sizes.get(row) ?? 0, Math.ceil(h) + 2 + TILE_GAP),
+        );
+      });
+      if (sizes.size) measureRows?.(sizes);
+    }
+    const observer = new ResizeObserver(resize);
+    tiles.forEach((tile) => observer.observe(tile));
+    return () => observer.disconnect();
+  }, [start, end, columns, measureRows, ids]);
   const current =
     active >= window.visibleStart && active < window.visibleEnd
       ? active
@@ -102,11 +126,12 @@ export function VirtualGrid({
       onKeyDown={onKeyDown}
       aria-activedescendant={"work-" + ids[current]}
     >
-      <div className="virtual-space" style={{ height }}>
+      <div ref={space} className="virtual-space" style={{ height }}>
         {ids.slice(start, end).map((id, offset) => {
           const index = start + offset;
           const x = (index % columns) * (columnWidth + columnGap);
-          const y = Math.floor(index / columns) * rowHeight;
+          const row = Math.floor(index / columns);
+          const y = rowTop(row);
           return (
             <div
               className="cover-tile"
@@ -135,7 +160,7 @@ export function VirtualGrid({
               }}
               style={{
                 width: columnWidth,
-                height: rowHeight - TILE_GAP,
+                height: rowTop(row + 1) - y - TILE_GAP,
                 transform: `translate(${x}px, ${y}px)`,
               }}
               onClick={(event) => {
@@ -145,7 +170,11 @@ export function VirtualGrid({
               }}
               onDoubleClick={(event) => work.doubleClick(event, id)}
             >
-              {renderTile(id)}
+              {measureRows ? (
+                <div className="tile-content">{renderTile(id)}</div>
+              ) : (
+                renderTile(id)
+              )}
               {selected.has(id) && (
                 <span className="selection-check" aria-hidden="true">
                   ✓

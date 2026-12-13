@@ -180,13 +180,29 @@ async fn background<T: Send + 'static>(
         .map_err(|e| with_cause(CoreCode::Internal, &e))?
 }
 
+// 仅主窗口外观使用，不经过核心服务。
+#[tauri::command]
+fn sync_caption<R: Runtime>(window: tauri::WebviewWindow<R>, dark: bool) {
+    #[cfg(windows)]
+    match window.hwnd() {
+        Ok(hwnd) => {
+            if let Err(error) = benzi_platform::set_caption_colors(hwnd, dark) {
+                log::debug!("系统标题栏颜色不可用: {error}");
+            }
+        }
+        Err(error) => log::debug!("无法取得窗口句柄: {error}"),
+    }
+    #[cfg(not(windows))]
+    let _ = (window, dark);
+}
+
 macro_rules! register_commands {
     ($($kind:ident $name:ident($($args:ty)?) -> $returns:ty;)+) => {
         $(tauri_command!($kind $name($($args)?) -> $returns);)+
 
         /// 为正式应用和模拟运行时注册相同的命令。
         pub(super) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-            builder.invoke_handler(tauri::generate_handler![$($name),+])
+            builder.invoke_handler(tauri::generate_handler![sync_caption, $($name),+])
         }
     };
 }

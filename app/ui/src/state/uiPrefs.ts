@@ -3,6 +3,7 @@ import type { LibraryQuery, TagDto } from "../ipc";
 
 export const uiPrefValues = {
   theme: ["dark", "light"],
+  "sidebar.collapsed": ["false", "true"],
   coverFit: ["crop", "contain"],
   "duplicates.confirmDelete": ["true", "false"],
   "duplicates.size": ["medium", "small", "large"],

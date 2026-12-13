@@ -47,6 +47,9 @@ test("深浅主题的单选、复选与开关共用强调色，开启时圆钮�
 });
 
 test("完整标题的封面墙和列表分别限制为六行和三行", () => {
+  expect(styles).not.toMatch(
+    /min-height:\s*calc\(6\s*\*\s*var\(--title-line\)/,
+  );
   // happy-dom 不返回厂商前缀属性，直接核对限定完整标题模式的规则。
   expect(styles).toMatch(/\.tile-title \{[^}]*-webkit-line-clamp: 2/);
   expect(styles).toMatch(

@@ -9,6 +9,11 @@ mod win;
 
 pub mod recycle;
 
+#[cfg(windows)]
+mod caption;
+#[cfg(windows)]
+pub use caption::set_caption_colors;
+
 /// 卷所在设备的总线类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusType {

@@ -205,3 +205,27 @@ test("广告列表未就绪时不能误开隐藏页，失败后可重试翻看",
     ).toBeGreaterThan(previews),
   );
 });
+
+test("最近看过右键使用作品菜单并能打开详情页", async () => {
+  mount();
+  fireEvent.contextMenu(await screen.findByRole("button", { name: title }));
+  expect(screen.getByRole("menu", { name: "作品操作" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "打开详情" }));
+  expect(await screen.findByRole("heading", { name: "作品详情" })).toBeTruthy();
+});
+
+test("侧栏收起时保留可访问名称，切换状态写入偏好", async () => {
+  mount();
+  await screen.findByRole("button", { name: title });
+  fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
+  expect(localStorage.getItem("benzi.ui.sidebar.collapsed")).toBe("true");
+  const sidebar = document.querySelector(".sidebar")!;
+  expect(sidebar.querySelector("[aria-expanded]")).toBeNull();
+  for (const item of sidebar.querySelectorAll("button")) {
+    expect(item.getAttribute("aria-label")).toBeTruthy();
+    expect(item.title).toBe(item.getAttribute("aria-label"));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
+  expect(localStorage.getItem("benzi.ui.sidebar.collapsed")).toBe("false");
+  expect(screen.getByRole("button", { name: "文件夹" })).toBeTruthy();
+});

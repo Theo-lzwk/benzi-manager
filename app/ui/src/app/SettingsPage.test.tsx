@@ -102,7 +102,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。",
   );
   const keys = Object.keys(uiPrefValues).filter(
-    (key) => key !== "filterBarOpen",
+    (key) => key !== "filterBarOpen" && key !== "sidebar.collapsed",
   );
   expect(
     Array.from(container.querySelectorAll("[data-pref]"), (node) =>

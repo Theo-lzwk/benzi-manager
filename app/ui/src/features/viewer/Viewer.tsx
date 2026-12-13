@@ -1127,11 +1127,7 @@ export function Viewer({
               >
                 <div className="viewer-spread">
                   {pagesIn(screen).map((index) =>
-                    visible[index] >= waitFrom ? (
-                      <p key={visible[index]} role="status">
-                        正在检查广告页…
-                      </p>
-                    ) : (
+                    visible[index] >= waitFrom ? null : (
                       <PageImage
                         key={visible[index]}
                         editionId={editionId}
@@ -1149,7 +1145,11 @@ export function Viewer({
             )}
           </ReaderViewport>
           <div className="viewer-overlay" ref={setOverlay}>
-            {pending.length > 0 && (
+            {(pending.length > 0 ||
+              (count > 0 &&
+                pagesIn(screen).some(
+                  (index) => visible[index] >= waitFrom,
+                ))) && (
               <p role="status" className="viewer-loading">
                 正在加载页面…
               </p>
