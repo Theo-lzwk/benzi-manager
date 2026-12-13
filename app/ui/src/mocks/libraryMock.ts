@@ -166,7 +166,7 @@ export function createLibraryMock(
   const day = 86_400_000;
   const roots = new Map<number, RootDto>();
   const adPages = new Map<number, number[]>();
-  const ads: AdSettings = { enabled: true, signatures: [] };
+  const ads: AdSettings = { enabled: true, qr: true, signatures: [] };
   let signatureId = 0;
   const collections: SmartCollection[] = [];
   let nextCollectionId = 1;
@@ -1640,6 +1640,10 @@ export function createLibraryMock(
         );
       case "suggestions_rebuild":
         return queueSuggestionJob();
+      case "ads_reasons":
+        return (adPages.get((args as EditionArgs).editionId) ?? []).map(
+          (page) => ({ page, reason: "manual" }),
+        );
       case "ads_pages":
       case "ads_check":
         return adPages.get((args as EditionArgs).editionId) ?? [];
@@ -1665,6 +1669,7 @@ export function createLibraryMock(
         return { ...ads };
       case "ads_enable":
         ads.enabled = (args as AdEnableArgs).enabled;
+        ads.qr = (args as AdEnableArgs).qr;
         return null;
       case "ads_delete":
         ads.signatures = ads.signatures.filter(

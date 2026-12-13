@@ -96,6 +96,7 @@ export function Viewer({
   const [showAds, setShowAds] = useUiPref("reader.showAds");
   const [ads, setAds] = useState<ReadonlySet<number>>(new Set());
   const [marking, setMarking] = useState(false);
+  const [checkedEdition, setCheckedEdition] = useState<OpenEditionResult>();
   const adRevision = useRef(0);
   // 检查和手工操作可能交错完成。发生交错时重读已提交的标记，
   // 避免迟到的响应覆盖用户决定或遗漏其他页的新命中。
@@ -113,6 +114,10 @@ export function Viewer({
   useEffect(() => {
     if (!edition) return;
     let active = true;
+    const release = () => {
+      if (active) setCheckedEdition(edition);
+    };
+    const timeout = window.setTimeout(release, 2000);
     const started = adRevision.current;
     void commands
       .adsCheck({ editionId })
@@ -121,8 +126,10 @@ export function Viewer({
       })
       .catch((error) => {
         if (active) report(error);
-      });
+      })
+      .finally(release);
     return () => {
+      window.clearTimeout(timeout);
       active = false;
     };
   }, [edition, editionId, report, applyAds]);
@@ -483,9 +490,13 @@ export function Viewer({
       known.has(index) ? known : new Set([...known, index]),
     );
   }, []);
+  const waitFrom =
+    edition && checkedEdition !== edition && showAds === "false"
+      ? edition.pageCount - 10
+      : Infinity;
   const rawWanted = useMemo(
-    () => wanted.map((i) => visible[i]),
-    [wanted, visible],
+    () => wanted.map((i) => visible[i]).filter((raw) => raw < waitFrom),
+    [wanted, visible, waitFrom],
   );
   const load = usePageCache(edition, rawWanted, confirmLandscape);
 
@@ -1104,18 +1115,24 @@ export function Viewer({
                 data-rotation={rotate}
               >
                 <div className="viewer-spread">
-                  {pagesIn(screen).map((index) => (
-                    <PageImage
-                      key={visible[index]}
-                      editionId={editionId}
-                      page={visible[index]}
-                      ad={ads.has(visible[index])}
-                      load={load}
-                      overlay={overlay}
-                      loading={loading}
-                      focusStage={focusStage}
-                    />
-                  ))}
+                  {pagesIn(screen).map((index) =>
+                    visible[index] >= waitFrom ? (
+                      <p key={visible[index]} role="status">
+                        正在检查广告页…
+                      </p>
+                    ) : (
+                      <PageImage
+                        key={visible[index]}
+                        editionId={editionId}
+                        page={visible[index]}
+                        ad={ads.has(visible[index])}
+                        load={load}
+                        overlay={overlay}
+                        loading={loading}
+                        focusStage={focusStage}
+                      />
+                    ),
+                  )}
                 </div>
               </div>
             )}

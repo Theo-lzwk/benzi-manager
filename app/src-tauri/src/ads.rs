@@ -19,6 +19,20 @@ use benzi_ipc::{
 };
 
 impl Service {
+    pub(crate) fn ads_reasons(
+        &self,
+        args: EditionArgs,
+    ) -> Result<Vec<benzi_ipc::AdReason>, IpcError> {
+        self.db
+            .read(|conn| ads::reasons(conn, EditionId(args.edition_id.0)))
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(page, reason)| benzi_ipc::AdReason { page, reason })
+                    .collect()
+            })
+            .map_err(database)
+    }
+
     pub(crate) fn ads_pages(&self, args: EditionArgs) -> Result<Vec<u32>, IpcError> {
         self.db
             .read(|conn| ads::pages(conn, EditionId(args.edition_id.0)))
@@ -60,7 +74,9 @@ impl Service {
         let location = self.edition_location(&source)?;
         let raw = read_raw_page(&location, page, PageRead::Full).map_err(|e| error(e.code()))?;
         let hash = thumbs::page_hash(&raw.bytes).map_err(|e| error(e.code()))?;
-        self.db
+        let related = ads::related(&self.db, &self.thumbs, id).map_err(database)?;
+        let pages = self
+            .db
             .write(move |tx| {
                 let current = editions::get(tx, id)?.ok_or(DbError::NotFound)?;
                 if current.location != edition.location
@@ -69,9 +85,13 @@ impl Service {
                 {
                     return Err(DbError::Conflict("读取广告页期间版本已变化"));
                 }
-                ads::mark(tx, id, page, hash)
+                let pages = ads::mark(tx, id, page, hash)?;
+                ads::enqueue_related(tx, id, &related)?;
+                Ok(pages)
             })
-            .map_err(database)
+            .map_err(database)?;
+        self.wake();
+        Ok(pages)
     }
 
     pub(crate) fn ads_unmark(&self, args: ProgressArgs) -> Result<Vec<u32>, IpcError> {
@@ -85,6 +105,7 @@ impl Service {
             .read(|conn| {
                 Ok(AdSettings {
                     enabled: ads::enabled(conn)?,
+                    qr: ads::qr_enabled(conn)?,
                     signatures: ads::signatures(conn)?
                         .into_iter()
                         .map(|s| AdSignature {
@@ -103,7 +124,10 @@ impl Service {
 
     pub(crate) fn ads_enable(&self, args: AdEnableArgs) -> Result<(), IpcError> {
         self.db
-            .write(move |tx| ads::enable(tx, args.enabled))
+            .write(move |tx| {
+                ads::enable_qr(tx, args.qr)?;
+                ads::enable(tx, args.enabled)
+            })
             .map_err(database)
     }
 

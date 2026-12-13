@@ -270,6 +270,9 @@ fn persist(
             time,
         )?;
     }
+    if counts != (0, 0, 0) && item.error.is_none() && crate::ads::enabled(tx)? {
+        crate::ads::enqueue_change(tx, &crate::ads::job(id, volume, 3), time)?;
+    }
     if counts.0 != 0 || counts.2 != 0 || prior.is_some_and(|old| old.name != new.location.name) {
         let work = tx
             .prepare_cached("SELECT work_id FROM editions WHERE id=?1")?

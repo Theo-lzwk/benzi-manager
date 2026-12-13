@@ -623,8 +623,9 @@ wire_structs! {
         #[ts(type = "number")] created_at: i64,
         hits: u32,
     }
-    AdSettings { enabled: bool, signatures: Vec<AdSignature> }
-    AdEnableArgs { enabled: bool }
+    AdReason { page: u32, reason: String }
+    AdSettings { enabled: bool, qr: bool, signatures: Vec<AdSignature> }
+    AdEnableArgs { enabled: bool, qr: bool }
     AdDeleteArgs { #[ts(type = "number")] id: i64 }
     AdImportArgs { json: String }
     EditionArgs { edition_id: EditionId }

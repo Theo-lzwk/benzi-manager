@@ -18,11 +18,19 @@ afterEach(() => {
 });
 
 test("展开详情广告列表，按原始页码否决", async () => {
-  const invoke = vi.fn((name: string) => (name === "ads_pages" ? [2, 4] : [4]));
+  const invoke = vi.fn((name: string) =>
+    name === "ads_reasons"
+      ? [
+          { page: 2, reason: "qr" },
+          { page: 4, reason: "filename" },
+        ]
+      : [4],
+  );
   mockIPC(invoke);
   const changed = vi.fn();
   render(<HiddenAds editionId={3} rev="ab" onChange={changed} />);
   fireEvent.click(await screen.findByText("已隐藏 2 页广告"));
+  expect(screen.getByText("二维码")).toBeTruthy();
   expect(screen.getByAltText("第 3 页").getAttribute("src")).toContain(
     "/page/3/2?v=ab",
   );
@@ -37,6 +45,7 @@ test("展开详情广告列表，按原始页码否决", async () => {
 test("广告设置管理指纹、检查队列、原样传递 JSON", async () => {
   const settings: AdSettings = {
     enabled: true,
+    qr: true,
     signatures: [
       {
         id: 7,
@@ -67,9 +76,15 @@ test("广告设置管理指纹、检查队列、原样传递 JSON", async () => 
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   await act(async () => fireEvent.click(toggle));
   expect(invoke).toHaveBeenCalledWith("ads_enable", {
-    args: { enabled: false },
+    args: { enabled: false, qr: true },
   });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
+  const qr = screen.getByRole("switch", { name: "用二维码识别广告页" });
+  expect(qr.getAttribute("aria-checked")).toBe("true");
+  await act(async () => fireEvent.click(qr));
+  expect(invoke).toHaveBeenCalledWith("ads_enable", {
+    args: { enabled: false, qr: false },
+  });
   expect(screen.getByText("示例组")).toBeTruthy();
   expect(screen.getByText(/命中 3 次/)).toBeTruthy();
   expect(screen.getByAltText("样例页")).toBeTruthy();

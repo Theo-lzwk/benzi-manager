@@ -235,7 +235,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        12
+        13
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -313,7 +313,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        12
+        13
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1579,7 +1579,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        12
+        13
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -1700,6 +1700,19 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         .is_empty());
 
     let open_body = json!({"args": {"editionId": edition}});
+    // 扫描完成后文件夹指纹仍在后台计算。等版本号稳定再比较历史和卡片的封面。
+    wait_for(|| {
+        service
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT fp IS NOT NULL FROM editions WHERE id=?1",
+                    [edition.0],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .unwrap()
+    });
     // 对比视图的预览只取页数，不写阅读会话和阅读记录。
     let preview: OpenEditionResult = call(&window, "edition_preview", open_body.clone());
     assert_eq!((preview.page_count, preview.start_page), (1, 0));
