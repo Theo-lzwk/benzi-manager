@@ -57,3 +57,10 @@ export async function listenRaw<T>(
     throw toIpcError(error);
   }
 }
+
+export function syncCaption(dark: boolean) {
+  if ("__TAURI_INTERNALS__" in window)
+    void call<void>("sync_caption", { dark }).catch((error: unknown) =>
+      console.debug("无法同步标题栏颜色", error),
+    );
+}

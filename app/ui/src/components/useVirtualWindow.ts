@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 const MAX_GRID_TILES = 299;
 
@@ -8,6 +8,7 @@ export function useVirtualWindow(
   itemWidth?: number,
   gap = 0,
   fixedColumns?: number,
+  dynamicItems?: readonly number[],
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const [node, setNode] = useState<HTMLDivElement | null>(null);
@@ -86,13 +87,55 @@ export function useVirtualWindow(
         )
       : 1);
   const rows = Math.ceil(count / columns);
-  const height = rows * lineHeight;
-  const top = Math.min(viewport.top, Math.max(0, height - viewport.height));
-  const firstRow = Math.floor(top / lineHeight);
-  const endRow = Math.min(
-    rows,
-    Math.ceil((top + viewport.height) / lineHeight),
+  // 仅完整标题网格测量已加载行，未加载行暂用普通卡片高度估算。
+  const layout = useMemo(
+    () => ({ dynamicItems, columns, columnWidth, lineHeight }),
+    [dynamicItems, columns, columnWidth, lineHeight],
   );
+  const [measured, setMeasured] = useState({
+    layout,
+    sizes: new Map<number, number>(),
+  });
+  const offsets = useMemo(() => {
+    if (!dynamicItems || measured.layout !== layout) return;
+    const positions = new Float64Array(rows + 1);
+    for (let row = 0; row < rows; row++)
+      positions[row + 1] =
+        positions[row] + (measured.sizes.get(row) ?? lineHeight);
+    return positions;
+  }, [dynamicItems, layout, measured, rows, lineHeight]);
+  const rowTop = useCallback(
+    (row: number) => offsets?.[row] ?? row * lineHeight,
+    [offsets, lineHeight],
+  );
+  const measureRows = useCallback(
+    (sizes: Map<number, number>) => {
+      setMeasured((old) => {
+        const current = old.layout === layout ? old.sizes : undefined;
+        if ([...sizes].every(([row, size]) => current?.get(row) === size))
+          return old;
+        return { layout, sizes: new Map([...(current ?? []), ...sizes]) };
+      });
+    },
+    [layout],
+  );
+  const height = rowTop(rows);
+  const top = Math.min(viewport.top, Math.max(0, height - viewport.height));
+  function rowAt(y: number) {
+    if (!offsets) return Math.min(rows, Math.floor(y / lineHeight));
+    let low = 0,
+      high = rows;
+    while (low < high) {
+      const mid = Math.floor((low + high + 1) / 2);
+      if (rowTop(mid) <= y) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+  const firstRow = rowAt(top);
+  const bottom = top + viewport.height;
+  const last = rowAt(bottom);
+  const endRow = Math.min(rows, last + Number(rowTop(last) < bottom));
   const onscreenRows = endRow - firstRow;
   // 极宽窗口优先保留可见行，再分配剩余缓冲行。
   const room = itemWidth
@@ -104,13 +147,14 @@ export function useVirtualWindow(
   const end = Math.min(count, (endRow + after) * columns);
 
   function reveal(index: number) {
-    const rowTop = Math.floor(index / columns) * lineHeight;
+    const row = Math.floor(index / columns);
+    const startY = rowTop(row);
     const node = ref.current;
     if (!node) return;
-    const bottomAligned = rowTop + lineHeight - viewport.height;
+    const bottomAligned = rowTop(row + 1) - viewport.height;
     // 行比视口高时，首尾对齐之间的滚动位置都能铺满视口。
-    const minTop = Math.min(rowTop, bottomAligned);
-    const maxTop = Math.max(rowTop, bottomAligned);
+    const minTop = Math.min(startY, bottomAligned);
+    const maxTop = Math.max(startY, bottomAligned);
     const top = Math.max(minTop, Math.min(node.scrollTop, maxTop));
     if (top !== node.scrollTop) node.scrollTop = top;
     measure();
@@ -124,6 +168,8 @@ export function useVirtualWindow(
     columnWidth,
     columnGap,
     rowHeight: lineHeight,
+    rowTop,
+    measureRows: dynamicItems ? measureRows : undefined,
     height,
     top: viewport.top,
     start,

@@ -160,7 +160,7 @@ export function PageImage({
   }, [current, loading, page]);
   return (
     <div className="viewer-page" data-loading={!current}>
-      {ad && <b className="viewer-ad">广告</b>}
+      {ad && <b className="viewer-ad-badge">广告</b>}
       <div className="viewer-picture" ref={host} />
       {current?.error &&
         overlay &&
