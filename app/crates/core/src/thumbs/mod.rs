@@ -1,6 +1,6 @@
 //! 封面渲染、版本号和持久化后台处理器。
 mod jobs;
-mod render;
+pub(crate) mod render;
 
 pub use jobs::{
     cover_job, cover_rev, enqueue_covers, has_current_cover_failure, relabel_cover,

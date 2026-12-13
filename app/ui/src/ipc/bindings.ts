@@ -5,11 +5,13 @@ import { call, listenRaw } from "./runtime";
 
 export type AdDeleteArgs = { id: number, };
 
-export type AdEnableArgs = { enabled: boolean, };
+export type AdEnableArgs = { enabled: boolean, qr: boolean, };
 
 export type AdImportArgs = { json: string, };
 
-export type AdSettings = { enabled: boolean, signatures: Array<AdSignature>, };
+export type AdReason = { page: number, reason: string, };
+
+export type AdSettings = { enabled: boolean, qr: boolean, signatures: Array<AdSignature>, };
 
 export type AdSignature = { id: number, group: string | null, sampleEditionId: EditionId | null, samplePage: number | null, createdAt: number, hits: number, };
 
@@ -403,6 +405,7 @@ export const commands = {
   editionPreview: (args: EditionArgs): Promise<OpenEditionResult> => call("edition_preview", { args }),
   editionReveal: (args: EditionArgs): Promise<null> => call("edition_reveal", { args }),
   pagesReveal: (args: ProgressArgs): Promise<null> => call("pages_reveal", { args }),
+  adsReasons: (args: EditionArgs): Promise<Array<AdReason>> => call("ads_reasons", { args }),
   adsPages: (args: EditionArgs): Promise<Array<number>> => call("ads_pages", { args }),
   adsCheck: (args: EditionArgs): Promise<Array<number>> => call("ads_check", { args }),
   adsMark: (args: ProgressArgs): Promise<Array<number>> => call("ads_mark", { args }),
