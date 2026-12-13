@@ -2,6 +2,7 @@ import {
   ContextMenu,
   type MenuAnchor,
   type MenuItem,
+  type MenuAction,
 } from "../../components/ContextMenu";
 import { Kbd } from "../../components/Kbd";
 import { Rating } from "../../components/Rating";
@@ -139,11 +140,12 @@ export function Viewer({
   }>();
   const [jump, setJump] = useState<string>();
   const [fullscreen, setFullscreen] = useState(false);
-  const controls = useControls(pinned === "true");
   const [panel, setPanel] = useState<
     | "file"
     | "info"
-    | "view"
+    | "contextDetail"
+    | "contextInfo"
+    | "contextList"
     | "list"
     | "bookmarks"
     | "bottomView"
@@ -151,6 +153,12 @@ export function Viewer({
     | "detail"
     | "context"
   >();
+  const contextOpen =
+    panel === "context" ||
+    panel === "contextInfo" ||
+    panel === "contextList" ||
+    panel === "contextDetail";
+  const controls = useControls(pinned === "true", contextOpen);
   const [anchor, setAnchor] = useState<MenuAnchor>();
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
   const [pending, setPending] = useState<number[]>([]);
@@ -515,17 +523,21 @@ export function Viewer({
     if (target >= 0 && target < count) go(locate(target).first);
   }
 
+  const nextFit = zoom ? fit : fits[(fits.indexOf(fit) + 1) % fits.length];
   function cycleFit() {
-    if (zoom) {
-      setZoom(undefined);
-      return;
-    }
-    setFit(fits[(fits.indexOf(fit) + 1) % fits.length]);
+    setZoom(undefined);
+    setFit(nextFit);
   }
-
-  function toggleSpread() {
+  const spreadMode = spread === "single" ? 0 : coverAlone === "true" ? 2 : 1;
+  const spreadLabels = ["单页", "双页", "双页（封面单独）"];
+  const nextSpread = (spreadMode + 1) % 3;
+  function selectSpread(mode: number) {
     setSlide(undefined);
-    setSpread(spread === "single" ? "double" : "single");
+    setSpread(mode === 0 ? "single" : "double");
+    setCoverAlone(mode === 2 ? "true" : "false");
+  }
+  function toggleSpread() {
+    selectSpread(nextSpread);
   }
 
   function focusStage() {
@@ -533,7 +545,7 @@ export function Viewer({
   }
 
   function keyDown(event: KeyboardEvent) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || panel === "context") return;
     const target = event.target;
     if (event.key === "Escape" && panel) {
       event.preventDefault();
@@ -673,32 +685,31 @@ export function Viewer({
     move(rtl ? (offset === 1 ? -1 : 1) : offset),
   );
   const adLabel = ads.has(firstPage) ? "取消广告标记" : "标记为广告页";
-  const fileItems: MenuItem[] = [
+  const fileItems: MenuAction[] = [
     {
-      group: "文件",
       label: "打开所在位置",
       run: () => void actions.run("reveal"),
     },
     { label: "复制图片", run: () => void actions.run("clipboard") },
     { label: "复制到…", run: () => void actions.run("copy") },
   ];
-  const viewItems: (MenuItem & { checked: boolean })[] = [
+  type ViewOption = MenuAction & { checked: boolean };
+  const layoutItems: ViewOption[] = [
     {
-      group: "视图",
       label: "单页",
       checked: spread === "single",
       shortcut: "D",
-      run: () => setSpread("single"),
+      run: () => selectSpread(0),
     },
     {
       label: "双页",
       checked: spread === "double",
       shortcut: "D",
-      run: () => setSpread("double"),
+      run: () => selectSpread(1),
     },
     {
       label: "封面单独",
-      checked: coverAlone === "true",
+      checked: spreadMode === 2,
       disabled: spread === "single",
       run: () => {
         setSlide(undefined);
@@ -715,6 +726,8 @@ export function Viewer({
       checked: rtl,
       run: () => setDirection("rtl"),
     },
+  ];
+  const displayItems: ViewOption[] = [
     {
       label: "显示广告页",
       checked: showAds === "true",
@@ -729,16 +742,19 @@ export function Viewer({
       },
     },
   ];
+  const fitItems = fits.map((mode) => ({
+    label: fitLabels[mode],
+    checked: fit === mode && !zoom,
+    run: () => {
+      setFit(mode);
+      setZoom(undefined);
+    },
+  }));
   const viewMenu = (
     <Menu>
-      {fits.map((mode) =>
-        option(fitLabels[mode], fit === mode && !zoom, () => {
-          setFit(mode);
-          setZoom(undefined);
-        }),
-      )}
+      {fitItems.map((item) => option(item.label, item.checked, item.run))}
       <hr />
-      {viewItems.map((item) => (
+      {[...layoutItems, ...displayItems].map((item) => (
         <Fragment key={item.label}>
           {item.label === "从左到右" && <hr />}
           {option(
@@ -760,64 +776,92 @@ export function Viewer({
   const nextKey = rtl ? "←" : "→";
   const togglePin = () => setPinned(pinned === "true" ? "false" : "true");
   const contextItems: MenuItem[] = [
-    { label: "上一页", shortcut: previousKey, run: () => move(-1) },
-    { label: "下一页", shortcut: nextKey, run: () => move(1) },
-    { label: "跳到第一页", shortcut: "Home", run: () => go(0) },
-    { label: "跳到最后一页", shortcut: "End", run: () => go(count - 1) },
-    { label: "页面列表", shortcut: "G", run: () => toggle("list") },
+    { label: "页面列表", shortcut: "G", run: () => toggle("contextList") },
     {
-      group: "收藏与评分",
       label: favoriteLabel,
       shortcut: "B",
       disabled: savingBookmark || !bookmarks.value,
       run: () => void toggleBookmark(),
     },
-    { label: "评分…", run: () => toggle("rating") },
+    {
+      label: "评分",
+      disabled: savingRating || !work.value,
+      children: [
+        ...[1, 2, 3, 4, 5].map((stars) => ({
+          label: "★" + stars,
+          checked: rating === stars * 2,
+          run: () => void rate(stars * 2),
+        })),
+        { label: "清除评分", run: () => void rate(null) },
+      ],
+    },
+    { label: adLabel, shortcut: "A", run: () => void toggleAd() },
+    {
+      separator: true,
+      label: "跳转",
+      children: [
+        { label: "上一页", shortcut: previousKey, run: () => move(-1) },
+        { label: "下一页", shortcut: nextKey, run: () => move(1) },
+        { label: "第一页", shortcut: "Home", run: () => go(0) },
+        { label: "最后一页", shortcut: "End", run: () => go(count - 1) },
+      ],
+    },
+    {
+      label: "视图",
+      children: [
+        ...fitItems,
+        ...layoutItems,
+        {
+          separator: true,
+          label: "放大",
+          shortcut: "Ctrl +",
+          run: () => changeZoom(1),
+          disabled: zoom === 400,
+        },
+        {
+          label: "缩小",
+          shortcut: "Ctrl -",
+          run: () => changeZoom(-1),
+          disabled: zoom === 25,
+        },
+        {
+          label: "回到适应",
+          shortcut: "Ctrl 0",
+          run: () => setZoom(undefined),
+        },
+        {
+          label: "旋转",
+          shortcut: "R",
+          run: () => setRotate((v) => (v + 90) % 360),
+        },
+        ...displayItems,
+      ],
+    },
+    {
+      label: "文件",
+      children: [
+        ...fileItems,
+        { label: "图像信息", shortcut: "I", run: () => toggle("contextInfo") },
+      ],
+    },
     {
       label: "作品详情",
       disabled: !drawer || workId === undefined,
-      run: () => toggle("detail"),
+      run: () => toggle("contextDetail"),
     },
     {
-      group: "缩放",
-      label: "放大",
-      shortcut: "Ctrl +",
-      run: () => changeZoom(1),
-      disabled: zoom === 400,
-    },
-    {
-      label: "缩小",
-      shortcut: "Ctrl -",
-      run: () => changeZoom(-1),
-      disabled: zoom === 25,
-    },
-    { label: "回到适应", shortcut: "Ctrl 0", run: () => setZoom(undefined) },
-    { label: "切换适应方式", shortcut: "F", run: cycleFit },
-    {
-      label: "旋转",
-      shortcut: "R",
-      run: () => setRotate((v) => (v + 90) % 360),
-    },
-    ...viewItems.map((item) =>
-      item.label === "从左到右" || item.label === "从右到左"
-        ? { ...item, label: "阅读方向：" + item.label }
-        : item,
-    ),
-    ...fileItems,
-    { label: adLabel, shortcut: "A", run: () => void toggleAd() },
-    { label: "图像信息", shortcut: "I", run: () => toggle("info") },
-    {
-      group: "窗口",
-      label: "固定控件",
-      checked: pinned === "true",
-      run: togglePin,
-    },
-    {
+      separator: true,
       label: fullscreenLabel,
       shortcut: "F11",
       run: () => void setWindowFullscreen(!fullscreen),
     },
-    { label: "关闭阅读器", shortcut: "Esc", run: () => void close() },
+    { label: "固定控件", checked: pinned === "true", run: togglePin },
+    {
+      separator: true,
+      label: "关闭阅读器",
+      shortcut: "Esc",
+      run: () => void close(),
+    },
   ];
   return (
     <>
@@ -853,8 +897,8 @@ export function Viewer({
             setPanel("context");
           }}
           onKeyDown={keyDown}
-          onMouseMove={controls.move}
-          onMouseLeave={controls.leave}
+          onMouseMove={contextOpen ? undefined : controls.move}
+          onMouseLeave={contextOpen ? undefined : controls.leave}
           onMouseDown={(e) => {
             if (e.target instanceof Element && e.target.closest("button"))
               e.preventDefault();
@@ -876,9 +920,7 @@ export function Viewer({
               "top",
               panel === "file" ||
                 panel === "info" ||
-                panel === "view" ||
                 panel === "bookmarks" ||
-                panel === "context" ||
                 panel === "detail",
             )}
           >
@@ -1016,17 +1058,67 @@ export function Viewer({
                     </Menu>
                   )}
                 </div>
-                <div className="viewer-anchor">
-                  <button
-                    type="button"
-                    aria-haspopup="menu"
-                    aria-expanded={panel === "view"}
-                    onClick={() => toggle("view")}
-                  >
-                    视图
-                  </button>
-                  {panel === "view" && viewMenu}
-                </div>
+                <button
+                  type="button"
+                  aria-label={"适应方式，当前" + fitText}
+                  onClick={cycleFit}
+                >
+                  <Icon
+                    name={
+                      fit === "window"
+                        ? "fitWindow"
+                        : fit === "width"
+                          ? "fitWidth"
+                          : "fitOriginal"
+                    }
+                  />
+                  <Hint
+                    text={
+                      "当前：" + fitText + "，点击切换为 " + fitLabels[nextFit]
+                    }
+                    keys="F"
+                  />
+                </button>
+                <button
+                  type="button"
+                  aria-label={"单双页，当前" + spreadLabels[spreadMode]}
+                  onClick={toggleSpread}
+                >
+                  <Icon
+                    name={
+                      spreadMode === 0
+                        ? "singlePage"
+                        : spreadMode === 1
+                          ? "doublePage"
+                          : "coverAlone"
+                    }
+                  />
+                  <Hint
+                    text={
+                      "当前：" +
+                      spreadLabels[spreadMode] +
+                      "，点击切换为 " +
+                      spreadLabels[nextSpread]
+                    }
+                    keys="D"
+                  />
+                </button>
+                <button
+                  type="button"
+                  aria-label={
+                    "阅读方向，当前" + (rtl ? "从右到左" : "从左到右")
+                  }
+                  onClick={() => setDirection(rtl ? "ltr" : "rtl")}
+                >
+                  <Icon name={rtl ? "arrowLeft" : "arrow"} />
+                  <Hint
+                    text={
+                      rtl
+                        ? "当前：从右到左，点击切换为 从左到右"
+                        : "当前：从左到右，点击切换为 从右到左"
+                    }
+                  />
+                </button>
               </>
             )}
             {count > 0 && (
@@ -1072,6 +1164,9 @@ export function Viewer({
               items={contextItems}
               onClose={dismiss}
             />
+          )}
+          {panel === "contextInfo" && (
+            <ImageInfo result={result} stage={stage} />
           )}
           <ReaderViewport
             zoom={zoom}
@@ -1136,10 +1231,7 @@ export function Viewer({
                   <button
                     type="button"
                     key={side}
-                    {...controls.control(
-                      side,
-                      panel === "context" || panel === "detail",
-                    )}
+                    {...controls.control(side, panel === "detail")}
                     className={"viewer-glass viewer-zone viewer-" + side}
                     title={text}
                     aria-label={(side === "left" ? "左侧" : "右侧") + text}
@@ -1152,7 +1244,7 @@ export function Viewer({
                   </button>
                 );
               })}
-              {panel === "list" && (
+              {(panel === "list" || panel === "contextList") && (
                 <PageList
                   edition={edition}
                   page={actual}
@@ -1171,7 +1263,6 @@ export function Viewer({
                   panel === "list" ||
                     panel === "rating" ||
                     panel === "bottomView" ||
-                    panel === "context" ||
                     panel === "detail",
                 )}
               >
@@ -1341,46 +1432,48 @@ export function Viewer({
           {actions.notice}
         </div>
       </Modal>
-      {panel === "detail" && drawer && workId !== undefined && (
-        <div
-          className="viewer-detail"
-          ref={detailHost}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Escape" &&
-              !event.defaultPrevented &&
-              event.target instanceof Element &&
-              event.target
-                .closest("dialog")
-                ?.classList.contains("detail-drawer")
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              dismiss();
-            }
-          }}
-        >
-          <DetailDrawer
-            {...drawer}
-            onAdsChanged={(id, pages) => {
-              if (id === editionId) {
-                adRevision.current++;
-                setAds(new Set(pages));
+      {(panel === "detail" || panel === "contextDetail") &&
+        drawer &&
+        workId !== undefined && (
+          <div
+            className="viewer-detail"
+            ref={detailHost}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Escape" &&
+                !event.defaultPrevented &&
+                event.target instanceof Element &&
+                event.target
+                  .closest("dialog")
+                  ?.classList.contains("detail-drawer")
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                dismiss();
               }
             }}
-            workId={workId}
-            close={dismiss}
-            onChanged={(id) => {
-              drawer.onChanged(id);
-              work.reload();
-            }}
-            onFilterTag={(tag) => void close(() => drawer.onFilterTag(tag))}
-            onFilterSeries={(series) =>
-              void close(() => drawer.onFilterSeries(series))
-            }
-          />
-        </div>
-      )}
+          >
+            <DetailDrawer
+              {...drawer}
+              onAdsChanged={(id, pages) => {
+                if (id === editionId) {
+                  adRevision.current++;
+                  setAds(new Set(pages));
+                }
+              }}
+              workId={workId}
+              close={dismiss}
+              onChanged={(id) => {
+                drawer.onChanged(id);
+                work.reload();
+              }}
+              onFilterTag={(tag) => void close(() => drawer.onFilterTag(tag))}
+              onFilterSeries={(series) =>
+                void close(() => drawer.onFilterSeries(series))
+              }
+            />
+          </div>
+        )}
     </>
   );
 }

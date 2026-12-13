@@ -114,11 +114,13 @@ export function VirtualList({
                 aria-selected={selected.has(id)}
                 onFocus={() => setActive(index)}
                 onKeyDown={(event) => onKeyDown(event, index)}
+                onMouseDown={(event) => {
+                  if (event.button === 2) event.preventDefault();
+                }}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   work.cancel();
                   window.focus();
-                  setActive(index);
                   onMenu(id, {
                     x: event.clientX,
                     y: event.clientY,
