@@ -46,12 +46,16 @@ fn insert_root(db: &LibraryDb) -> RootId {
 }
 
 fn scan_library(db: &LibraryDb, root_id: RootId, library: &Path) {
+    scan_mode(db, root_id, library, ScanMode::Full);
+}
+
+fn scan_mode(db: &LibraryDb, root_id: RootId, library: &Path, mode: ScanMode) {
     run_scan(
         db,
         &ScanRequest {
             root_id,
             root_path: library.to_owned(),
-            mode: ScanMode::Full,
+            mode,
             threads: 1,
             subtree: None,
             expected_serial: None,
@@ -505,6 +509,76 @@ fn zip_folder_stop_veto_and_runs() {
             .unwrap();
         assert_eq!(count, 13);
     }
+}
+
+#[test]
+fn stopped_probe_stays_stopped_after_decode_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let folder = root.join("合成（テスト）");
+    fs::create_dir_all(&folder).unwrap();
+    let normal = picture(true, 0, false);
+    let ad = qr_png("ad", 4, false, true);
+    for p in 0..8 {
+        let bytes: &[u8] = match p {
+            3 => &ad,
+            4 => b"broken",
+            _ => &normal,
+        };
+        fs::write(folder.join(format!("{p}.png")), bytes).unwrap();
+    }
+    let db = LibraryDb::open(temp.path().join("db")).unwrap();
+    let cache = ThumbsDb::open(temp.path().join("db")).unwrap();
+    scan_library(&db, insert_root(&db), &root);
+    let id = ids(&db)[0];
+    assert!(check(&db, &cache, &root, id).is_empty());
+    // 损坏页恢复后，末页命中使倒序探测可以到达第 4 页。
+    fs::write(folder.join("4.png"), &ad).unwrap();
+    fs::write(folder.join("7.png"), &ad).unwrap();
+    db.write(move |tx| {
+        tx.execute("UPDATE editions SET mtime_ns=mtime_ns+1 WHERE id=?1", [id])?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(check(&db, &cache, &root, id), [3, 4, 5, 6, 7]);
+    // 被否决的页即使损坏也计入连续三页正常。
+    fs::write(folder.join("7.png"), b"broken").unwrap();
+    db.write(move |tx| {
+        ads::unmark(tx, id, 7)?;
+        tx.execute("UPDATE editions SET mtime_ns=mtime_ns+1 WHERE id=?1", [id])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(check(&db, &cache, &root, id).is_empty());
+}
+
+#[test]
+fn verify_queues_changed_edition_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let folder = root.join("book");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("0.png"), picture(true, 0, false)).unwrap();
+    let db = LibraryDb::open(temp.path().join("db")).unwrap();
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    db.write(ads::cancel).unwrap();
+    let queued = || {
+        db.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM jobs WHERE kind='ad_check' AND priority=3 AND state='queued'",
+                [],
+                |r| r.get::<_, usize>(0),
+            )?)
+        })
+        .unwrap()
+    };
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    assert_eq!(queued(), 0);
+    fs::write(folder.join("1.png"), picture(false, 0, false)).unwrap();
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    assert_eq!(queued(), 1);
 }
 
 #[test]

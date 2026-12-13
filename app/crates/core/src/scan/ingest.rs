@@ -141,7 +141,9 @@ pub(super) fn verify(s: &mut Session<'_>, ignore: &BTreeSet<String>) -> Result<(
         s.summary.stats.dirs_checked += chunk.len() as i64;
         let scan = s.summary.scan_id;
         s.check_volume()?;
+        let volume = s.volume;
         let changed=s.write(move|tx|{
+            let check_ads = crate::ads::enabled(tx)?;
             let mut changes=0;
             let mut issues=Vec::new();
             for (p,id,row) in rows{
@@ -149,6 +151,9 @@ pub(super) fn verify(s: &mut Session<'_>, ignore: &BTreeSet<String>) -> Result<(
                     Ok((fp,size,pages,modified))=>{
                         tx.prepare_cached("UPDATE editions SET fp=?2,fp_algo=?3,fp_at=?4,updated_at=?4,size_bytes=?5,page_count=?6,mtime_ns=?7 WHERE id=?1")?
                             .execute(params![id,fp.as_slice(),FP_ALGO,now(),size,pages,modified])?;
+                        if check_ads {
+                            crate::ads::enqueue_change(tx, &crate::ads::job(id, volume, 3), now())?;
+                        }
                         changes+=1;
                     }
                     Err(e)=>{
