@@ -39,6 +39,7 @@ beforeEach(() => {
 test("普通区域屏蔽系统右键菜单，编辑框放行，卡片仍有程序菜单", async () => {
   mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   const nav = screen.getByRole("navigation", { name: "主导航" });
   expect(fireEvent.contextMenu(nav)).toBe(false);
   expect(screen.queryByRole("menu")).toBeNull();
@@ -80,6 +81,7 @@ test("显示版本、数据与日志目录，深浅主题可切换", async () =>
     { shouldMockEvents: true },
   );
   const { unmount } = render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   expect(
     await screen.findByRole("heading", { name: "本子管理器 v9.9.9-test" }),
   ).toBeTruthy();
@@ -434,6 +436,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   );
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
   const drawer = await screen.findByRole("dialog", { name: "作品详情" });
   const input = await within(drawer).findByRole("combobox", {
@@ -489,6 +492,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
 test("详情可打开查看器且 Esc 返回详情，离线详情保留封面并禁用打开", async () => {
   mockIPC(createLibraryMock(15, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
   const drawer = await screen.findByRole("dialog", { name: "作品详情" });
   fireEvent.click(await within(drawer).findByRole("button", { name: "打开" }));
@@ -536,6 +540,7 @@ test.each(["starting", "failed", "ready"] as const)(
       },
     );
     render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
     const footer = within(
       screen.getByRole("contentinfo", { name: "后台状态" }),
     );
@@ -590,6 +595,7 @@ test("reset 后作品消失时移除旧详情和打开按钮", async () => {
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
   const drawer = screen.getByRole("dialog", { name: "作品详情" });
   await within(drawer).findByRole("button", { name: "打开" });
@@ -618,6 +624,7 @@ test("评分写入失败时乐观值回滚，并恢复文件夹来源", async ()
   );
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
   const drawer = screen.getByRole("dialog", { name: "作品详情" });
   await within(drawer).findByText("来自文件夹");
@@ -645,6 +652,7 @@ test("评分写入失败时乐观值回滚，并恢复文件夹来源", async ()
 test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", async () => {
   mockIPC(createLibraryMock(10, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   const footer = screen.getByRole("contentinfo", { name: "后台状态" });
   await act(async () => {
@@ -771,6 +779,7 @@ test("空资料库扫描时累加各根目录发现的本数", async () => {
   const first = mock("roots_add", { args: { path: "Z:/合成甲" } }) as RootDto;
   const second = mock("roots_add", { args: { path: "Z:/合成乙" } }) as RootDto;
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("heading", { name: "正在扫描资料库…已发现 0 本" });
   await act(async () => {
     for (const [root, found] of [
