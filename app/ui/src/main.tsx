@@ -4,6 +4,24 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import type { PreviewCover } from "./components/Cover";
 
+const scrollTimers = new WeakMap<Element, number>();
+document.addEventListener(
+  "scroll",
+  ({ target }) => {
+    if (!(target instanceof Element) || target.closest(".viewer")) return;
+    target.setAttribute("data-scrolling", "");
+    window.clearTimeout(scrollTimers.get(target));
+    scrollTimers.set(
+      target,
+      window.setTimeout(() => {
+        target.removeAttribute("data-scrolling");
+        scrollTimers.delete(target);
+      }, 1000),
+    );
+  },
+  true,
+);
+
 function render(preview?: PreviewCover, warning?: string | null) {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>

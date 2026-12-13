@@ -1,19 +1,17 @@
 .gallery-lookup {
-  width: min(620px, 92vw);
+  width: min(560px, 92vw);
   max-height: 85vh;
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.gallery-lookup .modal-content {
-  padding: 22px;
-}
+
 .gallery-lookup fieldset {
   border: none;
   padding: 0;
   margin: 12px 0;
   min-width: 0;
 }
-.gallery-lookup button {
+.gallery-lookup button:not(.dialog-actions button) {
   margin: 4px 6px 4px 0;
 }
 .gallery-lookup button[aria-pressed="true"] {
@@ -22,15 +20,20 @@
   text-underline-offset: 4px;
 }
 .gallery-lookup input:not([type="radio"]) {
-  width: 80%;
+  width: 100%;
   margin: 10px 4px 10px 0;
 }
 .gallery-lookup label {
   display: flex;
-  gap: 12px;
+  gap: 6px;
   align-items: center;
   padding: 10px;
   cursor: pointer;
+}
+.gallery-lookup label span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .gallery-lookup label:has(:checked) {
   background: color-mix(in srgb, currentColor 9%, transparent);

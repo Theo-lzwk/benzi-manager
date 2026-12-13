@@ -30,6 +30,21 @@ const labels = {
 } satisfies Record<DuplicateKind, string>;
 const kinds = Object.keys(labels) as DuplicateKind[];
 
+function memberPath(member: DuplicateMember) {
+  return member.rootName + " / " + displayPath(member.relPath);
+}
+
+function DeletePath({ path }: { path: string }) {
+  // 让浏览器按可用宽度省略前半段，保留文件名末尾。
+  const chars = Array.from(path);
+  return (
+    <small className="delete-path" title={path}>
+      <span>{chars.slice(0, -14).join("")}</span>
+      {chars.slice(-14).join("")}
+    </small>
+  );
+}
+
 export function DuplicatesPage({
   groups,
   store,
@@ -169,8 +184,8 @@ export function DuplicatesPage({
               ...m.attributes,
             ].join(" · ")}
           </p>
-          <p>
-            {m.rootName} / {displayPath(m.relPath)}
+          <p className="member-path" title={memberPath(m)}>
+            {memberPath(m)}
           </p>
           <p>
             加入于 {displayDate(m.addedAt)} ·{" "}
@@ -261,17 +276,12 @@ export function DuplicatesPage({
           onConfirm={() => void trash(target)}
           message={
             <>
-              <strong style={{ overflowWrap: "anywhere" }}>
-                {target.title}
-              </strong>
-              <br />
-              <span style={{ overflowWrap: "anywhere" }}>
-                {target.rootName} / {displayPath(target.relPath)}
-              </span>
-              <br />
-              {displaySize(target.sizeBytes)} · {target.pageCount} 页<br />
-              文件会移到 Windows 回收站，可以在回收站里还原。
-              <br />
+              <strong className="delete-title">{target.title}</strong>
+              <DeletePath path={memberPath(target)} />
+              <div>
+                {displaySize(target.sizeBytes)} · {target.pageCount} 页
+              </div>
+              <p>文件会移到 Windows 回收站，可以在回收站里还原。</p>
               <label>
                 <input
                   type="checkbox"

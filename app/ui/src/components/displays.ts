@@ -37,7 +37,6 @@ export function displayDate(value: number | null) {
 }
 export function displaySize(bytes: number) {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + " GB";
-  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + " MB";
-  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
-  return bytes + " B";
+  const mb = bytes / 1024 ** 2;
+  return mb < 0.1 ? "<0.1 MB" : mb.toFixed(1) + " MB";
 }
