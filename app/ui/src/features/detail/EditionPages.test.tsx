@@ -66,11 +66,13 @@ function Detail({ id }: { id: number }) {
   );
 }
 
-async function mount() {
+async function mount(previewDelay = 0) {
   vi.useFakeTimers();
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(120);
   const invoke = vi.fn(async (name: string) => {
     expect(name).toBe("edition_preview");
+    if (previewDelay)
+      await new Promise((resolve) => setTimeout(resolve, previewDelay));
     return { pageCount: 5, rev: "1" };
   });
   mockIPC(invoke);
@@ -112,6 +114,17 @@ test("默认三秒才预加载，按页序最多并发两张，失败继续，�
   vi.advanceTimersByTime(30000);
   expect(requests).toHaveLength(4);
   expect(invoke.mock.calls.map(([name]) => name)).toEqual(["edition_preview"]);
+});
+
+test("等待版本信息的时间计入详情页停留时间", async () => {
+  const { requests } = await mount(2000);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+  vi.advanceTimersByTime(999);
+  expect(requests).toHaveLength(0);
+  vi.advanceTimersByTime(1);
+  expect(requests).toHaveLength(2);
 });
 
 test("关闭时不预加载", async () => {
