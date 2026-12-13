@@ -111,14 +111,26 @@ pub fn trash(
         (SELECT 1 FROM editions WHERE work_id=?1)",
         [work],
     )? != 0;
-    bin.recycle(&target).map_err(|e| match e.kind() {
-        io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock => {
-            DbError::Recycle(ErrorCode::Busy, "文件被占用，请关闭后重试")
+    if let Err(e) = bin.recycle(&target) {
+        let status = e.raw_os_error().unwrap_or_default() as u32;
+        if matches!(target.symlink_metadata(),Err(err) if err.kind()==io::ErrorKind::NotFound)
+            && root.is_dir()
+        {
+            log::warn!("回收返回失败但原路径已不存在，按成功更新索引，状态码 0x{status:08X}");
+            return Ok((work, removed));
         }
-        _ => DbError::Recycle(
-            ErrorCode::Io,
-            "无法移到回收站，请检查文件是否被占用或磁盘是否支持回收站",
-        ),
-    })?;
+        return Err(match e.kind() {
+            _ if status == 0x80070020 => {
+                DbError::Recycle(ErrorCode::Busy, "文件被占用，请关闭后重试")
+            }
+            io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock => {
+                DbError::Recycle(ErrorCode::Busy, "文件被占用，请关闭后重试")
+            }
+            _ => DbError::Recycle(
+                ErrorCode::Io,
+                "无法移到回收站，请检查文件是否被占用或磁盘是否支持回收站",
+            ),
+        });
+    }
     Ok((work, removed))
 }

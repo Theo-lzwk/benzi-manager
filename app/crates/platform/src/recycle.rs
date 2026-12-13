@@ -7,6 +7,21 @@ pub trait Recycle {
     fn recycle(&self, path: &Path) -> io::Result<()>;
 }
 
+#[cfg(any(windows, test))]
+fn succeeded(status: i32, aborted: bool, missing: bool) -> bool {
+    status >= 0 && !aborted && missing
+}
+
+#[test]
+fn recycle_status() {
+    for code in [0, 1, 0x00270008] {
+        assert!(succeeded(code, false, true));
+        assert!(!succeeded(code, true, true));
+        assert!(!succeeded(code, false, false));
+    }
+    assert!(!succeeded(0x80004004u32 as i32, false, true));
+}
+
 /// Windows Shell 回收站。
 pub struct SystemRecycle;
 
@@ -23,6 +38,7 @@ impl Recycle for SystemRecycle {
             Win32::{System::Com::*, UI::Shell::*},
         };
         // Shell 使用普通盘符路径。拒绝会被 Win32 重新解释的名字和网络路径。
+        let original = path;
         let path = path
             .to_str()
             .and_then(|p| p.strip_prefix(r"\\?\"))
@@ -36,7 +52,7 @@ impl Recycle for SystemRecycle {
         // 析构。name 在创建 Shell 项期间有效，只提交一个项目且不递归解析联接点。
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-            let result = (|| -> windows::core::Result<bool> {
+            let result = (|| -> windows::core::Result<(i32, bool)> {
                 let item: IShellItem = SHCreateItemFromParsingName(&name, None)?;
                 let op: IFileOperation =
                     CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
@@ -56,16 +72,16 @@ impl Recycle for SystemRecycle {
                 let aborted = op.GetAnyOperationsAborted()?.as_bool();
                 let status =
                     windows_core::HRESULT(outcome.load(std::sync::atomic::Ordering::Acquire));
-                status.ok()?;
-                Ok(!aborted && status.0 == 0)
+                Ok((status.0, aborted))
             })();
             CoUninitialize();
-            match result {
-                Ok(true) => Ok(()),
-                Err(e) if e.code().0 as u32 == 0x80070020 => {
-                    Err(io::ErrorKind::ResourceBusy.into())
-                }
-                _ => Err(io::ErrorKind::Other.into()),
+            let (status, aborted) = result.unwrap_or_else(|e| (e.code().0, true));
+            let missing =
+                matches!(original.symlink_metadata(),Err(e) if e.kind()==io::ErrorKind::NotFound);
+            if succeeded(status, aborted, missing) {
+                Ok(())
+            } else {
+                Err(io::Error::from_raw_os_error(status))
             }
         }
     }

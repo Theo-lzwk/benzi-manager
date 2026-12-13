@@ -350,6 +350,21 @@ mod recycling {
         assert!(f.list().is_empty());
     }
     #[test]
+    fn failed_status_after_move_commits() {
+        struct Moved;
+        impl Recycle for Moved {
+            fn recycle(&self, path: &Path) -> io::Result<()> {
+                fs::rename(path, path.with_extension("moved"))?;
+                Err(io::Error::from_raw_os_error(0x80004004u32 as i32))
+            }
+        }
+        let f = fixture();
+        let path = f._dir.path().to_owned();
+        f.db.write(move |tx| recycle::trash(tx, EditionId(1), |_| Some(path), &Moved))
+            .unwrap();
+        assert_eq!(counts(&f), (2, 2));
+    }
+    #[test]
     fn busy_rolls_back() {
         let f = fixture();
         let bin = Bin(Default::default(), true);

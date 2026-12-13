@@ -1,0 +1,2 @@
+ALTER TABLE page_hashes ADD COLUMN starts_z INTEGER;
+ALTER TABLE page_hashes ADD COLUMN qr INTEGER;

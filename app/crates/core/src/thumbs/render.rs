@@ -195,15 +195,19 @@ pub(super) fn cached_hash(bytes: &[u8]) -> Result<i64, ThumbError> {
 
 /// 从原页计算与封面相同的 64 位差值哈希。
 pub fn page_hash(bytes: &[u8]) -> Result<i64, ThumbError> {
+    Ok(dhash(DynamicImage::ImageRgb8(page_rgb(bytes)?)))
+}
+
+pub(crate) fn page_rgb(bytes: &[u8]) -> Result<image::RgbImage, ThumbError> {
     let mime = ImageMime::detect(bytes).ok_or(ThumbError::Unsupported)?;
     let image = composite_white(decode(bytes, mime)?);
     let orientation = (mime == ImageMime::Jpeg)
         .then(|| jpeg_orientation(bytes))
         .flatten();
-    Ok(dhash(DynamicImage::ImageRgb8(orient(image, orientation))))
+    Ok(orient(image, orientation))
 }
 
-fn dhash(image: DynamicImage) -> i64 {
+pub(crate) fn dhash(image: DynamicImage) -> i64 {
     let gray = image.into_luma8();
     let small = image::imageops::resize(&gray, 9, 8, image::imageops::FilterType::Triangle);
     let mut bits = 0u64;
