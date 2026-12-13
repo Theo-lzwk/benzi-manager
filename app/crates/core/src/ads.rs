@@ -467,7 +467,14 @@ pub fn check(
                 Err(code) => {
                     failure = Some(code);
                     unreadable.push(p);
-                    normal = 0;
+                    // 早停后仍读指纹，解码失败不能重新开启探测。人工否决无需解码。
+                    if p >= first && normal < 3 {
+                        if rules.manual.get(&p) == Some(&false) {
+                            normal += 1;
+                        } else {
+                            normal = 0;
+                        }
+                    }
                     continue;
                 }
             };
