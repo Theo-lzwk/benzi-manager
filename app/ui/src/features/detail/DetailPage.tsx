@@ -209,8 +209,14 @@ export function DetailPage({
   return (
     <section className="content-page detail-page" aria-label="作品详情">
       <header className="page-heading">
-        <button type="button" onClick={close}>
-          返回
+        <button
+          className="detail-back"
+          type="button"
+          title="返回"
+          aria-label="返回"
+          onClick={close}
+        >
+          <Icon name="arrowLeft" width="24" height="24" />
         </button>
         <h2>作品详情</h2>
       </header>

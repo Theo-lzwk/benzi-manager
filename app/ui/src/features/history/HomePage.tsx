@@ -11,8 +11,11 @@ import {
   type HistoryEntry,
   type HistoryCursor,
   type WorkId,
+  type WorkCard,
   type EditionId,
 } from "../../ipc";
+import { WorkMenu } from "../library/WorkMenu";
+import type { MenuAnchor } from "../../components/ContextMenu";
 import { Tile } from "../library/LibraryPage";
 import { TILE_WIDTH, TILE_GAP } from "../../components/VirtualGrid";
 import { useWorkClicks } from "../../components/useWorkClicks";
@@ -27,6 +30,7 @@ type Props = {
   refresh: number;
   showLibrary: () => void;
   showHistory: () => void;
+  openPage: (id: WorkId) => void;
   open: (id?: WorkId) => void;
   openViewer: (id: EditionId, title: string) => void;
 };
@@ -83,8 +87,11 @@ function RecentWorks({
   showHistory,
   showLibrary,
   open,
+  openPage,
   openViewer,
 }: Props) {
+  const [menu, setMenu] = useState<{ card: WorkCard; anchor: MenuAnchor }>();
+  const closeMenu = useCallback(() => setMenu(undefined), []);
   const section = useRef<HTMLElement>(null);
   const [columns, setColumns] = useState(4);
   const [now, setNow] = useState(Date.now);
@@ -127,6 +134,15 @@ function RecentWorks({
   });
   return (
     <section ref={section}>
+      {menu && (
+        <WorkMenu
+          card={menu.card}
+          anchor={menu.anchor}
+          close={closeMenu}
+          open={() => openPage(menu.card.id)}
+          read={() => openViewer(menu.card.primaryEditionId, menu.card.title)}
+        />
+      )}
       <div className="page-heading">
         <h2>最近看过</h2>
         <button className="history-link" type="button" onClick={showHistory}>
@@ -165,6 +181,18 @@ function RecentWorks({
                     e.preventDefault();
                     clicks.open(card.id);
                   }
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  clicks.cancel();
+                  setMenu({
+                    card,
+                    anchor: {
+                      x: event.clientX,
+                      y: event.clientY,
+                      trigger: event.currentTarget,
+                    },
+                  });
                 }}
                 onClick={(e) => clicks.click(e, card.id)}
                 onDoubleClick={(e) => clicks.doubleClick(e, card.id)}

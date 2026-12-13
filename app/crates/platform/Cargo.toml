@@ -11,6 +11,7 @@ thiserror = "=2.0.21"
 windows-core = "=0.62.2"
 windows = { version = "=0.62.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_System_Com",
     "Win32_UI_Shell",
     "Win32_Security",

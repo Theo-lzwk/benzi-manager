@@ -186,7 +186,8 @@ test("末尾页最多等两秒，迟到的检查仍会隐藏广告", async () =>
   });
   await open(12, null, 13, false, false, false, [], check);
   await act(() => vi.advanceTimersByTimeAsync(1999));
-  expect(screen.getByText("正在检查广告页…")).toBeTruthy();
+  expect(screen.queryByText("正在检查广告页…")).toBeNull();
+  expect(screen.getByText("正在加载页面…").className).toBe("viewer-loading");
   await act(() => vi.advanceTimersByTimeAsync(1));
   expect(screen.queryByText("正在检查广告页…")).toBeNull();
   await act(async () => finish([12]));
@@ -228,12 +229,12 @@ test("取消广告标记立即生效，失败时恢复原标记", async () => {
   await open(0, null, 8, false, false, false, [1], undefined, save);
   fireEvent.click(viewOption("显示广告页"));
   press("ArrowRight");
-  expect(screen.getByText("广告")).toBeTruthy();
+  expect(screen.getByText("广告").className).toBe("viewer-ad-badge");
   press("a");
   expect(screen.queryByText("广告")).toBeNull();
   expect(screen.queryByText("正在检查广告页…")).toBeNull();
   await act(async () => fail(new Error("保存失败")));
-  expect(screen.getByText("广告")).toBeTruthy();
+  expect(screen.getByText("广告").className).toBe("viewer-ad-badge");
 });
 
 test("检查期间手动标记后仍隐藏后台新识别的其他广告", async () => {
@@ -266,7 +267,7 @@ test("跳过广告、原始页收藏、页面列表和 A 切换标记", async ()
   fireEvent.click(viewOption("显示广告页"));
   expectPage(3);
   press("ArrowLeft");
-  expect(screen.getByText("广告")).toBeTruthy();
+  expect(screen.getByText("广告").className).toBe("viewer-ad-badge");
   await act(async () => press("A"));
   expect(invoke).toHaveBeenCalledWith("ads_unmark", {
     args: { editionId, page: 1 },
@@ -276,7 +277,7 @@ test("跳过广告、原始页收藏、页面列表和 A 切换标记", async ()
   expect(invoke).toHaveBeenCalledWith("ads_mark", {
     args: { editionId, page: 1 },
   });
-  expect(screen.getByText("广告")).toBeTruthy();
+  expect(screen.getByText("广告").className).toBe("viewer-ad-badge");
   fireEvent.click(viewOption("显示广告页"));
   expect(screen.getByText("[2/7]")).toBeTruthy();
 });
