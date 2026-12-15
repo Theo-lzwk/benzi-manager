@@ -509,6 +509,32 @@ fn remove_ads_commits_only_recycled_pages() {
     assert!(run(1).is_err());
     assert_eq!(edition().file.page_count, 4);
     assert_eq!(db.read(|c| ads::pages(c, id)).unwrap().len(), 2);
+
+    // 只改一张中间页，保留大小和目录时间，不会改变扫描的抽样指纹。
+    let changed = folder.join("2.png");
+    let original_time = fs::metadata(&changed).unwrap().modified().unwrap();
+    let change = |byte, modified| {
+        fs::write(&changed, [byte]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&changed)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    };
+    change(9u8, original_time + std::time::Duration::from_secs(10));
+    assert_eq!(
+        benzi_core::fingerprint::folder_fp(&folder).unwrap(),
+        before.fingerprint.unwrap().bytes
+    );
+    assert_eq!(
+        run(0).unwrap_err().code(),
+        benzi_core::error::ErrorCode::Conflict
+    );
+    assert_eq!(fs::read(&changed).unwrap(), [9]);
+    assert!(!root.join("1.png").exists());
+    change(2, original_time);
+
     assert!(run(2).unwrap().result().unwrap_err().contains("1 / 2"));
     assert_eq!(fs::read(root.join("1.png")).unwrap(), [1]);
     assert_eq!(edition().file.page_count, 3);
