@@ -76,17 +76,23 @@ test("WebView 仅解码一次，复用缩小后的 data URL", async () => {
   writeUiPref("diag.perfEnabled", "true");
   vi.stubGlobal("isTauri", true);
   const decode = vi.fn(async () => {});
+  const removed = vi.fn();
+  let loadOnSet = true;
+  let finishLoading: (() => void) | undefined;
   vi.stubGlobal(
     "Image",
     class {
       naturalWidth = 1000;
       naturalHeight = 1500;
-      onload?: () => void;
+      onload: (() => void) | null = null;
       set src(_value: string) {
-        this.onload?.();
+        finishLoading = () => this.onload?.();
+        if (loadOnSet) finishLoading();
       }
       decode = decode;
-      removeAttribute() {}
+      removeAttribute() {
+        removed(this.onload);
+      }
     },
   );
   const drawImage = vi.fn();
@@ -112,6 +118,17 @@ test("WebView 仅解码一次，复用缩小后的 data URL", async () => {
     counts: { cacheHits: 1, cacheMisses: 1 },
     decodeMs: { count: 1 },
   });
+  writeUiPref("diag.perfEnabled", "true");
+  loadOnSet = false;
+  const inFlight = acquireThumb(page(2)).result;
+  resetPerfStats();
+  finishLoading!();
+  await inFlight;
+  expect(JSON.parse(buildPerfSummary())).toMatchObject({
+    fetchMs: { count: 0 },
+    decodeMs: { count: 0 },
+  });
+  expect(removed).toHaveBeenLastCalledWith(null);
   expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 224, 336);
   expect(fetch).not.toHaveBeenCalled();
 });

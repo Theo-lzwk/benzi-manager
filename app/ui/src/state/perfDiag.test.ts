@@ -48,6 +48,23 @@ test("每项仅保留最近 500 条，暂停保留数据，重置丢弃在途样
   expect(summary().decodeMs).toEqual(empty);
   expect(summary().counts.cancels).toBe(0);
 });
+test("时钟读数相同也丢弃重置或停用前开始的计时", () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(10);
+  writeUiPref("diag.perfEnabled", "true");
+  const beforeReset = perfStart();
+  resetPerfStats();
+  const beforePause = perfStart();
+  writeUiPref("diag.perfEnabled", "false");
+  writeUiPref("diag.perfEnabled", "true");
+  const current = perfStart();
+  clock.mockReturnValue(20);
+  elapsedPerf("queueMs", beforeReset);
+  elapsedPerf("fetchMs", beforePause);
+  elapsedPerf("displayMs", current);
+  expect(summary().queueMs).toEqual(empty);
+  expect(summary().fetchMs).toEqual(empty);
+  expect(summary().displayMs).toEqual({ count: 1, p50: 10, p95: 10, max: 10 });
+});
 test("摘要严格限定字段，不读标题、路径、文件名、网址和令牌", () => {
   const secret =
     "合成标题 C:\\mock\\sample.jpg https://example.invalid/?token=private";

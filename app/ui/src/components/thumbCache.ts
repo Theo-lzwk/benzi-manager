@@ -1,4 +1,10 @@
-import { countPerf, perfStart, elapsedPerf } from "../state/perfDiag";
+import {
+  countPerf,
+  perfStart,
+  elapsedPerf,
+  isCurrentPerfTimer,
+  type PerfTimer,
+} from "../state/perfDiag";
 import { EVENTS, onEvent, type LibraryChanged, type WorkId } from "../ipc";
 
 function isTauri() {
@@ -76,10 +82,11 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
     signal.addEventListener("abort", cancel);
     try {
       // 协议图片的 load 是可观察的拉取边界，剩余解码与画布转码合并统计。
-      let loaded: number | undefined;
+      let loaded: PerfTimer | undefined;
       if (started !== undefined)
         image.onload = () => {
-          if (signal.aborted) return;
+          image.onload = null;
+          if (signal.aborted || !isCurrentPerfTimer(started)) return;
           elapsedPerf("fetchMs", started);
           loaded = perfStart();
         };
@@ -101,6 +108,7 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
       elapsedPerf("decodeMs", loaded ?? started);
       return url;
     } finally {
+      if (started !== undefined) image.onload = null;
       signal.removeEventListener("abort", cancel);
       cancel();
     }

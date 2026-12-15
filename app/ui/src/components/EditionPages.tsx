@@ -2,7 +2,8 @@ import {
   perfStart,
   elapsedPerf,
   recordPerf,
-  isPerfDiagEnabled,
+  isCurrentPerfTimer,
+  type PerfTimer,
 } from "../state/perfDiag";
 import {
   useCallback,
@@ -42,14 +43,16 @@ function Thumbnail({
     const load = () => {
       if (!active || request) return;
       const started = perfStart();
-      if (started !== undefined)
-        image.onload = () => {
-          if (active) elapsedPerf("displayMs", started);
-        };
       request = acquireThumb({ src, size, workId });
       void request.result.then(
         (url) => {
-          if (active) image.src = url;
+          if (!active) return;
+          if (isCurrentPerfTimer(started))
+            image.onload = () => {
+              image.onload = null;
+              elapsedPerf("displayMs", started);
+            };
+          image.src = url;
         },
         () => {
           if (active) image.dataset.failed = "true";
@@ -137,10 +140,10 @@ function PreviewGrid({
     if (!expanded || mode !== "detail") return;
     let frame: number | undefined;
     let last: number | undefined;
-    let until = 0;
+    let scrolling: PerfTimer | undefined;
     function sample(now: number) {
       frame = undefined;
-      if (!isPerfDiagEnabled() || now > until) {
+      if (!isCurrentPerfTimer(scrolling) || now - scrolling.time > 100) {
         last = undefined;
         return;
       }
@@ -150,15 +153,16 @@ function PreviewGrid({
     }
     // 网格随外层详情容器滚动，捕获其祖先的滚动事件。
     function scroll(event: Event) {
+      const started = perfStart();
       if (
-        !isPerfDiagEnabled() ||
+        !started ||
         !(event.target instanceof Node) ||
         !event.target.contains(grid.current)
       )
         return;
-      const now = performance.now();
-      if (now > until) last = undefined;
-      until = now + 100;
+      if (!isCurrentPerfTimer(scrolling) || started.time - scrolling.time > 100)
+        last = undefined;
+      scrolling = started;
       if (frame === undefined) frame = requestAnimationFrame(sample);
     }
     document.addEventListener("scroll", scroll, true);
