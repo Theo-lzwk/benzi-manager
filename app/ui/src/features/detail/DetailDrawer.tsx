@@ -15,6 +15,10 @@ import type { LibraryStore } from "../../state/libraryStore";
 
 import { writeUiPref } from "../../state/uiPrefs";
 import { useResource } from "../../state/useResource";
+import {
+  decideSuggestions,
+  useSuggestionAction,
+} from "../suggestions/suggestionActions";
 import { tagNames } from "./tagNames";
 
 function useSummaryAds(currentId: EditionId | undefined, refresh: number) {
@@ -53,7 +57,23 @@ export function DetailDrawer({
   preview?: PreviewCover;
 }) {
   const load = useCallback(() => commands.workGet({ workId }), [workId]);
-  const { value: detail, error } = useResource(load, refresh);
+  const { value: detail, error, reload } = useResource(load, refresh);
+  const loadSuggestions = useCallback(
+    () => commands.suggestionsForWork({ workId }),
+    [workId],
+  );
+  const suggestions = useResource(loadSuggestions, refresh);
+  const action = useSuggestionAction();
+  function decide(id: number, accept: boolean) {
+    void action.run(
+      () => decideSuggestions([id], accept),
+      1,
+      () => {
+        suggestions.reload();
+        reload();
+      },
+    );
+  }
   const card = detail?.card;
   const current = detail?.editions.find(
     (e) => e.id === (editionId ?? card?.primaryEditionId),
@@ -108,7 +128,7 @@ export function DetailDrawer({
                     : detail.tags.map(({ tag }) => (
                         <button
                           key={tag.id}
-                          className="library-link"
+                          className="tag library-link"
                           aria-label={"筛选标签 " + tag.name}
                           onClick={() => onFilterTag(tag)}
                         >
@@ -120,6 +140,31 @@ export function DetailDrawer({
                       ))}
                 </dd>
               </dl>
+              {!!suggestions.value?.length && (
+                <ul className="suggestion-tags" aria-label="建议标签">
+                  {suggestions.value.map(({ id, namespace, name }) => (
+                    <li className="tag automatic" key={id}>
+                      <span>
+                        {tagNames[namespace]}：{name}
+                      </span>
+                      <button
+                        disabled={action.busy}
+                        aria-label={"接受建议 " + name}
+                        onClick={() => decide(id, true)}
+                      >
+                        接受
+                      </button>
+                      <button
+                        disabled={action.busy}
+                        aria-label={"忽略建议 " + name}
+                        onClick={() => decide(id, false)}
+                      >
+                        忽略
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
           {current?.status === "ok" ? (
@@ -132,6 +177,7 @@ export function DetailDrawer({
                 key={current.id}
                 id={current.id}
                 mode="summary"
+                refresh={refresh}
                 preview={preview}
                 ads={ads.value.pages}
                 open={(page) => {
