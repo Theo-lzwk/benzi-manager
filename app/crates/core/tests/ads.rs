@@ -457,6 +457,7 @@ fn qr_modes_and_filename_exceptions() {
 fn remove_ads_checks_archive_and_folder() {
     use benzi_core::{
         ad_removal::{execute, preview},
+        error::ErrorCode,
         pages::zip_index,
     };
     use std::{io::Write, path::PathBuf};
@@ -468,7 +469,7 @@ fn remove_ads_checks_archive_and_folder() {
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("library");
-    let folder = root.join("folder");
+    let folder = root.join("合成目录");
     let bin = temp.path().join("bin");
     fs::create_dir_all(&folder).unwrap();
     fs::create_dir(&bin).unwrap();
@@ -506,7 +507,19 @@ fn remove_ads_checks_archive_and_folder() {
     let books = ids(&db);
     assert_eq!(books.len(), 2);
     for id in books {
-        db.write(move |tx| ads::mark(tx, id, 1, 42)).unwrap();
+        db.write(move |tx| {
+            ads::mark(tx, id, 1, 42)?;
+            editions::set_progress(
+                tx,
+                editions::Progress {
+                    edition_id: id,
+                    page: 2,
+                    page_count: 3,
+                    updated_at: 42,
+                },
+            )
+        })
+        .unwrap();
         let plan = db.read(|c| preview(c, id, |_| Some(root.clone()))).unwrap();
         let run = |p, failed: bool| {
             let mount = root.clone();
@@ -521,7 +534,14 @@ fn remove_ads_checks_archive_and_folder() {
         stale.pages = vec![0];
         assert!(run(stale, false).is_err());
         if !plan.folder {
-            assert!(db.read(|c| preview(c, id, |_| None)).is_err());
+            let offline = plan.clone();
+            let recycle = Bin(bin.clone());
+            let err = db
+                .write(move |tx| execute(tx, offline, |_| None, &recycle))
+                .unwrap_err();
+            assert_eq!(err.code(), ErrorCode::RootOffline);
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            assert!(!tmp.exists());
             assert!(run(plan.clone(), true).is_err());
             assert!(!tmp.exists());
             assert_eq!(fs::read(&archive).unwrap(), before);
@@ -541,8 +561,12 @@ fn remove_ads_checks_archive_and_folder() {
                 Ok(())
             })
             .unwrap();
-            assert!(run(plan.clone(), false).is_err());
+            assert_eq!(
+                run(plan.clone(), false).unwrap_err().code(),
+                ErrorCode::InvalidArgument
+            );
             assert_eq!(fs::read(&other).unwrap(), before);
+            assert!(!root.join("archive.rar.benzi-tmp").exists());
             fs::rename(&other, &archive).unwrap();
             db.write(move |tx| {
                 tx.execute(
@@ -552,14 +576,22 @@ fn remove_ads_checks_archive_and_folder() {
                 Ok(())
             })
             .unwrap();
-            let saved = temp.path().join("saved");
-            fs::rename(&archive, &saved).unwrap();
-            fs::write(&archive, b"changed").unwrap();
-            assert!(run(plan.clone(), false).is_err());
-            assert_eq!(fs::read(&archive).unwrap(), b"changed");
+            let mut changed = before.clone();
+            let scanned_mtime = fs::metadata(&archive).unwrap().modified().unwrap();
+            let comment_len = changed.len() - 2;
+            changed[comment_len..].copy_from_slice(&1u16.to_le_bytes());
+            changed.push(b'x');
+            fs::write(&archive, &changed).unwrap();
+            assert_eq!(
+                run(plan.clone(), false).unwrap_err().code(),
+                ErrorCode::Conflict
+            );
+            assert_eq!(fs::read(&archive).unwrap(), changed);
             assert!(!tmp.exists());
-            fs::rename(&archive, temp.path().join("changed")).unwrap();
-            fs::rename(saved, &archive).unwrap();
+            fs::write(&archive, &before).unwrap();
+            let file = fs::File::options().write(true).open(&archive).unwrap();
+            file.set_modified(scanned_mtime).unwrap();
+            drop(file);
             let copy = zip_index(&archive).unwrap();
             run(plan.clone(), false).unwrap();
             assert_eq!(fs::read(bin.join("archive.cbz")).unwrap(), before);
@@ -588,6 +620,8 @@ fn remove_ads_checks_archive_and_folder() {
         }
         let e = db.read(|c| editions::get(c, id)).unwrap().unwrap();
         assert_eq!(e.file.page_count, 2);
+        let progress = db.read(|c| editions::get_progress(c, id)).unwrap().unwrap();
+        assert_eq!((progress.page, progress.page_count), (1, 2));
         assert!(db.read(|c| ads::pages(c, id)).unwrap().is_empty());
     }
 }

@@ -483,7 +483,11 @@ export function Viewer({
       setSavingBookmark(false);
     }
   }
-  const result = usePageInfo(editionId, firstPage, !!count);
+  const result = usePageInfo(
+    editionId,
+    firstPage,
+    count ? edition?.rev : undefined,
+  );
   const image = () =>
     stage.current?.querySelector<HTMLImageElement>(
       ".viewer-page:first-child img",
@@ -694,6 +698,16 @@ export function Viewer({
     ++adRevision.current;
     setAds(new Set());
     const updated = await commands.editionPreview({ editionId });
+    bookmarks.update((items) =>
+      items
+        .filter(({ page }) => !deleted.includes(page))
+        .map((item) => ({
+          ...item,
+          page: item.page - deleted.filter((page) => page < item.page).length,
+        })),
+    );
+    bookmarks.reload();
+    setLandscapes(new Set());
     const previous = currentPage.current;
     currentPage.current = Math.max(
       0,

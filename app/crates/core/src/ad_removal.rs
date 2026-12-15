@@ -193,6 +193,13 @@ fn replace_archive(
             return Err(BAD);
         }
         if !skip.contains(&i) {
+            // raw copy 不保留加密标记或符号链接类型，保留这些条目时必须中止。
+            if entry.encrypted() || entry.is_symlink() {
+                return Err(DbError::Recycle(
+                    ErrorCode::InvalidArgument,
+                    "压缩包含有无法原样保留的加密或符号链接条目",
+                ));
+            }
             writer.raw_copy_file(entry).map_err(|_| BAD)?;
         }
     }
@@ -213,6 +220,7 @@ fn replace_archive(
         .zip(&result.entries)
     {
         if a.name != b.name
+            || a.is_directory != b.is_directory
             || a.method != b.method
             || a.size != b.size
             || a.compressed_size != b.compressed_size
@@ -363,15 +371,17 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Never;
+    impl Recycle for Never {
+        fn recycle(&self, _: &Path) -> io::Result<()> {
+            panic!("校验失败不可回收")
+        }
+    }
+
     #[test]
     fn outside_names_and_validation_failure() {
         use std::io::Write;
-        struct Never;
-        impl Recycle for Never {
-            fn recycle(&self, _: &Path) -> io::Result<()> {
-                panic!("校验失败不可回收")
-            }
-        }
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().canonicalize().unwrap();
         let path = dir.join("sample.zip");
@@ -406,5 +416,40 @@ mod tests {
         assert!(replace_archive(&plan, &LateError, |_| Ok(())).is_err());
         assert_eq!(before, fs::read(path).unwrap());
         assert!(!dir.join("sample.zip.benzi-tmp").exists());
+    }
+
+    #[test]
+    fn refuses_to_rewrite_encrypted_or_symlink_entries() {
+        use std::io::Write;
+        use zip::{unstable::write::FileOptionsExt, write::SimpleFileOptions};
+
+        for encrypted in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("sample.cbz");
+            let mut zip = ZipWriter::new(File::create_new(&path).unwrap());
+            let options = SimpleFileOptions::default();
+            zip.start_file("1.jpg", options).unwrap();
+            zip.write_all(b"ad").unwrap();
+            if encrypted {
+                zip.start_file("notes.txt", options.with_deprecated_encryption(b"sample"))
+                    .unwrap();
+                zip.write_all(b"synthetic").unwrap();
+            } else {
+                zip.add_symlink("notes.txt", "target.txt", options).unwrap();
+            }
+            drop(zip.finish().unwrap());
+            let before = fs::read(&path).unwrap();
+            let plan = Plan {
+                id: EditionId(1),
+                path: path.clone(),
+                pages: vec![0],
+                folder: false,
+                revision: String::new(),
+            };
+            let err = replace_archive(&plan, &Never, |_| Ok(())).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::InvalidArgument);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(!temp.path().join("sample.cbz.benzi-tmp").exists());
+        }
     }
 }
