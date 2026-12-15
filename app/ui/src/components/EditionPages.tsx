@@ -1,4 +1,11 @@
 import {
+  perfStart,
+  elapsedPerf,
+  recordPerf,
+  isCurrentPerfTimer,
+  type PerfTimer,
+} from "../state/perfDiag";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -35,10 +42,17 @@ function Thumbnail({
     let request: ReturnType<typeof acquireThumb> | undefined;
     const load = () => {
       if (!active || request) return;
+      const started = perfStart();
       request = acquireThumb({ src, size, workId });
       void request.result.then(
         (url) => {
-          if (active) image.src = url;
+          if (!active) return;
+          if (isCurrentPerfTimer(started))
+            image.onload = () => {
+              image.onload = null;
+              elapsedPerf("displayMs", started);
+            };
+          image.src = url;
         },
         () => {
           if (active) image.dataset.failed = "true";
@@ -62,6 +76,7 @@ function Thumbnail({
     return () => {
       active = false;
       observer?.disconnect();
+      image.onload = null;
       request?.release();
       image.removeAttribute("src");
     };
@@ -121,6 +136,41 @@ function PreviewGrid({
 }: PagesProps & { edition: OpenEditionResult; enteredAt: number }) {
   const [expanded, setExpanded] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!expanded || mode !== "detail") return;
+    let frame: number | undefined;
+    let last: number | undefined;
+    let scrolling: PerfTimer | undefined;
+    function sample(now: number) {
+      frame = undefined;
+      if (!isCurrentPerfTimer(scrolling) || now - scrolling.time > 100) {
+        last = undefined;
+        return;
+      }
+      if (last !== undefined) recordPerf("scrollFrameMs", now - last);
+      last = now;
+      frame = requestAnimationFrame(sample);
+    }
+    // 网格随外层详情容器滚动，捕获其祖先的滚动事件。
+    function scroll(event: Event) {
+      const started = perfStart();
+      if (
+        !started ||
+        !(event.target instanceof Node) ||
+        !event.target.contains(grid.current)
+      )
+        return;
+      if (!isCurrentPerfTimer(scrolling) || started.time - scrolling.time > 100)
+        last = undefined;
+      scrolling = started;
+      if (frame === undefined) frame = requestAnimationFrame(sample);
+    }
+    document.addEventListener("scroll", scroll, true);
+    return () => {
+      document.removeEventListener("scroll", scroll, true);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [expanded, mode]);
   const [columns, setColumns] = useState(3);
   const gap = mode === "summary" ? 6 : 8;
   const minWidth = mode === "summary" ? 86 : 112;

@@ -1,3 +1,4 @@
+import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
 import { SettingsSearch } from "./SettingsSearch";
 import { useId, useState } from "react";
 import { displayPath } from "../components/displays";
@@ -78,6 +79,7 @@ function PrefSwitch({
   description,
 }: {
   name:
+    | "diag.perfEnabled"
     | "ads.confirmDelete"
     | "duplicates.confirmDelete"
     | "display.fullTitles"
@@ -142,7 +144,7 @@ export function SettingsPage({
       setBusy(false);
     }
   }
-  const { report } = useFeedback();
+  const { report, notify } = useFeedback();
   const [confirm, setConfirm] = useState(false);
   const [, setColumns] = useListColumns();
   const logsDirectory =
@@ -151,24 +153,56 @@ export function SettingsPage({
       info.dataDir.replace(/[\\/]+$/, "") +
         (info.dataDir.includes("\\") ? "\\logs" : "/logs"),
     );
+  async function copySummary() {
+    try {
+      await navigator.clipboard.writeText(buildPerfSummary());
+      notify("已复制匿名性能摘要");
+    } catch {
+      report(new Error("复制匿名性能摘要失败，请检查剪贴板权限"));
+    }
+  }
   const logs = (
-    <SettingsRow
-      title="日志文件夹"
-      description={
-        logsDirectory ? (
-          <span className="path">{logsDirectory}</span>
-        ) : (
-          "查看应用日志文件"
-        )
-      }
-    >
-      <button
-        type="button"
-        onClick={() => void commands.appOpenLogs().catch(report)}
+    <>
+      <PrefSwitch
+        name="diag.perfEnabled"
+        label="本地性能诊断"
+        description="仅在本地内存统计耗时与缓存命中，不含标题、路径或文件名，默认关闭。"
+      />
+      <SettingsRow
+        title="性能统计"
+        description="摘要仅包含匿名统计和运行环境信息。"
       >
-        打开日志文件夹
-      </button>
-    </SettingsRow>
+        <button type="button" onClick={copySummary}>
+          复制匿名性能摘要
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            resetPerfStats();
+            notify("已重置性能统计");
+          }}
+        >
+          重置统计
+        </button>
+      </SettingsRow>
+      <SettingsRow
+        title="日志文件夹"
+        description={
+          logsDirectory ? (
+            <span className="path">{logsDirectory}</span>
+          ) : (
+            "查看应用日志文件"
+          )
+        }
+      >
+        <button
+          type="button"
+          onClick={() => void commands.appOpenLogs().catch(report)}
+        >
+          打开日志文件夹
+        </button>
+      </SettingsRow>
+    </>
   );
 
   return (
