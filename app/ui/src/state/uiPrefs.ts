@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { LibraryQuery, TagDto } from "../ipc";
 
 export const uiPrefValues = {
+  "diag.perfEnabled": ["false", "true"],
   theme: ["dark", "light"],
   "sidebar.collapsed": ["false", "true"],
   coverFit: ["crop", "contain"],
@@ -351,7 +352,7 @@ export function resetUiPrefs() {
   listeners.forEach((listener) => listener());
 }
 
-function subscribe(listener: () => void) {
+export function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
