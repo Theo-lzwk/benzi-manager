@@ -29,14 +29,15 @@ function setup(folder: boolean, pages = [1, 4]) {
   vi.spyOn(commands, "adsRemovalPreview").mockResolvedValue(plan);
   const remove = vi.spyOn(commands, "adsRemovePages").mockResolvedValue(2);
   const notify = vi.fn();
+  const onLoad = vi.fn();
   render(
     <FeedbackContext.Provider
       value={{ report: vi.fn(), notify, mountToasts: () => () => {} }}
     >
-      <HiddenAds allowRemoval editionId={3} rev="1" />
+      <HiddenAds allowRemoval editionId={3} rev="1" onLoad={onLoad} />
     </FeedbackContext.Provider>,
   );
-  return { plan, notify, remove };
+  return { plan, notify, remove, onLoad };
 }
 test.each([true, false])(
   "确认路径、页码和回收方式，防止重复提交 %s",
@@ -71,8 +72,8 @@ test.each([true, false])(
   },
 );
 test("无标记不显示按钮", async () => {
-  const { remove } = setup(false, []);
-  await waitFor(() => expect(commands.adsReasons).toHaveBeenCalled());
+  const { remove, onLoad } = setup(false, []);
+  await waitFor(() => expect(onLoad).toHaveBeenCalledWith(3, []));
   expect(screen.queryByText("删除广告页")).toBeNull();
   expect(remove).not.toHaveBeenCalled();
 });

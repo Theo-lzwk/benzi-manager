@@ -7,7 +7,8 @@ use crate::{
     },
     error::{DbError, ErrorCode},
     fingerprint::{self, FP_ALGO},
-    pages, thumbs,
+    pages::{self, PageFile},
+    thumbs,
 };
 use benzi_platform::recycle::Recycle;
 use rusqlite::{params, Connection, Transaction};
@@ -36,12 +37,15 @@ pub struct Plan {
     pub revision: String,
 }
 
-fn snapshot(path: &Path, folder: bool) -> Result<([u8; 16], i64, i64, i64), DbError> {
+fn snapshot(
+    path: &Path,
+    folder_files: Option<&[PageFile]>,
+) -> Result<([u8; 16], i64, i64, i64), DbError> {
     let time = pages::mtime(&path.metadata()?).map_err(|_| CHANGED)?;
-    let (fp, size, count) = if folder {
-        let mut files = pages::list_folder_pages(path).map_err(|_| CHANGED)?;
+    let (fp, size, count) = if let Some(files) = folder_files {
+        // 指纹按文件名排序，回收仍使用同一批图片的阅读顺序。
         (
-            fingerprint::hash_pages(path, &mut files).map_err(|_| CHANGED)?,
+            fingerprint::hash_pages(path, &mut files.to_vec()).map_err(|_| CHANGED)?,
             files.iter().map(|p| p.size as i64).sum(),
             files.len(),
         )
@@ -56,13 +60,13 @@ fn snapshot(path: &Path, folder: bool) -> Result<([u8; 16], i64, i64, i64), DbEr
     Ok((fp, size, count as i64, time))
 }
 
-fn check(path: &Path, e: &Edition, folder: bool) -> Result<(), DbError> {
+fn check(path: &Path, e: &Edition, folder_files: Option<&[PageFile]>) -> Result<(), DbError> {
     let fp = e.fingerprint.ok_or(DbError::Recycle(
         ErrorCode::Busy,
         "版本指纹尚未生成，请等待扫描完成或执行校验",
     ))?;
     if fp.algorithm != FP_ALGO
-        || snapshot(path, folder)?
+        || snapshot(path, folder_files)?
             != (
                 fp.bytes,
                 e.file.size_bytes,
@@ -81,6 +85,26 @@ pub fn preview(
     id: EditionId,
     mount: impl FnOnce(u32) -> Option<PathBuf>,
 ) -> Result<Plan, DbError> {
+    Ok(checked_plan(conn, id, mount)?.plan)
+}
+
+struct CheckedPlan {
+    plan: Plan,
+    edition: Edition,
+    images: Vec<PageFile>,
+}
+
+fn folder_files(path: &Path, folder: bool) -> Result<Option<Vec<PageFile>>, DbError> {
+    folder
+        .then(|| pages::list_folder_pages(path).map_err(|_| CHANGED))
+        .transpose()
+}
+
+fn checked_plan(
+    conn: &Connection,
+    id: EditionId,
+    mount: impl FnOnce(u32) -> Option<PathBuf>,
+) -> Result<CheckedPlan, DbError> {
     let (_, _, path) = recycle::checked_target(conn, id, mount)?;
     let e = editions::get(conn, id)?.ok_or(CHANGED)?;
     let folder = e.format == EditionFormat::Folder;
@@ -107,24 +131,38 @@ pub fn preview(
     if pages.is_empty() || pages.iter().any(|&p| i64::from(p) >= e.file.page_count) {
         return Err(INVALID);
     }
-    check(&path, &e, folder)?;
+    let files = folder_files(&path, folder)?;
+    check(&path, &e, files.as_deref())?;
+    let mut images = Vec::new();
+    if let Some(files) = files {
+        for &page in &pages {
+            let file = files.get(page as usize).ok_or(INVALID)?;
+            checked_image(&path, file)?;
+            images.push(file.clone());
+        }
+    }
+    let image_times: Vec<_> = images.iter().map(|file| file.mtime_ns).collect();
     let revision = format!(
-        "{}:{}:{:?}:{}",
+        "{}:{}:{:?}:{}:{image_times:?}",
         e.location.root_id.0,
         e.file.mtime_ns,
         e.fingerprint.ok_or(CHANGED)?.bytes,
         e.file.size_bytes
     );
-    Ok(Plan {
-        id,
-        path,
-        folder,
-        pages,
-        revision,
+    Ok(CheckedPlan {
+        plan: Plan {
+            id,
+            path,
+            folder,
+            pages,
+            revision,
+        },
+        edition: e,
+        images,
     })
 }
 
-fn image(dir: &Path, name: &str) -> Result<PathBuf, DbError> {
+fn image(dir: &Path, name: &str) -> Result<(PathBuf, fs::Metadata), DbError> {
     if name.is_empty()
         || name.contains(['/', '\\', ':'])
         || name.ends_with([' ', '.'])
@@ -136,6 +174,14 @@ fn image(dir: &Path, name: &str) -> Result<PathBuf, DbError> {
     let meta = path.symlink_metadata().map_err(|_| INVALID)?;
     if !meta.is_file() || crate::scan::linked(&meta) || path.canonicalize()?.parent() != Some(dir) {
         return Err(INVALID);
+    }
+    Ok((path, meta))
+}
+
+fn checked_image(dir: &Path, file: &PageFile) -> Result<PathBuf, DbError> {
+    let (path, meta) = image(dir, &file.name)?;
+    if meta.len() != file.size || pages::mtime(&meta).map_err(|_| CHANGED)? != file.mtime_ns {
+        return Err(CHANGED);
     }
     Ok(path)
 }
@@ -308,11 +354,14 @@ pub fn execute(
     bin: &dyn Recycle,
 ) -> Result<Removal, DbError> {
     let id = confirmed.id;
-    let plan = preview(tx, id, mount)?;
+    let CheckedPlan {
+        plan,
+        edition: e,
+        images,
+    } = checked_plan(tx, id, mount)?;
     if plan != confirmed {
         return Err(CHANGED);
     }
-    let e = editions::get(tx, id)?.ok_or(CHANGED)?;
     let volume: VolumeId = tx.query_row(
         "SELECT volume_id FROM roots WHERE id=?1",
         [e.location.root_id],
@@ -320,19 +369,9 @@ pub fn execute(
     )?;
     let mut completed = Vec::new();
     if plan.folder {
-        let files = pages::list_folder_pages(&plan.path).map_err(|_| CHANGED)?;
-        let names = plan
-            .pages
-            .iter()
-            .map(|&p| {
-                let f = files.get(p as usize).ok_or(INVALID)?;
-                image(&plan.path, &f.name)?;
-                Ok(&f.name)
-            })
-            .collect::<Result<Vec<_>, DbError>>()?;
-        for (&page, name) in plan.pages.iter().zip(names) {
-            let result =
-                image(&plan.path, name).and_then(|p| bin.recycle(&p).map_err(DbError::from));
+        for (&page, file) in plan.pages.iter().zip(&images) {
+            let result = checked_image(&plan.path, file)
+                .and_then(|p| bin.recycle(&p).map_err(DbError::from));
             match result {
                 Ok(()) => completed.push(page),
                 Err(err) if completed.is_empty() => return Err(err),
@@ -340,10 +379,11 @@ pub fn execute(
             }
         }
     } else {
-        replace_archive(&plan, bin, |path| check(path, &e, false))?;
+        replace_archive(&plan, bin, |path| check(path, &e, None))?;
         completed.extend_from_slice(&plan.pages);
     }
-    let (bytes, size, count, mtime) = snapshot(&plan.path, plan.folder)?;
+    let files = folder_files(&plan.path, plan.folder)?;
+    let (bytes, size, count, mtime) = snapshot(&plan.path, files.as_deref())?;
     let time = crate::jobs::now_ms();
     tx.execute(
         "UPDATE editions SET size_bytes=?2,page_count=?3,mtime_ns=?4 WHERE id=?1",
