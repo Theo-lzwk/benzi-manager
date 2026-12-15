@@ -3434,9 +3434,18 @@ fn favorites_round_trip_and_relocate_pages() {
     assert_eq!(open(first.id), Some((2, 0)));
     assert_eq!(open(last.id), Some((3, 0)));
     change("DELETE FROM editions WHERE id=3");
-    assert_eq!(open(last.id), Some((2, 1)));
+    assert_eq!(open(last.id), None);
+    let remaining: Vec<FavoritePage> = call(
+        &window,
+        "favorites_of_edition",
+        json!({"args":{"editionId":2}}),
+    );
+    assert_eq!(
+        remaining.iter().map(|p| (p.id, p.page)).collect::<Vec<_>>(),
+        [(first.id, 0)]
+    );
     fs::rename(root.join("b/2.bmp"), root.join("b/5.bmp")).unwrap();
-    assert_eq!(open(first.id), Some((2, 1)));
+    assert_eq!(open(first.id), None);
     change("UPDATE editions SET status='missing',missing_since=1");
     assert_eq!(open(last.id), None);
     assert!(!list(0).items[0].available);

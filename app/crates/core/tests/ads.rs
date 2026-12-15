@@ -454,6 +454,79 @@ fn qr_modes_and_filename_exceptions() {
 }
 
 #[test]
+fn remove_ads_commits_only_recycled_pages() {
+    use benzi_core::ad_removal::{execute, preview};
+    struct FailAt(usize);
+    impl benzi_platform::recycle::Recycle for FailAt {
+        fn recycle(&self, path: &Path) -> std::io::Result<()> {
+            if path.ends_with(format!("{}.png", self.0)) {
+                return Err(std::io::Error::other("模拟回收失败"));
+            }
+            fs::rename(
+                path,
+                path.parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join(path.file_name().unwrap()),
+            )
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let folder = root.join("book");
+    fs::create_dir_all(&folder).unwrap();
+    for n in 1..=4 {
+        fs::write(folder.join(format!("{n}.png")), [n]).unwrap();
+    }
+    let db = LibraryDb::open(temp.path().join("db")).unwrap();
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let id = ids(&db)[0];
+    db.write(move |tx| {
+        ads::mark(tx, id, 0, 42)?;
+        ads::mark(tx, id, 1, 42)?;
+        editions::set_progress(
+            tx,
+            editions::Progress {
+                edition_id: id,
+                page: 2,
+                page_count: 4,
+                updated_at: 42,
+            },
+        )
+    })
+    .unwrap();
+    let plan = db.read(|c| preview(c, id, |_| Some(root.clone()))).unwrap();
+    let edition = || db.read(|c| editions::get(c, id)).unwrap().unwrap();
+    let before = edition();
+    let run = |n| {
+        let mount = root.clone();
+        let p = plan.clone();
+        db.write(move |tx| execute(tx, p, |_| Some(mount), &FailAt(n)))
+    };
+    assert!(run(1).is_err());
+    assert_eq!(edition().file.page_count, 4);
+    assert_eq!(db.read(|c| ads::pages(c, id)).unwrap().len(), 2);
+    assert!(run(2).unwrap().result().unwrap_err().contains("1 / 2"));
+    assert_eq!(fs::read(root.join("1.png")).unwrap(), [1]);
+    assert_eq!(edition().file.page_count, 3);
+    assert_eq!(edition().file.size_bytes, 3);
+    assert_ne!(
+        edition().fingerprint.unwrap().bytes,
+        before.fingerprint.unwrap().bytes
+    );
+    let progress = db.read(|c| editions::get_progress(c, id)).unwrap().unwrap();
+    assert_eq!((progress.page, progress.page_count), (1, 3));
+    assert!(db.read(|c| ads::pages(c, id)).unwrap().is_empty());
+    assert!(run(0).is_err());
+    for n in 2..=4 {
+        assert_eq!(fs::read(folder.join(format!("{n}.png"))).unwrap(), [n]);
+    }
+}
+
+#[test]
 fn remove_ads_checks_archive_and_folder() {
     use benzi_core::{
         ad_removal::{execute, preview},

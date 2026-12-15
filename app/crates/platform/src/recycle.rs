@@ -1,6 +1,48 @@
 //! 仅允许把单个已校验的本地项目移到回收站。
 use std::{io, path::Path};
 
+/// 同卷改名，不替换已有目标。没有原子保证的平台拒绝操作。
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows::{
+            core::HSTRING,
+            Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS},
+        };
+        let from = HSTRING::from(from.as_os_str());
+        let to = HSTRING::from(to.as_os_str());
+        if from.contains(&0) || to.contains(&0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // SAFETY: 两个无内嵌 NUL 的 UTF-16 字符串在同步调用期间有效并以 NUL 结尾。
+        // 标志为零，由系统在改名时原子拒绝覆盖，不依赖事前检查。
+        unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }
+            .map_err(|err| io::Error::from_raw_os_error(err.code().0 & 0xffff))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (from, to);
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+#[test]
+fn rename_preserves_existing_target() {
+    let dir = std::env::temp_dir().join(format!("benzi-rename-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let from = dir.join("新包");
+    let to = dir.join("原包");
+    std::fs::write(&from, b"new").unwrap();
+    std::fs::write(&to, b"existing").unwrap();
+    assert_eq!(
+        rename_no_replace(&from, &to).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(from).unwrap(), b"new");
+    assert_eq!(std::fs::read(to).unwrap(), b"existing");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// 测试只注入记录调用的替身。
 pub trait Recycle {
     /// 不支持回收时必须失败。

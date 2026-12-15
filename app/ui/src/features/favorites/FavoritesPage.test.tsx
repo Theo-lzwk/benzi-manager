@@ -109,8 +109,13 @@ test("仅在接近视口时取图，不可用可打开详情、取消收藏并�
   });
   mockIPC(invoke);
   const openDetail = vi.fn();
+  const openViewer = vi.fn();
   const { container } = render(
-    <FavoritesPage revision={0} openViewer={vi.fn()} openDetail={openDetail} />,
+    <FavoritesPage
+      revision={0}
+      openViewer={openViewer}
+      openDetail={openDetail}
+    />,
   );
   await screen.findByText("找不到这一页");
   expect(container.querySelector("img")).toBeNull();
@@ -124,6 +129,11 @@ test("仅在接近视口时取图，不可用可打开详情、取消收藏并�
   expect(
     screen.getByRole("button", { name: /合成收藏.*第 1 页/ }),
   ).toBeTruthy();
+  invoke.mockReturnValueOnce(null);
+  fireEvent.click(screen.getByText("合成收藏"));
+  expect(await screen.findByText("该收藏页已不存在或已被删除")).toBeTruthy();
+  expect(openViewer).not.toHaveBeenCalled();
+  expect(container.querySelector("img")).toBeNull();
   await act(async () => notify?.(false));
   expect(container.querySelector("img")).toBeNull();
   fireEvent.contextMenu(screen.getByText("合成离线"));
