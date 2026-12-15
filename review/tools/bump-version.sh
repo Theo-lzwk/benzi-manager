@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude 的工具：统一升版本号（S001 §7）。
+# 总工程师的工具：统一升版本号（S001 §7）。
 # 用法：review/tools/bump-version.sh 0.0.6
 # 改动：app/Cargo.toml 的 workspace.package.version、app/ui/package.json、app/src-tauri/tauri.conf.json、
 #       各 crate 里对工作区内部 crate 的 `version = "=旧版本"` 引用，然后更新 Cargo.lock 里的工作区包版本。

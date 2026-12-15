@@ -90,7 +90,7 @@ fn trimmed_keys_and_rejection_messages() {
     use benzi_core::error::DbError;
     let dir = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(dir.path()).unwrap();
-    db.write(|tx| {
+    db.write(move |tx| {
         let dict = Dictionary::parse(DATA)?;
         record(tx, " artist ", " synthetic green ", true)?;
         set(tx, " artist ", " synthetic green ", "favorite", None, 1)?;
@@ -132,7 +132,7 @@ fn trimmed_keys_and_rejection_messages() {
 fn normalized_manual_alias_reuse() {
     let dir = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(dir.path()).unwrap();
-    db.write(|tx| {
+    db.write(move |tx| {
         let dict = Dictionary::default();
         let target = Some((Ns::Circle, "合成社团"));
         let alias = tag_aliases::upsert(tx, None, "Synthetic Mint", target, 1)?;
@@ -287,7 +287,7 @@ fn normalized_duplicates_do_not_consume_content_limit() {
     use benzi_core::db::repo::{suggestions, WorkId};
     let dir = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(dir.path()).unwrap();
-    db.write(|tx| {
+    db.write(move |tx| {
         tx.execute(
             "INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'合成','合成',0,0)",
             [],
@@ -338,6 +338,7 @@ fn ranked_gallery_import_and_acceptance() {
         let classifier = Classifier::load(tx,&dict)?;
         assert_eq!(classifier.entries.len(), 1);
         assert_eq!(classifier.entries[&("temp".into(),"synthetic amber".into())].encounters, 2);
+        assert_eq!(tx.query_row("SELECT count(*) FROM online_tags",[],|r|r.get::<_,i64>(0))?,1);
         for (name,count) in [("rare",1),("often",2)]{
             let id=tags::get_or_create(tx,Ns::Content,name,1)?;
             for n in 1..=count{tags::add_manual(tx,WorkId(n),id,1)?}
@@ -365,6 +366,11 @@ fn ranked_gallery_import_and_acceptance() {
         }
         assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='custom11'",[],|r|r.get::<_,i64>(0))?,3);
         assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='lolicon'",[],|r|r.get::<_,i64>(0))?,3);
+        // 取消内置排除后，用户仍可不导入同一个标签。
+        set(tx," female "," lolicon ","skip",None,3)?;
+        import(tx,WorkId(7),&g,&["female:lolicon".into()],&dict,3)?;
+        assert!(suggestions::for_work(tx,WorkId(7))?.is_empty());
+        assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='lolicon'",[],|r|r.get::<_,i64>(0))?,4);
         let mut prefs=general::get(tx)?;
         prefs.suggest_auto_accept=vec![Ns::Author];
         general::set(tx,&prefs,3)?;
@@ -382,6 +388,40 @@ fn ranked_gallery_import_and_acceptance() {
     benzi_core::suggestions::generate(&db, &[WorkId(3)], || false, |_| {}).unwrap();
     db.read(|c| {
         assert_eq!(suggestions::for_work(c, WorkId(3))?.len(), 17);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn legacy_whitespace_keys_preserve_skip_and_encounters() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(dir.path()).unwrap();
+    let dict = Dictionary::default();
+    db.write(move |tx| {
+        tx.execute(
+            "INSERT INTO online_tags(namespace,raw,encounters) VALUES('female',' legacy ',7)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO online_tag_prefs(namespace,raw,pref) VALUES('female',' legacy ','skip')",
+            [],
+        )?;
+        record(tx, "female", "legacy", true)?;
+        let classifier = Classifier::load(tx, &dict)?;
+        let entry = &classifier.entries[&("female".into(), "legacy".into())];
+        assert_eq!(entry.encounters, 8);
+        assert_eq!(entry.pref.as_deref(), Some("skip"));
+        assert!(matches!(
+            classifier.classify("female", "legacy").target,
+            Target::Skip("不导入")
+        ));
+        set(tx, "female", "legacy", "clear", None, 1)?;
+        let cleared = Classifier::load(tx, &dict)?;
+        assert_eq!(
+            cleared.entries[&("female".into(), "legacy".into())].pref,
+            None
+        );
         Ok(())
     })
     .unwrap();
