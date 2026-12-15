@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Claude 的工具：包装 codex-dispatch.sh，处理 Codex 额度上限（用户要求：额度问题不判不通过）。
+# 总工程师的工具：包装 codex-dispatch.sh，处理 Codex 额度上限（用户要求：额度问题不判不通过）。
 # 用法：review/tools/codex-retry.sh [--at 时间] <codex-dispatch.sh 的参数…>
 #   --at 时间   先等到这个时间（能被 date -d 解析，例如 21:42 或 "2026-12-03 21:42"；已过的 HH:MM 视为明天）再开始。
-# 处理（D2 起：每次只跑一次，碰到额度上限就退出，让 Claude 醒来向用户汇报后再排队）：
+# 处理（D2 起：每次只跑一次，碰到额度上限就退出，让总工程师醒来向用户汇报后再排队）：
 #   - 本次运行的 events.jsonl 里出现 "usage limit" →
 #       工作区原样保留（Codex 的半截改动不丢），另存 <日志目录>/interrupted-partial.diff 和 interrupted-untracked.tar 供查看；
 #       打印恢复时间和「续派参数」（带 -R <会话id>，续接同一个 Codex 会话；实现带了 -s 的照样保留），退出码 75。
-#       Claude 用  codex-retry.sh --at <恢复时间+2分钟> <续派参数>  重新排队。
-#       拿不到会话 id 时，续派参数不带 -R，需要先还原工作区从头再派（脚本不自动清理，由 Claude 决定）。
+#       总工程师用  codex-retry.sh --at <恢复时间+2分钟> <续派参数>  重新排队。
+#       拿不到会话 id 时，续派参数不带 -R，需要先还原工作区从头再派（脚本不自动清理，由总工程师决定）。
 #   - 其他结果（成功或真正的失败）直接返回调度脚本的退出码。
 # 并行：额度按 5 小时窗口计，同时最多跑 2 条。
 set -uo pipefail

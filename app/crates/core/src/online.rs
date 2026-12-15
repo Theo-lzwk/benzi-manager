@@ -220,14 +220,30 @@ impl<'a> Classifier<'a> {
                 }
                 _ => None,
             };
-            entries.insert(
-                (ns.trim().into(), raw.trim().into()),
-                Entry {
-                    encounters: r.get(2)?,
-                    pref: r.get(3)?,
+            let key = (ns.trim().to_owned(), raw.trim().to_owned());
+            let encounters: u32 = r.get(2)?;
+            let pref: Option<String> = r.get(3)?;
+            let exact = ns == key.0 && raw == key.1;
+            entries
+                .entry(key)
+                .and_modify(|e: &mut Entry| {
+                    e.encounters = e.encounters.saturating_add(encounters);
+                    if e.pref.as_deref() != Some("skip")
+                        && (pref.as_deref() == Some("skip")
+                            || (exact && pref.is_some())
+                            || e.pref.is_none())
+                    {
+                        e.pref = pref.clone();
+                    }
+                    if (exact && manual.is_some()) || e.manual.is_none() {
+                        e.manual = manual;
+                    }
+                })
+                .or_insert(Entry {
+                    encounters,
+                    pref,
                     manual,
-                },
-            );
+                });
         }
         Ok(Self {
             dict,
@@ -332,13 +348,18 @@ pub fn set(
                 params![ns, raw, alias.id],
             )?;
             tx.execute(
-                "DELETE FROM online_tag_prefs WHERE namespace=?1 AND raw=?2 AND pref='skip'",
+                "DELETE FROM online_tag_prefs
+                 WHERE trim(namespace, char(9,10,13,32))=?1
+                   AND trim(raw, char(9,10,13,32))=?2
+                   AND pref='skip'",
                 params![ns, raw],
             )?;
         }
         "skip" | "favorite" | "clear" => {
             tx.execute(
-                "DELETE FROM online_tag_prefs WHERE namespace=?1 AND raw=?2",
+                "DELETE FROM online_tag_prefs
+                 WHERE trim(namespace, char(9,10,13,32))=?1
+                   AND trim(raw, char(9,10,13,32))=?2",
                 params![ns, raw],
             )?;
             if action != "clear" {
