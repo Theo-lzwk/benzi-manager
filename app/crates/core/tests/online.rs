@@ -338,6 +338,7 @@ fn ranked_gallery_import_and_acceptance() {
         let classifier = Classifier::load(tx,&dict)?;
         assert_eq!(classifier.entries.len(), 1);
         assert_eq!(classifier.entries[&("temp".into(),"synthetic amber".into())].encounters, 2);
+        assert_eq!(tx.query_row("SELECT count(*) FROM online_tags",[],|r|r.get::<_,i64>(0))?,1);
         for (name,count) in [("rare",1),("often",2)]{
             let id=tags::get_or_create(tx,Ns::Content,name,1)?;
             for n in 1..=count{tags::add_manual(tx,WorkId(n),id,1)?}
@@ -365,6 +366,11 @@ fn ranked_gallery_import_and_acceptance() {
         }
         assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='custom11'",[],|r|r.get::<_,i64>(0))?,3);
         assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='lolicon'",[],|r|r.get::<_,i64>(0))?,3);
+        // 取消内置排除后，用户仍可不导入同一个标签。
+        set(tx," female "," lolicon ","skip",None,3)?;
+        import(tx,WorkId(7),&g,&["female:lolicon".into()],&dict,3)?;
+        assert!(suggestions::for_work(tx,WorkId(7))?.is_empty());
+        assert_eq!(tx.query_row("SELECT encounters FROM online_tags WHERE raw='lolicon'",[],|r|r.get::<_,i64>(0))?,4);
         let mut prefs=general::get(tx)?;
         prefs.suggest_auto_accept=vec![Ns::Author];
         general::set(tx,&prefs,3)?;
