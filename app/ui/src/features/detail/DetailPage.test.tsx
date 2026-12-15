@@ -6,6 +6,7 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
@@ -15,11 +16,17 @@ import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   clearMocks();
   localStorage.clear();
 });
 
 async function summary(save?: () => Promise<void>) {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains("summary-grid") ? 462 : 840;
+    },
+  );
   const mock = createLibraryMock(30);
   let versions = 3;
   const invoke = vi.fn(
@@ -40,7 +47,10 @@ async function summary(save?: () => Promise<void>) {
       if (name === "edition_preview") {
         const preview = result as OpenEditionResult;
         const id = (payload as { args: { editionId: number } }).args.editionId;
-        return { ...preview, pageCount: id === 3 ? 20 : 25 };
+        return {
+          ...preview,
+          pageCount: id === 3 ? 20 : versions === 2 ? 26 : 25,
+        };
       }
       return result;
     },
@@ -69,9 +79,11 @@ async function summary(save?: () => Promise<void>) {
     },
   };
 }
-test("摘要只显示信息、可筛选的只读标签、前六页和阅读与详情入口", async () => {
+test("摘要只显示信息、可筛选的只读标签、前三行和阅读与详情入口", async () => {
   const { drawer, invoke, refresh } = await summary();
-  expect(drawer.getAllByRole("button", { name: /^打开第/ })).toHaveLength(6);
+  expect(drawer.getAllByRole("button", { name: /^打开第/ })).toHaveLength(15);
+  fireEvent.click(drawer.getByRole("button", { name: "显示全部（共 25 页）" }));
+  expect(drawer.getAllByRole("button", { name: /^打开第/ })).toHaveLength(25);
   expect(drawer.getByText("标签")).toBeTruthy();
   expect(drawer.queryByRole("combobox")).toBeNull();
   expect(drawer.queryByRole("button", { name: /删除标签/ })).toBeNull();
@@ -82,13 +94,16 @@ test("摘要只显示信息、可筛选的只读标签、前六页和阅读与�
   expect(drawer.getByRole("button", { name: "进入详情页" })).toBeTruthy();
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("edition_open");
   await refresh(2);
+  expect(
+    await drawer.findByRole("button", { name: "打开第 26 页" }),
+  ).toBeTruthy();
   expect(drawer.getByText("版本").nextElementSibling?.textContent).toBe("2");
   fireEvent.click(drawer.getByRole("button", { name: "筛选标签 示例作者" }));
   expect(
     await screen.findByRole("button", { name: "移除条件 包含 作者：示例作者" }),
   ).toBeTruthy();
 });
-test("详情翻看默认二十页，展开和切换版本，变化通知移除版本，返回与侧键共用历史", async () => {
+test("详情翻看默认三行，展开和切换版本，变化通知移除版本，返回与侧键共用历史", async () => {
   const { drawer, invoke, refresh } = await summary();
   fireEvent.click(drawer.getByRole("button", { name: "进入详情页" }));
   const page = within(await screen.findByRole("region", { name: "作品详情" }));
@@ -96,15 +111,19 @@ test("详情翻看默认二十页，展开和切换版本，变化通知移除�
     page.findByRole("button", { name: "显示全部（共 25 页）" });
   const pages = () => page.getAllByRole("button", { name: /^打开第/ });
   const button = await more();
-  expect(pages()).toHaveLength(20);
+  expect(pages()).toHaveLength(21);
   expect(document.querySelector(".preview-fade")).toBeTruthy();
   fireEvent.click(button);
   expect(pages()).toHaveLength(25);
   expect(document.querySelector(".preview-fade")).toBeNull();
+  await refresh(2);
+  await page.findByRole("button", { name: "打开第 26 页" });
+  await refresh(3);
+  await waitFor(() => expect(pages()).toHaveLength(25));
   const select = page.getByRole("combobox", { name: "翻看版本" });
   fireEvent.change(select, { target: { value: "2" } });
   await more();
-  expect(pages()).toHaveLength(20);
+  expect(pages()).toHaveLength(21);
   fireEvent.change(select, { target: { value: "3" } });
   await page.findByRole("button", { name: "打开第 20 页" });
   expect(document.querySelector(".preview-fade")).toBeNull();
@@ -169,4 +188,49 @@ test("进入详情页时保存失败保留阅读器，重试成功后再跳转",
   await screen.findByRole("region", { name: "作品详情" });
   expect(save).toHaveBeenCalledTimes(2);
   expect(viewer.isConnected).toBe(false);
+});
+
+test.each([
+  ["接受", "suggestions_accept"],
+  ["忽略", "suggestions_reject"],
+])("摘要%s建议后刷新标签和建议，空列表隐藏", async (label, command) => {
+  const { drawer, invoke } = await summary();
+  const list = drawer.getByRole("list", { name: "建议标签" });
+  invoke.mockClear();
+  fireEvent.click(
+    within(list).getByRole("button", { name: label + "建议 测试署名" }),
+  );
+  await waitFor(() =>
+    expect(drawer.queryByRole("list", { name: "建议标签" })).toBeNull(),
+  );
+  expect(invoke).toHaveBeenCalledWith(command, { args: { ids: [1] } });
+  for (const name of ["work_get", "suggestions_for_work"])
+    expect(invoke).toHaveBeenCalledWith(name, { args: { workId: 1 } });
+  if (label === "接受")
+    expect(
+      await drawer.findByRole("button", { name: "筛选标签 测试署名" }),
+    ).toBeTruthy();
+});
+
+test("详情页预加载设置默认三秒，可关闭或选到三十秒，重新打开保留", async () => {
+  mockIPC(createLibraryMock(30), { shouldMockEvents: true });
+  render(<App preview={previewCover} />);
+  const settings = () =>
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  const select = () =>
+    screen.findByRole<HTMLSelectElement>("combobox", {
+      name: "详情页预加载缩略图",
+    });
+  settings();
+  const field = await select();
+  expect(field.value).toBe("3");
+  expect(Array.from(field.options, (o) => Number(o.value))).toEqual(
+    Array.from({ length: 31 }, (_, i) => i),
+  );
+  fireEvent.change(field, { target: { value: "0" } });
+  expect(localStorage.getItem("benzi.ui.detail.preloadSeconds")).toBe("0");
+  fireEvent.change(field, { target: { value: "30" } });
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  settings();
+  expect((await select()).value).toBe("30");
 });
