@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Claude 调度 Codex 执行任务书（无人值守）。
-# 用法：review/tools/codex-dispatch.sh -t T-P0-001 -m gpt-6.1-terra [-e medium] [-r 1] [-w 工作目录] [-x 附加说明]
-#        [-k impl|review]        impl（默认）= 实现；review = Codex 自审（S001 §10，D1.5 起）
-#        [-s 型号[/档位]]         实现提交成功后，自动用这个型号接着跑一轮自审（档位默认 high）
+# 总工程师调度 Codex 执行任务书（无人值守）。
+# 用法：review/tools/codex-dispatch.sh -t T-P2-050 -m gpt-6.3-astra [-e medium] [-r 1] [-w 工作目录] [-x 附加说明]
+#        [-k impl|review]        impl（默认）= 实现；review = Codex 自审（S001 §8/§10，D1.12 起统一用 gpt-6.2-sol/high）
+#        [-s 型号[/档位]]         实现提交成功后，自动用这个型号接着跑一轮自审（档位默认 high，推荐 -s gpt-6.2-sol/high）
 #        [-R 会话id]              续接被额度上限打断的那次运行（codex exec resume），工作区保留半截改动，不要求干净
 #                                 （codex-retry.sh 自动使用；会话 id 记在上一次日志的 meta.txt 的 thread= 行）
 # 日志：$BENZI_DATA_DIR/codex-runs/<任务>-r<轮次>[-review]-<时间戳>/{prompt.md,events.jsonl,stderr.log,last-message.md,commit-msg.txt,meta.txt}
@@ -30,7 +30,7 @@ done
 case "$KIND" in impl|review) ;; *) die "不允许的 -k: $KIND（impl 或 review）" ;; esac
 [[ "$KIND" == "review" && -n "$SELFREVIEW" ]] && die "-s 只能和 -k impl 一起用"
 
-# 只允许 S001 附录 C 中的型号和档位
+# 允许的型号和推理档位（S001 D1.12：实现默认 gpt-6.3-astra/medium，自审统一 gpt-6.2-sol/high）
 case "$MODEL" in gpt-6.3-astra|gpt-6.2-astra|gpt-6.2-sol|gpt-6.1-terra|gpt-6-luna) ;; *) die "不允许的型号: $MODEL" ;; esac
 case "$EFFORT" in low|medium|high|xhigh) ;; *) die "不允许的推理档位: $EFFORT" ;; esac
 [[ "$ROUND" =~ ^[0-9]+$ ]] || usage
