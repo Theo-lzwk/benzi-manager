@@ -1,3 +1,5 @@
+import { FeedbackContext } from "../state/feedback";
+import { buildPerfSummary, countPerf, resetPerfStats } from "../state/perfDiag";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -30,6 +32,8 @@ const initial: Settings = {
   suggestAutoAccept: ["ip"],
 };
 
+const notify = vi.fn(),
+  report = vi.fn();
 function mount(
   set: (args: Settings) => Settings = (args) => args,
   onReset = vi.fn(),
@@ -51,7 +55,13 @@ function mount(
     }
   });
   mockIPC(invoke);
-  const result = render(<SettingsPage onReset={onReset} />);
+  const result = render(
+    <FeedbackContext.Provider
+      value={{ notify, report, mountToasts: () => () => {} }}
+    >
+      <SettingsPage onReset={onReset} />
+    </FeedbackContext.Provider>,
+  );
   return { ...result, invoke, onReset };
 }
 
@@ -62,6 +72,7 @@ afterEach(() => {
 });
 
 const fields = [
+  ["diag.perfEnabled", "本地性能诊断", null, "true"],
   ["theme", "主题", "浅色", "light"],
   ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
   ["ads.confirmDelete", "删除广告页前确认", null, "false"],
@@ -102,6 +113,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   screen.getByText(
     "在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。",
   );
+  await screen.findByRole("heading", { name: "日志" });
   const keys = Object.keys(uiPrefValues).filter(
     (key) => key !== "filterBarOpen" && key !== "sidebar.collapsed",
   );
@@ -118,7 +130,6 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
       ))}
     </>,
   );
-  await screen.findByRole("heading", { name: "日志" });
   for (const [key, label, option, value] of fields) {
     const control = option
       ? within(
@@ -566,5 +577,41 @@ test("全半角归一化后高亮原文完整字符", () => {
   } finally {
     cleanup();
     vi.unstubAllGlobals();
+  }
+});
+
+test("复制匿名性能摘要提示成功或权限错误，重置清空计数", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  try {
+    mount();
+    await screen.findByRole("heading", { name: "日志" });
+    fireEvent.click(screen.getByRole("switch", { name: "本地性能诊断" }));
+    countPerf("cacheHits");
+    click("复制匿名性能摘要");
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("已复制匿名性能摘要"),
+    );
+    expect(JSON.parse(writeText.mock.calls[0][0]).counts.cacheHits).toBe(1);
+    click("重置统计");
+    expect(notify).toHaveBeenCalledWith("已重置性能统计");
+    expect(JSON.parse(buildPerfSummary()).counts.cacheHits).toBe(0);
+    writeText.mockRejectedValueOnce(new Error());
+    click("复制匿名性能摘要");
+    await waitFor(() =>
+      expect(report).toHaveBeenCalledWith(
+        new Error("复制匿名性能摘要失败，请检查剪贴板权限"),
+      ),
+    );
+  } finally {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+    cleanup();
+    writeUiPref("diag.perfEnabled", "false");
+    resetPerfStats();
   }
 });

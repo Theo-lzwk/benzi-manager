@@ -1,3 +1,5 @@
+import { writeUiPref } from "../state/uiPrefs";
+import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { LibraryChanged } from "../ipc";
 
@@ -32,6 +34,8 @@ beforeEach(() => {
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
 });
 afterEach(() => {
+  writeUiPref("diag.perfEnabled", "false");
+  resetPerfStats();
   invalidateThumbs({ added: [], updated: [], removed: [], reset: true });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -69,15 +73,26 @@ test("显示和预加载共用在途读取，换尺寸或修订号重新读取",
 });
 
 test("WebView 仅解码一次，复用缩小后的 data URL", async () => {
+  writeUiPref("diag.perfEnabled", "true");
   vi.stubGlobal("isTauri", true);
   const decode = vi.fn(async () => {});
+  const removed = vi.fn();
+  let loadOnSet = true;
+  let finishLoading: (() => void) | undefined;
   vi.stubGlobal(
     "Image",
     class {
       naturalWidth = 1000;
       naturalHeight = 1500;
+      onload: (() => void) | null = null;
+      set src(_value: string) {
+        finishLoading = () => this.onload?.();
+        if (loadOnSet) finishLoading();
+      }
       decode = decode;
-      removeAttribute() {}
+      removeAttribute() {
+        removed(this.onload);
+      }
     },
   );
   const drawImage = vi.fn();
@@ -90,6 +105,44 @@ test("WebView 仅解码一次，复用缩小后的 data URL", async () => {
   const first = await acquireThumb(page(0)).result;
   expect(await acquireThumb(page(0)).result).toBe(first);
   expect(decode).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(buildPerfSummary())).toMatchObject({
+    counts: { cacheHits: 1, cacheMisses: 1, cancels: 0 },
+    decodeMs: { count: 1 },
+    fetchMs: { count: 1 },
+    queueMs: { count: 1 },
+  });
+  writeUiPref("diag.perfEnabled", "false");
+  await acquireThumb(page(1)).result;
+  await acquireThumb(page(1)).result;
+  expect(JSON.parse(buildPerfSummary())).toMatchObject({
+    counts: { cacheHits: 1, cacheMisses: 1 },
+    decodeMs: { count: 1 },
+  });
+  writeUiPref("diag.perfEnabled", "true");
+  loadOnSet = false;
+  const inFlight = acquireThumb(page(2)).result;
+  resetPerfStats();
+  finishLoading!();
+  await inFlight;
+  expect(JSON.parse(buildPerfSummary())).toMatchObject({
+    fetchMs: { count: 0 },
+    decodeMs: { count: 0 },
+  });
+  expect(removed).toHaveBeenLastCalledWith(null);
   expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 224, 336);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test("最后一个使用者释放才统计取消，关闭后不增长", async () => {
+  for (const value of ["true", "false"] as const) {
+    writeUiPref("diag.perfEnabled", value);
+    const a = acquireThumb(page(1)),
+      b = acquireThumb(page(1));
+    a.release();
+    if (value === "true")
+      expect(JSON.parse(buildPerfSummary()).counts.cancels).toBe(0);
+    b.release();
+    await expect(a.result).rejects.toBeDefined();
+    expect(JSON.parse(buildPerfSummary()).counts.cancels).toBe(1);
+  }
 });

@@ -1,3 +1,9 @@
+import {
+  countPerf,
+  perfStart,
+  elapsedPerf,
+  type PerfTimer,
+} from "../../state/perfDiag";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { unavailableLabels } from "../../components/displays";
@@ -17,7 +23,10 @@ type CachedPage = {
 };
 
 function release(entry: CachedPage) {
-  if (!entry.ready) entry.image.removeAttribute("src");
+  if (!entry.ready) {
+    countPerf("cancels");
+    entry.image.removeAttribute("src");
+  }
 }
 
 export function usePageCache(
@@ -33,9 +42,11 @@ export function usePageCache(
     (index: number): Promise<HTMLImageElement | null> => {
       if (!source) return Promise.resolve(null);
       const cached = images.get(index);
+      countPerf(cached ? "cacheHits" : "cacheMisses");
       if (cached) return cached.pending;
       const image = new Image();
       image.crossOrigin = "anonymous";
+      const started = perfStart();
       image.src = pageUrl(source.editionId, index, source.rev);
       const entry = {
         image,
@@ -43,6 +54,7 @@ export function usePageCache(
         pending: image.decode().then(
           () => {
             if (images.get(index) !== entry) return null;
+            elapsedPerf("decodeMs", started);
             entry.ready = true;
             if (image.naturalWidth > image.naturalHeight) onLandscape(index);
             return image;
@@ -100,6 +112,7 @@ export function PageImage({
   ad,
   page,
   load,
+  turnStart,
   focusStage,
   overlay,
   loading,
@@ -108,6 +121,7 @@ export function PageImage({
   ad: boolean;
   page: number;
   load: ReturnType<typeof usePageCache>;
+  turnStart: React.RefObject<PerfTimer | undefined>;
   focusStage: () => void;
   overlay: HTMLDivElement | null;
   loading: (page: number, pending: boolean) => void;
@@ -120,13 +134,17 @@ export function PageImage({
     const container = host.current;
     let active = true;
     async function show() {
+      const started = turnStart.current ?? perfStart();
       const image = await load(page);
       if (!active) return;
       if (image) {
         // 直接挂载解码完成的节点，避免 no-store 协议地址再次加载。
         image.alt = `第 ${page + 1} 页`;
         image.draggable = false;
-        container?.replaceChildren(image);
+        if (container) {
+          container.replaceChildren(image);
+          elapsedPerf("displayMs", started);
+        }
         setResult({ attempt });
         return;
       }
@@ -147,7 +165,7 @@ export function PageImage({
       active = false;
       container?.replaceChildren();
     };
-  }, [attempt, editionId, load, page]);
+  }, [attempt, editionId, load, page, turnStart]);
 
   const current = result?.attempt === attempt ? result : undefined;
   useLayoutEffect(() => {

@@ -160,7 +160,7 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
   fireEvent.click(button("作者：示例作者，改为包含"));
   await queryIs({ includeTags: [1], excludeTags: [] });
   const removeAuthor = button("移除条件 包含 作者：示例作者");
-  expect(removeAuthor.textContent).toBe("×");
+  expect(removeAuthor.querySelector("svg")).toBeTruthy();
   fireEvent.click(removeAuthor);
   await queryIs({ includeTags: [], excludeTags: [] });
 
@@ -1015,6 +1015,15 @@ test("正在筛选在面板外同步所有条件，单项移除和全部清除�
   expect(strip.queryByText(/合成搜索/)).toBeNull();
   fireEvent.click(strip.getByText("评分 ≥ 7"));
   screen.getByRole("region", { name: "筛选条件" });
+  for (const control of [
+    strip.getByLabelText("移除条件 评分 ≥ 7"),
+    button("移除条件 搜索：合成搜索"),
+  ]) {
+    expect(control.querySelector("svg path")?.getAttribute("d")).toBe(
+      "M5 5l14 14 M19 5L5 19",
+    );
+    expect(control.textContent).not.toContain("×");
+  }
   fireEvent.click(strip.getByLabelText("移除条件 评分 ≥ 7"));
   await waitFor(() =>
     expect(sent("library_query").at(-1)).toMatchObject({
@@ -1032,8 +1041,13 @@ test("正在筛选在面板外同步所有条件，单项移除和全部清除�
     }),
   );
   expect(screen.queryByRole("group", { name: "正在筛选" })).toBeNull();
+  fireEvent.click(button("移除条件 搜索：合成搜索"));
+  await waitFor(() =>
+    expect(sent("library_query").at(-1)).toMatchObject({
+      text: defaultLibraryQuery.text,
+    }),
+  );
 });
-
 function saveCollection(name: string) {
   fireEvent.click(button("保存为合集"));
   const modal = within(screen.getByRole("dialog"));

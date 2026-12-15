@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon";
 import {
   useId,
   useLayoutEffect,
@@ -333,7 +334,9 @@ export function ActiveFilters({
             aria-label={"移除条件 " + label}
             onClick={() => update(fields)}
           >
-            ×
+            <span className="filter-close">
+              <Icon name="close" />
+            </span>
           </button>
         </span>
       ))}
@@ -435,10 +438,14 @@ export function FilterBar({
         <div className="filter-chips" role="group" aria-label="已生效条件">
           <button
             type="button"
+            className="filter-search-chip"
             onClick={clearText}
             aria-label={"移除条件 搜索：" + query.text}
           >
-            搜索：{query.text} ×
+            <span>搜索：{query.text}</span>
+            <span className="filter-close">
+              <Icon name="close" />
+            </span>
           </button>
           <button
             type="button"
