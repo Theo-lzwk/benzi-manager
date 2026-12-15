@@ -1,4 +1,4 @@
-"""crates.io 本地只读镜像（Claude 的调度工具，Codex 不得修改）。
+"""crates.io 本地只读镜像（总工程师的调度工具，Codex 不得修改）。
 
 原因：Codex 的 Windows 沙箱账户无法建立 Schannel TLS 连接（SEC_E_NO_CREDENTIALS），
 沙箱内的 cargo 访问不了 https://index.crates.io。本脚本在沙箱外以当前用户运行，
