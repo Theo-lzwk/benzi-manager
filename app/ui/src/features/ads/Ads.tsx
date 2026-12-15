@@ -30,10 +30,15 @@ export function HiddenAds({
     [editionId],
   );
   const pages = useResource(load);
-  const removal = useAdRemoval(editionId, () => {
-    pages.update(() => []);
-    onChange?.(editionId, []);
-  });
+  const removal = useAdRemoval(
+    editionId,
+    () => {
+      pages.update(() => []);
+      onChange?.(editionId, []);
+    },
+    undefined,
+    pages.reload,
+  );
   useEffect(() => {
     if (pages.value)
       onLoad?.(

@@ -278,9 +278,13 @@ export function Viewer({
     stage.current?.focus({ preventScroll: true });
   }, []);
 
+  const refreshing = useRef(false);
+  const [retryRefresh, setRetryRefresh] = useState<() => void>();
   function saveProgress() {
+    if (refreshing.current) return;
     const args = { editionId, page: currentPage.current };
     const write = async () => {
+      if (refreshing.current) return false;
       try {
         await commands.progressSet(args);
         return true;
@@ -694,31 +698,49 @@ export function Viewer({
   const frameless = useReaderWindow(fullscreen, escape, (offset) =>
     move(rtl ? (offset === 1 ? -1 : 1) : offset),
   );
-  const removal = useAdRemoval(editionId, async (deleted) => {
-    ++adRevision.current;
-    setAds(new Set());
-    const updated = await commands.editionPreview({ editionId });
-    bookmarks.update((items) =>
-      items
-        .filter(({ page }) => !deleted.includes(page))
-        .map((item) => ({
-          ...item,
-          page: item.page - deleted.filter((page) => page < item.page).length,
-        })),
-    );
-    bookmarks.reload();
-    setLandscapes(new Set());
+  async function refreshAfterRemoval(planned: number[], failed = false) {
     const previous = currentPage.current;
-    currentPage.current = Math.max(
-      0,
-      Math.min(
-        updated.pageCount - 1,
-        previous - deleted.filter((p) => p < previous).length,
-      ),
-    );
-    setPage(currentPage.current);
-    setEdition(updated);
-  });
+    const oldCount = edition?.pageCount ?? 0;
+    ++adRevision.current;
+    setEdition(undefined);
+    setAds(new Set());
+    setLandscapes(new Set());
+    bookmarks.update(() => []);
+    async function refresh() {
+      setRetryRefresh(undefined);
+      setError(undefined);
+      try {
+        const updated = await commands.editionPreview({ editionId });
+        // 目录按确认顺序逐张回收，中途失败时只迁移已经移走的前缀。
+        const deleted = failed
+          ? planned.slice(0, Math.max(0, oldCount - updated.pageCount))
+          : planned;
+        const next = previous - deleted.filter((p) => p < previous).length;
+        currentPage.current = Math.max(
+          0,
+          Math.min(updated.pageCount - 1, next),
+        );
+        setPage(currentPage.current);
+        bookmarks.reload();
+        setEdition(updated);
+        refreshing.current = false;
+      } catch (failure) {
+        setError(toIpcError(failure));
+        setRetryRefresh(() => () => void refresh());
+      }
+    }
+    await refresh();
+  }
+  const removal = useAdRemoval(
+    editionId,
+    refreshAfterRemoval,
+    async () => {
+      refreshing.current = true;
+      clearTimeout(debounce.current);
+      await progress.current;
+    },
+    (pages) => refreshAfterRemoval(pages, true),
+  );
   const adLabel = ads.has(firstPage) ? "取消广告标记" : "标记为广告页";
   const fileItems: MenuAction[] = [
     {
@@ -1142,7 +1164,11 @@ export function Viewer({
             move={move}
           >
             {error ? (
-              <p role="alert">{error.message}</p>
+              <p role="alert">
+                {retryRefresh && "刷新版本失败，"}
+                {error.message}
+                {retryRefresh && <button onClick={retryRefresh}>重试</button>}
+              </p>
             ) : !edition ? (
               <p role="status">正在打开版本…</p>
             ) : count === 0 ? (

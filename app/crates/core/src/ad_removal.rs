@@ -162,7 +162,7 @@ fn replace_archive(
         .iter()
         .map(|&p| index.pages.get(p as usize).copied().ok_or(INVALID))
         .collect::<Result<BTreeSet<_>, _>>()?;
-    let mut original = File::open(path)?;
+    let original = File::open(path)?;
     let mut source = ZipArchive::new(&original).map_err(|_| BAD)?;
     if source.len() != index.entries.len() {
         return Err(BAD);
@@ -174,8 +174,8 @@ fn replace_archive(
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // 校验期间不允许另一进程写入临时包。允许我们自己改名。
-        options.share_mode(1 | 4);
+        // 校验完成前禁止写入、删除或替换临时包。
+        options.share_mode(1);
     }
     let output = options.open(&name).map_err(|err| {
         if err.kind() == io::ErrorKind::AlreadyExists {
@@ -252,43 +252,52 @@ fn replace_archive(
             remaining -= size as u64;
         }
     }
+    validate(path)?;
     drop(copied);
     drop(source);
-    validate(path)?;
-    // 保留打开的原包句柄。即使回收后最后的改名失败，也能从原句柄恢复内容。
-    use io::Seek;
-    original.rewind()?;
-    let recycled = bin.recycle(path);
-    if !matches!(path.symlink_metadata(),Err(err) if err.kind()==io::ErrorKind::NotFound) {
-        return Err(DbError::Recycle(
-            ErrorCode::Io,
-            "无法回收原压缩包，请检查占用或回收站状态",
-        ));
-    }
-    if let Err(err) = recycled.and_then(|()| fs::rename(&temp.0, path)) {
-        // 只使用自己创建的临时文件恢复，不在原路径另建或覆盖文件。
-        let restored = (|| -> io::Result<()> {
-            output.rewind()?;
-            output.set_len(0)?;
-            io::copy(&mut original, &mut output)?;
-            output.sync_all()?;
-            if path.try_exists()? {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            fs::rename(&temp.0, path)?;
-            temp.0.clear();
-            Ok(())
-        })();
-        if restored.is_err() {
+    drop(original);
+    drop(output);
+
+    if bin.recycle(path).is_err() {
+        if path.symlink_metadata().is_ok() {
             return Err(DbError::Recycle(
                 ErrorCode::Io,
-                "替换失败，原包已在回收站，请还原",
+                "无法回收原压缩包，请检查占用或回收站状态",
             ));
         }
-        return Err(err.into());
+        // 回收接口返回错误，但无法确认原包仍在，不能再清理新包。
+        temp.0.clear();
+        return Err(DbError::Recycle(
+            ErrorCode::Io,
+            "无法确认原包回收结果，校验通过的新包保留为 <原名>.benzi-tmp，请检查原位置和回收站",
+        ));
     }
-    temp.0.clear();
-    Ok(())
+    let verified = std::mem::take(&mut temp.0);
+    benzi_platform::recycle::rename_no_replace(&verified, path).map_err(|_| {
+        DbError::Recycle(
+            ErrorCode::Io,
+            "原压缩包已在回收站，校验通过的新包保留为 <原名>.benzi-tmp，请从回收站还原或手动改名",
+        )
+    })
+}
+
+/// 写事务应先提交，再将部分成功转换成界面错误。
+#[derive(Debug)]
+pub struct Removal {
+    pub work: WorkId,
+    completed: u32,
+    total: u32,
+}
+
+impl Removal {
+    /// 已提交的实际回收数，或需要用户核对的部分失败提示。
+    pub fn result(&self) -> Result<u32, String> {
+        if self.completed == self.total {
+            Ok(self.completed)
+        } else {
+            Err(format!("已移入回收站 {} / {} 张广告页，其余回收失败。已刷新版本索引，请勿直接重试，可核对或从回收站还原", self.completed, self.total))
+        }
+    }
 }
 
 /// 在写事务中再次核对确认快照。路径和删除清单均取自重新核对的结果。
@@ -297,7 +306,7 @@ pub fn execute(
     confirmed: Plan,
     mount: impl FnOnce(u32) -> Option<PathBuf>,
     bin: &dyn Recycle,
-) -> Result<WorkId, DbError> {
+) -> Result<Removal, DbError> {
     let id = confirmed.id;
     let plan = preview(tx, id, mount)?;
     if plan != confirmed {
@@ -309,6 +318,7 @@ pub fn execute(
         [e.location.root_id],
         |r| r.get(0),
     )?;
+    let mut completed = Vec::new();
     if plan.folder {
         let files = pages::list_folder_pages(&plan.path).map_err(|_| CHANGED)?;
         let names = plan
@@ -320,11 +330,18 @@ pub fn execute(
                 Ok(&f.name)
             })
             .collect::<Result<Vec<_>, DbError>>()?;
-        for name in names {
-            bin.recycle(&image(&plan.path, name)?)?
+        for (&page, name) in plan.pages.iter().zip(names) {
+            let result =
+                image(&plan.path, name).and_then(|p| bin.recycle(&p).map_err(DbError::from));
+            match result {
+                Ok(()) => completed.push(page),
+                Err(err) if completed.is_empty() => return Err(err),
+                Err(_) => break,
+            }
         }
     } else {
-        replace_archive(&plan, bin, |path| check(path, &e, false))?
+        replace_archive(&plan, bin, |path| check(path, &e, false))?;
+        completed.extend_from_slice(&plan.pages);
     }
     let (bytes, size, count, mtime) = snapshot(&plan.path, plan.folder)?;
     let time = crate::jobs::now_ms();
@@ -346,8 +363,7 @@ pub fn execute(
             tx.execute("DELETE FROM progress WHERE edition_id=?1", [id])?;
         } else {
             progress.page = (progress.page
-                - plan
-                    .pages
+                - completed
                     .iter()
                     .filter(|&&p| i64::from(p) < progress.page)
                     .count() as i64)
@@ -365,7 +381,11 @@ pub fn execute(
     if ads::enabled(tx)? {
         ads::enqueue_change(tx, &ads::job(id, volume, 3), time)?;
     }
-    Ok(e.work_id)
+    Ok(Removal {
+        work: e.work_id,
+        completed: completed.len() as u32,
+        total: plan.pages.len() as u32,
+    })
 }
 
 #[cfg(test)]
@@ -409,13 +429,43 @@ mod tests {
         struct LateError;
         impl Recycle for LateError {
             fn recycle(&self, path: &Path) -> io::Result<()> {
-                fs::rename(path, path.with_extension("recycled"))?;
+                fs::rename(path, path.with_extension("late"))?;
                 Err(io::Error::other("回收完成后返回失败"))
             }
         }
+        let tmp = dir.join("sample.zip.benzi-tmp");
         assert!(replace_archive(&plan, &LateError, |_| Ok(())).is_err());
-        assert_eq!(before, fs::read(path).unwrap());
-        assert!(!dir.join("sample.zip.benzi-tmp").exists());
+        assert_eq!(before, fs::read(path.with_extension("late")).unwrap());
+        assert_eq!(pages::zip_index(&tmp).unwrap().entries.len(), 1);
+        fs::rename(&tmp, dir.join("saved.zip")).unwrap();
+        fs::rename(path.with_extension("late"), &path).unwrap();
+
+        struct Collision;
+        impl Recycle for Collision {
+            fn recycle(&self, path: &Path) -> io::Result<()> {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    for p in [path.to_owned(), path.with_extension("zip.benzi-tmp")] {
+                        drop(File::options().read(true).share_mode(0).open(p)?);
+                    }
+                }
+                fs::rename(path, path.with_extension("recycled"))?;
+                fs::write(path, b"occupied")
+            }
+        }
+        let err = replace_archive(&plan, &Collision, |_| {
+            #[cfg(windows)]
+            assert!(fs::rename(&tmp, dir.join("swapped")).is_err());
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("benzi-tmp"));
+        assert_eq!(before, fs::read(path.with_extension("recycled")).unwrap());
+        assert_eq!(fs::read(path).unwrap(), b"occupied");
+        let index = pages::zip_index(&tmp).unwrap();
+        assert_eq!(index.entries.len(), 1);
+        assert_eq!(index.entries[0].name, "2.jpg");
     }
 
     #[test]

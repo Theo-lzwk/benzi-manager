@@ -95,7 +95,6 @@ impl Service {
     pub(crate) fn ads_remove_pages(&self, args: wire::AdRemoval) -> Result<u32, IpcError> {
         let _guard = RemovalGuard::acquire(args.edition_id.0)?;
         let probe = self.probe.clone();
-        let count = args.pages.len() as u32;
         let plan = benzi_core::ad_removal::Plan {
             id: EditionId(args.edition_id.0),
             path: args.path.into(),
@@ -103,7 +102,7 @@ impl Service {
             pages: args.pages,
             revision: args.revision,
         };
-        let work = self
+        let removal = self
             .db
             .write(move |tx| {
                 benzi_core::ad_removal::execute(
@@ -123,8 +122,10 @@ impl Service {
             })
             .map_err(removal_error)?;
         self.wake();
-        self.events.updated(wire::WorkId(work.0));
-        Ok(count)
+        self.events.updated(wire::WorkId(removal.work.0));
+        removal
+            .result()
+            .map_err(|message| IpcError::new(crate::error::wire_code(ErrorCode::Io), message))
     }
     pub(crate) fn edition_trash(&self, args: wire::EditionArgs) -> Result<(), IpcError> {
         let _guard = RemovalGuard::acquire(args.edition_id.0)?;

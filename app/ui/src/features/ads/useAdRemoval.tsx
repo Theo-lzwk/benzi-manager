@@ -7,6 +7,8 @@ import { useUiPref } from "../../state/uiPrefs";
 export function useAdRemoval(
   editionId: EditionId,
   after: (pages: number[]) => Promise<void> | void,
+  before?: () => Promise<void>,
+  onFailure?: (pages: number[]) => Promise<void> | void,
 ) {
   const [confirm, setConfirm] = useUiPref("ads.confirmDelete");
   const [plan, setPlan] = useState<AdRemoval>();
@@ -26,7 +28,16 @@ export function useAdRemoval(
         setPlan(next);
         return;
       }
-      const count = await commands.adsRemovePages(next);
+      if (before) await before();
+      let count: number;
+      try {
+        count = await commands.adsRemovePages(next);
+      } catch (error) {
+        setPlan(undefined);
+        report(error);
+        await onFailure?.(next.pages);
+        return;
+      }
       if (confirmed && skip) setConfirm("false");
       setPlan(undefined);
       notify(`已删除 ${count} 张广告页，原文件在回收站`);
