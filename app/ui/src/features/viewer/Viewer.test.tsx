@@ -21,6 +21,7 @@ import { Viewer } from "./Viewer";
 const editionId = 17;
 const pageCount = 8;
 const rev = "ab";
+const removedRev = "cd";
 let requests: HTMLImageElement[];
 
 beforeEach(() => {
@@ -66,6 +67,7 @@ async function open(
   };
   const writes: ProgressArgs[] = [];
   let saved: number | undefined;
+  let currentRev = rev;
   const invoke = vi.fn((name, payload) => {
     if (name === "app_window_decorations") return null;
     if (name === "plugin:window|is_maximized") return false;
@@ -132,6 +134,14 @@ async function open(
       };
     if (name === "ads_remove_pages") {
       const count = ads.length;
+      if (saved !== undefined) {
+        const page = saved;
+        saved = ads.includes(page)
+          ? undefined
+          : page - ads.filter((ad) => ad < page).length;
+      }
+      pageCount -= count;
+      currentRev = removedRev;
       ads = [];
       return count;
     }
@@ -146,7 +156,7 @@ async function open(
       return ads;
     }
     if (name === "edition_preview")
-      return { editionId, workId: 71, pageCount, startPage, rev };
+      return { editionId, workId: 71, pageCount, startPage, rev: currentRev };
     if (name === "edition_open") {
       expect(payload).toEqual({ args: { editionId } });
       return { editionId, workId: 71, pageCount, startPage, rev };
@@ -1218,8 +1228,14 @@ test("详情筛选标签先关闭阅读器", async () => {
   );
 });
 
-test("阅读器文件菜单删除广告页后刷新版本", async () => {
-  const { invoke } = await open(0, null, 8, false, false, false, [1]);
+test("阅读器删除广告页后刷新图片并同步页码和收藏", async () => {
+  const { invoke } = await open(3, null, 8, false, false, false, [1]);
+  await act(async () => fireEvent.click(button("收藏这一页")));
+  expect(button("取消收藏").getAttribute("aria-pressed")).toBe("true");
+  expect(
+    requests.some((image) => image.src === pageUrl(editionId, 2, rev)),
+  ).toBe(true);
+  invoke.mockClear();
   fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
   await act(async () =>
     fireEvent.click(
@@ -1231,9 +1247,17 @@ test("阅读器文件菜单删除广告页后刷新版本", async () => {
   expect(
     invoke.mock.calls.filter(([name]) => name === "ads_remove_pages"),
   ).toHaveLength(1);
-  expect(invoke.mock.calls.some(([name]) => name === "edition_preview")).toBe(
-    true,
+  expect(invoke).toHaveBeenCalledWith("edition_preview", {
+    args: { editionId },
+  });
+  expect(screen.getByText("[3/7]")).toBeTruthy();
+  expect(screen.getByAltText("第 3 页").getAttribute("src")).toBe(
+    pageUrl(editionId, 2, removedRev),
   );
+  expect(button("取消收藏").getAttribute("aria-pressed")).toBe("true");
+  expect(invoke).toHaveBeenCalledWith("favorites_of_edition", {
+    args: { editionId },
+  });
 });
 function context() {
   fireEvent.contextMenu(viewport(), { clientX: 900, clientY: 600 });
