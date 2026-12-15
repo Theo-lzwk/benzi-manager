@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { unavailableLabels } from "../../components/displays";
 import {
@@ -25,16 +25,18 @@ export function usePageCache(
   wanted: readonly number[],
   onLandscape: (index: number) => void,
 ) {
-  const cache = useRef(new Map<number, CachedPage>());
+  const { images, source } = useMemo(
+    () => ({ images: new Map<number, CachedPage>(), source: edition }),
+    [edition],
+  );
   const load = useCallback(
     (index: number): Promise<HTMLImageElement | null> => {
-      if (!edition) return Promise.resolve(null);
-      const images = cache.current;
+      if (!source) return Promise.resolve(null);
       const cached = images.get(index);
       if (cached) return cached.pending;
       const image = new Image();
       image.crossOrigin = "anonymous";
-      image.src = pageUrl(edition.editionId, index, edition.rev);
+      image.src = pageUrl(source.editionId, index, source.rev);
       const entry = {
         image,
         ready: false,
@@ -55,19 +57,17 @@ export function usePageCache(
       images.set(index, entry);
       return entry.pending;
     },
-    [edition, onLandscape],
+    [images, source, onLandscape],
   );
 
   useLayoutEffect(() => {
-    const images = cache.current;
     return () => {
       for (const entry of images.values()) release(entry);
       images.clear();
     };
-  }, []);
+  }, [images]);
 
   useLayoutEffect(() => {
-    const images = cache.current;
     for (const [index, entry] of images) {
       if (!wanted.includes(index)) {
         release(entry);
@@ -75,7 +75,7 @@ export function usePageCache(
       }
     }
     for (const index of wanted) void load(index);
-  }, [load, wanted]);
+  }, [images, load, wanted]);
 
   return load;
 }

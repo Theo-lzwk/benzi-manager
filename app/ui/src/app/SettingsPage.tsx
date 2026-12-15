@@ -78,6 +78,7 @@ function PrefSwitch({
   description,
 }: {
   name:
+    | "ads.confirmDelete"
     | "duplicates.confirmDelete"
     | "display.fullTitles"
     | "search.expandIp"
@@ -198,6 +199,11 @@ export function SettingsPage({
           title="资料库显示"
           description="封面墙和列表的显示选项"
         >
+          <PrefSwitch
+            name="ads.confirmDelete"
+            label="删除广告页前确认"
+            description="删除广告页前显示版本路径、页码和回收方式。"
+          />
           <PrefSwitch
             name="duplicates.confirmDelete"
             label="删除重复作品前确认"

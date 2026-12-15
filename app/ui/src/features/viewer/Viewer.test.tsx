@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  commands,
   pageUrl,
   type ErrorCode,
   type IpcError,
@@ -16,11 +17,13 @@ import {
 } from "../../ipc";
 import { writeUiPref } from "../../state/uiPrefs";
 import { LibraryStore } from "../../state/libraryStore";
-import { Viewer } from "./Viewer";
+import { createRef } from "react";
+import { Viewer, type ViewerHandle } from "./Viewer";
 
 const editionId = 17;
 const pageCount = 8;
 const rev = "ab";
+const removedRev = "cd";
 let requests: HTMLImageElement[];
 
 beforeEach(() => {
@@ -66,6 +69,7 @@ async function open(
   };
   const writes: ProgressArgs[] = [];
   let saved: number | undefined;
+  let currentRev = rev;
   const invoke = vi.fn((name, payload) => {
     if (name === "app_window_decorations") return null;
     if (name === "plugin:window|is_maximized") return false;
@@ -122,6 +126,27 @@ async function open(
       saved = undefined;
       return null;
     }
+    if (name === "ads_removal_preview")
+      return {
+        editionId,
+        path: "样本.cbz",
+        folder: false,
+        pages: ads,
+        revision: rev,
+      };
+    if (name === "ads_remove_pages") {
+      const count = ads.length;
+      if (saved !== undefined) {
+        const page = saved;
+        saved = ads.includes(page)
+          ? undefined
+          : page - ads.filter((ad) => ad < page).length;
+      }
+      pageCount -= count;
+      currentRev = removedRev;
+      ads = [];
+      return count;
+    }
     if (name === "ads_check" && check)
       return check.then((pages) => (ads = [...ads, ...pages]));
     if (name === "ads_check" || name === "ads_pages") return ads;
@@ -133,7 +158,7 @@ async function open(
       return ads;
     }
     if (name === "edition_preview")
-      return { editionId, workId: 71, pageCount, startPage, rev };
+      return { editionId, workId: 71, pageCount, startPage, rev: currentRev };
     if (name === "edition_open") {
       expect(payload).toEqual({ args: { editionId } });
       return { editionId, workId: 71, pageCount, startPage, rev };
@@ -171,11 +196,17 @@ async function open(
   });
   mockWindows("main");
   mockIPC(invoke);
+  const handle = createRef<ViewerHandle>();
   const viewer = render(
-    <Viewer drawer={drawer} editionId={editionId} onClose={onClose} />,
+    <Viewer
+      ref={handle}
+      drawer={drawer}
+      editionId={editionId}
+      onClose={onClose}
+    />,
   );
   await act(async () => {});
-  return { ...viewer, writes, onClose, invoke, drawer };
+  return { ...viewer, handle, writes, onClose, invoke, drawer };
 }
 
 test("末尾页最多等两秒，迟到的检查仍会隐藏广告", async () => {
@@ -1205,6 +1236,116 @@ test("详情筛选标签先关闭阅读器", async () => {
   );
 });
 
+async function confirmRemoval() {
+  fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
+  await act(async () =>
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "删除这个版本的广告页" }),
+    ),
+  );
+  await act(async () => fireEvent.click(screen.getByText("确认删除")));
+}
+
+test.each(["删除中", "等待预览"])(
+  "%s时心跳、防抖和关闭均不写旧进度",
+  async (phase) => {
+    vi.useFakeTimers();
+    const { writes, handle } = await open(3, null, 8, false, false, false, [1]);
+    if (phase === "删除中")
+      vi.spyOn(commands, "adsRemovePages").mockReturnValueOnce(
+        new Promise(() => {}),
+      );
+    else
+      vi.spyOn(commands, "editionPreview").mockReturnValueOnce(
+        new Promise(() => {}),
+      );
+    await act(async () => press("ArrowRight"));
+    await confirmRemoval();
+    await act(() => vi.advanceTimersByTimeAsync(21000));
+    expect(handle.current).toBeTruthy();
+    await handle.current?.saveProgress();
+    expect(writes).toEqual([]);
+  },
+);
+
+test("中途回收失败按实际减少页数刷新阅读进度", async () => {
+  const { writes, handle } = await open(
+    3,
+    null,
+    8,
+    false,
+    false,
+    false,
+    [0, 1],
+  );
+  vi.spyOn(commands, "adsRemovePages").mockRejectedValueOnce(
+    new Error("已移入回收站 1 / 2 张"),
+  );
+  vi.spyOn(commands, "editionPreview").mockResolvedValueOnce({
+    editionId,
+    workId: 71,
+    pageCount: 7,
+    startPage: 0,
+    rev: removedRev,
+  });
+  vi.spyOn(commands, "adsCheck").mockResolvedValueOnce([]);
+  await confirmRemoval();
+  expect(screen.getByText("[3/7]")).toBeTruthy();
+  await handle.current?.saveProgress();
+  expect(writes).toEqual([{ editionId, page: 2 }]);
+});
+
+test("删页后预览失败清空旧画面，重试成功才恢复新页码保存", async () => {
+  vi.useFakeTimers();
+  const { writes, invoke } = await open(3, null, 8, false, false, false, [1]);
+  vi.spyOn(commands, "editionPreview").mockRejectedValueOnce(
+    new Error("模拟失败"),
+  );
+  await confirmRemoval();
+  expect(screen.getByRole("alert").textContent).toContain("刷新版本失败");
+  expect(screen.queryByAltText("第 4 页")).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(21000));
+  expect(writes).toEqual([]);
+  await act(async () => fireEvent.click(screen.getByText("重试")));
+  expect(screen.getByText("[3/7]")).toBeTruthy();
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "ads_remove_pages"),
+  ).toHaveLength(1);
+  await act(() => vi.advanceTimersByTimeAsync(20000));
+  expect(writes).toEqual([{ editionId, page: 2 }]);
+});
+
+test("阅读器删除广告页后刷新图片并同步页码和收藏", async () => {
+  const { invoke } = await open(3, null, 8, false, false, false, [1]);
+  await act(async () => fireEvent.click(button("收藏这一页")));
+  expect(button("取消收藏").getAttribute("aria-pressed")).toBe("true");
+  expect(
+    requests.some((image) => image.src === pageUrl(editionId, 2, rev)),
+  ).toBe(true);
+  invoke.mockClear();
+  fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
+  await act(async () =>
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "删除这个版本的广告页" }),
+    ),
+  );
+  expect(screen.getByText("样本.cbz")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByText("确认删除")));
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "ads_remove_pages"),
+  ).toHaveLength(1);
+  expect(invoke).toHaveBeenCalledWith("edition_preview", {
+    args: { editionId },
+  });
+  expect(screen.getByText("[3/7]")).toBeTruthy();
+  expect(screen.getByAltText("第 3 页").getAttribute("src")).toBe(
+    pageUrl(editionId, 2, removedRev),
+  );
+  expect(button("取消收藏").getAttribute("aria-pressed")).toBe("true");
+  expect(invoke).toHaveBeenCalledWith("favorites_of_edition", {
+    args: { editionId },
+  });
+});
 function context() {
   fireEvent.contextMenu(viewport(), { clientX: 900, clientY: 600 });
   return within(screen.getByRole("menu", { name: "阅读器菜单" }));
@@ -1464,6 +1605,11 @@ test("右键打开页面列表、图像信息和作品详情时只显示对应�
   expect(container.querySelector("[data-edge][inert]")).toBeNull();
   expect(controls()).toEqual(["false", "false"]);
   fireEvent.click(context().getByRole("menuitem", { name: "文件" }));
+  expect(
+    screen
+      .getByRole("menuitem", { name: "删除这个版本的广告页" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
   fireEvent.click(screen.getByRole("menuitem", { name: "图像信息" }));
   expect(screen.getByRole("region", { name: "图像信息" })).toBeTruthy();
   expect(controls()).toEqual(["true", "true"]);

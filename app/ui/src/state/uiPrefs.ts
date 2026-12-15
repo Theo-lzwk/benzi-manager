@@ -5,6 +5,7 @@ export const uiPrefValues = {
   theme: ["dark", "light"],
   "sidebar.collapsed": ["false", "true"],
   coverFit: ["crop", "contain"],
+  "ads.confirmDelete": ["true", "false"],
   "duplicates.confirmDelete": ["true", "false"],
   "duplicates.size": ["medium", "small", "large"],
   "display.fullTitles": ["false", "true"],

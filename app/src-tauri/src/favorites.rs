@@ -139,7 +139,6 @@ impl Service {
         };
         let mut candidates = self.candidates(f.work)?;
         candidates.sort_by_key(|(id, _)| Some(*id) != f.edition);
-        let mut fallback = None;
         for (id, source) in candidates {
             let Ok(pages) = self.edition_location(&source).and_then(|l| names(&l)) else {
                 continue;
@@ -154,9 +153,8 @@ impl Service {
             if let Some(index) = pages.iter().position(|name| *name == f.name) {
                 return Ok(Some(target(index as u32)));
             }
-            fallback.get_or_insert_with(|| target(f.page.min((pages.len() - 1) as u32)));
         }
-        Ok(fallback)
+        Ok(None)
     }
 
     pub(crate) fn favorites_of_edition(
@@ -186,12 +184,11 @@ impl Service {
             .collect();
         let mut items: Vec<_> = rows
             .into_iter()
-            .map(|f| wire::FavoritePage {
-                id: f.id,
-                page: indices
-                    .get(&f.name)
-                    .copied()
-                    .unwrap_or_else(|| f.page.min((pages.len() - 1) as u32)),
+            .filter_map(|f| {
+                Some(wire::FavoritePage {
+                    id: f.id,
+                    page: *indices.get(&f.name)?,
+                })
             })
             .collect();
         items.sort_by_key(|f| (f.page, f.id));

@@ -454,6 +454,278 @@ fn qr_modes_and_filename_exceptions() {
 }
 
 #[test]
+fn remove_ads_commits_only_recycled_pages() {
+    use benzi_core::ad_removal::{execute, preview};
+    struct FailAt(usize);
+    impl benzi_platform::recycle::Recycle for FailAt {
+        fn recycle(&self, path: &Path) -> std::io::Result<()> {
+            if path.ends_with(format!("{}.png", self.0)) {
+                return Err(std::io::Error::other("模拟回收失败"));
+            }
+            fs::rename(
+                path,
+                path.parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join(path.file_name().unwrap()),
+            )
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let folder = root.join("book");
+    fs::create_dir_all(&folder).unwrap();
+    for n in 1..=4 {
+        fs::write(folder.join(format!("{n}.png")), [n]).unwrap();
+    }
+    let db = LibraryDb::open(temp.path().join("db")).unwrap();
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let id = ids(&db)[0];
+    db.write(move |tx| {
+        ads::mark(tx, id, 0, 42)?;
+        ads::mark(tx, id, 1, 42)?;
+        editions::set_progress(
+            tx,
+            editions::Progress {
+                edition_id: id,
+                page: 2,
+                page_count: 4,
+                updated_at: 42,
+            },
+        )
+    })
+    .unwrap();
+    let plan = db.read(|c| preview(c, id, |_| Some(root.clone()))).unwrap();
+    let edition = || db.read(|c| editions::get(c, id)).unwrap().unwrap();
+    let before = edition();
+    let run = |n| {
+        let mount = root.clone();
+        let p = plan.clone();
+        db.write(move |tx| execute(tx, p, |_| Some(mount), &FailAt(n)))
+    };
+    assert!(run(1).is_err());
+    assert_eq!(edition().file.page_count, 4);
+    assert_eq!(db.read(|c| ads::pages(c, id)).unwrap().len(), 2);
+
+    // 只改一张中间页，保留大小和目录时间，不会改变扫描的抽样指纹。
+    let changed = folder.join("2.png");
+    let original_time = fs::metadata(&changed).unwrap().modified().unwrap();
+    let change = |byte, modified| {
+        fs::write(&changed, [byte]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&changed)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    };
+    change(9u8, original_time + std::time::Duration::from_secs(10));
+    assert_eq!(
+        benzi_core::fingerprint::folder_fp(&folder).unwrap(),
+        before.fingerprint.unwrap().bytes
+    );
+    assert_eq!(
+        run(0).unwrap_err().code(),
+        benzi_core::error::ErrorCode::Conflict
+    );
+    assert_eq!(fs::read(&changed).unwrap(), [9]);
+    assert!(!root.join("1.png").exists());
+    change(2, original_time);
+
+    assert!(run(2).unwrap().result().unwrap_err().contains("1 / 2"));
+    assert_eq!(fs::read(root.join("1.png")).unwrap(), [1]);
+    assert_eq!(edition().file.page_count, 3);
+    assert_eq!(edition().file.size_bytes, 3);
+    assert_ne!(
+        edition().fingerprint.unwrap().bytes,
+        before.fingerprint.unwrap().bytes
+    );
+    let progress = db.read(|c| editions::get_progress(c, id)).unwrap().unwrap();
+    assert_eq!((progress.page, progress.page_count), (1, 3));
+    assert!(db.read(|c| ads::pages(c, id)).unwrap().is_empty());
+    assert!(run(0).is_err());
+    for n in 2..=4 {
+        assert_eq!(fs::read(folder.join(format!("{n}.png"))).unwrap(), [n]);
+    }
+}
+
+#[test]
+fn remove_ads_checks_archive_and_folder() {
+    use benzi_core::{
+        ad_removal::{execute, preview},
+        error::ErrorCode,
+        pages::zip_index,
+    };
+    use std::{io::Write, path::PathBuf};
+    struct Bin(PathBuf);
+    impl benzi_platform::recycle::Recycle for Bin {
+        fn recycle(&self, path: &Path) -> std::io::Result<()> {
+            fs::rename(path, self.0.join(path.file_name().unwrap()))
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let folder = root.join("合成目录");
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let archive = root.join("archive.cbz");
+    let tmp = root.join("archive.cbz.benzi-tmp");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    for name in ["10.png", "1.png", "2.png", "notes.txt"] {
+        fs::write(folder.join(name), name).unwrap();
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if name == "10.png" {
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(name.as_bytes()).unwrap();
+            zip.write_all(&encoder.finish().unwrap()).unwrap();
+        } else {
+            zip.write_all(name.as_bytes()).unwrap();
+        }
+    }
+    drop(zip.finish().unwrap());
+    // zip 未启用压缩特性，按真实 Deflate 条目写回首项方法、原始长度和 CRC。
+    let mut before = fs::read(&archive).unwrap();
+    let central = zip_index(&archive).unwrap().central_range.start as usize;
+    let crc = crc32fast::hash(b"10.png").to_le_bytes();
+    for offset in [0, central + 2] {
+        before[offset + 8..offset + 10].copy_from_slice(&8u16.to_le_bytes());
+        before[offset + 14..offset + 18].copy_from_slice(&crc);
+        before[offset + 22..offset + 26].copy_from_slice(&6u32.to_le_bytes());
+    }
+    fs::write(&archive, &before).unwrap();
+    let db = LibraryDb::open(temp.path().join("db")).unwrap();
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let books = ids(&db);
+    assert_eq!(books.len(), 2);
+    for id in books {
+        db.write(move |tx| {
+            ads::mark(tx, id, 1, 42)?;
+            editions::set_progress(
+                tx,
+                editions::Progress {
+                    edition_id: id,
+                    page: 2,
+                    page_count: 3,
+                    updated_at: 42,
+                },
+            )
+        })
+        .unwrap();
+        let plan = db.read(|c| preview(c, id, |_| Some(root.clone()))).unwrap();
+        let run = |p, failed: bool| {
+            let mount = root.clone();
+            let output = if failed {
+                temp.path().join("missing")
+            } else {
+                bin.clone()
+            };
+            db.write(move |tx| execute(tx, p, |_| Some(mount), &Bin(output)))
+        };
+        let mut stale = plan.clone();
+        stale.pages = vec![0];
+        assert!(run(stale, false).is_err());
+        if !plan.folder {
+            let offline = plan.clone();
+            let recycle = Bin(bin.clone());
+            let err = db
+                .write(move |tx| execute(tx, offline, |_| None, &recycle))
+                .unwrap_err();
+            assert_eq!(err.code(), ErrorCode::RootOffline);
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            assert!(!tmp.exists());
+            assert!(run(plan.clone(), true).is_err());
+            assert!(!tmp.exists());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            fs::write(&tmp, b"existing").unwrap();
+            assert!(run(plan.clone(), false).is_err());
+            assert_eq!(fs::read(&tmp).unwrap(), b"existing");
+            fs::rename(&tmp, temp.path().join("prior")).unwrap();
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            // 不支持的扩展名、版本内容变化时均在回收前停止。
+            let other = root.join("archive.rar");
+            fs::rename(&archive, &other).unwrap();
+            db.write(move |tx| {
+                tx.execute(
+                    "UPDATE editions SET rel_path='archive.rar' WHERE id=?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                run(plan.clone(), false).unwrap_err().code(),
+                ErrorCode::InvalidArgument
+            );
+            assert_eq!(fs::read(&other).unwrap(), before);
+            assert!(!root.join("archive.rar.benzi-tmp").exists());
+            fs::rename(&other, &archive).unwrap();
+            db.write(move |tx| {
+                tx.execute(
+                    "UPDATE editions SET rel_path='archive.cbz' WHERE id=?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let mut changed = before.clone();
+            let scanned_mtime = fs::metadata(&archive).unwrap().modified().unwrap();
+            let comment_len = changed.len() - 2;
+            changed[comment_len..].copy_from_slice(&1u16.to_le_bytes());
+            changed.push(b'x');
+            fs::write(&archive, &changed).unwrap();
+            assert_eq!(
+                run(plan.clone(), false).unwrap_err().code(),
+                ErrorCode::Conflict
+            );
+            assert_eq!(fs::read(&archive).unwrap(), changed);
+            assert!(!tmp.exists());
+            fs::write(&archive, &before).unwrap();
+            let file = fs::File::options().write(true).open(&archive).unwrap();
+            file.set_modified(scanned_mtime).unwrap();
+            drop(file);
+            let copy = zip_index(&archive).unwrap();
+            run(plan.clone(), false).unwrap();
+            assert_eq!(fs::read(bin.join("archive.cbz")).unwrap(), before);
+            assert!(!tmp.exists());
+            let after = zip_index(&archive).unwrap();
+            assert_eq!(after.entries.len(), 3);
+            assert_eq!(after.entries[0].method, 8);
+            for (a, b) in copy
+                .entries
+                .iter()
+                .filter(|v| v.name != "2.png")
+                .zip(after.entries)
+            {
+                assert_eq!(
+                    (&a.name, a.crc32, a.compressed_size, a.modified_at),
+                    (&b.name, b.crc32, b.compressed_size, b.modified_at)
+                );
+            }
+        } else {
+            run(plan.clone(), false).unwrap();
+            assert_eq!(fs::read(bin.join("2.png")).unwrap(), b"2.png");
+            assert!(!folder.join("2.png").exists());
+            for name in ["10.png", "1.png", "notes.txt"] {
+                assert_eq!(fs::read(folder.join(name)).unwrap(), name.as_bytes());
+            }
+        }
+        let e = db.read(|c| editions::get(c, id)).unwrap().unwrap();
+        assert_eq!(e.file.page_count, 2);
+        let progress = db.read(|c| editions::get_progress(c, id)).unwrap().unwrap();
+        assert_eq!((progress.page, progress.page_count), (1, 2));
+        assert!(db.read(|c| ads::pages(c, id)).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn zip_folder_stop_veto_and_runs() {
     use std::io::Write;
     let temp = tempfile::tempdir().unwrap();
