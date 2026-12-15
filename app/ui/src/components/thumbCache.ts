@@ -1,3 +1,4 @@
+import { countPerf, perfStart, elapsedPerf } from "../state/perfDiag";
 import { EVENTS, onEvent, type LibraryChanged, type WorkId } from "../ipc";
 
 function isTauri() {
@@ -50,6 +51,7 @@ export function invalidateThumbs(change: LibraryChanged) {
   for (const [key, entry] of pending) {
     if (affected(entry.workId)) {
       pending.delete(key);
+      countPerf("cancels");
       entry.controller.abort();
     }
   }
@@ -65,6 +67,7 @@ if (isTauri()) {
 }
 
 async function read({ src, size }: Thumb, signal: AbortSignal) {
+  const started = perfStart();
   if (isTauri()) {
     // WebView 的 CSP 仅允许 img 读取页面协议，且 img-src 允许 data:、不允许 blob:。
     const image = new Image();
@@ -72,6 +75,14 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
     const cancel = () => image.removeAttribute("src");
     signal.addEventListener("abort", cancel);
     try {
+      // 协议图片的 load 是可观察的拉取边界，剩余解码与画布转码合并统计。
+      let loaded: number | undefined;
+      if (started !== undefined)
+        image.onload = () => {
+          if (signal.aborted) return;
+          elapsedPerf("fetchMs", started);
+          loaded = perfStart();
+        };
       image.src = src;
       await image.decode();
       signal.throwIfAborted();
@@ -86,7 +97,9 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
       const context = canvas.getContext("2d");
       if (!context) throw new Error("无法生成缩略图");
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL("image/webp", 0.88);
+      const url = canvas.toDataURL("image/webp", 0.88);
+      elapsedPerf("decodeMs", loaded ?? started);
+      return url;
     } finally {
       signal.removeEventListener("abort", cancel);
       cancel();
@@ -96,22 +109,27 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
   if (!response.ok) throw new Error("无法加载缩略图");
   const blob = await response.blob();
   signal.throwIfAborted();
+  elapsedPerf("fetchMs", started);
   return URL.createObjectURL(blob);
 }
 
 export function acquireThumb(thumb: Thumb) {
+  const queued = perfStart();
   // pageUrl 已包含版本 id、页码与 rev。
   const { src, size, workId } = thumb;
   const key = JSON.stringify([workId, src, size]);
   const hit = ready.get(key);
   if (hit) {
+    countPerf("cacheHits");
     ready.delete(key);
     ready.set(key, hit);
     return { result: Promise.resolve(hit.url), release() {} };
   }
   let request = pending.get(key);
+  countPerf(request ? "cacheHits" : "cacheMisses");
   if (!request) {
     const controller = new AbortController();
+    elapsedPerf("queueMs", queued);
     const result = read(thumb, controller.signal)
       .then((url) => {
         if (controller.signal.aborted) {
@@ -135,6 +153,7 @@ export function acquireThumb(thumb: Thumb) {
     release() {
       if (--entry.users === 0 && pending.get(key) === entry) {
         pending.delete(key);
+        countPerf("cancels");
         entry.controller.abort();
       }
       if (!cacheEnabled) discard(key);

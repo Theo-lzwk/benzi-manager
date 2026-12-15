@@ -1,4 +1,10 @@
 import {
+  perfStart,
+  elapsedPerf,
+  recordPerf,
+  isPerfDiagEnabled,
+} from "../state/perfDiag";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -35,6 +41,11 @@ function Thumbnail({
     let request: ReturnType<typeof acquireThumb> | undefined;
     const load = () => {
       if (!active || request) return;
+      const started = perfStart();
+      if (started !== undefined)
+        image.onload = () => {
+          if (active) elapsedPerf("displayMs", started);
+        };
       request = acquireThumb({ src, size, workId });
       void request.result.then(
         (url) => {
@@ -62,6 +73,7 @@ function Thumbnail({
     return () => {
       active = false;
       observer?.disconnect();
+      image.onload = null;
       request?.release();
       image.removeAttribute("src");
     };
@@ -121,6 +133,40 @@ function PreviewGrid({
 }: PagesProps & { edition: OpenEditionResult; enteredAt: number }) {
   const [expanded, setExpanded] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!expanded || mode !== "detail") return;
+    let frame: number | undefined;
+    let last: number | undefined;
+    let until = 0;
+    function sample(now: number) {
+      frame = undefined;
+      if (!isPerfDiagEnabled() || now > until) {
+        last = undefined;
+        return;
+      }
+      if (last !== undefined) recordPerf("scrollFrameMs", now - last);
+      last = now;
+      frame = requestAnimationFrame(sample);
+    }
+    // 网格随外层详情容器滚动，捕获其祖先的滚动事件。
+    function scroll(event: Event) {
+      if (
+        !isPerfDiagEnabled() ||
+        !(event.target instanceof Node) ||
+        !event.target.contains(grid.current)
+      )
+        return;
+      const now = performance.now();
+      if (now > until) last = undefined;
+      until = now + 100;
+      if (frame === undefined) frame = requestAnimationFrame(sample);
+    }
+    document.addEventListener("scroll", scroll, true);
+    return () => {
+      document.removeEventListener("scroll", scroll, true);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [expanded, mode]);
   const [columns, setColumns] = useState(3);
   const gap = mode === "summary" ? 6 : 8;
   const minWidth = mode === "summary" ? 86 : 112;

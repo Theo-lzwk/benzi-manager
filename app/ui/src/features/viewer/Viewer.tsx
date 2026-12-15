@@ -1,3 +1,4 @@
+import { perfStart } from "../../state/perfDiag";
 import {
   ContextMenu,
   type MenuAnchor,
@@ -14,6 +15,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -227,6 +229,11 @@ export function Viewer({
   const stage = useRef<HTMLDivElement>(null);
   const detailHost = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
+  // 子页面在布局阶段读取同一次翻页的起点（双页共用），避免重试沿用旧时间。
+  const turnStart = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    turnStart.current = undefined;
+  }, [rawPage]);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
   const progress = useRef<Promise<boolean>>(undefined);
 
@@ -446,6 +453,7 @@ export function Viewer({
     if (showAds === "false" && ads.has(raw)) {
       setShowAds("true");
       currentPage.current = raw;
+      turnStart.current = perfStart();
       setPage(raw);
       clearTimeout(debounce.current);
       debounce.current = setTimeout(saveProgress, 500);
@@ -550,6 +558,7 @@ export function Viewer({
           },
     );
     currentPage.current = visible[next];
+    turnStart.current = perfStart();
     setPage(visible[next]);
     clearTimeout(debounce.current);
     debounce.current = setTimeout(saveProgress, 500);
@@ -1190,6 +1199,7 @@ export function Viewer({
                   {pagesIn(screen).map((index) =>
                     visible[index] >= waitFrom ? null : (
                       <PageImage
+                        turnStart={turnStart}
                         key={visible[index]}
                         editionId={editionId}
                         page={visible[index]}
