@@ -1,4 +1,4 @@
-import { perfStart } from "../../state/perfDiag";
+import { perfStart, type PerfTimer } from "../../state/perfDiag";
 import {
   ContextMenu,
   type MenuAnchor,
@@ -230,7 +230,7 @@ export function Viewer({
   const detailHost = useRef<HTMLDivElement>(null);
   const currentPage = useRef(0);
   // 子页面在布局阶段读取同一次翻页的起点（双页共用），避免重试沿用旧时间。
-  const turnStart = useRef<number | undefined>(undefined);
+  const turnStart = useRef<PerfTimer | undefined>(undefined);
   useLayoutEffect(() => {
     turnStart.current = undefined;
   }, [rawPage]);

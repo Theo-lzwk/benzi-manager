@@ -1,4 +1,9 @@
-import { countPerf, perfStart, elapsedPerf } from "../../state/perfDiag";
+import {
+  countPerf,
+  perfStart,
+  elapsedPerf,
+  type PerfTimer,
+} from "../../state/perfDiag";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { unavailableLabels } from "../../components/displays";
@@ -116,7 +121,7 @@ export function PageImage({
   ad: boolean;
   page: number;
   load: ReturnType<typeof usePageCache>;
-  turnStart: React.RefObject<number | undefined>;
+  turnStart: React.RefObject<PerfTimer | undefined>;
   focusStage: () => void;
   overlay: HTMLDivElement | null;
   loading: (page: number, pending: boolean) => void;

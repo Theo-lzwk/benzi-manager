@@ -3,10 +3,12 @@ import { readUiPref, subscribe } from "./uiPrefs";
 type Metric =
   "queueMs" | "fetchMs" | "decodeMs" | "displayMs" | "scrollFrameMs";
 type Ring = { values: number[]; next: number };
+export type PerfTimer = { time: number; generation: number };
 const capacity = 500;
 let samples: Partial<Record<Metric, Ring>> = {};
 let counts = { cacheHits: 0, cacheMisses: 0, cancels: 0 };
 let uptime = 0;
+let generation = 0;
 let since =
   readUiPref("diag.perfEnabled") === "true" ? performance.now() : undefined;
 
@@ -17,21 +19,29 @@ subscribe(() => {
   if (!enabled && since !== undefined) {
     uptime += performance.now() - since;
     since = undefined;
+    generation++;
   }
 });
 
 export function isPerfDiagEnabled() {
   return since !== undefined;
 }
-export function perfStart() {
-  return isPerfDiagEnabled() ? performance.now() : undefined;
+export function perfStart(): PerfTimer | undefined {
+  return isPerfDiagEnabled()
+    ? { time: performance.now(), generation }
+    : undefined;
+}
+export function isCurrentPerfTimer(
+  start: PerfTimer | undefined,
+): start is PerfTimer {
+  return isPerfDiagEnabled() && start?.generation === generation;
 }
 export function countPerf(key: keyof typeof counts) {
   if (isPerfDiagEnabled()) counts[key]++;
 }
-export function elapsedPerf(metric: Metric, start: number | undefined) {
-  if (since === undefined || start === undefined || start < since) return;
-  recordPerf(metric, performance.now() - start);
+export function elapsedPerf(metric: Metric, start: PerfTimer | undefined) {
+  if (!isCurrentPerfTimer(start)) return;
+  recordPerf(metric, performance.now() - start.time);
 }
 export function recordPerf(metric: Metric, ms: number) {
   if (!isPerfDiagEnabled() || !Number.isFinite(ms) || ms < 0) return;
@@ -43,7 +53,8 @@ export function resetPerfStats() {
   samples = {};
   counts = { cacheHits: 0, cacheMisses: 0, cancels: 0 };
   uptime = 0;
-  since = perfStart();
+  if (isPerfDiagEnabled()) since = performance.now();
+  generation++;
 }
 function round(ms: number) {
   return Math.round(ms * 10) / 10;
