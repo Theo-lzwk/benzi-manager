@@ -257,7 +257,7 @@ if [[ -s "$MSGFILE" ]]; then
   elif G diff --cached --quiet; then
     COMMIT="没有可提交的改动"
   else
-    { tr -d '\r' < "$MSGFILE"; printf '\nModel: %s (%s)\nDispatched-By: codex-dispatch.sh\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n' "$MODEL" "$EFFORT"; } > "$LOG/commit-msg.final.txt"
+    { tr -d '\r' < "$MSGFILE"; printf '\nModel: %s (%s)\nDispatched-By: codex-dispatch.sh\n' "$MODEL" "$EFFORT"; } > "$LOG/commit-msg.final.txt"
     G commit -q --author="Codex <codex@localhost>" -F "$(cygpath -w "$LOG/commit-msg.final.txt")"
     COMMIT="已提交 $(G log -1 --format='%h %s') 到 $BRANCH"
   fi
