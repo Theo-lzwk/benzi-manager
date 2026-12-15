@@ -104,6 +104,7 @@ function Card({
   const [anchor, setAnchor] = useState<MenuAnchor>();
   const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
   const [failed, setFailed] = useState(false);
+  const [deleted, setDeleted] = useState(false);
   const [preview, setPreview] = useState<{ src: string; page: number }>();
   const { id, available, workTitle, page } = item;
   useEffect(() => {
@@ -124,7 +125,8 @@ function Card({
         .favoritesOpen({ id })
         .then((target) => {
           if (!active) return;
-          setFailed(!target);
+          setDeleted(!target);
+          setFailed(false);
           if (target)
             setPreview({
               src: pageUrl(
@@ -151,12 +153,12 @@ function Card({
       const target = await commands.favoritesOpen({ id });
       if (!ref.current) return;
       if (target) openViewer(target.editionId, workTitle, target.page);
-      else setFailed(true);
+      else setDeleted(true);
     } catch (error) {
       report(error);
     }
   }
-  const missing = !available || failed;
+  const missing = !available || failed || deleted;
   return (
     <article
       ref={ref}
@@ -180,7 +182,7 @@ function Card({
           {missing ? (
             <>
               <Icon name="star" fill="var(--accent)" />
-              找不到这一页
+              {deleted ? "该收藏页已不存在或已被删除" : "找不到这一页"}
             </>
           ) : near && preview ? (
             <img alt="" src={preview.src} onError={() => setFailed(true)} />

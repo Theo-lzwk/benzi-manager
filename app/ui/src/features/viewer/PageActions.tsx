@@ -9,29 +9,32 @@ import {
 import { call } from "../../ipc/runtime";
 import { copyDirectory } from "../../state/uiPrefs";
 
-export function usePageInfo(editionId: number, page: number, ready: boolean) {
+export function usePageInfo(editionId: number, page: number, rev?: string) {
   const [result, set] = useState<{
     editionId: number;
     page: number;
+    rev: string;
     info?: PageInfo;
     error?: string;
   }>();
   useEffect(() => {
-    if (!ready) return;
+    if (rev === undefined) return;
     let active = true;
     void commands.pagesInfo({ editionId, page }).then(
       (info) => {
-        if (active) set({ editionId, page, info });
+        if (active) set({ editionId, page, rev, info });
       },
       (e: unknown) => {
-        if (active) set({ editionId, page, error: toIpcError(e).message });
+        if (active) set({ editionId, page, rev, error: toIpcError(e).message });
       },
     );
     return () => {
       active = false;
     };
-  }, [editionId, page, ready]);
-  return result?.editionId === editionId && result.page === page
+  }, [editionId, page, rev]);
+  return result?.editionId === editionId &&
+    result.page === page &&
+    result.rev === rev
     ? result
     : undefined;
 }

@@ -1641,6 +1641,34 @@ export function createLibraryMock(
         );
       case "suggestions_rebuild":
         return queueSuggestionJob();
+      case "ads_removal_preview": {
+        const { editionId } = args as EditionArgs;
+        const card = required(cards.get(editionId), "找不到示例版本");
+        return {
+          editionId,
+          path:
+            "示例资料库/版本" +
+            editionId +
+            (card.format === "folder" ? "" : "." + card.format),
+          folder: card.format === "folder",
+          pages: adPages.get(editionId) ?? [],
+          revision: "mock",
+        };
+      }
+      case "ads_remove_pages": {
+        const { editionId } = args as EditionArgs;
+        const count = adPages.get(editionId)?.length ?? 0;
+        adPages.delete(editionId);
+        const card = required(cards.get(editionId), "找不到示例版本");
+        cards.set(editionId, { ...card, pageCount: card.pageCount - count });
+        void emitMockEvent(EVENTS.libraryChanged, {
+          updated: [card.id],
+          removed: [],
+          added: [],
+          reset: false,
+        });
+        return count;
+      }
       case "ads_reasons":
         return (adPages.get((args as EditionArgs).editionId) ?? []).map(
           (page) => ({ page, reason: "manual" }),
