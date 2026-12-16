@@ -97,7 +97,7 @@ fn check(db: &LibraryDb, cache: &ThumbsDb, root: &Path, id: EditionId) -> Vec<u3
 }
 
 #[test]
-fn edges_veto_revision_and_portable_signatures() {
+fn edges_veto_revision_and_portable_signatures() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("library");
     let folder = root.join("book");
@@ -140,7 +140,17 @@ fn edges_veto_revision_and_portable_signatures() {
         INSERT INTO work_tags(work_id,tag_id,source,created_at)
         SELECT work_id,90,'manual',1 FROM editions;",
         )?;
-        assert_eq!(ads::mark(tx, id, 0, hash)?, [0]);
+        assert_eq!(
+            ads::mark(
+                tx,
+                id,
+                0,
+                hash,
+                "00.png",
+                &ads::page_content_hash(&original)
+            )?,
+            [0]
+        );
         Ok(())
     })
     .unwrap();
@@ -163,8 +173,14 @@ fn edges_veto_revision_and_portable_signatures() {
     let (count, old) = cached();
     assert_eq!(count, 12);
     db.write(move |tx| ads::unmark(tx, id, 1)).unwrap();
-    fs::write(folder.join("08.png"), other).unwrap();
     assert_eq!(check(&db, &cache, &root, id), [0, 2, 8, 9, 10, 11]);
+    fs::write(folder.join("08.png"), other)?;
+    // 未重扫时修订号仍相同，但旧识别结果不能用新图的字节重新签发。
+    db.write(|tx| {
+        tx.execute("UPDATE editions SET ad_rev=NULL", [])?;
+        Ok(())
+    })?;
+    assert_eq!(check(&db, &cache, &root, id), [0, 2, 9, 10, 11]);
     db.write(|tx| {
         tx.execute(
             "UPDATE editions SET mtime_ns=mtime_ns+1,fp=NULL,fp_algo=NULL",
@@ -202,6 +218,7 @@ fn edges_veto_revision_and_portable_signatures() {
     assert_eq!(check(&db, &cache, &root, id), [0, 2, 9, 10, 11]);
     db.write(move |tx| ads::unmark(tx, id, 0)).unwrap();
     assert_eq!(check(&db, &cache, &root, id), [0, 2, 9, 10, 11]);
+    Ok(())
 }
 
 #[test]
@@ -384,7 +401,7 @@ fn ids(db: &LibraryDb) -> Vec<EditionId> {
 }
 
 #[test]
-fn qr_modes_and_filename_exceptions() {
+fn qr_modes_and_filename_exceptions() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("library");
     let normal = picture(false, 0, false);
@@ -442,8 +459,8 @@ fn qr_modes_and_filename_exceptions() {
     assert_eq!(check(&db, &cache, &root, books[6]), [3]);
     db.write(|tx| ads::enable_qr(tx, true)).unwrap();
     let id = books[2];
-    fs::write(root.join("2/3.png"), normal).unwrap();
     assert_eq!(check(&db, &cache, &root, id), [3]);
+    fs::write(root.join("2/3.png"), normal)?;
     assert_eq!(check(&db, &cache, &root, id), [3]);
     db.write(move |tx| {
         tx.execute("UPDATE editions SET mtime_ns=mtime_ns+1 WHERE id=?1", [id])?;
@@ -451,6 +468,7 @@ fn qr_modes_and_filename_exceptions() {
     })
     .unwrap();
     assert!(check(&db, &cache, &root, id).is_empty());
+    Ok(())
 }
 
 #[test]
@@ -485,8 +503,8 @@ fn remove_ads_commits_only_recycled_pages() {
     scan_mode(&db, root_id, &root, ScanMode::Verify);
     let id = ids(&db)[0];
     db.write(move |tx| {
-        ads::mark(tx, id, 0, 42)?;
-        ads::mark(tx, id, 1, 42)?;
+        ads::mark(tx, id, 0, 42, "1.png", &ads::page_content_hash(&[1]))?;
+        ads::mark(tx, id, 1, 42, "2.png", &ads::page_content_hash(&[2]))?;
         editions::set_progress(
             tx,
             editions::Progress {
@@ -607,7 +625,7 @@ fn remove_ads_checks_archive_and_folder() {
     assert_eq!(books.len(), 2);
     for id in books {
         db.write(move |tx| {
-            ads::mark(tx, id, 1, 42)?;
+            ads::mark(tx, id, 1, 42, "2.png", &ads::page_content_hash(b"2.png"))?;
             editions::set_progress(
                 tx,
                 editions::Progress {
@@ -784,7 +802,7 @@ fn zip_folder_stop_veto_and_runs() {
 }
 
 #[test]
-fn stopped_probe_stays_stopped_after_decode_error() {
+fn stopped_probe_stays_stopped_after_decode_error() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("library");
     let folder = root.join("合成（テスト）");
@@ -813,8 +831,19 @@ fn stopped_probe_stays_stopped_after_decode_error() {
     })
     .unwrap();
     assert_eq!(check(&db, &cache, &root, id), [3, 4, 5, 6, 7]);
-    // 被否决的页即使损坏也计入连续三页正常。
+    // 先由连续广告命中已损坏的末页，再否决同一份字节，避免沿用换图前的否决。
     fs::write(folder.join("7.png"), b"broken").unwrap();
+    for p in [5, 6] {
+        fs::write(folder.join(format!("{p}.png")), &ad)?;
+    }
+    db.write(|tx| {
+        tx.execute("UPDATE editions SET ad_rev=NULL", [])?;
+        Ok(())
+    })?;
+    assert_eq!(check(&db, &cache, &root, id), [3, 4, 5, 6, 7]);
+    for p in [5, 6] {
+        fs::write(folder.join(format!("{p}.png")), &normal)?;
+    }
     db.write(move |tx| {
         ads::unmark(tx, id, 7)?;
         tx.execute("UPDATE editions SET mtime_ns=mtime_ns+1 WHERE id=?1", [id])?;
@@ -822,6 +851,7 @@ fn stopped_probe_stays_stopped_after_decode_error() {
     })
     .unwrap();
     assert!(check(&db, &cache, &root, id).is_empty());
+    Ok(())
 }
 
 #[test]
@@ -897,7 +927,14 @@ fn scan_and_manual_queue_priorities() {
             "UPDATE jobs SET state='running' WHERE kind='ad_check' AND target_id=?1",
             [b],
         )?;
-        ads::mark(tx, a, 0, 0)?;
+        ads::mark(
+            tx,
+            a,
+            0,
+            0,
+            "0.png",
+            &ads::page_content_hash(&picture(true, 0, false)),
+        )?;
         ads::enqueue_related(tx, a, &related)
     })
     .unwrap();
@@ -918,4 +955,203 @@ fn scan_and_manual_queue_priorities() {
     fs::write(root.join("book3/1.png"), bytes).unwrap();
     scan_library(&db, root_id, &root);
     assert_eq!(queued(3), 1);
+}
+
+struct RejectBin;
+
+impl benzi_platform::recycle::Recycle for RejectBin {
+    fn recycle(&self, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("校验失败时不应进入回收流程"))
+    }
+}
+
+#[test]
+fn inserted_page_invalidates_auto_and_displaced_manual() -> Result<(), Box<dyn std::error::Error>> {
+    use benzi_core::{ad_removal::preview, error::ErrorCode};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("library");
+    let folder = root.join("book");
+    fs::create_dir_all(&folder)?;
+    let normal = picture(true, 0, false);
+    let ad = picture(false, 0, false);
+    fs::write(folder.join("001.png"), &normal)?;
+    for name in ["002.png", "003.png"] {
+        fs::write(folder.join(name), &ad)?;
+    }
+    let db = LibraryDb::open(temp.path().join("db"))?;
+    let cache = ThumbsDb::open(temp.path().join("db"))?;
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let id = ids(&db)[0];
+    let hash = page_hash(&ad)?;
+    let content = ads::page_content_hash(&ad);
+    db.write(move |tx| ads::mark(tx, id, 1, hash, "002.png", &content))?;
+    assert_eq!(check(&db, &cache, &root, id), [1, 2]);
+    db.write(ads::cancel)?;
+    fs::write(folder.join("000.png"), &normal)?;
+    scan_library(&db, root_id, &root);
+    db.read(|c| {
+        assert_eq!(ads::pages(c, id)?, [1]);
+        assert!(c.query_row(
+            "SELECT ad_rev IS NULL AND page_count=4 AND EXISTS(
+            SELECT 1 FROM jobs WHERE kind='ad_check' AND state='queued') FROM editions WHERE id=?1",
+            [id],
+            |r| r.get::<_, bool>(0)
+        )?);
+        Ok(())
+    })?;
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let err = db
+        .read(|c| preview(c, id, |_| Some(root.clone())))
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert!(err.to_string().contains("内容或顺序已变化"));
+    assert_eq!(fs::read_dir(&folder)?.count(), 4);
+    assert_eq!(check(&db, &cache, &root, id), [2, 3]);
+    assert_eq!(
+        db.read(|c| Ok(c.query_row(
+            "SELECT count(*) FROM page_marks WHERE source='manual'",
+            [],
+            |r| r.get::<_, usize>(0)
+        )?))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn same_size_replacement_and_legacy_marks_block_removal() -> Result<(), Box<dyn std::error::Error>>
+{
+    use benzi_core::{
+        ad_removal::{execute, preview},
+        error::ErrorCode,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("library");
+    let folder = root.join("book");
+    fs::create_dir_all(&folder)?;
+    let mut normal = picture(true, 0, false);
+    let mut ad = picture(false, 0, false);
+    let len = normal.len().max(ad.len());
+    normal.resize(len, 0);
+    ad.resize(len, 0);
+    for n in 1..=4 {
+        fs::write(folder.join(format!("{n}.png")), &normal)?;
+    }
+    let target = folder.join("2.png");
+    fs::write(&target, &ad)?;
+    let time = target.metadata()?.modified()?;
+    let db = LibraryDb::open(temp.path().join("db"))?;
+    let cache = ThumbsDb::open(temp.path().join("db"))?;
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let id = ids(&db)[0];
+    let hash = page_hash(&ad)?;
+    let content = ads::page_content_hash(&ad);
+    db.write(move |tx| ads::mark(tx, id, 1, hash, "2.png", &content))?;
+    let plan = || db.read(|c| preview(c, id, |_| Some(root.clone())));
+    let confirmed = plan()?;
+    let original_plan = confirmed.clone();
+    assert_eq!(check(&db, &cache, &root, id), [1]);
+    fs::write(&target, &normal)?;
+    fs::File::options()
+        .write(true)
+        .open(&target)?
+        .set_modified(time)?;
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let err = plan().unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert!(err.to_string().contains("内容或顺序已变化"));
+    let mount = root.clone();
+    let err = db
+        .write(move |tx| execute(tx, confirmed, |_| Some(mount), &RejectBin))
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert_eq!(fs::read(&target)?, normal);
+    assert!(check(&db, &cache, &root, id).is_empty());
+    // 同一页码重新标记新图后，旧确认也不能授权删除新图。
+    let replacement_hash = page_hash(&normal)?;
+    let replacement_content = ads::page_content_hash(&normal);
+    db.write(move |tx| ads::mark(tx, id, 1, replacement_hash, "2.png", &replacement_content))?;
+    let updated = plan()?;
+    assert_eq!(original_plan.pages, updated.pages);
+    assert_ne!(original_plan.revision, updated.revision);
+    let mount = root.clone();
+    let err = db
+        .write(move |tx| execute(tx, original_plan, |_| Some(mount), &RejectBin))
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    db.write(move|tx|{
+        ads::unmark(tx,id,1)?;
+        tx.execute("INSERT INTO page_marks(edition_id,page_index,kind,source,created_at) VALUES(?1,1,'ad','manual',1)",[id])?;
+        Ok(())
+    })?;
+    let err = plan().unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert!(err.to_string().contains("缺少页面校验信息"));
+    Ok(())
+}
+
+#[test]
+fn archive_marks_and_veto_keep_full_entry_identity() -> Result<(), Box<dyn std::error::Error>> {
+    use benzi_core::ad_removal::{execute, preview};
+    use std::io::Write;
+    struct Bin(std::path::PathBuf);
+    impl benzi_platform::recycle::Recycle for Bin {
+        fn recycle(&self, path: &Path) -> std::io::Result<()> {
+            fs::rename(path, &self.0)
+        }
+    }
+    for ext in ["zip", "cbz"] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("library");
+        fs::create_dir(&root)?;
+        let archive = root.join(format!("book.{ext}"));
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive)?);
+        let ad = picture(false, 0, false);
+        let normal = picture(true, 0, false);
+        for p in 0..3 {
+            zip.start_file(
+                format!("sub/{p}.png"),
+                zip::write::SimpleFileOptions::default(),
+            )?;
+            zip.write_all(if p == 2 { &normal } else { &ad })?;
+        }
+        drop(zip.finish()?);
+        let db = LibraryDb::open(temp.path().join("db"))?;
+        let cache = ThumbsDb::open(temp.path().join("db"))?;
+        let root_id = insert_root(&db);
+        scan_library(&db, root_id, &root);
+        scan_mode(&db, root_id, &root, ScanMode::Verify);
+        let id = ids(&db)[0];
+        let hash = page_hash(&ad)?;
+        let content = ads::page_content_hash(&ad);
+        let mark = content.clone();
+        db.write(move |tx| ads::mark(tx, id, 0, hash, "sub/0.png", &mark))?;
+        assert_eq!(check(&db, &cache, &root, id), [0, 1]);
+        let plan = db.read(|c| preview(c, id, |_| Some(root.clone())))?;
+        assert_eq!(plan.pages, [0, 1]);
+        db.write(move |tx| ads::unmark(tx, id, 1))?;
+        db.read(|c| {
+            assert_eq!(
+                c.query_row(
+                    "SELECT count(*) FROM page_marks WHERE page_hash=?1 AND
+                ((page_name='sub/0.png' AND kind='ad' AND source='manual') OR
+                 (page_name='sub/1.png' AND kind='not_ad' AND source='manual'))",
+                    [&content],
+                    |r| r.get::<_, usize>(0)
+                )?,
+                2
+            );
+            Ok(())
+        })?;
+        let plan = db.read(|c| preview(c, id, |_| Some(root.clone())))?;
+        let bin = Bin(temp.path().join("recycled"));
+        let result = db.write(move |tx| execute(tx, plan, |_| Some(root), &bin))?;
+        assert_eq!(result.result(), Ok(1));
+        assert_eq!(benzi_core::pages::zip_index(&archive)?.pages.len(), 2);
+    }
+    Ok(())
 }
