@@ -1508,7 +1508,7 @@ fn page_probe_reports_image_and_resolution_errors_through_ipc() {
     fs::write(&library, b"synthetic non-directory").unwrap();
     assert_eq!(page_probe(1, 0), Some(ErrorCode::RootMissing));
     let context = crate::protocol::Context(service.clone());
-    for route in ["page/1/0", "cover/1"] {
+    for route in ["page/1/0", "cover/1", "thumb/1/0/128"] {
         let url = format!("http://benzi.localhost/{route}?v=0123456789abcdef");
         let response = protocol::handle(protocol::parse("GET", &url).unwrap(), &context);
         assert_eq!(response.status, 404);
@@ -1774,6 +1774,16 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     let response = protocol::handle(protocol::parse("GET", &page_url).unwrap(), &context);
     assert_eq!(response.status, 200);
     assert_eq!(response.body, bmp);
+    let thumb = |rev: &str, cache: &str| {
+        let url = format!("http://benzi.localhost/thumb/{}/0/192?v={rev}", edition.0);
+        let response = protocol::handle(protocol::parse("GET", &url).unwrap(), &context);
+        assert_eq!(response.status, 200);
+        assert_eq!(&response.body[8..12], b"WEBP");
+        assert!(response
+            .headers
+            .contains(&("Cache-Control".into(), cache.into())));
+    };
+    thumb(&reading.rev, "public, max-age=31536000, immutable");
     let cover_url = format!(
         "http://benzi.localhost/cover/{}?v={}",
         edition.0, ready[0].cover_rev
@@ -1797,6 +1807,11 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     );
     let after_settings = call::<Vec<WorkCard>>(&window, "library_cards", cards_body.clone());
     assert_ne!(after_settings[0].cover_rev, ready[0].cover_rev);
+    thumb(&reading.rev, "no-store");
+    thumb(
+        &after_settings[0].cover_rev,
+        "public, max-age=31536000, immutable",
+    );
     let updated_history: HistoryPage = call(&window, "history_list", history_args.clone());
     assert_eq!(
         updated_history.entries[0].cover_rev.as_deref(),

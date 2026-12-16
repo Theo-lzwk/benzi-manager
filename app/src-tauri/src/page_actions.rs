@@ -28,7 +28,8 @@ impl Service {
             .map_err(database)?
             .ok_or_else(|| error(ErrorCode::NotFound))?;
         let location = self.edition_location(&source)?;
-        pages::read_raw_page(&location, args.page, mode).map_err(|e| error(e.code()))
+        pages::read_raw_page_cached(&location, args.page, mode, &self.catalogs)
+            .map_err(|e| error(e.code()))
     }
     pub(crate) fn pages_info(&self, args: ProgressArgs) -> Result<PageInfo, IpcError> {
         self.raw_page(args, pages::PageRead::Header).map(info)

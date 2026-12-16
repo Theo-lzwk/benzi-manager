@@ -281,6 +281,8 @@ pub(crate) struct Service {
     pub(crate) vocabulary: Mutex<crate::online::Vocabulary>,
     pub(crate) copies: crate::index_copies::Copies,
     pub(crate) db: Arc<LibraryDb>,
+    pub(crate) page_thumbs: benzi_core::thumbs::PageThumbCache,
+    pub(crate) catalogs: Arc<benzi_core::pages::CatalogCache>,
     pub(crate) thumbs: Arc<ThumbsDb>,
     pub(crate) data_dir: PathBuf,
     pub(crate) library_dir: Option<PathBuf>,
@@ -387,6 +389,8 @@ impl Service {
                 notes: notes.clone(),
             })),
             db,
+            page_thumbs: Default::default(),
+            catalogs: Arc::default(),
             thumbs,
             data_dir: info.data_dir.clone(),
             library_dir: info.library.clone(),
@@ -700,6 +704,7 @@ impl Service {
     }
 
     fn handle_volume(&self, event: VolumeEvent) -> Result<(), IpcError> {
+        self.catalogs.clear();
         self.wake();
         let volume = event.volume_id;
         let found = self

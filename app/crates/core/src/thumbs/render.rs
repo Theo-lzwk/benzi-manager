@@ -164,6 +164,21 @@ fn resize(image: RgbImage, size: u32) -> Result<RgbImage, ThumbError> {
     RgbImage::from_raw(width, height, dst.into_vec()).ok_or(ThumbError::Encode)
 }
 
+// 先按 EXIF 转正，再按显示宽度缩放，极长页最多保留三倍高度。
+pub(super) fn page_thumb(bytes: &[u8], width: u32) -> Result<Vec<u8>, ThumbError> {
+    if !matches!(width, 128 | 192 | 256 | 384 | 512) {
+        return Err(ThumbError::Invalid);
+    }
+    let image = page_rgb(bytes)?;
+    let (w, h) = image.dimensions();
+    let edge = (u64::from(width) * u64::from(w.max(h)) / u64::from(w)).min(u64::from(width) * 3);
+    let image = resize(image, edge as u32)?;
+    webp::Encoder::from_rgb(&image, image.width(), image.height())
+        .encode_simple(false, 83.0)
+        .map(|bytes| bytes.to_vec())
+        .map_err(|_| ThumbError::Encode)
+}
+
 /// 把一张原始页转成有损 WebP 封面，长边最多为 size。
 pub fn render_cover(bytes: &[u8], size: u32, quality: u8) -> Result<RenderedCover, ThumbError> {
     if size == 0 || size > WEBP_MAX_EDGE || quality > 100 {
