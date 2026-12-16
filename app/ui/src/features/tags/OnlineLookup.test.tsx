@@ -86,7 +86,7 @@ test("取消后停止队列", async () => {
   expect(calls).toHaveLength(1);
 });
 
-function single() {
+function single(apply?: Promise<unknown>) {
   const requests: { name: string; args: unknown }[] = [];
   mockIPC((name, payload) => {
     const args = (payload as { args: { provider: string } })?.args;
@@ -112,6 +112,7 @@ function single() {
       default:
         requests.push({ name, args });
     }
+    if (name === "metadata_apply") return apply;
     if (name === "metadata_search")
       return {
         errors: [{ provider: "eh", code: "region_blocked", message: "失败" }],
@@ -215,6 +216,26 @@ test.each(["hitomi", "chaika"])(
     });
   },
 );
+test("确认导入尚未完成时关闭操作无效", async () => {
+  let resolveApply: (value: unknown) => void = () => undefined;
+  const promise = new Promise((resolve) => {
+    resolveApply = resolve;
+  });
+  const calls = single(promise);
+  await click("在线查找");
+  await click("重新预览");
+  await screen.findByText("标签差异预览");
+  await click("确认导入");
+  expect(calls[1].name).toBe("metadata_apply");
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "取消" }).disabled,
+  ).toBe(true);
+  const dialog = screen.getByRole("dialog");
+  fireEvent.click(dialog);
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  resolveApply({});
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
 test("关联来源需手动重新预览", async () => {
   const calls = single();
   await click("在线查找");

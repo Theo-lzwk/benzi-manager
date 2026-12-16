@@ -167,20 +167,27 @@ impl Service {
             (None, Some(id)) => identifier(&args.provider, &id, args.extra_json.as_deref())?,
             _ => return Err(invalid()),
         };
-        let body = send(p, p.lookup(&input).map_err(ipc_error)?).map_err(ipc_error)?;
+        let request = p.lookup(&input).map_err(ipc_error)?;
+        let work = WorkId(args.work_id.0);
+        let exists = self
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)",
+                    [work],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .map_err(database)?;
+        if !exists {
+            return Err(error(ErrorCode::NotFound));
+        }
+        let body = send(p, request).map_err(ipc_error)?;
         let m = p.metadata(&input, &body).map_err(ipc_error)?;
         let (dict, _) = self.local_vocabulary()?;
         let rows = self
             .db
-            .read(|conn| {
-                online::preview(
-                    conn,
-                    WorkId(args.work_id.0),
-                    &m.provider,
-                    &m.raw_tags,
-                    &dict,
-                )
-            })
+            .read(|conn| online::preview(conn, work, &m.provider, &m.raw_tags, &dict))
             .map_err(database)?;
         let tags = rows
             .into_iter()
@@ -383,6 +390,18 @@ mod tests {
             )
             .unwrap();
         assert!(result.errors.is_empty());
+        assert_eq!(fake.calls.get(), 1);
+        let missing = svc.preview_with(
+            MetadataPreviewArgs {
+                work_id: Id(2),
+                provider: "chaika".into(),
+                external_id: Some("2".into()),
+                extra_json: None,
+                direct_input: None,
+            },
+            |p, r| mock_send(&fake, p, r),
+        );
+        assert_eq!(missing.unwrap_err().code, benzi_ipc::ErrorCode::NotFound);
         assert_eq!(fake.calls.get(), 1);
         for (provider, id) in [("eh", "1"), ("chaika", "2"), ("hitomi", "3")] {
             let preview = svc

@@ -507,8 +507,15 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
       close();
     });
   }
+  const importing = busy && preview !== undefined;
   return (
-    <Modal title="在线查找标签" className="gallery-lookup" onClose={close}>
+    <Modal
+      title="在线查找标签"
+      className="gallery-lookup"
+      onClose={() => {
+        if (!importing) close();
+      }}
+    >
       <h2>在线查找标签</h2>
       {card && (
         <p>
@@ -701,7 +708,9 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
           )}
         </fieldset>
       )}
-      <button onClick={close}>取消</button>
+      <button disabled={importing} onClick={close}>
+        取消
+      </button>
     </Modal>
   );
 }
