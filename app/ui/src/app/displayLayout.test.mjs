@@ -1,12 +1,5 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { styles } from "../styles/loadCss.mjs";
 import { expect, test } from "vitest";
-
-// Vitest 默认移除 CSS 导入，加载实际主题和应用样式。
-const source = dirname(fileURLToPath(import.meta.url));
-const css = (path) => readFileSync(resolve(source, path), "utf8");
-const styles = css("../theme/tokens.css") + css("../App.css");
 
 test("深浅主题的单选、复选与开关共用强调色，开启时圆钮为白色", () => {
   const { document, getComputedStyle } = globalThis;
@@ -65,5 +58,90 @@ test("主页的进度样式不覆盖卡片标题，注音标题共用资料库�
   expect(styles).toMatch(/\.recent-grid \.recent-progress\s*\{/);
   expect(styles).toContain(
     ":is(.library-page, .home-page) .tile-title:has(.title-gloss)",
+  );
+});
+
+function checkStyles(html, check) {
+  const { document, getComputedStyle } = globalThis;
+  const sheet = document.createElement("style");
+  sheet.textContent = styles;
+  const fixture = document.createElement("div");
+  fixture.innerHTML = html;
+  document.head.append(sheet);
+  document.body.append(fixture);
+  try {
+    check((selector) => getComputedStyle(fixture.querySelector(selector)));
+  } finally {
+    fixture.remove();
+    sheet.remove();
+  }
+}
+
+test("正在筛选与热门标签共用小圆角，移除按钮独占固定宽度", () => {
+  checkStyles(
+    '<div class="library-page"><div class="filter-chips active-filters"><span class="filter-chip"><button>条件</button><button><span class="filter-close"></span></button></span></div><div class="popular-tags"><button>热门</button></div></div>',
+    (style) => {
+      expect(style(".active-filters button:first-child").textOverflow).toBe(
+        "ellipsis",
+      );
+      for (const group of [".active-filters", ".popular-tags"])
+        expect(style(group).gap).toBe("8px");
+      for (const item of [".active-filters > span", ".popular-tags button"])
+        expect(style(item).borderRadius).toBe("4px");
+      const remove = style(".active-filters button:last-child");
+      expect(remove.flexBasis).toBe("30px");
+      expect(remove.minHeight).toBe("26px");
+      expect(style(".filter-close").width).toBe("18px");
+      expect(style(".popular-tags button").minHeight).toBe("28px");
+      expect(style(".popular-tags button").flexBasis).not.toBe("30px");
+    },
+  );
+});
+
+test("摘要和详情的标签列表可换行，标签操作尺寸一致", () => {
+  checkStyles(
+    '<div class="detail-page"><div class="tag-group"><ul><li class="tag"><button class="tag-filter-link">标签</button></li></ul></div></div><div class="detail-drawer"><dl class="summary-tags"><dd><button class="tag library-link">标签</button></dd></dl></div>' +
+      ["detail-page", "detail-drawer"]
+        .map(
+          (name) =>
+            '<div class="' +
+            name +
+            '"><ul class="suggestion-tags"><li class="tag automatic"><span>建议</span><button>接受</button></li></ul></div>',
+        )
+        .join(""),
+    (style) => {
+      for (const list of [
+        ".tag-group ul",
+        ".summary-tags dd",
+        ".detail-page .suggestion-tags",
+        ".detail-drawer .suggestion-tags",
+      ]) {
+        expect(style(list).gap).toBe("4px 6px");
+        expect(style(list).flexWrap).toBe("wrap");
+        expect(style(list + " .tag").maxWidth).toBe("100%");
+      }
+      for (const page of [".detail-page", ".detail-drawer"]) {
+        const action = style(page + " .suggestion-tags button");
+        expect(action.minHeight).toBe("18px");
+        expect(action.width).toBe("auto");
+        expect(action.flexShrink).toBe("0");
+      }
+      for (const label of [".tag-filter-link", ".summary-tags button"])
+        expect(style(label).whiteSpace).toBe("normal");
+    },
+  );
+});
+
+test("设置标题靠左，主页标题两端对齐", () => {
+  checkStyles(
+    '<div class="settings-page"><header class="page-heading"></header></div><div class="home-page"><header class="page-heading"></header></div>',
+    (style) => {
+      expect(style(".settings-page .page-heading").justifyContent).toBe(
+        "flex-start",
+      );
+      expect(style(".home-page .page-heading").justifyContent).toBe(
+        "space-between",
+      );
+    },
   );
 });

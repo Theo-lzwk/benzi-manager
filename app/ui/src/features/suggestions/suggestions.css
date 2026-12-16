@@ -1,0 +1,55 @@
+.suggestions-page {
+  height: 100%;
+  overflow: auto;
+  padding: 24px clamp(16px, 3vw, 40px);
+}
+:where(.suggestions-page) .suggestions-toolbar,
+:where(.suggestions-page) .suggestions-toolbar label,
+:where(.suggestions-page) .suggestion-work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+:where(.suggestions-page) .suggestions-toolbar {
+  gap: var(--space-16);
+  margin-block: 16px;
+}
+:where(.suggestions-page) .suggestion-work {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-16);
+  padding-block: 14px;
+  border-block-start: 1px solid var(--border);
+}
+:where(.suggestions-page) .suggestion-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 82px;
+  padding: 0;
+  overflow: hidden;
+}
+:where(.suggestions-page) .suggestion-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+:where(.suggestions-page) .suggestion-work h3 button {
+  max-width: 100%;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:where(.suggestions-page) .suggestion-cover,
+:where(.suggestions-page) .suggestion-cover img,
+:where(.suggestions-page) .suggestion-work {
+  border-radius: var(--radius);
+}
