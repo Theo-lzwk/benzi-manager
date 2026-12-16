@@ -6,6 +6,10 @@ import {
   type GalleryCandidate,
   type WorkCard,
   type WorkId,
+  type MetadataPreviewDto,
+  type MetadataSearchResult,
+  type PluginSourceDto,
+  type WorkOnlineRefDto,
 } from "../../ipc";
 import { useResource } from "../../state/useResource";
 import "./lookup.css";
@@ -78,6 +82,7 @@ export function OnlineLookup({
   const settings = useResource(commands.onlineSettingsGet);
   const [queue, setQueue] = useState<WorkId[]>();
   if (!settings.value?.enabled) return null;
+  const Dialog = batch ? LookupDialog : SingleLookup;
   return (
     <>
       <button
@@ -90,7 +95,7 @@ export function OnlineLookup({
         {batch ? "在线查找标签" : "在线查找"}
       </button>
       {queue && (
-        <LookupDialog
+        <Dialog
           ids={queue}
           batch={batch}
           changed={changed}
@@ -272,7 +277,10 @@ function LookupDialog({
           {error && <p role="alert">{error}</p>}
           {manual && card && (
             <fieldset disabled={busy}>
-              <p>仅向 E-Hentai 发送已确认的搜索词或画廊编号和令牌。</p>
+              <p>
+                仅向
+                E-Hentai（e-hentai.org、api.e-hentai.org）发送已确认的搜索词或画廊编号和令牌。
+              </p>
               <div>
                 {["粘贴链接", "按标题搜索"].map((label, i) => (
                   <button
@@ -360,6 +368,349 @@ function LookupDialog({
           </div>
         </>
       )}
+    </Modal>
+  );
+}
+
+export function providerName(id: string) {
+  return (
+    (
+      { eh: "E-Hentai", chaika: "Chaika", hitomi: "Hitomi" } as Record<
+        string,
+        string
+      >
+    )[id] ?? id
+  );
+}
+
+const statusLabels = {
+  new: "新增",
+  existing: "已有",
+  pending: "已在待确认",
+  rejected: "已拒绝/忽略",
+  skipped: "不导入",
+};
+type Reference = Pick<
+  WorkOnlineRefDto,
+  "provider" | "externalId" | "extraJson"
+>;
+function referenceLabel(ref: Reference) {
+  if (ref.provider === "eh" && ref.extraJson) {
+    try {
+      const extra: unknown = JSON.parse(ref.extraJson);
+      if (
+        extra &&
+        typeof extra === "object" &&
+        "token" in extra &&
+        typeof extra.token === "string"
+      )
+        return "#" + ref.externalId + " / " + extra.token;
+    } catch {
+      return "#" + ref.externalId + "（令牌无效）";
+    }
+  }
+  return "#" + ref.externalId;
+}
+function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
+  const workId = ids[0];
+  const [card, setCard] = useState<WorkCard>();
+  const [plugins, setPlugins] = useState<PluginSourceDto[]>([]);
+  const [refs, setRefs] = useState<WorkOnlineRefDto[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [direct, setDirect] = useState(false);
+  const [source, setSource] = useState("");
+  const [input, setInput] = useState("");
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState<MetadataSearchResult>();
+  const [preview, setPreview] = useState<MetadataPreviewDto>();
+  const [checked, setChecked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      commands.workGet({ workId }),
+      commands.pluginsList(),
+      commands.metadataRefsList({ workId }),
+    ])
+      .then(([work, state, links]) => {
+        if (!active) return;
+        const enabled = state.plugins.filter(
+          (p) => p.enabled && (state.onlineEnabled || p.offline),
+        );
+        setPlugins(enabled);
+        setRefs(links);
+        setCard(work.card);
+        setQuery(clean(work.card.title));
+        setSelected(enabled.filter((p) => p.supportsSearch).map((p) => p.id));
+        setSource(enabled.find((p) => p.supportsDirectLookup)?.id ?? "");
+        setDirect(!enabled.some((p) => p.supportsSearch));
+      })
+      .catch((e) => {
+        if (active) setError(toIpcError(e).message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [workId]);
+  const lookup = plugins.filter((p) => p.supportsDirectLookup);
+  function destination(id: string) {
+    const p = plugins.find((p) => p.id === id);
+    return p
+      ? p.name + "（" + (p.offline ? "本地" : p.allowedHosts.join("、")) + "）"
+      : providerName(id);
+  }
+  function toggle(values: string[], id: string) {
+    return values.includes(id)
+      ? values.filter((x) => x !== id)
+      : [...values, id];
+  }
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      const err = toIpcError(e);
+      setError(
+        err.code === "region_blocked" ? "地区限制（HTTP 451）" : err.message,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  function inspect(ref?: Reference) {
+    void run(async () => {
+      const data = await commands.metadataPreview({
+        workId,
+        provider: ref?.provider ?? source,
+        externalId: ref?.externalId ?? null,
+        extraJson: ref?.extraJson ?? null,
+        directInput: ref ? null : input.trim(),
+      });
+      setPreview(data);
+      setChecked(
+        data.tags.filter((t) => t.defaultSelected).map((t) => t.rawTag),
+      );
+    });
+  }
+  function confirmImport(data: MetadataPreviewDto) {
+    void run(async () => {
+      await commands.metadataApply({
+        workId,
+        provider: data.provider,
+        externalId: data.externalId,
+        extraJson: data.extraJson,
+        tags: checked.map((rawTag) => ({ rawTag })),
+      });
+      changed?.();
+      close();
+    });
+  }
+  const importing = busy && preview !== undefined;
+  return (
+    <Modal
+      title="在线查找标签"
+      className="gallery-lookup"
+      onClose={() => {
+        if (!importing) close();
+      }}
+    >
+      <h2>在线查找标签</h2>
+      {card && (
+        <p>
+          {card.title} · {card.pageCount} 页
+        </p>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {busy && <p role="status">处理中…</p>}
+      {card && (
+        <fieldset disabled={busy}>
+          {preview ? (
+            <>
+              <h3>标签差异预览</h3>
+              <p>
+                {preview.title} · {preview.pageCount ?? "未知"} 页 ·{" "}
+                {providerName(preview.provider)} #{preview.externalId}
+              </p>
+              {preview.titleJpn && <p>{preview.titleJpn}</p>}
+              {!preview.tags.length && <p>没有标签，可仅保存关联。</p>}
+              {preview.tags.map((t) => (
+                <label className="metadata-tag" key={t.rawTag}>
+                  <input
+                    type="checkbox"
+                    aria-label={t.name}
+                    disabled={t.status !== "new"}
+                    checked={checked.includes(t.rawTag)}
+                    onChange={() => setChecked(toggle(checked, t.rawTag))}
+                  />
+                  <span>
+                    {t.name} · <strong>{statusLabels[t.status]}</strong>
+                    <small>
+                      {t.rawTag} · 来自 {providerName(t.provider)}
+                      {t.reason && " · " + t.reason}
+                    </small>
+                  </span>
+                </label>
+              ))}
+              <button onClick={() => setPreview(undefined)}>返回</button>
+              <button onClick={() => confirmImport(preview)}>确认导入</button>
+            </>
+          ) : (
+            <>
+              {refs.length > 0 && <h3>已关联来源</h3>}
+              {refs.map((ref) => (
+                <div key={ref.provider + ":" + ref.externalId}>
+                  {destination(ref.provider)} {referenceLabel(ref)}{" "}
+                  <button
+                    disabled={!lookup.some((p) => p.id === ref.provider)}
+                    onClick={() => inspect(ref)}
+                  >
+                    重新预览
+                  </button>
+                </div>
+              ))}
+              {[false, true].map((mode) => (
+                <button
+                  key={String(mode)}
+                  aria-pressed={direct === mode}
+                  onClick={() => {
+                    setDirect(mode);
+                    setError("");
+                  }}
+                >
+                  {mode ? "按编号/链接直查" : "按标题搜索"}
+                </button>
+              ))}
+              {direct ? (
+                <div>
+                  <select
+                    aria-label="直查来源"
+                    value={source}
+                    onChange={(e) => {
+                      setSource(e.target.value);
+                      setInput("");
+                    }}
+                  >
+                    {lookup.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label="编号或链接"
+                    value={input}
+                    placeholder={
+                      source === "eh" ? "完整画廊链接" : "编号或链接"
+                    }
+                    onChange={(e) => setInput(e.target.value)}
+                  />
+                  <p className="metadata-query">
+                    将发送至 {destination(source) || "未选择来源"} ·
+                    编号或链接「{input.trim()}」
+                  </p>
+                  <button
+                    disabled={!source || !input.trim()}
+                    onClick={() => inspect()}
+                  >
+                    直查
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {plugins
+                    .filter((p) => p.supportsSearch)
+                    .map((p) => (
+                      <label key={p.id}>
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(p.id)}
+                          onChange={() => {
+                            setSelected(toggle(selected, p.id));
+                            setResult(undefined);
+                          }}
+                        />
+                        {p.name}
+                      </label>
+                    ))}
+                  <input
+                    aria-label="搜索词"
+                    value={query}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setResult(undefined);
+                    }}
+                  />
+                  <p className="metadata-query">
+                    将发送至{" "}
+                    {selected.map(destination).join("、") || "未选择来源"} ·
+                    搜索词「{query.trim()}」
+                  </p>
+                  <button
+                    disabled={!selected.length || !query.trim()}
+                    onClick={() =>
+                      void run(async () => {
+                        setResult(undefined);
+                        setResult(
+                          await commands.metadataSearch({
+                            workId,
+                            query: query.trim(),
+                            providers: selected,
+                          }),
+                        );
+                      })
+                    }
+                  >
+                    搜索
+                  </button>
+                  {result?.errors.map((e) => (
+                    <p key={e.provider} role="alert">
+                      {providerName(e.provider)} ·{" "}
+                      {e.code === "region_blocked"
+                        ? "地区限制（HTTP 451）"
+                        : e.message}
+                    </p>
+                  ))}
+                  {result && !result.candidates.length && (
+                    <p>没有候选，可改用直查。</p>
+                  )}
+                  {result?.candidates.map((c) => (
+                    <button
+                      className="metadata-candidate"
+                      key={c.provider + ":" + c.externalId}
+                      onClick={() => inspect(c)}
+                    >
+                      <strong>{c.title}</strong>
+                      <span className="metadata-source">
+                        {providerName(c.provider)} · {c.pageCount ?? "未知"} 页{" "}
+                        {c.language}{" "}
+                        {c.pageMatch === "exact"
+                          ? "页数一致"
+                          : c.pageMatch === "near"
+                            ? "页数接近"
+                            : ""}
+                      </span>
+                      {c.relatedProviders.length > 0 && (
+                        <span>
+                          关联来源{" "}
+                          {c.relatedProviders.map(providerName).join("、")}
+                        </span>
+                      )}
+                      <small>
+                        预览 · {destination(c.provider)} {referenceLabel(c)}
+                      </small>
+                    </button>
+                  ))}
+                </>
+              )}
+            </>
+          )}
+        </fieldset>
+      )}
+      <button disabled={importing} onClick={close}>
+        取消
+      </button>
     </Modal>
   );
 }

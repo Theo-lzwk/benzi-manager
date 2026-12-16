@@ -29,8 +29,8 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("tags", "id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT created_at:INTEGER search_key:TEXT"),
     ("work_tags", "work_id:INTEGER tag_id:INTEGER source:TEXT confidence:REAL confirmed:INTEGER created_at:INTEGER"),
     ("tag_vetoes", "work_id:INTEGER tag_id:INTEGER created_at:INTEGER"),
-    ("tag_suggestions", "id:INTEGER work_id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT confidence:REAL origin:TEXT state:TEXT created_at:INTEGER updated_at:INTEGER online_alias:TEXT"),
-    ("work_online_refs","work_id:INTEGER site:TEXT gid:INTEGER token:TEXT fetched_at:INTEGER"),
+    ("tag_suggestions", "id:INTEGER work_id:INTEGER namespace:TEXT name:TEXT name_norm:TEXT confidence:REAL origin:TEXT state:TEXT created_at:INTEGER updated_at:INTEGER online_alias:TEXT source_provider:TEXT"),
+    ("work_online_refs","work_id:INTEGER provider:TEXT external_id:TEXT extra_json:TEXT fetched_at:INTEGER"),
     ("online_tag_prefs", "namespace:TEXT raw:TEXT pref:TEXT"),
     ("online_tags", "namespace:TEXT raw:TEXT alias_id:INTEGER encounters:INTEGER"),
     ("duplicate_ignores", "kind:TEXT key:TEXT members:TEXT created_at:INTEGER"),
@@ -139,6 +139,20 @@ const INDEXES: &[(&str, &str, &str, bool, bool)] = &[
         "work_id",
         false,
         true,
+    ),
+    (
+        "work_online_refs",
+        "sqlite_autoindex_work_online_refs_1",
+        "work_id provider external_id",
+        true,
+        false,
+    ),
+    (
+        "work_online_refs",
+        "work_online_refs_work",
+        "work_id fetched_at",
+        false,
+        false,
     ),
     ("meta", "sqlite_autoindex_meta_1", "key", true, false),
     (
@@ -296,6 +310,7 @@ fn check_schema(
                 table,
                 "online_tags"
                     | "online_tag_prefs"
+                    | "work_online_refs"
                     | "duplicate_ignores"
                     | "work_tags"
                     | "tag_vetoes"
@@ -363,7 +378,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 14);
+        assert_eq!(integer_pragma(conn, "user_version"), 15);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
@@ -450,7 +465,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 14);
+        assert_eq!(integer_pragma(conn, "user_version"), 15);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -549,7 +564,7 @@ fn tag_suggestions_migration_leaves_v3_library_empty() {
     drop(conn);
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 14);
+        assert_eq!(integer_pragma(conn, "user_version"), 15);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(
             conn.query_row("SELECT id FROM works", [], |row| row.get::<_, i64>(0))?,
@@ -585,7 +600,7 @@ fn tag_aliases_migration_leaves_v4_library_empty() {
 
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 14);
+        assert_eq!(integer_pragma(conn, "user_version"), 15);
         assert!(benzi_core::db::repo::tag_aliases::list(conn)?.is_empty());
         Ok(())
     })
@@ -620,7 +635,7 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
     assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
     assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 14);
+        assert_eq!(integer_pragma(conn, "user_version"), 15);
         for &(table, _) in LIBRARY_TABLES {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
@@ -630,7 +645,7 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
                 | "page_favorites" | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 12),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 13),
                 _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
             }
         }
@@ -810,7 +825,7 @@ fn page_identity_upgrade_keeps_unverified_marks() -> Result<(), Box<dyn std::err
          INSERT INTO page_marks VALUES(1,2,'ad','manual',7,NULL,NULL);",
     )?;
     apply_library(&mut conn, dir.path(), library_migrations())?;
-    assert_eq!(integer_pragma(&conn, "user_version"), 14);
+    assert_eq!(integer_pragma(&conn, "user_version"), 15);
     assert!(conn.query_row(
         "SELECT page_name IS NULL AND page_hash IS NULL FROM page_marks
         WHERE edition_id=1 AND page_index=2 AND kind='ad' AND source='manual' AND created_at=7",
@@ -946,7 +961,7 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 14);
+    assert_eq!(integer_pragma(&conn, "user_version"), 15);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 
@@ -989,4 +1004,49 @@ fn gallery_upgrade_preserves_decisions_and_retired_ids() {
         assert_eq!(tx.last_insert_rowid(),9);
         Ok(())
     }).unwrap()
+}
+
+#[test]
+fn multi_source_upgrade_preserves_eh() {
+    let dir = tempdir().unwrap();
+    let mut db = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(&mut db, dir.path(), &library_migrations()[..14]).unwrap();
+    db.execute_batch("INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'合成','合成',0,0);
+INSERT INTO work_online_refs(work_id,site,gid,token,fetched_at) VALUES(1,'eh',123,'abcdef1234',1);
+INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at) VALUES(1,'author','a','a',0.9,'online',0,0);").unwrap();
+    apply_library(&mut db, dir.path(), library_migrations()).unwrap();
+    use benzi_core::{db::repo::WorkId, online};
+    let tx = db.transaction().unwrap();
+    for p in ["chaika", "hitomi"] {
+        online::upsert_work_ref(&tx, WorkId(1), p, "abc", None, 2).unwrap();
+    }
+    let refs = online::list_work_refs(&tx, WorkId(1)).unwrap();
+    assert_eq!(refs.len(), 3);
+    assert_eq!(refs[0].provider, "chaika");
+    assert_eq!(refs[2].external_id, "123");
+    assert_eq!(refs[2].fetched_at, 1);
+    assert_eq!(
+        online::remembered(&tx, WorkId(1)).unwrap().unwrap().token,
+        "abcdef1234"
+    );
+    online::upsert_work_ref(
+        &tx,
+        WorkId(1),
+        "eh",
+        "456",
+        Some(r#"{"token":"9876543210"}"#),
+        3,
+    )
+    .unwrap();
+    assert_eq!(
+        online::remembered(&tx, WorkId(1)).unwrap().unwrap().gid,
+        456
+    );
+    assert_eq!(online::list_work_refs(&tx, WorkId(1)).unwrap().len(), 4);
+    assert_eq!(
+        benzi_core::db::repo::suggestions::for_work(&tx, WorkId(1)).unwrap()[0]
+            .source_provider
+            .as_deref(),
+        Some("eh")
+    );
 }

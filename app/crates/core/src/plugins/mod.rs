@@ -1,5 +1,7 @@
 //! 内建元数据来源。这里只描述请求，所有网络权限由宿主执行。
 mod chaika;
+mod ranking;
+pub use ranking::{rank_candidates, RankedCandidate};
 mod eh;
 mod hitomi;
 use crate::error::DbError;
@@ -38,7 +40,7 @@ pub struct PluginInfo {
     pub offline: bool,
     pub default_enabled: bool,
 }
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginCandidate {
     pub provider: String,
     pub external_id: String,

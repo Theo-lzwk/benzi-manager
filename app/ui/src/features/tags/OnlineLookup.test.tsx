@@ -66,44 +66,6 @@ test("页数优先，同组按标题相似度", () => {
     rank(rows, { title: "合成甲", pageCount: 12 }).map((r) => r.item),
   ).toEqual([candidate, rows[2], rows[1], rows[0]]);
 });
-test("搜索词清理，页数一致且高相似的唯一候选仍须使用", async () => {
-  const calls = setup();
-  await click("在线查找");
-  await click("按标题搜索");
-  expect(screen.getByDisplayValue("合成甲")).toBeTruthy();
-  await click("搜索");
-  await screen.findByText("页数一致");
-  expect((screen.getByRole("radio") as HTMLInputElement).checked).toBe(true);
-  expect(calls).toEqual([{ workId: 1, link: null }]);
-  await click("使用");
-  await click("换一个画廊");
-  expect(calls[1].link).toBe("https://e-hentai.org/g/4000000001/abcde00001/");
-  expect(screen.getByLabelText("画廊链接")).toBeTruthy();
-});
-test("地区限制给出 451 提示", async () => {
-  setup(false, "451");
-  await click("在线查找");
-  await click("按标题搜索");
-  await click("搜索");
-  await screen.findByText(
-    "E-Hentai 在你所在的地区不可用（HTTP 451）。可以改用粘贴画廊链接。",
-  );
-});
-test("改版提示后可以粘贴链接", async () => {
-  const calls = setup(false, true);
-  await click("在线查找");
-  await click("按标题搜索");
-  await click("搜索");
-  await screen.findByText("搜索失败，可以改为粘贴画廊链接");
-  await click("粘贴链接");
-  const link = "https://exhentai.org/g/4000000001/abcde00001/";
-  fireEvent.change(screen.getByLabelText("画廊链接"), {
-    target: { value: link },
-  });
-  await click("使用");
-  await screen.findByText("完成");
-  expect(calls[1].link).toBe(link);
-});
 test("批量暂停，逐项跳过和全部跳过后仍复用保存的画廊", async () => {
   const calls = setup(true);
   await click("在线查找标签");
@@ -124,22 +86,208 @@ test("取消后停止队列", async () => {
   expect(calls).toHaveLength(1);
 });
 
-test("多个候选必须手选，选择后仍要明确确认", async () => {
-  const calls = setup(false, false, [
+function single(apply?: Promise<unknown>) {
+  const requests: { name: string; args: unknown }[] = [];
+  mockIPC((name, payload) => {
+    const args = (payload as { args: { provider: string } })?.args;
+    switch (name) {
+      case "online_settings_get":
+        return { enabled: true };
+      case "work_get":
+        return { card: { id: 1, title: "[组] 合成甲【版】", pageCount: 12 } };
+      case "plugins_list":
+        return {
+          onlineEnabled: true,
+          plugins: ["eh", "chaika", "hitomi"].map((id, i) => ({
+            id,
+            name: ["E-Hentai", "Chaika", "Hitomi"][i],
+            enabled: true,
+            supportsSearch: i !== 2,
+            supportsDirectLookup: true,
+            allowedHosts: [id + ".example"],
+          })),
+        };
+      case "metadata_refs_list":
+        return [{ provider: "chaika", externalId: "32", extraJson: null }];
+      default:
+        requests.push({ name, args });
+    }
+    if (name === "metadata_apply") return apply;
+    if (name === "metadata_search")
+      return {
+        errors: [{ provider: "eh", code: "region_blocked", message: "失败" }],
+        candidates: [
+          {
+            provider: "chaika",
+            externalId: "22",
+            extraJson: null,
+            title: "合成候选",
+            pageCount: 12,
+            pageMatch: "exact",
+            relatedProviders: [],
+          },
+        ],
+      };
+    if (name === "metadata_preview")
+      return {
+        provider: args.provider,
+        externalId: "22",
+        extraJson: null,
+        title: "合成详情",
+        pageCount: 12,
+        tags: ["new", "new", "existing", "skipped", "rejected", "pending"].map(
+          (status, i) => ({
+            name: "标签" + i,
+            rawTag: "artist:" + i,
+            status,
+            defaultSelected: i < 2,
+            provider: args.provider,
+          }),
+        ),
+      };
+  });
+  render(<OnlineLookup ids={[1]} />);
+  return requests;
+}
+test("打开不联网，搜索前展示目标和清理后的标题，一源 451 不影响其他候选", async () => {
+  const calls = single();
+  await click("在线查找");
+  await screen.findByText(/eh\.example.*chaika\.example.*合成甲/);
+  expect(screen.getByDisplayValue("合成甲")).toBeTruthy();
+  expect(calls).toEqual([]);
+  await click("搜索");
+  await screen.findByText(/E-Hentai.*451/);
+  expect(calls).toEqual([
+    {
+      name: "metadata_search",
+      args: { workId: 1, query: "合成甲", providers: ["eh", "chaika"] },
+    },
+  ]);
+  await click("合成候选");
+  await screen.findByText("标签差异预览");
+  expect(calls[1].args).toMatchObject({
+    externalId: "22",
+    provider: "chaika",
+    directInput: null,
+  });
+});
+test.each(["hitomi", "chaika"])(
+  "直查 %s，确认时只提交选中项",
+  async (provider) => {
+    const calls = single();
+    await click("在线查找");
+    await click("按编号/链接直查");
+    fireEvent.change(screen.getByLabelText("直查来源"), {
+      target: { value: provider },
+    });
+    fireEvent.change(screen.getByLabelText("编号或链接"), {
+      target: { value: "22" },
+    });
+    expect(
+      screen.getByText(new RegExp(provider + "\\.example.*22")),
+    ).toBeTruthy();
+    expect(calls).toHaveLength(0);
+    await click("直查");
+    await screen.findByText("标签差异预览");
+    expect(calls[0].args).toMatchObject({
+      provider,
+      directInput: "22",
+      externalId: null,
+    });
+    expect(screen.getAllByText("新增")).toHaveLength(2);
+    for (const s of ["已有", "不导入", "已拒绝/忽略", "已在待确认"])
+      expect(screen.getByText(s)).toBeTruthy();
+    expect(
+      screen.getAllByText(new RegExp("来自 " + provider, "i")),
+    ).toHaveLength(6);
+    fireEvent.click(screen.getByLabelText("标签1"));
+    expect(calls).toHaveLength(1);
+    await click("确认导入");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[1]).toEqual({
+      name: "metadata_apply",
+      args: {
+        workId: 1,
+        provider,
+        externalId: "22",
+        extraJson: null,
+        tags: [{ rawTag: "artist:0" }],
+      },
+    });
+  },
+);
+test("确认导入尚未完成时关闭操作无效", async () => {
+  let resolveApply: (value: unknown) => void = () => undefined;
+  const promise = new Promise((resolve) => {
+    resolveApply = resolve;
+  });
+  const calls = single(promise);
+  await click("在线查找");
+  await click("重新预览");
+  await screen.findByText("标签差异预览");
+  await click("确认导入");
+  expect(calls[1].name).toBe("metadata_apply");
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "取消" }).disabled,
+  ).toBe(true);
+  const dialog = screen.getByRole("dialog");
+  fireEvent.click(dialog);
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  resolveApply({});
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+test("关联来源需手动重新预览", async () => {
+  const calls = single();
+  await click("在线查找");
+  await click("重新预览");
+  await screen.findByText("标签差异预览");
+  expect(calls).toEqual([
+    {
+      name: "metadata_preview",
+      args: {
+        workId: 1,
+        provider: "chaika",
+        externalId: "32",
+        extraJson: null,
+        directInput: null,
+      },
+    },
+  ]);
+});
+
+test("批量手选多个画廊，确认后继续下一项", async () => {
+  const calls = setup(true, false, [
     candidate,
     { ...candidate, gid: 4000000002, title: "合成乙", pages: 14 },
   ]);
-  await click("在线查找");
+  await click("在线查找标签");
   await click("按标题搜索");
   await click("搜索");
   const radios = await screen.findAllByRole("radio");
-  expect(screen.getByTitle("合成乙").textContent).toContain("合成乙");
   const apply = screen.getByText("使用") as HTMLButtonElement;
   expect(apply.disabled).toBe(true);
   fireEvent.click(radios[1]);
-  expect(apply.disabled).toBe(false);
   expect(calls).toHaveLength(1);
   fireEvent.click(apply);
-  await screen.findByText("完成");
+  await screen.findByText("已处理 1 / 4");
   expect(calls[1].link).toContain("/4000000002/");
 });
+
+test.each([true, "451"] as const)(
+  "批量搜索失败可改贴链接 %s",
+  async (failed) => {
+    const calls = setup(true, failed);
+    await click("在线查找标签");
+    await click("按标题搜索");
+    await click("搜索");
+    await screen.findByText(failed === "451" ? /HTTP 451/ : /搜索失败/);
+    await click("粘贴链接");
+    const link = "https://exhentai.org/g/4000000001/abcde00001/";
+    fireEvent.change(screen.getByLabelText("画廊链接"), {
+      target: { value: link },
+    });
+    await click("使用");
+    await screen.findByText("已处理 1 / 4");
+    expect(calls[1].link).toBe(link);
+  },
+);

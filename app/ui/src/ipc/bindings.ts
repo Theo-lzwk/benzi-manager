@@ -153,6 +153,26 @@ export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 
 export type LogLevel = "info" | "debug";
 
+export type MetadataApplyArgs = { workId: WorkId, provider: string, externalId: string, extraJson: string | null, tags: Array<MetadataApplyTag>, };
+
+export type MetadataApplyResult = { addedSuggestions: number, autoAccepted: number, skipped: number, };
+
+export type MetadataApplyTag = { rawTag: string, };
+
+export type MetadataCandidateDto = { provider: string, externalId: string, extraJson: string | null, title: string, titleJpn: string | null, category: string | null, pageCount: number | null, language: string | null, postedAt: number | null, tagsPreview: Array<string>, pageMatch: PageMatch, relatedProviders: Array<string>, };
+
+export type MetadataPreviewArgs = { workId: WorkId, provider: string, externalId: string | null, extraJson: string | null, directInput: string | null, };
+
+export type MetadataPreviewDto = { provider: string, externalId: string, extraJson: string | null, title: string, titleJpn: string | null, category: string | null, pageCount: number | null, tags: Array<MetadataTagDiffDto>, };
+
+export type MetadataSearchArgs = { workId: WorkId, query: string, providers: Array<string>, };
+
+export type MetadataSearchResult = { candidates: Array<MetadataCandidateDto>, errors: Array<SourceErrorDto>, };
+
+export type MetadataTagDiffDto = { rawTag: string, namespace: TagNamespace | null, name: string, status: MetadataTagStatus, reason: string, provider: string, defaultSelected: boolean, onlineAlias: string | null, };
+
+export type MetadataTagStatus = "new" | "existing" | "pending" | "rejected" | "skipped";
+
 export type OnlineListArgs = { search: string | null, unmapped: boolean, };
 
 export type OnlineMapArgs = { namespace: string, raw: string, action: string, target: string | null, namespaceOverride: TagNamespace | null, };
@@ -170,6 +190,8 @@ export type PageCopyResult = { path: string, };
 export type PageFormat = "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp" | "unknown";
 
 export type PageInfo = { name: string, bytes: number, format: PageFormat, modifiedAt: number | null, };
+
+export type PageMatch = "exact" | "near" | "different" | "unknown";
 
 export type PageProbeArgs = { editionId: EditionId, index: number, };
 
@@ -245,6 +267,8 @@ export type SmartCollection = { id: number, name: string, query: LibraryQuery, t
 
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
 
+export type SourceErrorDto = { provider: string, code: ErrorCode, message: string, };
+
 export type StatsArgs = { utcOffsetMinutes: number, };
 
 export type StatsDay = { date: string, ms: number, pagesTurned: number, };
@@ -267,7 +291,7 @@ export type StatusCount = { status: FacetStatus, count: number, };
 
 export type StatusFilter = "ok" | "missing" | "all";
 
-export type SuggestionDto = { id: number, namespace: TagNamespace, name: string, confidence: number, origin: SuggestionOrigin, };
+export type SuggestionDto = { id: number, namespace: TagNamespace, name: string, confidence: number, origin: SuggestionOrigin, sourceProvider?: string | null, };
 
 export type SuggestionIdsArgs = { ids: number[], };
 
@@ -341,6 +365,8 @@ export type WorkDetail = { card: WorkCard, editions: Array<EditionDto>, tags: Ar
 
 export type WorkId = number;
 
+export type WorkOnlineRefDto = { provider: string, externalId: string, extraJson: string | null, fetchedAt: number, };
+
 export type WorkSeriesDto = { seriesId: number, name: string, ordinal: number | null, source: SeriesSource, };
 
 export type WorkSuggestionsDto = { workId: WorkId, title: string, coverRev: string | null, editionId: EditionId | null, items: Array<SuggestionDto>, };
@@ -404,6 +430,10 @@ export const commands = {
   ehtagStatus: (): Promise<EhtagStatus> => call("ehtag_status"),
   ehtagUpdate: (): Promise<EhtagStatus> => call("ehtag_update"),
   onlineTagsMapList: (args: OnlineListArgs): Promise<Array<OnlineTag>> => call("online_tags_map_list", { args }),
+  metadataRefsList: (args: WorkArgs): Promise<Array<WorkOnlineRefDto>> => call("metadata_refs_list", { args }),
+  metadataSearch: (args: MetadataSearchArgs): Promise<MetadataSearchResult> => call("metadata_search", { args }),
+  metadataPreview: (args: MetadataPreviewArgs): Promise<MetadataPreviewDto> => call("metadata_preview", { args }),
+  metadataApply: (args: MetadataApplyArgs): Promise<MetadataApplyResult> => call("metadata_apply", { args }),
   gallerySearch: (args: GallerySearchArgs): Promise<Array<GalleryCandidate>> => call("gallery_search", { args }),
   galleryFetch: (args: GalleryFetchArgs): Promise<boolean> => call("gallery_fetch", { args }),
   onlineTagsMapSet: (args: OnlineMapArgs): Promise<null> => call("online_tags_map_set", { args }),

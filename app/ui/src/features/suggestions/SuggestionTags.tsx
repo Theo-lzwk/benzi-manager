@@ -1,3 +1,4 @@
+import { providerName } from "../tags/OnlineLookup";
 import { TagChip } from "../../components/TagChip";
 import type { SuggestionDto } from "../../ipc";
 import { tagNames } from "../detail/tagNames";
@@ -19,13 +20,18 @@ export function SuggestionTags({
       className="suggestion-tags"
       aria-label={summary ? "建议标签" : undefined}
     >
-      {items.map(({ id, namespace, name, confidence }) => (
+      {items.map(({ id, namespace, name, confidence, sourceProvider }) => (
         <TagChip
           key={id}
           variant="pending"
           summary={summary}
           name={name}
-          label={tagNames[namespace] + "：" + name}
+          label={
+            tagNames[namespace] +
+            "：" +
+            name +
+            (sourceProvider ? " · 来自 " + providerName(sourceProvider) : "")
+          }
           lowConfidence={confidence < highConfidence}
           busy={busy}
           onDecide={(accept) => decide(id, accept)}

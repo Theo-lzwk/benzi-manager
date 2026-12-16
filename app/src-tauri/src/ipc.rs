@@ -9,6 +9,30 @@ use std::sync::Arc;
 use tauri::{Builder, Runtime, State};
 
 macro_rules! tauri_command {
+    (async suggestions_list($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn suggestions_list(
+            state: State<'_, AppState>,
+            args: $args,
+        ) -> Result<$returns, IpcError> {
+            background(state.service()?, move |service| {
+                crate::dto::sourced_page(service, service.suggestions_list(args)?)
+            })
+            .await
+        }
+    };
+    (async suggestions_for_work($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn suggestions_for_work(
+            state: State<'_, AppState>,
+            args: $args,
+        ) -> Result<$returns, IpcError> {
+            background(state.service()?, move |service| {
+                crate::dto::sourced_items(service, service.suggestions_for_work(args)?)
+            })
+            .await
+        }
+    };
     (window_command $name:ident($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn $name<R: Runtime>(
