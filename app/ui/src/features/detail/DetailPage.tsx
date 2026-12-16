@@ -126,10 +126,10 @@ export function DetailPage({
   }
 
   function backspaceTag() {
-    if (!lastTag) return;
+    if (!lastTag || optimistic) return;
     if (highlightedTag === lastTag.tag.id) {
       setHighlightedTag(undefined);
-      removeTag(lastTag);
+      requestTagRemoval(lastTag);
     } else {
       setHighlightedTag(lastTag.tag.id);
       document
@@ -193,6 +193,11 @@ export function DetailPage({
     return mutate(withTag(pending), async () =>
       withTag(await commands.workAddTag({ workId, namespace, name })),
     );
+  }
+
+  function requestTagRemoval(entry: WorkTagDto) {
+    if (entry.source === "manual") removeTag(entry);
+    else setConfirmTag(entry);
   }
 
   function removeTag(entry: WorkTagDto) {
@@ -285,11 +290,7 @@ export function DetailPage({
                             automatic={entry.source !== "manual"}
                             busy={!!optimistic}
                             onActivate={() => onFilterTag(entry.tag)}
-                            onRemove={() =>
-                              entry.source === "manual"
-                                ? removeTag(entry)
-                                : setConfirmTag(entry)
-                            }
+                            onRemove={() => requestTagRemoval(entry)}
                           />
                         ))}
                       </ul>
