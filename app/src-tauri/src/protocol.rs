@@ -60,17 +60,65 @@ impl ProtocolContext for Context {
             .map_err(|e| e.code())
     }
 
+    fn page_thumb(
+        &self,
+        source: &EditionSource,
+        location: &EditionLocation,
+        id: EditionId,
+        index: u32,
+        width: u32,
+        deadline: Instant,
+    ) -> Result<(Arc<[u8]>, String), ErrorCode> {
+        let (edition, current) = self
+            .0
+            .edition_now(id)
+            .map_err(|e| e.code())?
+            .ok_or(ErrorCode::NotFound)?;
+        if &current != source {
+            return Err(ErrorCode::NotFound);
+        }
+        let settings = self
+            .0
+            .db
+            .read(benzi_core::db::repo::settings::get)
+            .map_err(|e| e.code())?;
+        let rev = crate::dto::rev(&edition.file, edition.fingerprint, &settings);
+        let key = benzi_core::thumbs::PageThumbKey {
+            id,
+            rev: rev.clone(),
+            index,
+            width,
+        };
+        // 请求自身的截止时间不能成为同键任务的共享结果。
+        if Instant::now() >= deadline {
+            return Err(ErrorCode::Timeout);
+        }
+        let bytes = self
+            .0
+            .page_thumbs
+            .get(key, || read_page(location, index, &self.0.catalogs))?;
+        Ok((bytes, rev))
+    }
+
     fn page(
         &self,
         location: &EditionLocation,
         index: u32,
         _: Instant,
     ) -> Result<PageBytes, ErrorCode> {
-        pages::read_page(location, index).map_err(|e| match e {
-            PageError::OutOfRange => ErrorCode::InvalidArgument,
-            other => other.code(),
-        })
+        read_page(location, index, &self.0.catalogs)
     }
+}
+
+fn read_page(
+    location: &EditionLocation,
+    index: u32,
+    catalogs: &pages::CatalogCache,
+) -> Result<PageBytes, ErrorCode> {
+    pages::read_page_cached(location, index, catalogs).map_err(|e| match e {
+        PageError::OutOfRange => ErrorCode::InvalidArgument,
+        other => other.code(),
+    })
 }
 
 pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {

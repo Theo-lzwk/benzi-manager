@@ -1,5 +1,7 @@
 //! 封面渲染、版本号和持久化后台处理器。
 mod jobs;
+mod page_cache;
+pub use page_cache::{PageThumbCache, PageThumbKey};
 pub(crate) mod render;
 
 pub use jobs::{
