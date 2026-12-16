@@ -571,6 +571,64 @@ fn remove_ads_commits_only_recycled_pages() {
 }
 
 #[test]
+fn changed_page_during_folder_removal_is_not_recycled() -> Result<(), Box<dyn std::error::Error>> {
+    use benzi_core::ad_removal::{execute, preview};
+    struct MutatingBin(std::path::PathBuf);
+    impl benzi_platform::recycle::Recycle for MutatingBin {
+        fn recycle(&self, path: &Path) -> std::io::Result<()> {
+            let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+            fs::rename(path, self.0.join(name))?;
+            if name == "1.png" {
+                let next = path.with_file_name("2.png");
+                let modified = next.metadata()?.modified()?;
+                fs::write(&next, [9])?;
+                fs::File::options()
+                    .write(true)
+                    .open(next)?
+                    .set_modified(modified)?;
+            }
+            Ok(())
+        }
+    }
+    let temp = tempfile::tempdir()?;
+    let root = temp
+        .path()
+        .join("合成テスト".repeat(25))
+        .join("資料テスト".repeat(25));
+    let folder = root.join("合成目录");
+    let bin = temp.path().join("recycled");
+    fs::create_dir_all(&folder)?;
+    fs::create_dir(&bin)?;
+    for n in 1..=3_u8 {
+        fs::write(folder.join(format!("{n}.png")), [n])?;
+    }
+    let db = LibraryDb::open(temp.path().join("db"))?;
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    scan_mode(&db, root_id, &root, ScanMode::Verify);
+    let id = ids(&db)[0];
+    db.write(move |tx| {
+        ads::mark(tx, id, 0, 42, "1.png", &ads::page_content_hash(&[1]))?;
+        ads::mark(tx, id, 1, 42, "2.png", &ads::page_content_hash(&[2]))?;
+        Ok(())
+    })?;
+    let plan = db.read(|c| preview(c, id, |_| Some(root.clone())))?;
+    let trash = MutatingBin(bin.clone());
+    let result = db.write(move |tx| execute(tx, plan, |_| Some(root), &trash))?;
+    assert!(result.result().unwrap_err().contains("1 / 2"));
+    assert_eq!(fs::read(bin.join("1.png"))?, [1]);
+    assert!(!bin.join("2.png").exists());
+    assert_eq!(fs::read(folder.join("2.png"))?, [9]);
+    db.read(|c| {
+        let edition = editions::get(c, id)?.ok_or(benzi_core::error::DbError::NotFound)?;
+        assert_eq!(edition.file.page_count, 2);
+        assert!(ads::pages(c, id)?.is_empty());
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
 fn remove_ads_checks_archive_and_folder() {
     use benzi_core::{
         ad_removal::{execute, preview},
@@ -1017,6 +1075,11 @@ fn inserted_page_invalidates_auto_and_displaced_manual() -> Result<(), Box<dyn s
         )?))?,
         0
     );
+    let content = ads::page_content_hash(&ad);
+    db.write(move |tx| ads::mark(tx, id, 3, hash, "003.png", &content))?;
+    fs::remove_file(folder.join("003.png"))?;
+    // 数据库仍有四页，实际目录已没有下标为 3 的页。
+    assert_eq!(check(&db, &cache, &root, id), [2]);
     Ok(())
 }
 
@@ -1077,7 +1140,17 @@ fn same_size_replacement_and_legacy_marks_block_removal() -> Result<(), Box<dyn 
     db.write(move |tx| ads::mark(tx, id, 1, replacement_hash, "2.png", &replacement_content))?;
     let updated = plan()?;
     assert_eq!(original_plan.pages, updated.pages);
-    assert_ne!(original_plan.revision, updated.revision);
+    let (original_snapshot, original_hash) = original_plan
+        .revision
+        .rsplit_once(':')
+        .ok_or("原确认快照缺少页哈希")?;
+    let (updated_snapshot, updated_hash) = updated
+        .revision
+        .rsplit_once(':')
+        .ok_or("新确认快照缺少页哈希")?;
+    assert_eq!(original_snapshot, updated_snapshot);
+    assert_eq!(original_hash, ads::page_content_hash(&ad));
+    assert_eq!(updated_hash, ads::page_content_hash(&normal));
     let mount = root.clone();
     let err = db
         .write(move |tx| execute(tx, original_plan, |_| Some(mount), &RejectBin))

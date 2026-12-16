@@ -10,7 +10,7 @@ use crate::{
     },
     error::{DbError, ErrorCode},
     jobs::{now_ms, JobContext, JobError, JobKind, JobResource, JobSpec, JobTarget},
-    pages::{read_raw_page, EditionLocation, PageRead},
+    pages::{read_raw_page, EditionLocation, PageError, PageRead},
     thumbs::{
         cover_rev,
         render::{dhash, page_rgb},
@@ -424,7 +424,6 @@ pub fn check(
     let rules = db.read(|conn| Rules::load(conn, id))?;
     // 即使版本修订号相同也要复核人工决定，包括首尾探测范围之外的页。
     let mut manual = rules.manual.clone();
-    let mut failure = None;
     for (&p, (name, hash)) in &rules.identities {
         if ctx.is_some_and(JobContext::is_cancelled) {
             return Err(JobError::Code(ErrorCode::Cancelled));
@@ -434,10 +433,9 @@ pub fn check(
         } else {
             match read_raw_page(location, p, PageRead::Full) {
                 Ok(raw) => raw.name != *name || page_content_hash(&raw.bytes) != *hash,
-                Err(e) => {
-                    failure = Some(e.code());
-                    false
-                }
+                Err(PageError::OutOfRange) => true,
+                // 无法核实人工决定时保留原有状态，避免它为连续规则提供证据。
+                Err(e) => return Err(JobError::Code(e.code())),
             }
         };
         if stale {
@@ -449,7 +447,6 @@ pub fn check(
     rules.hash(&mut key);
     let checked = format!("{rev}:{:016x}", key.finish());
     if ctx.is_none()
-        && failure.is_none()
         && manual == rules.manual
         && db.read(|conn| {
             Ok(conn.query_row(
@@ -484,6 +481,7 @@ pub fn check(
     let mut hits = Hits::new();
     let mut fresh = Vec::new();
     let mut identities = BTreeMap::new();
+    let mut failure = None;
     let mut unreadable = Vec::new();
     let mut names = false;
     let mut normal = 0;
