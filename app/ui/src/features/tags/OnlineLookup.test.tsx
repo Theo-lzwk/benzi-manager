@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { OnlineLookup, rank } from "./OnlineLookup";
@@ -96,7 +97,12 @@ function single(apply?: Promise<unknown>, offline = false) {
       case "offline_packs_list":
         return [{ id: "offline_eh", installed: offline }];
       case "work_get":
-        return { card: { id: 1, title: "[组] 合成甲【版】", pageCount: 12 } };
+        return {
+          card: { id: 1, title: "[组] 合成甲【版】", pageCount: 12 },
+          tags: ["author", "circle", "ip", "language", "personal"].map(
+            (namespace) => ({ tag: { namespace, name: "合成" + namespace } }),
+          ),
+        };
       case "plugins_list":
         return {
           onlineEnabled: !offline,
@@ -125,10 +131,30 @@ function single(apply?: Promise<unknown>, offline = false) {
             externalId: "22",
             extraJson: null,
             title: "合成候选",
-            pageCount: 12,
-            pageMatch: "exact",
-            relatedProviders: [],
+            titleJpn: "架空の物語",
+            category: "Manga",
+            language: "japanese",
+            tagsPreview: [
+              ...Array.from({ length: 8 }, (_, i) => "misc:" + i),
+              "artist:sample",
+              "group:sample",
+              "parody:sample",
+            ],
+            pageCount: 13,
+            pageMatch: "near",
+            relatedProviders: ["hitomi"],
           },
+          ...[12, null].map((pageCount, i) => ({
+            provider: offline ? "offline_eh" : "chaika",
+            externalId: String(23 + i),
+            extraJson: null,
+            title: "同题" + i,
+            titleJpn: "同题" + i,
+            tagsPreview: [],
+            pageCount,
+            pageMatch: pageCount === null ? "unknown" : "exact",
+            relatedProviders: [],
+          })),
         ],
       };
     if (name === "metadata_preview")
@@ -152,6 +178,54 @@ function single(apply?: Promise<unknown>, offline = false) {
   render(<OnlineLookup ids={[1]} />);
   return requests;
 }
+test("本地参考展示原始标题、页数和四类已有标签，搜索只发送清理后的标题", async () => {
+  const calls = single();
+  await click("在线查找");
+  const local = within(await screen.findByRole("region", { name: "本地参考" }));
+  for (const text of [
+    "[组] 合成甲【版】",
+    "本地参考 · 12 页",
+    "作者 合成author",
+    "社团 合成circle",
+    "原作 合成ip",
+    "语言 合成language",
+  ]) {
+    expect(local.getByText(text)).toBeTruthy();
+  }
+  expect(local.queryByText(/personal/)).toBeNull();
+  expect(calls).toEqual([]);
+  await click("搜索");
+  await screen.findByText("合成候选");
+  expect(calls[0].args).toEqual({
+    workId: 1,
+    query: "合成甲",
+    providers: ["eh", "chaika"],
+  });
+});
+test("候选对照日文标题、页差、来源和优先标签，省略同名副标题", async () => {
+  single();
+  await click("在线查找");
+  await click("搜索");
+  const card = within(await screen.findByRole("button", { name: /合成候选/ }));
+  for (const text of [
+    "架空の物語",
+    "13 页 · 差 1 页",
+    "Manga",
+    "japanese",
+    "Chaika",
+    "关联来源 Hitomi",
+    "artist:sample",
+    "group:sample",
+    "parody:sample",
+  ]) {
+    expect(card.getByText(text)).toBeTruthy();
+  }
+  expect(card.getByText(/chaika\.example.*#22/)).toBeTruthy();
+  expect(card.getAllByText(/^misc:/)).toHaveLength(5);
+  expect(screen.getByText("同题0")).toBeTruthy();
+  expect(screen.getByText("12 页 · 页数一致")).toBeTruthy();
+  expect(screen.getByText("未知页数")).toBeTruthy();
+});
 test("关闭联网时仅用已安装的离线数据包查标", async () => {
   const calls = single(Promise.resolve({}), true);
   await click("离线查找");
