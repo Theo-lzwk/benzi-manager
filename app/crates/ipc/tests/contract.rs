@@ -51,6 +51,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
             $(round_trip::<$dto>(stringify!($dto), &fixtures[stringify!($dto)]);)+
         };
     }
+    round_trip::<sourced::SuggestionsPage>("SuggestionsPage", &fixtures["SuggestionsPage"]);
     check!(
         GlossSettings,
         GlossUpdated,
@@ -66,6 +67,17 @@ fn dto_json_round_trips_match_wire_fixtures() {
         PluginSourceDto,
         PluginsStateDto,
         OnlineSettings,
+        WorkOnlineRefDto,
+        MetadataSearchArgs,
+        MetadataCandidateDto,
+        SourceErrorDto,
+        MetadataSearchResult,
+        MetadataPreviewArgs,
+        MetadataTagDiffDto,
+        MetadataPreviewDto,
+        MetadataApplyTag,
+        MetadataApplyArgs,
+        MetadataApplyResult,
         GallerySearchArgs,
         GalleryFetchArgs,
         GalleryCandidate,
@@ -252,7 +264,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 109);
+    assert_eq!(COMMANDS.len(), 113);
     assert_eq!(EVENTS.len(), 11);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -288,6 +300,10 @@ fn command_and_event_names_are_unique() {
         "ehtag_status",
         "ehtag_update",
         "online_tags_map_list",
+        "metadata_refs_list",
+        "metadata_search",
+        "metadata_preview",
+        "metadata_apply",
         "gallery_search",
         "gallery_fetch",
         "online_tags_map_set",

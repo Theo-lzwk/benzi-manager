@@ -60,6 +60,10 @@ import {
   type PluginsSetConfigArgs,
   type OnlineSettings,
   type GalleryFetchArgs,
+  type MetadataApplyArgs,
+  type MetadataSearchArgs,
+  type MetadataPreviewArgs,
+  type WorkOnlineRefDto,
   type GallerySearchArgs,
   type OnlineTag,
   type OnlineMapArgs,
@@ -265,6 +269,7 @@ export function createLibraryMock(
     downloadedAt: null,
     failed: false,
   };
+  const refs = new Map<WorkId, WorkOnlineRefDto[]>();
   const galleries = new Set<WorkId>();
   const mappings: OnlineTag[] = [];
   let settings: Settings = {
@@ -1297,6 +1302,93 @@ export function createLibraryMock(
         return countTags(matches);
       }
 
+      case "metadata_refs_list":
+        return refs.get((args as WorkArgs).workId) ?? [];
+      case "metadata_search": {
+        const { providers, query } = args as MetadataSearchArgs;
+        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        return {
+          errors: [],
+          candidates: plugins.plugins
+            .filter(
+              (p) => providers.includes(p.id) && p.enabled && p.supportsSearch,
+            )
+            .map((p) => ({
+              provider: p.id,
+              title: query,
+              externalId: "123",
+              extraJson: p.id === "eh" ? '{"token":"abcde00001"}' : null,
+              titleJpn: null,
+              category: null,
+              pageCount: 12,
+              language: null,
+              postedAt: null,
+              tagsPreview: [],
+              pageMatch: "exact",
+              relatedProviders: [],
+            })),
+        };
+      }
+      case "metadata_preview": {
+        const { workId, provider, externalId, extraJson, directInput } =
+          args as MetadataPreviewArgs;
+        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        const pending = suggestions
+          .get(workId)
+          ?.some((t) => t.name === "合成作者");
+        return {
+          provider,
+          externalId: externalId ?? directInput?.match(/\d+/)?.[0] ?? "123",
+          extraJson,
+          title: "合成作品",
+          titleJpn: null,
+          category: null,
+          pageCount: 12,
+          tags: [
+            {
+              provider,
+              rawTag: "artist:合成作者",
+              namespace: "author",
+              name: "合成作者",
+              status: pending ? "pending" : "new",
+              reason: "",
+              defaultSelected: !pending,
+              onlineAlias: null,
+            },
+          ],
+        };
+      }
+      case "metadata_apply": {
+        const { workId, provider, externalId, extraJson, tags } =
+          args as MetadataApplyArgs;
+        const items = suggestions.get(workId) ?? [];
+        const added =
+          tags.some((t) => t.rawTag === "artist:合成作者") &&
+          !items.some((t) => t.name === "合成作者");
+        if (added)
+          suggestions.set(workId, [
+            ...items,
+            {
+              id: ++nextSuggestionId,
+              origin: "online",
+              namespace: "author",
+              name: "合成作者",
+              confidence: 0.9,
+              sourceProvider: provider,
+            },
+          ]);
+        refs.set(workId, [
+          { provider, externalId, extraJson, fetchedAt: Date.now() },
+          ...(refs.get(workId) ?? []).filter(
+            (r) => r.externalId !== externalId || r.provider !== provider,
+          ),
+        ]);
+        return {
+          addedSuggestions: Number(added),
+          autoAccepted: 0,
+          skipped: tags.length - Number(added),
+        };
+      }
       case "gallery_search":
         if (
           !online.enabled ||

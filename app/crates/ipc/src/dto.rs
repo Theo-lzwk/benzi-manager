@@ -52,6 +52,8 @@ macro_rules! wire_enums {
 }
 
 wire_enums! {
+    PageMatch { Exact, Near, Different, Unknown }
+    MetadataTagStatus { New, Existing, Pending, Rejected, Skipped }
     GlossSource { Dictionary, Google }
     DuplicateKind { Exact, Versions, Suspected }
     PageFormat { Jpeg, Png, Webp, Gif, Avif, Bmp, Unknown }
@@ -399,7 +401,84 @@ wire_structs! {
         #[serde(default)]
         suggest_auto_accept: Vec<TagNamespace>,
     }
-
+    WorkOnlineRefDto {
+        provider: String,
+        external_id: String,
+        extra_json: Option<String>,
+        #[ts(type = "number")]
+        fetched_at: i64,
+    }
+    MetadataSearchArgs {
+        work_id: WorkId,
+        query: String,
+        providers: Vec<String>,
+    }
+    MetadataCandidateDto {
+        provider: String,
+        external_id: String,
+        extra_json: Option<String>,
+        title: String,
+        title_jpn: Option<String>,
+        category: Option<String>,
+        page_count: Option<u32>,
+        language: Option<String>,
+        #[ts(type = "number | null")]
+        posted_at: Option<i64>,
+        tags_preview: Vec<String>,
+        page_match: PageMatch,
+        related_providers: Vec<String>,
+    }
+    SourceErrorDto {
+        provider: String,
+        code: crate::ErrorCode,
+        message: String,
+    }
+    MetadataSearchResult {
+        candidates: Vec<MetadataCandidateDto>,
+        errors: Vec<SourceErrorDto>,
+    }
+    MetadataPreviewArgs {
+        work_id: WorkId,
+        provider: String,
+        external_id: Option<String>,
+        extra_json: Option<String>,
+        direct_input: Option<String>,
+    }
+    MetadataTagDiffDto {
+        raw_tag: String,
+        namespace: Option<TagNamespace>,
+        name: String,
+        status: MetadataTagStatus,
+        reason: String,
+        provider: String,
+        default_selected: bool,
+        online_alias: Option<String>,
+    }
+    MetadataPreviewDto {
+        provider: String,
+        external_id: String,
+        extra_json: Option<String>,
+        title: String,
+        title_jpn: Option<String>,
+        category: Option<String>,
+        page_count: Option<u32>,
+        tags: Vec<MetadataTagDiffDto>,
+    }
+    MetadataApplyTag {
+        raw_tag: String,
+    }
+    MetadataApplyArgs {
+        work_id: WorkId,
+        provider: String,
+        external_id: String,
+        extra_json: Option<String>,
+        tags: Vec<MetadataApplyTag>,
+    }
+    MetadataApplyResult {
+        added_suggestions: u32,
+        auto_accepted: u32,
+        skipped: u32,
+    }
     GallerySearchArgs { query: String }
     GalleryCandidate { title: String, gid: u32, token: String, pages: u32, language: String, uploaded: String }
     GalleryFetchArgs { work_id: WorkId, link: Option<String> }
@@ -705,21 +784,6 @@ wire_structs! {
         #[ts(type = "number[]")]
         session_ids: Vec<i64>,
     }
-    SuggestionDto {
-        #[ts(type = "number")]
-        id: i64,
-        namespace: TagNamespace,
-        name: String,
-        confidence: f64,
-        origin: SuggestionOrigin,
-    }
-    WorkSuggestionsDto {
-        work_id: WorkId,
-        title: String,
-        cover_rev: Option<String>,
-        edition_id: Option<EditionId>,
-        items: Vec<SuggestionDto>,
-    }
     SuggestionsNamespaceDto {
         namespace: TagNamespace,
         #[ts(type = "number")]
@@ -733,11 +797,6 @@ wire_structs! {
         #[ts(type = "number")]
         works: u64,
         by_namespace: Vec<SuggestionsNamespaceDto>,
-    }
-    SuggestionsPage {
-        works: Vec<WorkSuggestionsDto>,
-        #[ts(type = "number | null")]
-        next: Option<i64>,
     }
     SuggestionsListArgs {
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -808,4 +867,36 @@ wire_structs! {
     }
     ThumbReady { items: Vec<ThumbReadyItem> }
     ThumbReadyItem { edition_id: EditionId, rev: String }
+}
+
+// 保留旧服务使用的构造字段，线上契约额外返回来源。
+macro_rules! suggestion_types {
+ ($($extra:tt)*) => { wire_structs! {
+    SuggestionDto {
+        #[ts(type = "number")]
+        id: i64,
+        namespace: TagNamespace,
+        name: String,
+        confidence: f64,
+        origin: SuggestionOrigin, $($extra)*
+    }
+    WorkSuggestionsDto {
+        work_id: WorkId,
+        title: String,
+        cover_rev: Option<String>,
+        edition_id: Option<EditionId>,
+        items: Vec<SuggestionDto>,
+    }
+    SuggestionsPage {
+        works: Vec<WorkSuggestionsDto>,
+        #[ts(type = "number | null")]
+        next: Option<i64>,
+    }
+
+} };
+}
+suggestion_types!();
+pub mod sourced {
+    use super::*;
+    suggestion_types!(#[ts(optional = nullable)] #[serde(default,skip_serializing_if="Option::is_none")] source_provider:Option<String>,);
 }

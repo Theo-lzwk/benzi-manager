@@ -2,7 +2,7 @@ import { TagChip } from "../../components/TagChip";
 import { usePreloadSeconds, writeUiPref } from "../../state/uiPrefs";
 import { EditionPages } from "../../components/EditionPages";
 import { HiddenAds } from "../ads/Ads";
-import { OnlineLookup } from "../tags/OnlineLookup";
+import { OnlineLookup, providerName } from "../tags/OnlineLookup";
 import { GlossTitle } from "../../components/GlossTitle";
 import { useCallback, useState } from "react";
 import { Cover, type PreviewCover } from "../../components/Cover";
@@ -74,6 +74,10 @@ export function DetailPage({
     [workId],
   );
   const suggestions = useResource(loadSuggestions, suggestionsRevision);
+  const refs = useResource(
+    useCallback(() => commands.metadataRefsList({ workId }), [workId]),
+    suggestionsRevision,
+  );
   const suggestionAction = useSuggestionAction();
   const [optimistic, setOptimistic] = useState<{ edit: Edit }>();
   const [confirmTag, setConfirmTag] = useState<WorkTagDto>();
@@ -269,10 +273,23 @@ export function DetailPage({
               )}
               <section className="detail-section">
                 <h3>标签</h3>
+                {refs.value?.length ? (
+                  <p className="muted">
+                    {refs.value
+                      .map(
+                        (r) => providerName(r.provider) + " #" + r.externalId,
+                      )
+                      .join(" · ")}
+                  </p>
+                ) : null}
                 <OnlineLookup
                   key={workId}
                   ids={[workId]}
-                  changed={refreshSuggestions}
+                  changed={() => {
+                    refreshSuggestions();
+                    resource.reload();
+                    refs.reload();
+                  }}
                 />
                 <div className="detail-tags">
                   {groups.map(({ namespace, tags }) => (

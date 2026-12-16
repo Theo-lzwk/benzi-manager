@@ -305,3 +305,69 @@ pub(crate) fn volume(v: roots::Volume, mount: Option<&Path>) -> Result<VolumeDto
         seek_penalty: v.info.seek_penalty,
     })
 }
+
+// 旧服务只返回基本字段。按本页稳定建议 ID 一次补齐来源，避免按作品逐条查询。
+fn providers(
+    service: &crate::state::Service,
+    items: impl Iterator<Item = i64>,
+) -> Result<std::collections::HashMap<i64, String>, IpcError> {
+    let ids = serde_json::json!(items.collect::<Vec<_>>()).to_string();
+    service.db.read(|conn|{
+ let mut stmt=conn.prepare("SELECT id,source_provider FROM tag_suggestions WHERE id IN (SELECT value FROM json_each(?1)) AND source_provider IS NOT NULL")?;
+ let rows=stmt.query_map([ids],|r|Ok((r.get(0)?,r.get(1)?)))?;
+ Ok(rows.collect::<Result<_,_>>()?)
+}).map_err(crate::error::database)
+}
+fn suggestion(
+    row: benzi_ipc::SuggestionDto,
+    sources: &mut std::collections::HashMap<i64, String>,
+) -> benzi_ipc::sourced::SuggestionDto {
+    benzi_ipc::sourced::SuggestionDto {
+        id: row.id,
+        namespace: row.namespace,
+        name: row.name,
+        confidence: row.confidence,
+        origin: row.origin,
+        source_provider: sources.remove(&row.id),
+    }
+}
+/// 返回单件作品的建议来源。
+pub(crate) fn sourced_items(
+    service: &crate::state::Service,
+    items: Vec<benzi_ipc::SuggestionDto>,
+) -> Result<Vec<benzi_ipc::sourced::SuggestionDto>, IpcError> {
+    let mut sources = providers(service, items.iter().map(|r| r.id))?;
+    Ok(items
+        .into_iter()
+        .map(|r| suggestion(r, &mut sources))
+        .collect())
+}
+/// 返回建议页及来源。
+pub(crate) fn sourced_page(
+    service: &crate::state::Service,
+    page: benzi_ipc::SuggestionsPage,
+) -> Result<benzi_ipc::sourced::SuggestionsPage, IpcError> {
+    use benzi_ipc::sourced;
+    let mut sources = providers(
+        service,
+        page.works.iter().flat_map(|w| w.items.iter().map(|r| r.id)),
+    )?;
+    Ok(sourced::SuggestionsPage {
+        next: page.next,
+        works: page
+            .works
+            .into_iter()
+            .map(|w| sourced::WorkSuggestionsDto {
+                work_id: w.work_id,
+                title: w.title,
+                cover_rev: w.cover_rev,
+                edition_id: w.edition_id,
+                items: w
+                    .items
+                    .into_iter()
+                    .map(|r| suggestion(r, &mut sources))
+                    .collect(),
+            })
+            .collect(),
+    })
+}
