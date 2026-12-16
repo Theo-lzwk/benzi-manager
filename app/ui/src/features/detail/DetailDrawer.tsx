@@ -86,6 +86,19 @@ export function DetailDrawer({
     <Modal title="作品摘要" onClose={close} className="detail-drawer">
       <div className="drawer-bar">
         <h2>作品摘要</h2>
+        {detail && card && (
+          <>
+            <button
+              disabled={current?.status !== "ok"}
+              onClick={() => current && openViewer(current.id, card.title)}
+            >
+              阅读
+            </button>
+            <button className="primary" onClick={() => openDetail(workId)}>
+              进入详情页
+            </button>
+          </>
+        )}
         <button
           type="button"
           autoFocus
@@ -188,17 +201,6 @@ export function DetailDrawer({
                   : "版本不可用"}
             </p>
           )}
-          <div className="summary-actions">
-            <button
-              disabled={current?.status !== "ok"}
-              onClick={() => current && openViewer(current.id, card.title)}
-            >
-              阅读
-            </button>
-            <button className="primary" onClick={() => openDetail(workId)}>
-              进入详情页
-            </button>
-          </div>
         </div>
       ) : (
         <p className="loading" role="status">

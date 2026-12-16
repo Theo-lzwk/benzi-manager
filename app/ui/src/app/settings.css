@@ -1,3 +1,29 @@
+.signature-dialog {
+  width: min(540px, 94vw);
+}
+.signature-dialog header,
+.signature-dialog li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.signature-dialog ul {
+  margin: 12px 0 0;
+  padding: 0;
+  max-height: 60vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.signature-dialog li {
+  padding-block: 8px;
+  border-top: 1px solid var(--border);
+}
+.signature-dialog li div {
+  flex: 1;
+  min-width: 0;
+}
+
 /* 让绝对定位的辅助文字随设置页滚动，避免撑高文档。 */
 .settings-page {
   position: relative;

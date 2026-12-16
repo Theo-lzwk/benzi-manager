@@ -28,6 +28,22 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
+.duplicate-cover {
+  width: 72px;
+  aspect-ratio: 3 / 4;
+  align-self: start;
+  overflow: hidden;
+  border-radius: var(--radius);
+}
+.comparison .duplicate-cover {
+  width: 68px;
+}
+.duplicate-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .duplicate-member h3 {
   margin: 0;
 }

@@ -1,3 +1,4 @@
+import { Modal } from "../../components/Feedback";
 import { useAdRemoval } from "./useAdRemoval";
 import { useContext, useEffect, useCallback, useRef, useState } from "react";
 import {
@@ -130,6 +131,7 @@ export function AdPreferences() {
 export function AdControls() {
   const settings = useResource(commands.adsSettings);
   const { report, notify } = useFeedback();
+  const [showSignatures, setShowSignatures] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   async function run(task: () => Promise<unknown>, message?: string) {
@@ -208,6 +210,13 @@ export function AdControls() {
       >
         <button
           type="button"
+          disabled={!signatures.length}
+          onClick={() => setShowSignatures(true)}
+        >
+          显示更多
+        </button>
+        <button
+          type="button"
           disabled={busy}
           onClick={() => void run(download)}
         >
@@ -237,35 +246,64 @@ export function AdControls() {
           }}
         />
       </SettingsRow>
-      {signatures.map((s) => (
-        <SettingsRow
-          key={s.id}
-          title={s.group ?? "未关联汉化组"}
-          description={`命中 ${s.hits} 次 · ${new Date(s.createdAt).toLocaleString()}`}
+      {showSignatures && (
+        <Modal
+          title="广告页指纹库"
+          className="signature-dialog"
+          onClose={() => setShowSignatures(false)}
         >
-          {s.sampleEditionId !== null && s.samplePage !== null && (
-            <img
-              loading="lazy"
-              width={60}
-              height={80}
-              style={{ objectFit: "contain" }}
-              alt="样例页"
-              src={pageUrl(
-                s.sampleEditionId,
-                s.samplePage,
-                s.createdAt.toString(16),
-              )}
-            />
-          )}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void run(() => commands.adsDelete({ id: s.id }))}
-          >
-            删除
-          </button>
-        </SettingsRow>
-      ))}
+          <header>
+            <h2>广告页指纹库</h2>
+            <button type="button" onClick={() => setShowSignatures(false)}>
+              关闭
+            </button>
+          </header>
+          {!signatures.length && <p>暂无指纹</p>}
+          <ul>
+            {signatures.map((s) => (
+              <li key={s.id}>
+                {s.sampleEditionId !== null && s.samplePage !== null && (
+                  <img
+                    loading="lazy"
+                    width={60}
+                    height={80}
+                    style={{ objectFit: "contain" }}
+                    alt="样例页"
+                    src={pageUrl(
+                      s.sampleEditionId,
+                      s.samplePage,
+                      s.createdAt.toString(16),
+                    )}
+                  />
+                )}
+                <div>
+                  <strong>{s.group ?? "未关联汉化组"}</strong>
+                  <p>
+                    命中 {s.hits} 次 · {new Date(s.createdAt).toLocaleString()}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await commands.adsDelete({ id: s.id });
+                      settings.update((current) => ({
+                        ...current,
+                        signatures: current.signatures.filter(
+                          ({ id }) => id !== s.id,
+                        ),
+                      }));
+                    })
+                  }
+                >
+                  删除
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Modal>
+      )}
     </>
   );
 }
