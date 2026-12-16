@@ -286,7 +286,15 @@ export function AdControls() {
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    void run(() => commands.adsDelete({ id: s.id }))
+                    void run(async () => {
+                      await commands.adsDelete({ id: s.id });
+                      settings.update((current) => ({
+                        ...current,
+                        signatures: current.signatures.filter(
+                          ({ id }) => id !== s.id,
+                        ),
+                      }));
+                    })
                   }
                 >
                   删除
