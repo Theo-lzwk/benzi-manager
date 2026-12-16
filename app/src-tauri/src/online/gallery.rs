@@ -238,6 +238,8 @@ mod tests {
             (429, "", ErrorCode::RateLimited),
             (503, "", ErrorCode::RateLimited),
             (200, "Too Many Requests", ErrorCode::RateLimited),
+            (404, "", ErrorCode::Network),
+            (404, "Too Many Requests", ErrorCode::RateLimited),
             (0, "", ErrorCode::Network),
         ] {
             let fake = Fake(status, body, Cell::new(0));

@@ -84,7 +84,7 @@ impl HostTransport for Web {
             .send()
             .map_err(network)?;
         let status = response.status().as_u16();
-        if matches!(status, 300..=399 | 451 | 429 | 503 | 404) {
+        if matches!(status, 300..=399 | 451 | 429 | 503) {
             return Ok((status, String::new()));
         }
         let mut bytes = vec![];
@@ -175,7 +175,7 @@ impl NetGuard<'_> {
             validate(&config)?;
             Ok(config)
         };
-        let mut config = authorize()?;
+        authorize()?;
         let url = Url::parse(&request.url).map_err(|_| E::HostNotAllowed)?;
         if url.scheme() != "https"
             || !url.username().is_empty()
@@ -201,8 +201,9 @@ impl NetGuard<'_> {
             drop(state);
             // 等待不占锁，取消和撤权最迟在下一个时间片生效。
             std::thread::sleep(delay.min(Duration::from_millis(100)));
-            config = authorize()?;
+            authorize()?;
         }
+        let config = authorize()?;
         check_cancel(cancel)?;
         let result = self.http.send(&request, &config);
         check_cancel(cancel)?;
@@ -232,6 +233,14 @@ impl super::Service {
             limits: &LIMITS,
         }
         .execute(plugin, request, cancel)
+        .inspect_err(|error| {
+            if matches!(
+                error,
+                E::Network | E::Timeout | E::RateLimited | E::RegionBlocked
+            ) {
+                log::warn!("在线查找失败 code={error:?}");
+            }
+        })
     }
 }
 
@@ -407,6 +416,27 @@ mod tests {
             });
         }
     }
+    #[test]
+    fn dispatch_rechecks_permission_without_throttle_wait() {
+        let enabled = AtomicBool::new(true);
+        let calls = AtomicUsize::new(0);
+        let http = Fake(&|_, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok((200, String::new()))
+        });
+        let guard = NetGuard {
+            http: &http,
+            limits: &Limits::new(),
+            settings: &|| Ok((enabled.swap(false, Ordering::Relaxed), Config::default())),
+        };
+        let eh = plugin("eh");
+        assert_eq!(
+            guard.execute(eh, eh.search("synthetic").unwrap(), &AtomicBool::new(false)),
+            Err(E::Disabled)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn waiting_rechecks_permission_and_cancel() {
         let limits = Limits::new();
