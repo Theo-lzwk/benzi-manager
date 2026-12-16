@@ -1,4 +1,4 @@
-use super::{list_folder_pages, zip};
+use super::{mtime, CatalogCache};
 use crate::{
     db::repo::{editions::EditionFormat, VolumeId},
     error::ErrorCode,
@@ -185,7 +185,16 @@ impl PageError {
 
 /// 按查看器顺序读取一个页面并以魔数识别 MIME。
 pub fn read_page(edition: &EditionLocation, index: u32) -> Result<PageBytes, PageError> {
-    let bytes = read_raw_page(edition, index, PageRead::Full)?.bytes;
+    read_page_cached(edition, index, &CatalogCache::default())
+}
+
+/// 通过共享目录读取原图。
+pub fn read_page_cached(
+    edition: &EditionLocation,
+    index: u32,
+    cache: &CatalogCache,
+) -> Result<PageBytes, PageError> {
+    let bytes = read_raw_page_cached(edition, index, PageRead::Full, cache)?.bytes;
     let mime = ImageMime::detect(&bytes).ok_or(PageError::Unsupported)?;
     Ok(PageBytes { bytes, mime })
 }
@@ -214,23 +223,40 @@ pub fn read_raw_page(
     index: u32,
     mode: PageRead,
 ) -> Result<RawPage, PageError> {
+    read_raw_page_cached(edition, index, mode, &CatalogCache::default())
+}
+
+/// 调用方每次先校验卷和根边界，再共享目录索引。
+pub fn read_raw_page_cached(
+    edition: &EditionLocation,
+    index: u32,
+    mode: PageRead,
+    cache: &CatalogCache,
+) -> Result<RawPage, PageError> {
     if !edition.path.is_absolute() {
         return Err(PageError::OutsideRoot);
     }
+    let path = fs::canonicalize(&edition.path)?;
     match edition.format {
-        EditionFormat::Folder => folder_page(&fs::canonicalize(&edition.path)?, index, mode),
-        EditionFormat::Zip | EditionFormat::Cbz => zip_page(&edition.path, index, mode),
+        EditionFormat::Folder => folder_page(&path, index, mode, cache),
+        EditionFormat::Zip | EditionFormat::Cbz => zip_page(&path, index, mode, cache),
     }
 }
 
-fn folder_page(path: &Path, index: u32, mode: PageRead) -> Result<RawPage, PageError> {
-    let pages = list_folder_pages(path)?;
+fn folder_page(
+    path: &Path,
+    index: u32,
+    mode: PageRead,
+    cache: &CatalogCache,
+) -> Result<RawPage, PageError> {
+    let pages = cache.folder(path)?;
     let page = pages.get(index as usize).ok_or(PageError::OutOfRange)?;
     let file_path = fs::canonicalize(path.join(&page.name))?;
     if file_path.parent() != Some(path) {
         return Err(PageError::OutsideRoot);
     }
-    if !fs::metadata(&file_path)?.is_file() {
+    let meta = fs::metadata(&file_path)?;
+    if !meta.is_file() {
         return Err(PageError::NotFound);
     }
     let mut bytes = Vec::new();
@@ -250,20 +276,21 @@ fn folder_page(path: &Path, index: u32, mode: PageRead) -> Result<RawPage, PageE
         return Err(PageError::Corrupt);
     }
     Ok(RawPage {
-        size: page.size,
+        size: meta.len(),
         name: page.name.clone(),
         bytes,
-        modified_at: Some(page.mtime_ns.div_euclid(1_000_000)),
+        modified_at: Some(mtime(&meta)?.div_euclid(1_000_000)),
         reveal_path: file_path,
     })
 }
 
-fn zip_page(path: &Path, index: u32, mode: PageRead) -> Result<RawPage, PageError> {
-    if !fs::metadata(path)?.is_file() {
-        return Err(PageError::NotFound);
-    }
-    let mut file = File::open(path)?;
-    let catalog = zip::index_file(&mut file)?;
+fn zip_page(
+    path: &Path,
+    index: u32,
+    mode: PageRead,
+    cache: &CatalogCache,
+) -> Result<RawPage, PageError> {
+    let (mut file, catalog) = cache.archive(path)?;
     let entry = catalog
         .pages
         .get(index as usize)
@@ -349,7 +376,7 @@ fn zip_page(path: &Path, index: u32, mode: PageRead) -> Result<RawPage, PageErro
 
 fn inflate(
     mut input: impl BufRead,
-    entry: &zip::ZipEntry,
+    entry: &super::ZipEntry,
     bytes: &mut Vec<u8>,
 ) -> Result<(), PageError> {
     let mut decoder = Decompress::new(false);

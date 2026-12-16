@@ -38,6 +38,8 @@ fn page_probe_uses_the_protocol_deadline() {
 
 #[derive(Clone)]
 struct Fake {
+    thumbs: Arc<crate::thumbs::PageThumbCache>,
+    rev: String,
     mount: PathBuf,
     source: EditionSource,
     online: bool,
@@ -58,6 +60,8 @@ impl Fake {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("library/book")).unwrap();
         let fake = Self {
+            thumbs: Default::default(),
+            rev: "a".into(),
             mount: dir.path().to_owned(),
             source: EditionSource {
                 volume_id: VolumeId(1),
@@ -109,6 +113,26 @@ impl ProtocolContext for Fake {
             *self.cover.lock().unwrap() = self.generated.clone();
         }
         Ok(self.wait)
+    }
+    fn page_thumb(
+        &self,
+        _: &EditionSource,
+        path: &EditionLocation,
+        id: EditionId,
+        index: u32,
+        width: u32,
+        deadline: Instant,
+    ) -> Result<(Arc<[u8]>, String), ErrorCode> {
+        let key = crate::thumbs::PageThumbKey {
+            id,
+            rev: self.rev.clone(),
+            index,
+            width,
+        };
+        Ok((
+            self.thumbs.get(key, || self.page(path, index, deadline))?,
+            self.rev.clone(),
+        ))
     }
     fn page(&self, path: &EditionLocation, index: u32, _: Instant) -> Result<PageBytes, ErrorCode> {
         assert_eq!(
@@ -539,4 +563,102 @@ fn timed_out_read_retains_slot_and_expired_queued_request_never_reads() {
         assert_eq!(handler.handle(next, &ctx).status, 200);
         assert_eq!(*ctx.page_calls.lock().unwrap(), [0, 2]);
     });
+}
+
+#[test]
+fn thumb_grammar() {
+    for origin in ["http://benzi.localhost", "benzi://localhost"] {
+        for width in [128, 192, 256, 384, 512] {
+            let uri = format!("{origin}/thumb/1/2/{width}?v=ab");
+            assert_eq!(
+                parse("GET", &uri),
+                Ok(Route::PageThumb {
+                    id: EditionId(1),
+                    index: 2,
+                    width,
+                    rev: "ab".into()
+                })
+            );
+            assert_eq!(parse("POST", &uri).unwrap_err().response().status, 405);
+        }
+        for path in [
+            "1/2/0",
+            "1/2/100",
+            "1/2/513",
+            "1/2/256px",
+            "1/2/0256",
+            "1/2/256/",
+            "1/2/256/x",
+            "../2/256",
+            "1/../256",
+            "1/%32/256",
+            "1/2/%32%35%36",
+            "1/4294967296/256",
+            "1/2/256?v=b&x=1",
+        ] {
+            assert_eq!(
+                parse("GET", &format!("{origin}/thumb/{path}?v=a"))
+                    .unwrap_err()
+                    .response()
+                    .status,
+                404
+            );
+        }
+    }
+}
+
+fn synthetic_png(seed: u8) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(1200, 1600, |x, y| image::Rgb([x as u8, y as u8, seed]));
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut buf, image::ImageOutputFormat::Png)
+        .unwrap();
+    buf.into_inner()
+}
+
+#[test]
+fn thumb_revision_and_access() {
+    let (_dir, mut ctx) = Fake::new();
+    let original = synthetic_png(0);
+    ctx.page = Ok(Some(original.clone()));
+    let url = "/thumb/1/0/256?v=a";
+    let first = request(url, &ctx);
+    assert_eq!(first.status, 200);
+    assert_eq!(header(&first, "Content-Type"), Some("image/webp"));
+    assert_eq!(header(&first, "Cache-Control"), Some(IMMUTABLE));
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(&first.body)).unwrap();
+    assert_eq!(decoder.dimensions(), (256, 341));
+    let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+    decoder.read_image(&mut pixels).unwrap();
+    assert!(first.body.len() * 4 < original.len());
+    println!("bytes {} {}", original.len(), first.body.len());
+    assert_eq!(request(url, &ctx).body, first.body);
+    assert_eq!(*ctx.page_calls.lock().unwrap(), [0]);
+    ctx.online = false;
+    assert_error(request(url, &ctx), 404, ErrorCode::LibraryOffline);
+    ctx.online = true;
+    ctx.source.edition_rel_path = "../book".into();
+    assert_error(request(url, &ctx), 404, ErrorCode::NotFound);
+    ctx.source.edition_rel_path = "book".into();
+    ctx.rev = "b".into();
+    ctx.page = Ok(Some(synthetic_png(255)));
+    let changed = request("/thumb/1/0/256?v=b", &ctx);
+    assert_eq!(changed.status, 200);
+    assert_ne!(changed.body, first.body);
+    let stale = request(url, &ctx);
+    assert_eq!(header(&stale, "Cache-Control"), Some(NO_STORE));
+    assert_eq!(stale.body, changed.body);
+    assert_eq!(*ctx.page_calls.lock().unwrap(), [0, 0]);
+    ctx.page = Ok(Some(PNG.to_vec()));
+    assert_error(
+        request("/thumb/1/1/128?v=b", &ctx),
+        404,
+        ErrorCode::CorruptFile,
+    );
+    ctx.page = Ok(Some(vec![1]));
+    assert_error(
+        request("/thumb/1/2/128?v=b", &ctx),
+        415,
+        ErrorCode::UnsupportedFormat,
+    );
 }

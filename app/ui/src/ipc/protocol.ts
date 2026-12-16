@@ -34,3 +34,35 @@ export function pageUrl(
   validateRev(rev);
   return `${protocolOrigin()}/page/${editionId}/${index}?v=${rev}`;
 }
+
+export const pageThumbWidths = [128, 192, 256, 384, 512] as const;
+
+export function pickThumbWidth(
+  cssWidth: number,
+  dpr = 1,
+): (typeof pageThumbWidths)[number] {
+  if (
+    !Number.isFinite(cssWidth) ||
+    cssWidth <= 0 ||
+    !Number.isFinite(dpr) ||
+    dpr <= 0
+  ) {
+    throw new RangeError("显示宽度和像素比必须是有限正数");
+  }
+  return pageThumbWidths.find((width) => width >= cssWidth * dpr) ?? 512;
+}
+
+export function pageThumbUrl(
+  editionId: EditionId,
+  index: number,
+  rev: string,
+  width: number,
+): string {
+  validateNonNegativeInteger(editionId, "editionId");
+  validateNonNegativeInteger(index, "index");
+  validateRev(rev);
+  if (index > 0xffffffff || !pageThumbWidths.some((value) => value === width)) {
+    throw new RangeError("页码或缩略图宽度无效");
+  }
+  return `${protocolOrigin()}/thumb/${editionId}/${index}/${width}?v=${rev}`;
+}
