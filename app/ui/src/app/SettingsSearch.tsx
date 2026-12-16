@@ -39,30 +39,36 @@ function matchRange(node: Text, start: number, end: number) {
 // 搜索实际渲染的文案，包含动态选项。用 Range 高亮，避免改写 React 管理的文本节点。
 function filter(root: HTMLElement, query: string) {
   const ranges: Range[] = [];
-  for (const group of root.querySelectorAll<HTMLElement>(".settings-group")) {
-    let found = false;
-    for (const row of group.querySelectorAll<HTMLElement>(".settings-field")) {
-      let match = fold(row.dataset.keywords ?? "").includes(query);
-      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-      const options: string[] = [];
-      while (walker.nextNode()) {
-        const node = walker.currentNode as Text;
-        const text = fold(node.data);
-        let index = text.indexOf(query);
-        if (index < 0) continue;
-        match = true;
-        if (node.parentElement?.closest("option")) {
-          options.push(node.data);
-          continue;
-        }
-        while (index >= 0) {
-          ranges.push(matchRange(node, index, index + query.length));
-          index = text.indexOf(query, index + query.length);
-        }
+  function matches(row: HTMLElement) {
+    let match = fold(row.dataset.keywords ?? "").includes(query);
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    const options: string[] = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      const text = fold(node.data);
+      let index = text.indexOf(query);
+      if (index < 0) continue;
+      match = true;
+      if (node.parentElement?.closest("option")) {
+        options.push(node.data);
+        continue;
       }
-      if (options.length) row.dataset.matchedOptions = options.join("、");
-      else delete row.dataset.matchedOptions;
-      row.hidden = !match;
+      while (index >= 0) {
+        ranges.push(matchRange(node, index, index + query.length));
+        index = text.indexOf(query, index + query.length);
+      }
+    }
+    if (options.length) row.dataset.matchedOptions = options.join("、");
+    else delete row.dataset.matchedOptions;
+    return match;
+  }
+  for (const group of root.querySelectorAll<HTMLElement>(".settings-group")) {
+    const heading = group.querySelector<HTMLElement>(".settings-group-toggle");
+    const wholeGroup = heading ? matches(heading) : false;
+    let found = wholeGroup;
+    for (const row of group.querySelectorAll<HTMLElement>(".settings-field")) {
+      const match = matches(row);
+      row.hidden = !wholeGroup && !match;
       found ||= match;
     }
     group.hidden = !found;

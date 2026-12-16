@@ -14,13 +14,15 @@
   top: 0;
   z-index: 2;
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   border-bottom: 1px solid var(--border);
   padding: 10px 20px;
   background: var(--panel);
 }
 :where(.detail-drawer, .detail-page) .drawer-bar h2 {
+  margin-right: auto;
   font-size: 15px;
 }
 :where(.detail-drawer, .detail-page) .drawer-body,
@@ -144,12 +146,8 @@
   }
 }
 
-.detail-overview h3 .gloss-note {
-  bottom: calc(100% - 0.61em);
-}
-.detail-overview h3:has(.title-gloss) {
-  line-height: 1.8;
-  padding-top: 4px;
+.detail-page .detail-more {
+  margin-left: auto;
 }
 :where(.detail-page) .browse-pages select {
   max-width: 100%;
@@ -197,8 +195,7 @@
   color: var(--text-dim);
   flex: none;
 }
-:where(.detail-drawer) .summary-tags dd,
-:where(.detail-drawer) .summary-actions {
+:where(.detail-drawer) .summary-tags dd {
   display: flex;
   flex-wrap: wrap;
 }
@@ -226,11 +223,6 @@
 :where(.detail-drawer) .summary-tags button {
   overflow-wrap: anywhere;
   white-space: normal;
-}
-:where(.detail-drawer) .summary-actions {
-  justify-content: flex-end;
-  margin: 18px 0;
-  gap: 10px;
 }
 .preview-grid {
   position: relative;

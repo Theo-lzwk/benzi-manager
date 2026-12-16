@@ -250,16 +250,18 @@
   user-select: none;
 }
 :is(.tile-title, .row-title, .detail-overview h3) .title-gloss {
+  display: inline-block;
+  vertical-align: baseline;
+  max-width: 100%;
+  padding-top: max(9px, 0.6em);
   white-space: inherit;
   overflow-wrap: anywhere;
 }
 :is(.tile-title, .row-title, .detail-overview h3) .gloss-note {
   left: 0;
   transform: none;
-  bottom: calc(100% - 0.32em);
-}
-.viewer-toolbar h2 span:has(.title-gloss) {
-  padding-top: 10px;
+  top: 0;
+  bottom: auto;
 }
 
 @media (max-width: 750px) {

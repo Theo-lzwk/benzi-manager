@@ -6,6 +6,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -104,7 +105,11 @@ export const Tile = memo(function Tile({
   );
 });
 
+export type LibraryPosition = { view: LibraryView; top: number };
+
 export function LibraryPage({
+  readPosition,
+  restorePosition,
   store,
   refresh,
   roots,
@@ -117,6 +122,8 @@ export function LibraryPage({
   openViewer,
   preview,
 }: {
+  readPosition?: React.Ref<() => LibraryPosition>;
+  restorePosition?: LibraryPosition;
   store: LibraryStore;
   refresh: number;
   roots?: RootDto[];
@@ -130,7 +137,18 @@ export function LibraryPage({
   preview?: PreviewCover;
 }) {
   const { report } = useFeedback();
-  const [view, setView] = useState<LibraryView>("grid");
+  const [view, setView] = useState<LibraryView>(
+    restorePosition?.view ?? "grid",
+  );
+  const section = useRef<HTMLElement>(null);
+  useImperativeHandle(
+    readPosition,
+    () => () => ({
+      view,
+      top: section.current?.querySelector(".virtual-scroll")?.scrollTop ?? 0,
+    }),
+    [view],
+  );
   const { query, ready } = filters;
   const { expandAliases } = query;
   const [search, setSearch] = useState(query.text ?? "");
@@ -309,7 +327,47 @@ export function LibraryPage({
     offset: top - rowTop(visibleStart / columns),
   });
 
-  useLayoutEffect(() => setTop(0), [query, setTop]);
+  // 历史位置只用于初始查询。等虚拟列表按实际视口宽度算好总高度再定位；
+  // 完整标题模式在行高测量后总高度可能增长，若暂估高度截断了偏移则随高度增长补定位。
+  const pendingPosition = useRef({
+    query,
+    view,
+    top: restorePosition?.top,
+    applied: undefined as number | undefined,
+    tries: 0,
+  });
+  useLayoutEffect(() => {
+    const pending = pendingPosition.current;
+    if (query !== pending.query || view !== pending.view)
+      pending.top = undefined;
+    setTop(0);
+  }, [query, view, setTop]);
+  useLayoutEffect(() => {
+    const pending = pendingPosition.current;
+    if (!currentResults || !pending.top) return;
+    const frame = requestAnimationFrame(() => {
+      const target = pending.top;
+      if (!target) return;
+      const scroller = section.current?.querySelector(".virtual-scroll");
+      if (
+        pending.applied !== undefined &&
+        scroller &&
+        Math.abs(scroller.scrollTop - pending.applied) > 2
+      ) {
+        pending.top = undefined;
+        return;
+      }
+      setTop(target);
+      const actual = scroller?.scrollTop ?? target;
+      pending.applied = actual;
+      if (!grid || !full || actual >= target - 1 || pending.tries >= 6) {
+        pending.top = undefined;
+      } else {
+        pending.tries += 1;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [currentResults, full, grid, query, view, setTop, window.height]);
 
   useLayoutEffect(() => {
     const { value: old, visibleStart: firstIndex, offset } = previous.current;
@@ -411,7 +469,12 @@ export function LibraryPage({
   }, [grid, store]);
 
   return (
-    <section className="library-page" {...titleProps} onKeyDown={selectionKeys}>
+    <section
+      ref={section}
+      className="library-page"
+      {...titleProps}
+      onKeyDown={selectionKeys}
+    >
       <div className="page-heading">
         <h2>资料库</h2>
         {result.value && (

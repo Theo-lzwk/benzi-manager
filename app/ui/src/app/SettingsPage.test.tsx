@@ -549,6 +549,14 @@ test("设置搜索聚焦、匹配名称说明和选项、全半角关键词、�
   expect(screen.getByRole("switch", { name: "片假名终结者" })).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "注音来源" })).toBeTruthy();
   expect(screen.queryByText(/没有找到/)).toBeNull();
+  search("日志");
+  const logs = (await screen.findByRole("heading", { name: "日志" })).closest(
+    ".settings-group",
+  )!;
+  expect(logs.querySelector(".settings-field[hidden]")).toBeNull();
+  expect(screen.getByRole("switch", { name: "本地性能诊断" })).toBeTruthy();
+  search("存放位置");
+  expect(screen.getByRole("switch", { name: "本地性能诊断" })).toBeTruthy();
   search("无此设置");
   expect(screen.getByText("没有找到「无此设置」相关的设置")).toBeTruthy();
   fireEvent.keyDown(input, { key: "Escape" });
@@ -573,6 +581,7 @@ test("全半角归一化后高亮原文完整字符", () => {
     render(
       <SettingsSearch>
         <section className="settings-group">
+          <button className="settings-group-toggle">表示設定</button>
           <div className="settings-field">ｶﾞｲﾄﾞ設定</div>
         </section>
       </SettingsSearch>,
@@ -581,7 +590,7 @@ test("全半角归一化后高亮原文完整字符", () => {
     fireEvent.change(input, { target: { value: "ガイド" } });
     expect(matches.map(String)).toEqual(["ｶﾞｲﾄﾞ"]);
     fireEvent.change(input, { target: { value: "設定" } });
-    expect(matches.map(String)).toEqual(["設定"]);
+    expect(matches.map(String)).toEqual(["設定", "設定"]);
   } finally {
     cleanup();
     vi.unstubAllGlobals();

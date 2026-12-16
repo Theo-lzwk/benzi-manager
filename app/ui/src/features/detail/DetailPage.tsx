@@ -1,3 +1,4 @@
+import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
 import { TagChip } from "../../components/TagChip";
 import { usePreloadSeconds, writeUiPref } from "../../state/uiPrefs";
 import { EditionPages } from "../../components/EditionPages";
@@ -88,6 +89,8 @@ export function DetailPage({
   const primary = detail?.editions.find(
     (edition) => edition.id === card?.primaryEditionId,
   );
+  const [menu, setMenu] = useState<MenuAnchor>();
+  const closeMenu = useCallback(() => setMenu(undefined), []);
   const [selected, select] = useState<EditionId>();
   const current = detail?.editions.find((e) => e.id === selected) ?? primary;
   const [ads, setAds] = useState(
@@ -230,6 +233,38 @@ export function DetailPage({
           <Icon name="arrowLeft" width="24" height="24" />
         </button>
         <h2>作品详情</h2>
+        <button
+          className="detail-more"
+          type="button"
+          aria-label="更多"
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={({ currentTarget }) => {
+            const { left, bottom } = currentTarget.getBoundingClientRect();
+            setMenu({ x: left, y: bottom, trigger: currentTarget });
+          }}
+        >
+          更多
+        </button>
+        {menu && (
+          <ContextMenu
+            anchor={menu}
+            label="作品操作"
+            onClose={closeMenu}
+            items={[
+              {
+                label: "在资源管理器中显示",
+                disabled: current?.status !== "ok",
+                run: () => {
+                  if (current?.status === "ok")
+                    void commands
+                      .editionReveal({ editionId: current.id })
+                      .catch(report);
+                },
+              },
+            ]}
+          />
+        )}
       </header>
       {detail && card ? (
         <div className="detail-body">

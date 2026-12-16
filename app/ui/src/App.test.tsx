@@ -490,8 +490,41 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   expect(detail.tags.some((tag) => tag.tag.name === "待读")).toBe(true);
 });
 
-test("详情可打开查看器且 Esc 返回详情，离线详情保留封面并禁用打开", async () => {
-  mockIPC(createLibraryMock(15, lifetime.signal), { shouldMockEvents: true });
+test.each(["封面墙", "文字列表"])(
+  "%s 进入详情再返回恢复原视图和滚动位置",
+  async (view) => {
+    mockIPC(createLibraryMock(100, lifetime.signal), {
+      shouldMockEvents: true,
+    });
+    const { container } = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+    if (view === "文字列表")
+      fireEvent.click(await screen.findByRole("button", { name: view }));
+    const title = await screen.findByText("サンプル作品 00001");
+    const scroll = () =>
+      container.querySelector<HTMLElement>(".virtual-scroll")!;
+    scroll().scrollTop = 321;
+    fireEvent.scroll(scroll());
+    fireEvent.click(title);
+    fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+    const page = within(
+      await screen.findByRole("region", { name: "作品详情" }),
+    );
+    if (view === "封面墙")
+      fireEvent.click(page.getByRole("button", { name: "返回" }));
+    else fireEvent.mouseDown(window, { button: 3 });
+    await waitFor(() => expect(scroll()?.scrollTop).toBe(321));
+    expect(
+      view === "封面墙"
+        ? screen.getByRole("listbox", { name: view })
+        : screen.getByRole("grid", { name: "作品列表" }),
+    ).toBeTruthy();
+  },
+);
+
+test("详情可打开查看器且 Esc 返回详情，离线及缺失版本禁用打开和资源管理器入口", async () => {
+  const invoke = vi.fn(createLibraryMock(19, lifetime.signal));
+  mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   fireEvent.click(await screen.findByText("サンプル作品 00001"));
@@ -507,18 +540,31 @@ test("详情可打开查看器且 Esc 返回详情，离线详情保留封面并
     }),
   );
   expect(Boolean(screen.queryByRole("dialog", { name: "查看器" }))).toBe(false);
-  fireEvent.click(within(drawer).getByRole("button", { name: "返回" }));
-  const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
-  await waitFor(() => fireEvent.click(grid.getByText("サンプル作品 00013")));
-  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
-  const offline = within(
-    await screen.findByRole("region", { name: "作品详情" }),
+  for (const id of ["00013", "00019"]) {
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    const grid = within(await screen.findByRole("listbox", { name: "封面墙" }));
+    fireEvent.click(await grid.findByText(`サンプル作品 ${id}`));
+    fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+    const detail = within(
+      await screen.findByRole("region", { name: "作品详情" }),
+    );
+    const open = await detail.findByRole<HTMLButtonElement>("button", {
+      name: "打开",
+    });
+    if (id === "00013") {
+      expect(detail.getByText("请接上硬盘")).toBeTruthy();
+      expect(detail.getByRole("img")).toBeTruthy();
+    }
+    expect(open.disabled).toBe(true);
+    fireEvent.click(detail.getByRole("button", { name: "更多" }));
+    const reveal = screen.getByRole("menuitem", { name: "在资源管理器中显示" });
+    expect(reveal.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(reveal, { key: "Enter" });
+    fireEvent.keyDown(reveal, { key: "Escape" });
+  }
+  expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+    "edition_reveal",
   );
-  expect(await offline.findByText("请接上硬盘")).toBeTruthy();
-  expect(
-    offline.getByRole<HTMLButtonElement>("button", { name: "打开" }).disabled,
-  ).toBe(true);
-  expect(offline.getByRole("img")).toBeTruthy();
 });
 
 test.each(["starting", "failed", "ready"] as const)(

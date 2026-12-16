@@ -163,7 +163,7 @@ export function DuplicatesPage({
   function member(group: DuplicateGroup, m: DuplicateMember) {
     return (
       <div key={m.editionId} className="duplicate-member">
-        <div className="suggestion-cover">
+        <div className="duplicate-cover">
           <CoverPicture
             key={m.coverRev}
             id={m.editionId}
