@@ -448,7 +448,7 @@ function LocalReference({ detail }: { detail: WorkDetail }) {
     <section className="metadata-local" aria-label="本地参考">
       <strong>{detail.card.title}</strong>
       <div className="metadata-row">
-        <b>本地参考 · {detail.card.pageCount} 页</b>
+        <b>本地参考 · {pageCountLabel(detail.card.pageCount)}</b>
         {Object.entries(labels).map(([namespace, label]) => {
           const names = detail.tags
             .filter(({ tag }) => tag.namespace === namespace)
@@ -464,10 +464,11 @@ function LocalReference({ detail }: { detail: WorkDetail }) {
   );
 }
 
-function pageComparison(pages: number | null, local: number) {
-  if (pages === null) return "未知页数";
+function pageCountLabel(pages: number | null, local = 0) {
+  if (pages === null || pages === 0) return "未知页数";
+  if (local === 0) return `${pages} 页`;
   const difference = Math.abs(pages - local);
-  return pages + " 页 · " + (difference ? `差 ${difference} 页` : "页数一致");
+  return `${pages} 页 · ${difference ? `差 ${difference} 页` : "页数一致"}`;
 }
 
 function CandidateSummary({
@@ -487,7 +488,7 @@ function CandidateSummary({
     <>
       <span className="metadata-row">
         <b className="metadata-source">{providerName(c.provider)}</b>
-        <b>{pageComparison(c.pageCount, localPages)}</b>
+        <b>{pageCountLabel(c.pageCount, localPages)}</b>
         {c.language && <span>{c.language}</span>}
         {c.category && <span>{c.category}</span>}
         {c.relatedProviders.length > 0 && (

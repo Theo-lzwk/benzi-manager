@@ -87,7 +87,7 @@ test("取消后停止队列", async () => {
   expect(calls).toHaveLength(1);
 });
 
-function single(apply?: Promise<unknown>, offline = false) {
+function single(apply?: Promise<unknown>, offline = false, localPages = 12) {
   const requests: { name: string; args: unknown }[] = [];
   mockIPC((name, payload) => {
     const args = (payload as { args: { provider: string } })?.args;
@@ -98,7 +98,7 @@ function single(apply?: Promise<unknown>, offline = false) {
         return [{ id: "offline_eh", installed: offline }];
       case "work_get":
         return {
-          card: { id: 1, title: "[组] 合成甲【版】", pageCount: 12 },
+          card: { id: 1, title: "[组] 合成甲【版】", pageCount: localPages },
           tags: ["author", "circle", "ip", "language", "personal"].map(
             (namespace) => ({ tag: { namespace, name: "合成" + namespace } }),
           ),
@@ -144,7 +144,7 @@ function single(apply?: Promise<unknown>, offline = false) {
             pageMatch: "near",
             relatedProviders: ["hitomi"],
           },
-          ...[12, null].map((pageCount, i) => ({
+          ...[12, null, 0].map((pageCount, i) => ({
             provider: offline ? "offline_eh" : "chaika",
             externalId: String(23 + i),
             extraJson: null,
@@ -152,7 +152,12 @@ function single(apply?: Promise<unknown>, offline = false) {
             titleJpn: "同题" + i,
             tagsPreview: [],
             pageCount,
-            pageMatch: pageCount === null ? "unknown" : "exact",
+            pageMatch:
+              pageCount === null
+                ? "unknown"
+                : pageCount === 0
+                  ? "different"
+                  : "exact",
             relatedProviders: [],
           })),
         ],
@@ -224,7 +229,21 @@ test("候选对照日文标题、页差、来源和优先标签，省略同名�
   expect(card.getAllByText(/^misc:/)).toHaveLength(5);
   expect(screen.getByText("同题0")).toBeTruthy();
   expect(screen.getByText("12 页 · 页数一致")).toBeTruthy();
-  expect(screen.getByText("未知页数")).toBeTruthy();
+  for (const title of ["同题1", "同题2"]) {
+    const unknown = within(
+      screen.getByRole("button", { name: new RegExp(title) }),
+    );
+    expect(unknown.getByText("未知页数")).toBeTruthy();
+  }
+});
+test("本地页数未知时只显示候选页数", async () => {
+  single(undefined, false, 0);
+  await click("在线查找");
+  expect(await screen.findByText("本地参考 · 未知页数")).toBeTruthy();
+  await click("搜索");
+  const card = within(await screen.findByRole("button", { name: /合成候选/ }));
+  expect(card.getByText("13 页")).toBeTruthy();
+  expect(card.queryByText(/差 \d+ 页|页数一致/)).toBeNull();
 });
 test("关闭联网时仅用已安装的离线数据包查标", async () => {
   const calls = single(Promise.resolve({}), true);
