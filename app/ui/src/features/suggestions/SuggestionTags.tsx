@@ -1,51 +1,35 @@
+import { TagChip } from "../../components/TagChip";
 import type { SuggestionDto } from "../../ipc";
 import { tagNames } from "../detail/tagNames";
 import { highConfidence } from "./suggestionActions";
 
 export function SuggestionTags({
+  summary = false,
   items,
   busy,
   decide,
 }: {
+  summary?: boolean;
   items: SuggestionDto[];
   busy: boolean;
   decide: (id: number, accept: boolean) => void;
 }) {
   return (
-    <ul className="suggestion-tags">
+    <ul
+      className="suggestion-tags"
+      aria-label={summary ? "建议标签" : undefined}
+    >
       {items.map(({ id, namespace, name, confidence }) => (
-        <li
+        <TagChip
           key={id}
-          className="tag automatic"
-          data-low-confidence={confidence < highConfidence}
-        >
-          <span>
-            {tagNames[namespace]}：{name}
-          </span>
-          <button
-            type="button"
-            aria-label={"接受建议 " + name}
-            aria-keyshortcuts="Enter Delete"
-            disabled={busy}
-            onClick={() => decide(id, true)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === "Delete") {
-                event.preventDefault();
-                if (!event.repeat) decide(id, event.key === "Enter");
-              }
-            }}
-          >
-            ✓
-          </button>
-          <button
-            type="button"
-            aria-label={"拒绝建议 " + name}
-            disabled={busy}
-            onClick={() => decide(id, false)}
-          >
-            ✕
-          </button>
-        </li>
+          variant="pending"
+          summary={summary}
+          name={name}
+          label={tagNames[namespace] + "：" + name}
+          lowConfidence={confidence < highConfidence}
+          busy={busy}
+          onDecide={(accept) => decide(id, accept)}
+        />
       ))}
     </ul>
   );
