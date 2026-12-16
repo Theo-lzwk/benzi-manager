@@ -157,9 +157,17 @@ test("对比入口、版本信息、虚拟页面、同步滚动与三种返回�
     },
   );
   const list = document.querySelector<HTMLElement>(".duplicates-page")!;
+  expect(
+    list.querySelectorAll(".duplicate-member > .duplicate-cover"),
+  ).toHaveLength(2);
   list.scrollTop = 102;
   fireEvent.click(screen.getByText("对比"));
   const view = within(screen.getByRole("region", { name: "版本对比" }));
+  expect(
+    document.querySelectorAll(
+      ".comparison .duplicate-member > .duplicate-cover",
+    ),
+  ).toHaveLength(2);
   expect(view.getAllByText("建议保留")).toHaveLength(1);
   expect(view.getAllByText(/中文.*无修正/)).toHaveLength(2);
   expect(view.getAllByText(/加入于/)).toHaveLength(2);

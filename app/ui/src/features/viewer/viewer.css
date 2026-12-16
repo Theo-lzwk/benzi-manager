@@ -182,11 +182,17 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   gap: 8px;
   white-space: nowrap;
 }
-.viewer-toolbar h2 span {
+.viewer-toolbar h2:has(.title-gloss) {
+  align-items: baseline;
+}
+.viewer-toolbar h2 > span:first-child:has(.title-gloss) {
+  padding-top: 10px;
+}
+.viewer-toolbar h2 > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.viewer-toolbar h2 span:first-child {
+.viewer-toolbar h2 > span:first-child {
   flex: 0 1000 auto;
 }
 .viewer-toolbar b {

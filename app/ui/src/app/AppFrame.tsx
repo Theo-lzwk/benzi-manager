@@ -20,7 +20,10 @@ import { FavoritesPage } from "../features/favorites/FavoritesPage";
 import { HomePage } from "../features/history/HomePage";
 import { HistoryPage } from "../features/history/HistoryPage";
 import { useCollections } from "../features/library/Collections";
-import { LibraryPage } from "../features/library/LibraryPage";
+import {
+  LibraryPage,
+  type LibraryPosition,
+} from "../features/library/LibraryPage";
 import { useLibraryFilters } from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
 import { DuplicatesPage } from "../features/duplicates/DuplicatesPage";
@@ -310,7 +313,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [tagsOpen, toggleTags] = useSidebarGroup("tags");
   const [foldersOpen, toggleFolders] = useSidebarGroup("folders");
   const [jump, setJump] = useState(0);
-  type Entry = { page: Page; snapshot: typeof filters.snapshot };
+  const readPosition = useRef<() => LibraryPosition>(null);
+  const [restorePosition, setRestorePosition] = useState<LibraryPosition>();
+  type Entry = {
+    page: Page;
+    snapshot: typeof filters.snapshot;
+    position?: LibraryPosition;
+  };
+  function currentEntry(): Entry {
+    return {
+      page,
+      snapshot: filters.snapshot,
+      position: readPosition.current?.(),
+    };
+  }
   const back = useRef<Entry[]>([]);
   const forward = useRef<Entry[]>([]);
 
@@ -319,12 +335,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     // 保留页面顺序，避免前进或后退把已重置的筛选重新写入偏好。
     for (const entry of [...back.current, ...forward.current]) {
       entry.snapshot = initial;
+      entry.position = undefined;
     }
   }
 
   function setPage(next: Page, force = false) {
     if (next === page && !force) return;
-    back.current.push({ page, snapshot: filters.snapshot });
+    back.current.push(currentEntry());
+    setRestorePosition(undefined);
     if (back.current.length > 20) back.current.shift();
     forward.current = [];
     changePage(next);
@@ -340,7 +358,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     const [from, to] = button === 3 ? [back, forward] : [forward, back];
     const entry = from.current.pop();
     if (!entry) return;
-    to.current.push({ page, snapshot: filters.snapshot });
+    to.current.push(currentEntry());
+    setRestorePosition(entry.position);
     setDetail(undefined);
     filters.restoreSnapshot(entry.snapshot);
     setJump((value) => value + 1);
@@ -571,6 +590,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               {page === "library" && (
                 <WorkCountWidth>
                   <LibraryPage
+                    readPosition={readPosition}
+                    restorePosition={restorePosition}
                     openPage={openDetail}
                     key={jump}
                     store={store}

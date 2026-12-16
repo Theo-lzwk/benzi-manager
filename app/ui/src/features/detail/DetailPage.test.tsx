@@ -90,8 +90,15 @@ test("摘要只显示信息、可筛选的只读标签、前三行和阅读与�
   expect(
     drawer.queryByRole("heading", { name: /版本|翻看|建议|文件夹|标签/ }),
   ).toBeNull();
-  expect(drawer.getByRole("button", { name: "阅读" })).toBeTruthy();
-  expect(drawer.getByRole("button", { name: "进入详情页" })).toBeTruthy();
+  const bar = drawer
+    .getByRole("heading", { name: "作品摘要" })
+    .closest(".drawer-bar");
+  expect(bar?.contains(drawer.getByRole("button", { name: "阅读" }))).toBe(
+    true,
+  );
+  expect(
+    bar?.contains(drawer.getByRole("button", { name: "进入详情页" })),
+  ).toBe(true);
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("edition_open");
   await refresh(2);
   expect(
@@ -126,6 +133,16 @@ test("详情翻看默认三行，展开和切换版本，变化通知移除版�
   expect(pages()).toHaveLength(21);
   fireEvent.change(select, { target: { value: "3" } });
   await page.findByRole("button", { name: "打开第 20 页" });
+  const menu = page.getByRole("button", { name: "更多" });
+  fireEvent.click(menu);
+  const reveal = screen.getByRole("menuitem", { name: "在资源管理器中显示" });
+  fireEvent.keyDown(reveal, { key: "Escape" });
+  expect(reveal.isConnected).toBe(false);
+  fireEvent.click(menu);
+  fireEvent.click(screen.getByRole("menuitem", { name: "在资源管理器中显示" }));
+  expect(invoke).toHaveBeenCalledWith("edition_reveal", {
+    args: { editionId: 3 },
+  });
   expect(document.querySelector(".preview-fade")).toBeNull();
   expect(page.queryByRole("button", { name: /显示全部/ })).toBeNull();
   await refresh(1);

@@ -1,5 +1,13 @@
-import { styles } from "../styles/loadCss.mjs";
+import { URL as FileURL } from "node:url";
+import { loadCss, styles } from "../styles/loadCss.mjs";
 import { expect, test } from "vitest";
+
+const duplicateStyles = loadCss(
+  new FileURL("../features/duplicates/duplicates.css", import.meta.url),
+);
+const viewerStyles = loadCss(
+  new FileURL("../features/viewer/viewer.css", import.meta.url),
+);
 
 test("深浅主题的单选、复选与开关共用强调色，开启时圆钮为白色", () => {
   const { document, getComputedStyle } = globalThis;
@@ -56,8 +64,33 @@ test("完整标题的封面墙和列表分别限制为六行和三行", () => {
 test("主页的进度样式不覆盖卡片标题，注音标题共用资料库行距", () => {
   expect(styles).not.toMatch(/\.recent-grid\s+p\s*\{/);
   expect(styles).toMatch(/\.recent-grid \.recent-progress\s*\{/);
-  expect(styles).toContain(
-    ":is(.library-page, .home-page) .tile-title:has(.title-gloss)",
+  expect(styles).toContain(":is(.library-page, .home-page) .tile-title {");
+});
+
+test("重复作品列表与对比栏固定封面尺寸，图片按容器裁剪", () => {
+  expect(duplicateStyles).toMatch(
+    /\.duplicate-cover \{[^}]*width: 72px;[^}]*aspect-ratio: 3 \/ 4;[^}]*align-self: start/,
+  );
+  expect(duplicateStyles).toMatch(
+    /\.comparison \.duplicate-cover \{[^}]*width: 68px/,
+  );
+  expect(duplicateStyles).toMatch(
+    /\.duplicate-cover img \{[^}]*display: block;[^}]*width: 100%;[^}]*height: 100%;[^}]*object-fit: cover/,
+  );
+});
+
+test("仅注音词占上方空间，阅读器的标题、页名和页码基线对齐", () => {
+  expect(styles).not.toMatch(
+    /(?:\.tile-title|\.row-title|\.detail-overview h3):has\(\.title-gloss\)/,
+  );
+  expect(styles).toMatch(
+    /\.detail-overview h3\) \.title-gloss \{[^}]*display: inline-block;[^}]*vertical-align: baseline;[^}]*padding-top: max\(9px, 0.6em\)/,
+  );
+  expect(styles).toMatch(
+    /\.detail-overview h3\) \.gloss-note \{[^}]*top: 0;[^}]*bottom: auto/,
+  );
+  expect(viewerStyles).toMatch(
+    /\.viewer-toolbar h2:has\(\.title-gloss\) \{[^}]*align-items: baseline/,
   );
 });
 
