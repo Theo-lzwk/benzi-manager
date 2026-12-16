@@ -139,7 +139,13 @@ test("详情翻看默认三行，展开和切换版本，变化通知移除版�
   fireEvent.keyDown(reveal, { key: "Escape" });
   expect(reveal.isConnected).toBe(false);
   fireEvent.click(menu);
-  fireEvent.click(screen.getByRole("menuitem", { name: "在资源管理器中显示" }));
+  fireEvent.pointerDown(page.getByRole("heading", { name: "作品详情" }));
+  expect(screen.queryByRole("menuitem")).toBeNull();
+  fireEvent.click(menu);
+  fireEvent.keyDown(
+    screen.getByRole("menuitem", { name: "在资源管理器中显示" }),
+    { key: "Enter" },
+  );
   expect(invoke).toHaveBeenCalledWith("edition_reveal", {
     args: { editionId: 3 },
   });
