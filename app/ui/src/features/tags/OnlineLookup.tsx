@@ -272,6 +272,7 @@ function LookupDialog({
           {error && <p role="alert">{error}</p>}
           {manual && card && (
             <fieldset disabled={busy}>
+              <p>仅向 E-Hentai 发送已确认的搜索词或画廊编号和令牌。</p>
               <div>
                 {["粘贴链接", "按标题搜索"].map((label, i) => (
                   <button

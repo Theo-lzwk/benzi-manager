@@ -1,0 +1,469 @@
+//! 插件共用的请求出口。只接受注册表内的来源，不跟随重定向。
+use super::LIMIT;
+use benzi_core::plugins::{self, Config, Method, Plugin, PluginError as E, PluginRequest};
+use reqwest::{blocking::Client, Url};
+use std::{
+    collections::HashMap,
+    io::Read,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+pub(super) fn validate(config: &Config) -> Result<(), E> {
+    if !(5..=60).contains(&config.timeout_secs) {
+        return Err(E::InvalidInput);
+    }
+    if let Some(raw) = &config.proxy_url {
+        let url = Url::parse(raw).map_err(|_| E::InvalidInput)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !raw
+                .to_ascii_lowercase()
+                .starts_with(&format!("{}://", url.scheme()))
+            || raw.contains(['\\', ' ', '\t', '\n', '\r'])
+            || raw
+                .split_once("://")
+                .is_none_or(|(_, s)| s.starts_with('/'))
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+            || url.port() == Some(0)
+        {
+            return Err(E::InvalidInput);
+        }
+        reqwest::Proxy::all(raw).map_err(|_| E::InvalidInput)?;
+    }
+    Ok(())
+}
+
+pub(super) fn client(config: &Config, agent: &str) -> Result<Client, E> {
+    validate(config)?;
+    let mut builder = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .user_agent(agent);
+    if let Some(url) = &config.proxy_url {
+        builder = builder.proxy(reqwest::Proxy::all(url).map_err(|_| E::InvalidInput)?)
+    }
+    builder.build().map_err(network)
+}
+fn network(e: reqwest::Error) -> E {
+    if e.is_timeout() {
+        E::Timeout
+    } else {
+        E::Network
+    }
+}
+
+pub(super) trait HostTransport {
+    fn send(&self, request: &PluginRequest, config: &Config) -> Result<(u16, String), E>;
+}
+pub(super) struct Web;
+impl HostTransport for Web {
+    fn send(&self, request: &PluginRequest, config: &Config) -> Result<(u16, String), E> {
+        let client = client(config, "BenziManager")?;
+        let mut req = match request.method {
+            Method::Get => client.get(&request.url),
+            Method::Post => client.post(&request.url),
+        };
+        for (k, v) in &request.headers {
+            req = req.header(k, v)
+        }
+        if let Some(json) = &request.body {
+            req = req.body(json.to_string())
+        }
+        let response = req
+            .timeout(Duration::from_secs(config.timeout_secs.into()))
+            .send()
+            .map_err(network)?;
+        let status = response.status().as_u16();
+        if matches!(status, 300..=399 | 451 | 429 | 503) {
+            return Ok((status, String::new()));
+        }
+        let mut bytes = vec![];
+        response
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    || e.get_ref()
+                        .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                        .is_some_and(reqwest::Error::is_timeout)
+                {
+                    E::Timeout
+                } else {
+                    E::Network
+                }
+            })?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(E::ParseFailed);
+        }
+        Ok((
+            status,
+            String::from_utf8(bytes).map_err(|_| E::ParseFailed)?,
+        ))
+    }
+}
+
+#[derive(Default)]
+struct Throttle {
+    sent: u8,
+    last: Option<Instant>,
+}
+impl Throttle {
+    fn delay(&self, id: &str, now: Instant) -> Duration {
+        let interval = match id {
+            "eh" if self.sent < 4 => Duration::ZERO,
+            "eh" => Duration::from_secs(5),
+            _ => Duration::from_millis(500),
+        };
+        self.last.map_or(Duration::ZERO, |last| {
+            interval.saturating_sub(now.saturating_duration_since(last))
+        })
+    }
+}
+pub(super) struct Limits(HashMap<&'static str, Mutex<Throttle>>);
+impl Limits {
+    pub(super) fn new() -> Self {
+        Self(
+            plugins::REGISTRY
+                .iter()
+                .map(|p| (p.info().id, Mutex::default()))
+                .collect(),
+        )
+    }
+}
+pub(super) static LIMITS: LazyLock<Limits> = LazyLock::new(Limits::new);
+
+pub(super) struct NetGuard<'a> {
+    pub http: &'a dyn HostTransport,
+    pub settings: &'a dyn Fn() -> Result<(bool, Config), E>,
+    pub limits: &'a Limits,
+}
+fn check_cancel(cancel: &AtomicBool) -> Result<(), E> {
+    if cancel.load(Ordering::Acquire) {
+        Err(E::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+impl NetGuard<'_> {
+    pub(super) fn execute(
+        &self,
+        plugin: &dyn Plugin,
+        request: PluginRequest,
+        cancel: &AtomicBool,
+    ) -> Result<String, E> {
+        let id = plugin.info().id;
+        let registered = plugins::find(id).ok_or(E::SourceDisabled)?;
+        let authorize = || {
+            check_cancel(cancel)?;
+            let (enabled, config) = (self.settings)()?;
+            if !enabled {
+                return Err(E::Disabled);
+            }
+            if !config.sources.iter().any(|s| s.id == id && s.enabled) {
+                return Err(E::SourceDisabled);
+            }
+            validate(&config)?;
+            Ok(config)
+        };
+        authorize()?;
+        let url = Url::parse(&request.url).map_err(|_| E::HostNotAllowed)?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+            || !url
+                .host_str()
+                .is_some_and(|h| registered.info().allowed_hosts.contains(&h))
+        {
+            return Err(E::HostNotAllowed);
+        }
+        let limiter = self.limits.0.get(id).ok_or(E::SourceDisabled)?;
+        loop {
+            let mut state = limiter.lock().map_err(|_| E::Network)?;
+            let now = Instant::now();
+            let delay = state.delay(id, now);
+            if delay.is_zero() {
+                check_cancel(cancel)?;
+                state.sent = state.sent % 4 + 1;
+                state.last = Some(now);
+                break;
+            }
+            drop(state);
+            // 等待不占锁，取消和撤权最迟在下一个时间片生效。
+            std::thread::sleep(delay.min(Duration::from_millis(100)));
+            authorize()?;
+        }
+        let config = authorize()?;
+        check_cancel(cancel)?;
+        let result = self.http.send(&request, &config);
+        check_cancel(cancel)?;
+        let (status, body) = result?;
+        if (300..400).contains(&status) {
+            return Err(E::HostNotAllowed);
+        }
+        if body.len() as u64 > LIMIT {
+            return Err(E::ParseFailed);
+        }
+        registered.check_response(status, &body)?;
+        Ok(body)
+    }
+}
+
+impl super::Service {
+    /// 所有内建来源共用同一套生产传输、即时授权和分源限流。
+    pub(crate) fn execute_plugin(
+        &self,
+        plugin: &dyn Plugin,
+        request: PluginRequest,
+        cancel: &AtomicBool,
+    ) -> Result<String, E> {
+        NetGuard {
+            http: &Web,
+            settings: &|| self.plugin_settings().map_err(|_| E::Network),
+            limits: &LIMITS,
+        }
+        .execute(plugin, request, cancel)
+        .inspect_err(|error| {
+            if matches!(
+                error,
+                E::Network | E::Timeout | E::RateLimited | E::RegionBlocked
+            ) {
+                log::warn!("在线查找失败 code={error:?}");
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    type Reply<'a> = dyn Fn(&PluginRequest, &Config) -> Result<(u16, String), E> + 'a;
+    struct Fake<'a>(&'a Reply<'a>);
+    impl HostTransport for Fake<'_> {
+        fn send(&self, r: &PluginRequest, c: &Config) -> Result<(u16, String), E> {
+            (self.0)(r, c)
+        }
+    }
+    fn plugin(id: &str) -> &'static dyn Plugin {
+        plugins::find(id).unwrap()
+    }
+    #[test]
+    fn permissions_urls_redirect_size_and_cancellation() {
+        let calls = AtomicUsize::new(0);
+        let http = Fake(&|_, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok((302, "https://outside.invalid/".into()))
+        });
+        let limits = Limits::new();
+        let cancel = AtomicBool::new(false);
+        let enabled = AtomicBool::new(false);
+        let guard = NetGuard {
+            http: &http,
+            limits: &limits,
+            settings: &|| Ok((enabled.load(Ordering::Relaxed), Config::default())),
+        };
+        let eh = plugin("eh");
+        let req = || eh.search("test").unwrap();
+        assert_eq!(guard.execute(eh, req(), &cancel), Err(E::Disabled));
+        enabled.store(true, Ordering::Relaxed);
+        let hitomi = plugin("hitomi");
+        assert_eq!(
+            guard.execute(hitomi, hitomi.lookup("42").unwrap(), &cancel),
+            Err(E::SourceDisabled)
+        );
+        for url in [
+            "http://e-hentai.org/",
+            "https://e-hentai.org.invalid/",
+            "https://user:pass@e-hentai.org/",
+            "https://exhentai.org/",
+            "https://e-hentai.org:444/",
+        ] {
+            let mut r = req();
+            r.url = url.into();
+            assert_eq!(guard.execute(eh, r, &cancel), Err(E::HostNotAllowed));
+        }
+        cancel.store(true, Ordering::Release);
+        assert_eq!(guard.execute(eh, req(), &cancel), Err(E::Cancelled));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        cancel.store(false, Ordering::Release);
+        assert_eq!(guard.execute(eh, req(), &cancel), Err(E::HostNotAllowed));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let big = Fake(&|_, _| Ok((200, "x".repeat(LIMIT as usize + 1))));
+        assert_eq!(
+            NetGuard {
+                http: &big,
+                ..guard
+            }
+            .execute(eh, req(), &cancel),
+            Err(E::ParseFailed)
+        );
+    }
+    #[test]
+    fn enabled_hitomi_uses_the_guard() {
+        let limits = Limits::new();
+        let http = Fake(&|r, _| {
+            assert_eq!(
+                r.url,
+                "https://ltn.gold-usergeneratedcontent.net/galleries/42.js"
+            );
+            Ok((
+                200,
+                r#"var galleryinfo = {"id":"42","title":"Test","files":[]};"#.into(),
+            ))
+        });
+        let mut config = Config::default();
+        for source in &mut config.sources {
+            source.enabled = source.id == "hitomi";
+        }
+        let guard = NetGuard {
+            http: &http,
+            limits: &limits,
+            settings: &|| Ok((true, config.clone())),
+        };
+        let p = plugin("hitomi");
+        let input = "https://hitomi.la/galleries/42.html";
+        let body = guard
+            .execute(p, p.lookup(input).unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(p.metadata(input, &body).unwrap().title, "Test");
+    }
+
+    #[test]
+    fn pause_after_four() {
+        let mut state = Throttle::default();
+        let now = Instant::now();
+        for i in 1..=4 {
+            assert!(state.delay("eh", now).is_zero());
+            state.sent = i;
+            state.last = Some(now);
+        }
+        assert_eq!(
+            state.delay("eh", now + Duration::from_secs(1)),
+            Duration::from_secs(4)
+        );
+    }
+    #[test]
+    fn sources_are_independent() {
+        for (status, expected) in [
+            (451, E::RegionBlocked),
+            (429, E::RateLimited),
+            (0, E::Timeout),
+        ] {
+            let limits = Limits::new();
+            let settings = || {
+                Ok((
+                    true,
+                    Config {
+                        timeout_secs: 8,
+                        proxy_url: Some("http://127.0.0.1:8080".into()),
+                        ..Config::default()
+                    },
+                ))
+            };
+            let cancel = AtomicBool::new(false);
+            let (entered, started) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                let limits = &limits;
+                let cancel = &cancel;
+                let t = scope.spawn(move || {
+                    let eh = plugin("eh");
+                    let http = Fake(&|_, _| {
+                        entered.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                        if status == 0 {
+                            Err(E::Timeout)
+                        } else {
+                            Ok((status, String::new()))
+                        }
+                    });
+                    NetGuard {
+                        http: &http,
+                        settings: &settings,
+                        limits,
+                    }
+                    .execute(eh, eh.search("test").unwrap(), cancel)
+                });
+                started.recv_timeout(Duration::from_secs(3)).unwrap();
+                let http = Fake(&|r, c| {
+                    assert_eq!(c.timeout_secs, 8);
+                    assert_eq!(c.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+                    assert!(r.url.starts_with("https://panda.chaika.moe/"));
+                    Ok((200, "synthetic".into()))
+                });
+                let p = plugin("chaika");
+                let body = NetGuard {
+                    http: &http,
+                    settings: &settings,
+                    limits,
+                }
+                .execute(p, p.lookup("12").unwrap(), cancel)
+                .unwrap();
+                assert_eq!(body, "synthetic");
+                release.send(()).unwrap();
+                assert_eq!(t.join().unwrap(), Err(expected));
+            });
+        }
+    }
+    #[test]
+    fn dispatch_rechecks_permission_without_throttle_wait() {
+        let enabled = AtomicBool::new(true);
+        let calls = AtomicUsize::new(0);
+        let http = Fake(&|_, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok((200, String::new()))
+        });
+        let guard = NetGuard {
+            http: &http,
+            limits: &Limits::new(),
+            settings: &|| Ok((enabled.swap(false, Ordering::Relaxed), Config::default())),
+        };
+        let eh = plugin("eh");
+        assert_eq!(
+            guard.execute(eh, eh.search("synthetic").unwrap(), &AtomicBool::new(false)),
+            Err(E::Disabled)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn waiting_rechecks_permission_and_cancel() {
+        let limits = Limits::new();
+        let cancel = AtomicBool::new(false);
+        let p = plugin("chaika");
+        let http = Fake(&|_, _| Ok((200, String::new())));
+        let enabled = AtomicBool::new(true);
+        let guard = NetGuard {
+            http: &http,
+            limits: &limits,
+            settings: &|| Ok((enabled.swap(false, Ordering::Relaxed), Config::default())),
+        };
+        limits.0["chaika"].lock().unwrap().last = Some(Instant::now());
+        assert_eq!(
+            guard.execute(p, p.lookup("1").unwrap(), &cancel),
+            Err(E::Disabled)
+        );
+        let guard = NetGuard {
+            settings: &|| {
+                cancel.store(true, Ordering::Release);
+                Ok((true, Config::default()))
+            },
+            ..guard
+        };
+        assert_eq!(
+            guard.execute(p, p.lookup("1").unwrap(), &cancel),
+            Err(E::Cancelled)
+        );
+    }
+}

@@ -1,3 +1,4 @@
+import { createLibraryMock } from "../mocks/libraryMock";
 import { FeedbackContext } from "../state/feedback";
 import { buildPerfSummary, countPerf, resetPerfStats } from "../state/perfDiag";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -172,6 +173,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   );
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "plugins_list",
     "backup_settings",
     "gloss_settings_get",
     "settings_get",
@@ -402,6 +404,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
   await screen.findByText("示例监控更新失败");
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "plugins_list",
     "backup_settings",
     "gloss_settings_get",
     "settings_get",
@@ -491,6 +494,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   ).toBe(true);
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
+    "plugins_list",
     "backup_settings",
     "gloss_settings_get",
     "settings_get",
@@ -614,4 +618,68 @@ test("复制匿名性能摘要提示成功或权限错误，重置清空计数",
     writeUiPref("diag.perfEnabled", "false");
     resetPerfStats();
   }
+});
+
+test("来源权限列出白名单，调整顺序并校验超时与代理，失败保留编辑", async () => {
+  const mock = createLibraryMock(0);
+  let failSave = true;
+  const invoke = vi.fn<Parameters<typeof mockIPC>[0]>((name, args) => {
+    if (name === "plugins_set_config" && failSave)
+      throw { code: "invalid_argument", message: "合成错误" };
+    return mock(name, args);
+  });
+  mockIPC(invoke);
+  render(
+    <FeedbackContext.Provider
+      value={{ notify, report, mountToasts: () => () => {} }}
+    >
+      <SettingsPage onReset={() => {}} />
+    </FeedbackContext.Provider>,
+  );
+  await screen.findByText("已关闭联网，不会向任何来源发请求");
+  for (const domain of [
+    "e-hentai.org",
+    "api.e-hentai.org",
+    "panda.chaika.moe",
+    "ltn.gold-usergeneratedcontent.net",
+  ]) {
+    expect(
+      screen.getByText(
+        (_, el) => el?.tagName === "P" && el.textContent.includes(domain),
+      ),
+    ).toBeTruthy();
+  }
+  const group = within(screen.getByRole("group", { name: "来源权限与优先级" }));
+  expect(
+    group.getAllByRole("switch").map((s) => s.getAttribute("aria-checked")),
+  ).toEqual(["true", "true", "false"]);
+  fireEvent.click(group.getByRole("switch", { name: "Hitomi" }));
+  click("上移 Hitomi");
+  click("下移 E-Hentai");
+  change("请求超时（秒）", "61");
+  screen.getByText(/请求超时须/);
+  change("请求超时（秒）", "25");
+  change("本地代理地址", "file:///invalid");
+  screen.getByText(/代理地址须/);
+  expect(
+    group.getByRole<HTMLButtonElement>("button", { name: "保存来源设置" })
+      .disabled,
+  ).toBe(true);
+  change("本地代理地址", "http://localhost:8123");
+  click("保存来源设置");
+  await screen.findByText(/保存失败，请检查来源设置/);
+  failSave = false;
+  click("保存来源设置");
+  await screen.findByText("来源设置已保存");
+  expect(invoke).toHaveBeenCalledWith("plugins_set_config", {
+    args: {
+      sources: [
+        { id: "hitomi", enabled: true },
+        { id: "eh", enabled: true },
+        { id: "chaika", enabled: true },
+      ],
+      timeoutSecs: 25,
+      proxyUrl: "http://localhost:8123",
+    },
+  });
 });

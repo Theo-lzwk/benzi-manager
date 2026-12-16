@@ -1,164 +1,51 @@
 use super::*;
+use benzi_core::plugins::{self, Plugin, PluginError as E};
 use benzi_core::{db::repo::WorkId, online::Gallery};
 use benzi_ipc::{GalleryCandidate, GalleryFetchArgs, GallerySearchArgs};
-use serde::Deserialize;
-use std::sync::Mutex;
-
-const SEARCH: &str = "https://e-hentai.org/";
-const API: &str = "https://api.e-hentai.org/api.php";
-enum Request<'a> {
-    Search(&'a str),
-    Data(&'a Gallery),
-}
-trait Transport {
-    fn send(&self, request: Request<'_>) -> Result<(u16, String), ErrorCode>;
-}
-struct Web;
-impl Transport for Web {
-    fn send(&self, request: Request<'_>) -> Result<(u16, String), ErrorCode> {
-        let client = reqwest::blocking::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .user_agent("BenziManager")
-            .build()
-            .map_err(|_| ErrorCode::Network)?;
-        let (builder, destination) = match request {
-            Request::Search(query) => {
-                let mut url = reqwest::Url::parse(SEARCH).map_err(|_| ErrorCode::Network)?;
-                url.query_pairs_mut().append_pair("f_search", query);
-                (client.get(url), SEARCH)
-            }
-            Request::Data(g) => {
-                let body =
-                    serde_json::json!({"method":"gdata","gidlist":[[g.gid,g.token]],"namespace":1});
-                (
-                    client
-                        .post(API)
-                        .header("Content-Type", "application/json")
-                        .body(body.to_string()),
-                    API,
-                )
-            }
-        };
-        let req = builder
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|_| ErrorCode::Network)?;
-        if req.url().as_str().split('?').next() != Some(destination) {
-            return Err(ErrorCode::InvalidArgument);
-        }
-        let response = client.execute(req).map_err(|_| ErrorCode::Network)?;
-        let status = response.status().as_u16();
-        if matches!(status, 429 | 451 | 503) {
-            return Ok((status, String::new()));
-        }
-        let mut body = String::new();
-        response
-            .take(LIMIT + 1)
-            .read_to_string(&mut body)
-            .map_err(|_| ErrorCode::Network)?;
-        if body.len() as u64 > LIMIT {
-            return Err(ErrorCode::ParseFailed);
-        }
-        Ok((status, body))
+use std::sync::atomic::AtomicBool;
+fn code(e: E) -> ErrorCode {
+    match e {
+        E::Disabled | E::SourceDisabled => ErrorCode::OnlineDisabled,
+        E::RegionBlocked => ErrorCode::RegionBlocked,
+        E::RateLimited => ErrorCode::RateLimited,
+        E::Timeout => ErrorCode::Timeout,
+        E::Cancelled => ErrorCode::Cancelled,
+        E::Network => ErrorCode::Network,
+        E::ParseFailed => ErrorCode::ParseFailed,
+        E::NotFound => ErrorCode::NotFound,
+        E::InvalidInput | E::HostNotAllowed => ErrorCode::InvalidArgument,
     }
 }
-
-#[derive(Default)]
-struct Throttle {
-    sent: u8,
-    last: Option<Instant>,
+fn ipc_error(e: E) -> IpcError {
+    error(code(e))
 }
-impl Throttle {
-    fn wait(&mut self, now: Instant, sleep: impl FnOnce(Duration)) {
-        if self.sent == 4 {
-            if let Some(last) = self.last {
-                sleep(Duration::from_secs(5).saturating_sub(now.saturating_duration_since(last)));
-            }
-            self.sent = 0;
-        }
-    }
+fn eh() -> Result<&'static dyn Plugin, IpcError> {
+    plugins::find("eh").ok_or_else(|| error(ErrorCode::Internal))
 }
-static LIMITER: Mutex<Throttle> = Mutex::new(Throttle {
-    sent: 0,
-    last: None,
-});
-
-fn request(
-    http: &impl Transport,
-    req: Request<'_>,
-    enabled: impl Fn() -> Result<(), IpcError>,
-    limiter: &Mutex<Throttle>,
-) -> Result<String, IpcError> {
-    enabled()?;
-    let mut state = limiter.lock().map_err(|_| error(ErrorCode::Internal))?;
-    state.wait(Instant::now(), std::thread::sleep);
-    enabled()?;
-    let result = http.send(req);
-    state.sent += 1;
-    state.last = Some(Instant::now());
-    drop(state);
-    result
-        .and_then(|(status, body)| {
-            if status == 451 {
-                return Err(ErrorCode::RegionBlocked);
-            }
-            let lower = body.to_ascii_lowercase();
-            let limit_message = lower.contains("too many requests")
-                || lower.contains("temporarily banned")
-                || lower.contains("exceeded your image viewing limits");
-            // 成功响应中的标题也可能含有限流提示。
-            if matches!(status, 429 | 503)
-                || (limit_message
-                    && (status != 200
-                        || !(serde_json::from_str::<serde_json::Value>(&body)
-                            .is_ok_and(|v| v["gmetadata"].is_array())
-                            || parse_search(&body).is_ok())))
-            {
-                Err(ErrorCode::RateLimited)
-            } else if status != 200 {
-                Err(ErrorCode::Network)
-            } else {
-                Ok(body)
-            }
+fn parse_search(body: &str) -> Result<Vec<GalleryCandidate>, ErrorCode> {
+    plugins::find("eh")
+        .ok_or(ErrorCode::Internal)?
+        .candidates(body)
+        .map_err(code)?
+        .into_iter()
+        .map(|c| {
+            let extra: serde_json::Value =
+                serde_json::from_str(c.extra_json.as_deref().ok_or(ErrorCode::ParseFailed)?)
+                    .map_err(|_| ErrorCode::ParseFailed)?;
+            Ok(GalleryCandidate {
+                gid: c.external_id.parse().map_err(|_| ErrorCode::ParseFailed)?,
+                token: extra["token"]
+                    .as_str()
+                    .ok_or(ErrorCode::ParseFailed)?
+                    .into(),
+                title: c.title,
+                pages: c.page_count.ok_or(ErrorCode::ParseFailed)?,
+                language: c.language.unwrap_or_default(),
+                uploaded: extra["uploaded"].as_str().unwrap_or_default().into(),
+            })
         })
-        .map_err(|code| {
-            log::warn!("在线查找失败 code={}", code.as_str());
-            error(code)
-        })
+        .collect()
 }
-
-#[derive(Deserialize)]
-struct Metadata {
-    gid: u32,
-    tags: Vec<String>,
-    title: String,
-    title_jpn: String,
-    category: String,
-    filecount: serde_json::Value,
-}
-fn data(body: &str, gid: u32) -> Result<Vec<String>, ErrorCode> {
-    let json: serde_json::Value = serde_json::from_str(body).map_err(|_| ErrorCode::ParseFailed)?;
-    let row = json["gmetadata"]
-        .as_array()
-        .and_then(|a| a.iter().find(|x| x["gid"] == gid))
-        .ok_or(ErrorCode::ParseFailed)?;
-    if row.get("error").is_some() {
-        return Err(ErrorCode::NotFound);
-    }
-    let info: Metadata = serde_json::from_value(row.clone()).map_err(|_| ErrorCode::ParseFailed)?;
-    // 远端元数据不覆盖本地作品资料。
-    let _ = (
-        info.gid,
-        info.title,
-        info.title_jpn,
-        info.category,
-        info.filecount,
-    );
-    Ok(info.tags)
-}
-
 impl Service {
     pub(crate) fn gallery_search(
         &self,
@@ -168,7 +55,10 @@ impl Service {
         if q.is_empty() {
             return Err(error(ErrorCode::InvalidArgument));
         }
-        let body = request(&Web, Request::Search(q), || self.check_online(), &LIMITER)?;
+        let request = eh()?.search(q).map_err(ipc_error)?;
+        let body = self
+            .execute_plugin(eh()?, request, &AtomicBool::new(false))
+            .map_err(ipc_error)?;
         parse_search(&body).map_err(error)
     }
     pub(crate) fn gallery_fetch(&self, args: GalleryFetchArgs) -> Result<bool, IpcError> {
@@ -185,13 +75,12 @@ impl Service {
                 None => return Ok(false),
             },
         };
-        let body = request(
-            &Web,
-            Request::Data(&gallery),
-            || self.check_online(),
-            &LIMITER,
-        )?;
-        let tags = data(&body, gallery.gid).map_err(error)?;
+        let input = format!("https://e-hentai.org/g/{}/{}/", gallery.gid, gallery.token);
+        let request = eh()?.lookup(&input).map_err(ipc_error)?;
+        let body = self
+            .execute_plugin(eh()?, request, &AtomicBool::new(false))
+            .map_err(ipc_error)?;
+        let tags = eh()?.metadata(&input, &body).map_err(ipc_error)?.raw_tags;
         let (dict, _) = self.vocabulary()?;
         let accepted = self
             .db
@@ -206,161 +95,60 @@ impl Service {
     }
 }
 
-fn attribute<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
-    let value = tag
-        .split_once(key)?
-        .1
-        .trim_start()
-        .strip_prefix('=')?
-        .trim_start();
-    let quote = value.chars().next()?;
-    if matches!(quote, '\'' | '"') {
-        value[1..].split_once(quote).map(|p| p.0)
-    } else {
-        value.split_whitespace().next()
-    }
-}
-
-fn decode(text: &str) -> String {
-    let mut output = String::new();
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once('&') {
-        output.push_str(before);
-        rest = after;
-        // 限制单个实体的扫描长度，避免连续的 & 导致反复扫描剩余全文。
-        if let Some(end) = after.bytes().take(16).position(|b| b == b';') {
-            let (entity, tail) = (&after[..end], &after[end + 1..]);
-            let ch = match entity {
-                "amp" => Some('&'),
-                "quot" => Some('"'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "apos" => Some('\''),
-                "nbsp" => Some(' '),
-                n => n
-                    .strip_prefix("#x")
-                    .and_then(|v| u32::from_str_radix(v, 16).ok())
-                    .or_else(|| n.strip_prefix('#')?.parse().ok())
-                    .and_then(char::from_u32),
-            };
-            if let Some(c) = ch {
-                output.push(c);
-                rest = tail;
-                continue;
-            }
-        }
-        output.push('&');
-    }
-    output.push_str(rest);
-    output
-}
-
-// 逐条读取列表行和缩略图卡片，忽略资源地址及脚本，不渲染远端 HTML。
-fn candidate(row: &str) -> Option<GalleryCandidate> {
-    let mut gallery = None;
-    let mut title = None;
-    let mut pages = None;
-    let mut language = String::new();
-    let mut uploaded = String::new();
-    for part in row.split('<') {
-        if part.starts_with("/tr>") {
-            break;
-        }
-        let Some((tag, text)) = part.split_once('>') else {
-            continue;
-        };
-        let text = text.trim();
-        if tag.starts_with("a ") {
-            gallery = gallery.or_else(|| Gallery::parse(attribute(tag, " href")?));
-        }
-        if attribute(tag, " class").is_some_and(|s| s.split_whitespace().any(|k| k == "glink"))
-            && !text.is_empty()
-        {
-            title = Some(decode(text));
-            continue;
-        }
-        if let Some(v) = attribute(tag, " title").and_then(|t| t.strip_prefix("language:")) {
-            if !matches!(v, "translated" | "rewrite") {
-                language = decode(v)
-            }
-        }
-        if attribute(tag, " id").is_some_and(|id| id.starts_with("posted_"))
-            || (text.len() >= 10
-                && text.as_bytes()[4] == b'-'
-                && text.as_bytes()[7] == b'-'
-                && text.as_bytes()[..4].iter().all(u8::is_ascii_digit))
-        {
-            uploaded = text.into();
-        }
-        if let Some(n) = text
-            .strip_suffix(" pages")
-            .or_else(|| text.strip_suffix(" page"))
-        {
-            if let Ok(count) = n.trim().parse() {
-                pages = Some(count);
-            }
-        }
-    }
-    let g = gallery?;
-    Some(GalleryCandidate {
-        gid: g.gid,
-        token: g.token,
-        title: title?,
-        pages: pages?,
-        language,
-        uploaded,
-    })
-}
-fn parse_search(body: &str) -> Result<Vec<GalleryCandidate>, ErrorCode> {
-    let mut results = Vec::new();
-    let mut start = None;
-    for (pos, _) in body.match_indices('<') {
-        let Some((tag, _)) = body[pos + 1..].split_once('>') else {
-            break;
-        };
-        if tag == "tr"
-            || tag.starts_with("tr ")
-            || attribute(tag, " class").is_some_and(|s| s.split_whitespace().any(|k| k == "gl1t"))
-        {
-            if let Some(prev) = start.replace(pos) {
-                if let Some(item) = candidate(&body[prev..pos]) {
-                    results.push(item);
-                    if results.len() == 10 {
-                        return Ok(results);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(item) = start.and_then(|pos| candidate(&body[pos..])) {
-        results.push(item)
-    }
-    if results.is_empty() && !body.contains("No hits found") && !body.contains("No results found") {
-        Err(ErrorCode::ParseFailed)
-    } else {
-        Ok(results)
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::net::{HostTransport, Limits, NetGuard};
     use super::*;
+    use benzi_core::plugins::{Config, PluginRequest};
     use std::cell::Cell;
+    enum Request<'a> {
+        Search(&'a str),
+        Data(&'a Gallery),
+    }
+    fn request(
+        http: &dyn HostTransport,
+        req: Request<'_>,
+        enabled: impl Fn() -> Result<(), IpcError>,
+        limits: &Limits,
+    ) -> Result<String, IpcError> {
+        let plugin = eh()?;
+        let request = match req {
+            Request::Search(q) => plugin.search(q),
+            Request::Data(g) => {
+                plugin.lookup(&format!("https://e-hentai.org/g/{}/{}/", g.gid, g.token))
+            }
+        }
+        .map_err(ipc_error)?;
+        NetGuard {
+            http,
+            settings: &|| Ok((enabled().is_ok(), Config::default())),
+            limits,
+        }
+        .execute(plugin, request, &AtomicBool::new(false))
+        .map_err(ipc_error)
+    }
+    fn data(body: &str, gid: u32) -> Result<Vec<String>, ErrorCode> {
+        plugins::find("eh")
+            .unwrap()
+            .metadata(&format!("https://e-hentai.org/g/{gid}/abcde00001/"), body)
+            .map(|m| m.raw_tags)
+            .map_err(code)
+    }
     const HTML: &str = include_str!("../../../crates/core/tests/gallery.html");
     const JSON: &str = include_str!("../../../crates/core/tests/gallery.json");
     struct Fake<'a>(u16, &'a str, Cell<usize>);
-    impl Transport for Fake<'_> {
-        fn send(&self, _: Request<'_>) -> Result<(u16, String), ErrorCode> {
+    impl HostTransport for Fake<'_> {
+        fn send(&self, _: &PluginRequest, _: &Config) -> Result<(u16, String), E> {
             self.2.set(self.2.get() + 1);
             if self.0 == 0 {
-                return Err(ErrorCode::Network);
+                return Err(E::Network);
             }
             Ok((self.0, self.1.to_owned()))
         }
     }
     #[test]
     fn search_and_metadata() {
-        let limiter = Mutex::new(Throttle::default());
+        let limiter = Limits::new();
         let fake = Fake(200, HTML, Cell::new(0));
         let html = request(&fake, Request::Search("合成"), || Ok(()), &limiter).unwrap();
         let rows = parse_search(&html.repeat(12)).unwrap();
@@ -422,7 +210,7 @@ mod tests {
     }
     #[test]
     fn titles_are_not_status_messages_or_metadata() {
-        let limiter = Mutex::new(Throttle::default());
+        let limiter = Limits::new();
         let html = HTML.replace(
             "Synthetic &amp; &#x7532;",
             "No hits found: Too Many Requests",
@@ -442,7 +230,6 @@ mod tests {
         let rows = parse_search(&html).unwrap();
         assert_eq!(rows[0].uploaded, "2031-03-04 12:34");
         assert_eq!(rows[0].pages, 24);
-        assert_eq!(decode("&&&&&#x7532;&amp;"), "&&&&甲&");
     }
     #[test]
     fn disabled_and_failures_never_retry() {
@@ -451,10 +238,12 @@ mod tests {
             (429, "", ErrorCode::RateLimited),
             (503, "", ErrorCode::RateLimited),
             (200, "Too Many Requests", ErrorCode::RateLimited),
+            (404, "", ErrorCode::Network),
+            (404, "Too Many Requests", ErrorCode::RateLimited),
             (0, "", ErrorCode::Network),
         ] {
             let fake = Fake(status, body, Cell::new(0));
-            let limiter = Mutex::new(Throttle::default());
+            let limiter = Limits::new();
             assert!(request(
                 &fake,
                 Request::Search("x"),
@@ -471,19 +260,5 @@ mod tests {
             );
             assert_eq!(fake.2.get(), 1);
         }
-    }
-    #[test]
-    fn pause_after_four() {
-        let limiter = Mutex::new(Throttle::default());
-        let fake = Fake(200, HTML, Cell::new(0));
-        for _ in 0..4 {
-            request(&fake, Request::Search("x"), || Ok(()), &limiter).unwrap();
-        }
-        let mut state = limiter.lock().unwrap();
-        let last = state.last.unwrap();
-        let mut delay = None;
-        state.wait(last + Duration::from_secs(1), |d| delay = Some(d));
-        assert_eq!(delay, Some(Duration::from_secs(4)));
-        assert_eq!(state.sent, 0);
     }
 }

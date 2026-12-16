@@ -1,5 +1,9 @@
 //! 唯一的在线标签请求入口。逐跳检查地址，不向调用方开放 URL 参数。
 mod gallery;
+#[path = "net.rs"]
+mod net;
+#[path = "plugins.rs"]
+mod plugins;
 use crate::{
     dto,
     error::{database, error},
@@ -32,10 +36,16 @@ enum Response {
     Bytes(Vec<u8>),
 }
 trait Http {
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(15)
+    }
     fn get(&self, url: &str, timeout: Duration) -> Result<Response, IpcError>;
 }
-struct Github;
+struct Github(benzi_core::plugins::Config);
 impl Http for Github {
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(self.0.timeout_secs.into())
+    }
     fn get(&self, url: &str, timeout: Duration) -> Result<Response, IpcError> {
         let network = |e: reqwest::Error| {
             error(if e.is_timeout() {
@@ -44,12 +54,8 @@ impl Http for Github {
                 ErrorCode::Io
             })
         };
-        let response = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .https_only(true)
-            .user_agent("Mozilla/5.0")
-            .build()
-            .map_err(network)?
+        let response = net::client(&self.0, "Mozilla/5.0")
+            .map_err(|_| error(ErrorCode::Network))?
             .get(url)
             // 请求级超时覆盖整个响应体，阻塞客户端的默认超时会按每次读取重新计时。
             .timeout(timeout)
@@ -129,7 +135,8 @@ fn download(
         {
             return Err(error(ErrorCode::PathNotAllowed));
         }
-        let timeout = Duration::from_secs(15)
+        let timeout = http
+            .timeout()
             .checked_sub(start.elapsed())
             .ok_or_else(|| error(ErrorCode::Timeout))?;
         match http.get(&url, timeout)? {
@@ -241,9 +248,11 @@ impl Service {
             .vocabulary
             .try_lock()
             .map_err(|_| error(ErrorCode::Busy))?;
-        let result = download(&self.data_dir.join("ehtag"), &Github, || {
-            Ok(self.online_settings_get()?.enabled)
-        });
+        let result = download(
+            &self.data_dir.join("ehtag"),
+            &Github(self.plugin_settings()?.1),
+            || Ok(self.online_settings_get()?.enabled),
+        );
         cache.failed = result.is_err();
         cache.dict = Some(Arc::new(result?));
         drop(cache);

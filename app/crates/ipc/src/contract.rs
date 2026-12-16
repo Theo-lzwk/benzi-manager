@@ -45,6 +45,8 @@ macro_rules! ipc_commands {
             async tags_usage(TagsUsageArgs) -> TagUsagePage;
             async tags_merge(TagsMergeArgs) -> u32;
             async tags_rename(TagsRenameArgs) -> TagDto;
+            async plugins_list() -> PluginsStateDto;
+            async plugins_set_config(PluginsSetConfigArgs) -> PluginsStateDto;
             async online_settings_get() -> OnlineSettings;
             async online_settings_set(OnlineSettings) -> OnlineSettings;
             async ehtag_status() -> EhtagStatus;

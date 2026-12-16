@@ -410,6 +410,14 @@ wire_structs! {
     BackupPreview { created_at: String, version: String, #[ts(type = "number")] works: u64, token: String }
     RestoreBackupArgs { token: String, preferences: UiPreferences }
     BackupStartup { preferences: Option<UiPreferences>, failed: bool }
+    PluginToggleDto { id: String, enabled: bool }
+    PluginsSetConfigArgs { sources: Vec<PluginToggleDto>, timeout_secs: u32, proxy_url: Option<String> }
+    PluginSourceDto {
+        id: String, name: String, description: String, supported_kinds: Vec<String>,
+        allowed_hosts: Vec<String>, supports_search: bool, supports_direct_lookup: bool,
+        offline: bool, enabled: bool
+    }
+    PluginsStateDto { online_enabled: bool, timeout_secs: u32, proxy_url: Option<String>, plugins: Vec<PluginSourceDto> }
     OnlineSettings { enabled: bool, new_tag_name: String, content_limit: u8 }
     EhtagStatus { version: Option<String>, downloaded_at: Option<f64>, failed: bool }
     OnlineListArgs { search: Option<String>, unmapped: bool }
