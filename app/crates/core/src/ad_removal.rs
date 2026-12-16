@@ -24,6 +24,14 @@ const CHANGED: DbError = DbError::Recycle(
     ErrorCode::Conflict,
     "版本或广告标记已变化，请重新扫描后确认",
 );
+const MISSING_IDENTITY: DbError = DbError::Recycle(
+    ErrorCode::Conflict,
+    "广告页标记缺少页面校验信息，请重新检查并确认广告页后再删除",
+);
+const PAGE_CHANGED: DbError = DbError::Recycle(
+    ErrorCode::Conflict,
+    "广告页内容或顺序已变化，请重新检查并确认后再删除",
+);
 const INVALID: DbError = DbError::Recycle(ErrorCode::InvalidArgument, "广告页路径或页码无效");
 const BAD: DbError = DbError::Recycle(ErrorCode::Io, "压缩包复制或校验失败，未替换原包");
 
@@ -127,23 +135,52 @@ fn checked_plan(
     if name.and_then(|n| n.to_str()) != Some(&e.location.name) {
         return Err(CHANGED);
     }
-    let pages = ads::pages(conn, id)?;
-    if pages.is_empty() || pages.iter().any(|&p| i64::from(p) >= e.file.page_count) {
+    let mut stmt = conn.prepare(
+        "SELECT page_index,page_name,page_hash FROM page_marks
+        WHERE edition_id=?1 AND kind='ad' ORDER BY page_index",
+    )?;
+    let mut rows = stmt.query([id])?;
+    let mut targets = Vec::new();
+    while let Some(row) = rows.next()? {
+        let name = row.get::<_, Option<String>>(1)?.ok_or(MISSING_IDENTITY)?;
+        let hash = row.get::<_, Option<String>>(2)?.ok_or(MISSING_IDENTITY)?;
+        targets.push((row.get::<_, u32>(0)?, name, hash));
+    }
+    if targets.is_empty() {
         return Err(INVALID);
     }
     let files = folder_files(&path, folder)?;
-    check(&path, &e, files.as_deref())?;
+    let location = pages::EditionLocation {
+        path: path.clone(),
+        format: e.format,
+    };
     let mut images = Vec::new();
-    if let Some(files) = files {
-        for &page in &pages {
-            let file = files.get(page as usize).ok_or(INVALID)?;
+    let mut pages = Vec::new();
+    let mut hashes = String::new();
+    for (page, name, hash) in targets {
+        if i64::from(page) >= e.file.page_count {
+            return Err(PAGE_CHANGED);
+        }
+        if let Some(files) = &files {
+            let file = files.get(page as usize).ok_or(PAGE_CHANGED)?;
+            if file.name != name {
+                return Err(PAGE_CHANGED);
+            }
             checked_image(&path, file)?;
             images.push(file.clone());
         }
+        let raw = pages::read_raw_page(&location, page, pages::PageRead::Full)
+            .map_err(|_| PAGE_CHANGED)?;
+        if raw.name != name || ads::page_content_hash(&raw.bytes) != hash {
+            return Err(PAGE_CHANGED);
+        }
+        pages.push(page);
+        hashes.push_str(&hash);
     }
+    check(&path, &e, files.as_deref())?;
     let image_times: Vec<_> = images.iter().map(|file| file.mtime_ns).collect();
     let revision = format!(
-        "{}:{}:{:?}:{}:{image_times:?}",
+        "{}:{}:{:?}:{}:{image_times:?}:{hashes}",
         e.location.root_id.0,
         e.file.mtime_ns,
         e.fingerprint.ok_or(CHANGED)?.bytes,
