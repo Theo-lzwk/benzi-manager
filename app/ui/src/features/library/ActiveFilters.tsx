@@ -1,6 +1,7 @@
 import { TagChip } from "../../components/TagChip";
 import { formatLabels } from "../../components/displays";
 import type { LibraryQuery, TagDto } from "../../ipc";
+import { defaultLibraryQuery } from "../../state/uiPrefs";
 import { tagNames } from "../detail/tagNames";
 export const statuses = { all: "全部", ok: "正常", missing: "失效" } as const;
 
@@ -9,6 +10,44 @@ export function labelFor(tag: TagDto | undefined, id: number) {
 }
 
 export type Update = (fields: Partial<LibraryQuery>) => void;
+
+export function ActiveSearchCondition({
+  query,
+  clearText,
+  update,
+}: {
+  query: Pick<LibraryQuery, "text" | "sort" | "descending" | "randomSeed">;
+  clearText: () => void;
+  update: Update;
+}) {
+  if (!query.text) return null;
+  return (
+    <div className="filter-chips" role="group" aria-label="已生效条件">
+      <TagChip
+        variant="removable"
+        kind="search"
+        title={"搜索：" + query.text}
+        label={"搜索：" + query.text}
+        onActivate={clearText}
+        onRemove={clearText}
+      />
+      <button
+        type="button"
+        onClick={() => {
+          clearText();
+          update({
+            ...defaultLibraryQuery,
+            sort: query.sort,
+            descending: query.descending,
+            randomSeed: query.randomSeed,
+          });
+        }}
+      >
+        清除搜索和筛选
+      </button>
+    </div>
+  );
+}
 
 export function activeConditions(
   query: LibraryQuery,

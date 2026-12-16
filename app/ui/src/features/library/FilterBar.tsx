@@ -1,4 +1,3 @@
-import { TagChip } from "../../components/TagChip";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { formatLabels } from "../../components/displays";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
@@ -11,12 +10,16 @@ import {
   type TagDto,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
-import { defaultLibraryQuery } from "../../state/uiPrefs";
 import { TagCombobox } from "../detail/TagCombobox";
 import { splitTagInput } from "../detail/tagNames";
 import { RatingFilter } from "./RatingFilter";
 import type { LibraryFilters } from "./useLibraryFilters";
-import { labelFor, statuses, type Update } from "./ActiveFilters";
+import {
+  ActiveSearchCondition,
+  labelFor,
+  statuses,
+  type Update,
+} from "./ActiveFilters";
 import { FacetPicker } from "./FacetPicker";
 export { ActiveFilters, activeConditions } from "./ActiveFilters";
 const formats = ["folder", "zip", "cbz"] as const;
@@ -170,32 +173,11 @@ export function FilterBar({
 
   return (
     <section className="filter-bar" id={id} aria-label="筛选条件">
-      {query.text && (
-        <div className="filter-chips" role="group" aria-label="已生效条件">
-          <TagChip
-            variant="removable"
-            kind="search"
-            title={"搜索：" + query.text}
-            label={"搜索：" + query.text}
-            onActivate={clearText}
-            onRemove={clearText}
-          />
-          <button
-            type="button"
-            onClick={() => {
-              clearText();
-              update({
-                ...defaultLibraryQuery,
-                sort: query.sort,
-                descending: query.descending,
-                randomSeed: query.randomSeed,
-              });
-            }}
-          >
-            清除搜索和筛选
-          </button>
-        </div>
-      )}
+      <ActiveSearchCondition
+        query={query}
+        clearText={clearText}
+        update={update}
+      />
       <div className="filter-groups">
         <fieldset>
           <legend>评分</legend>
