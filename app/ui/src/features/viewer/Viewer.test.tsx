@@ -15,6 +15,7 @@ import {
   type IpcError,
   type ProgressArgs,
 } from "../../ipc";
+import { buildPerfSummary, resetPerfStats } from "../../state/perfDiag";
 import { writeUiPref } from "../../state/uiPrefs";
 import { LibraryStore } from "../../state/libraryStore";
 import { createRef } from "react";
@@ -43,6 +44,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  writeUiPref("diag.perfEnabled", "false");
+  resetPerfStats();
   writeUiPref("reader.direction", "ltr");
 });
 
@@ -206,7 +209,25 @@ async function open(
     />,
   );
   await act(async () => {});
-  return { ...viewer, handle, writes, onClose, invoke, drawer };
+  return {
+    ...viewer,
+    handle,
+    writes,
+    onClose,
+    invoke,
+    drawer,
+    rescan() {
+      currentRev = removedRev;
+      viewer.rerender(
+        <Viewer
+          ref={handle}
+          drawer={{ ...drawer, refresh: 1 }}
+          editionId={editionId}
+          onClose={onClose}
+        />,
+      );
+    },
+  };
 }
 
 test("末尾页最多等两秒，迟到的检查仍会隐藏广告", async () => {
@@ -223,6 +244,27 @@ test("末尾页最多等两秒，迟到的检查仍会隐藏广告", async () =>
   expect(screen.queryByText("正在检查广告页…")).toBeNull();
   await act(async () => finish([12]));
   expect(screen.getByText("[12/12]")).toBeTruthy();
+});
+
+test("末尾广告检查阻塞翻页时，呈现计时包含检查等待", async () => {
+  vi.useFakeTimers();
+  writeUiPref("diag.perfEnabled", "true");
+  let finish!: (pages: number[]) => void;
+  const check = new Promise<number[]>((resolve) => {
+    finish = resolve;
+  });
+  await open(0, null, 20, false, false, false, [], check);
+  resetPerfStats();
+  press("End");
+  expect(screen.getByRole("img", { name: "第 1 页" })).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(JSON.parse(buildPerfSummary()).displayMs.count).toBe(0);
+  await act(async () => finish([]));
+  expect(screen.getByRole("img", { name: "第 20 页" })).toBeTruthy();
+  expect(JSON.parse(buildPerfSummary()).displayMs).toMatchObject({
+    count: 1,
+    max: 500,
+  });
 });
 
 test("标记命令返回前即隐藏当前页，不等待末尾检查", async () => {
@@ -259,7 +301,7 @@ test("取消广告标记立即生效，失败时恢复原标记", async () => {
   });
   await open(0, null, 8, false, false, false, [1], undefined, save);
   fireEvent.click(viewOption("显示广告页"));
-  press("ArrowRight");
+  await act(async () => press("ArrowRight"));
   expect(screen.getByText("广告").className).toBe("viewer-ad-badge");
   press("a");
   expect(screen.queryByText("广告")).toBeNull();
@@ -297,7 +339,7 @@ test("跳过广告、原始页收藏、页面列表和 A 切换标记", async ()
   press("Escape");
   fireEvent.click(viewOption("显示广告页"));
   expectPage(3);
-  press("ArrowLeft");
+  await act(async () => press("ArrowLeft"));
   expect(screen.getByText("广告").className).toBe("viewer-ad-badge");
   await act(async () => press("A"));
   expect(invoke).toHaveBeenCalledWith("ads_unmark", {
@@ -495,7 +537,9 @@ test("适宽模式等待当前屏解码，滚轮才可翻页", async () => {
   await act(async () => fireEvent.wheel(stage, { deltaY: 100 }));
   expectPage(5);
   await act(() => vi.advanceTimersByTimeAsync(300));
-  expect(screen.getByRole("status").textContent).toBe("正在加载页面…");
+  expect(screen.getByRole("status").textContent).toBe(
+    "正在加载第 5 页… 当前显示第 4 页",
+  );
   fireEvent.wheel(stage, { deltaY: 100 });
   expectPage(5);
   await act(async () => finish());
@@ -1620,4 +1664,120 @@ test("右键打开页面列表、图像信息和作品详情时只显示对应�
   expect(controls()).toEqual(["true", "true"]);
   fireEvent.keyDown(button("关闭摘要"), { key: "Escape" });
   expect(controls()).toEqual(["false", "false"]);
+});
+
+test("慢翻页保留旧图，收藏、复制和广告标记随显示页一起切换", async () => {
+  writeUiPref("reader.showAds", "true");
+  let finish!: () => void;
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    if (this.src !== pageUrl(editionId, 4, rev)) return Promise.resolve();
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  const { invoke } = await open(3, null, 8, true);
+  const old = screen.getByRole("img", { name: "第 4 页" });
+  await act(async () => press("ArrowRight"));
+  expectPage(5);
+  expect(screen.getByRole("status").textContent).toBe(
+    "正在加载第 5 页… 当前显示第 4 页",
+  );
+  expect(screen.getByRole("img", { name: "第 4 页" })).toBe(old);
+  async function operate(page: number) {
+    invoke.mockClear();
+    await act(async () => press("b"));
+    await act(async () => press("a"));
+    fireEvent.click(button("文件"));
+    await act(async () =>
+      fireEvent.click(screen.getByRole("menuitem", { name: "复制到…" })),
+    );
+    for (const command of ["favorites_add", "ads_mark", "pages_copy_to"]) {
+      expect(
+        invoke.mock.calls
+          .filter(([name]) => name === command)
+          .map(([, payload]) => payload),
+      ).toEqual([{ args: expect.objectContaining({ editionId, page }) }]);
+    }
+  }
+  await operate(3);
+  expect(screen.getByRole("img", { name: "第 4 页" })).toBe(old);
+  await act(async () => finish());
+  expect(screen.queryByRole("img", { name: "第 4 页" })).toBeNull();
+  expect(screen.getByRole("img", { name: "第 5 页" }).getAttribute("src")).toBe(
+    pageUrl(editionId, 4, rev),
+  );
+  await operate(4);
+});
+
+test("快速连翻后反向，过时解码不能覆盖最终双页，整屏同时更新", async () => {
+  writeUiPref("reader.spread", "double");
+  const pending = new Map<number, () => void>();
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    requests.push(this);
+    for (const page of [6, 8])
+      if (this.src === pageUrl(editionId, page, rev))
+        return new Promise((resolve) => pending.set(page, resolve));
+    return Promise.resolve();
+  });
+  await open(3, null, 20);
+  const pages = () =>
+    screen.getAllByRole("img").map((img) => img.getAttribute("alt"));
+  for (const key of ["ArrowRight", "ArrowRight", "ArrowLeft"])
+    await act(async () => press(key));
+  expect(screen.getByText("[6-7/20]")).toBeTruthy();
+  expect(pages()).toEqual(["第 4 页", "第 5 页"]);
+  await act(async () => pending.get(6)!());
+  expect(pages()).toEqual(["第 6 页", "第 7 页"]);
+  const stale = requests.find((img) => img.src === pageUrl(editionId, 8, rev));
+  expect(stale).toBeDefined();
+  await act(async () => press("End"));
+  expect(screen.getByText("[20/20]")).toBeTruthy();
+  expect(stale?.getAttribute("src")).toBeNull();
+  await act(async () => pending.get(8)!());
+  expect(pages()).toEqual(["第 20 页"]);
+});
+
+test("同版本重扫 rev 变化后清理横页判断并重新解码", async () => {
+  writeUiPref("reader.spread", "double");
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    if (this.src === pageUrl(editionId, 3, rev))
+      Object.defineProperty(this, "naturalWidth", { value: 1200 });
+    return Promise.resolve();
+  });
+  const { rescan } = await open(3);
+  expectPage(4);
+  const old = screen.getByRole("img", { name: "第 4 页" });
+  await act(async () => rescan());
+  expect(range("4–5")).toBeTruthy();
+  expect(old.isConnected).toBe(false);
+  expect(
+    screen.getAllByRole("img").map((img) => img.getAttribute("src")),
+  ).toEqual([3, 4].map((i) => pageUrl(editionId, i, removedRev)));
+});
+
+test("目标页失败后撤下旧图，重试只呈现目标页", async () => {
+  let fail: (() => void) | undefined;
+  vi.mocked(HTMLImageElement.prototype.decode).mockImplementation(function (
+    this: HTMLImageElement,
+  ) {
+    if (this.src !== pageUrl(editionId, 4, rev) || fail)
+      return Promise.resolve();
+    return new Promise((_, reject) => {
+      fail = () => reject(new Error());
+    });
+  });
+  await open();
+  await act(async () => press("ArrowRight"));
+  expect(screen.getByRole("img", { name: "第 4 页" })).toBeTruthy();
+  await act(async () => fail!());
+  expect(screen.getByRole("alert").textContent).toContain("图像解码失败");
+  expect(screen.queryByRole("img")).toBeNull();
+  await act(async () => fireEvent.click(button("重试")));
+  expect(screen.getByRole("img", { name: "第 5 页" })).toBeTruthy();
 });

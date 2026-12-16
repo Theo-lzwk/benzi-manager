@@ -8,11 +8,15 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { EditionPages } from "../../components/EditionPages";
-import { invalidateThumbs } from "../../components/thumbCache";
+import {
+  invalidateThumbs,
+  setThumbLoadingPaused,
+} from "../../components/thumbCache";
 import { usePreloadSeconds } from "../../state/uiPrefs";
 
 afterEach(() => {
   cleanup();
+  setThumbLoadingPaused(false);
   invalidateThumbs({ reset: true, added: [], removed: [], updated: [] });
   clearMocks();
   vi.unstubAllGlobals();
@@ -121,11 +125,11 @@ test("默认三秒才预加载，按页序最多并发两张，失败继续，�
   requests[1].finish();
   requests[0].finish(false);
   await vi.advanceTimersByTimeAsync(0);
-  expect(requests.map((image) => image.src.split("/page/")[1])).toEqual([
-    "1/0?v=1",
-    "1/1?v=1",
-    "1/2?v=1",
-    "1/3?v=1",
+  expect(requests.map((image) => image.src.split("/thumb/")[1])).toEqual([
+    "1/0/128?v=1",
+    "1/1/128?v=1",
+    "1/2/128?v=1",
+    "1/3/128?v=1",
   ]);
   unmount();
   expect(requests[2].signal.aborted).toBe(true);
@@ -169,7 +173,7 @@ test("切换版本取消在途请求并重新计时，加载至末页", async ()
     await vi.advanceTimersByTimeAsync(0);
   }
   expect(requests).toHaveLength(7);
-  expect(requests[6].src).toContain("/page/2/4?v=1");
+  expect(requests[6].src).toContain("/thumb/2/4/128?v=1");
 });
 
 test("作品更新后中断在途读取，不再预加载旧版本的后续页", async () => {
@@ -211,4 +215,157 @@ test("计时结束前离开不发起图片请求", async () => {
   unmount();
   vi.advanceTimersByTime(30000);
   expect(requests).toHaveLength(0);
+});
+
+test.each([360, 1500])(
+  "%i 页展开按外层滚动窗口挂载，调宽保持页码",
+  async (pageCount) => {
+    mockIPC(async () => ({ pageCount, rev: "1" }));
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const open = vi.fn();
+    const width = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(472);
+    const { container } = render(
+      <div style={{ overflowY: "auto" }}>
+        <EditionPages id={1} mode="detail" open={open} />
+      </div>,
+    );
+    const root = container.firstElementChild as HTMLElement;
+    Object.defineProperty(root, "clientHeight", { value: 600 });
+    const expand = await screen.findByRole("button", { name: /显示全部/ });
+    const grid = container.querySelector(".preview-grid")!;
+    let gridOffset = 0;
+    vi.spyOn(grid, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, gridOffset - root.scrollTop, 472, 0),
+    );
+    const nodes = () => grid.querySelectorAll(".page-thumbnail");
+    expect(nodes()).toHaveLength(12);
+    fireEvent.click(expand);
+    expect(nodes()).toHaveLength(28);
+    const step = 104 * 1.4 + 38;
+    gridOffset = step * 8;
+    fireEvent.scroll(root);
+    expect(nodes()).toHaveLength(0);
+    expect(parseFloat((grid as HTMLElement).style.paddingBottom)).toBeCloseTo(
+      Math.ceil(pageCount / 4) * step - 8,
+    );
+    gridOffset = 0;
+    root.scrollTop = step * 40 + 10;
+    fireEvent.scroll(root);
+    expect(nodes()).toHaveLength(36);
+    expect(nodes()[0].getAttribute("aria-label")).toBe("打开第 153 页");
+    width.mockReturnValue(712);
+    fireEvent.resize(window);
+    expect(root.scrollTop).toBeCloseTo(step * 26 + 10);
+    expect(nodes()).toHaveLength(54);
+    fireEvent.click(screen.getByRole("button", { name: "打开第 161 页" }));
+    expect(open).toHaveBeenCalledWith(160);
+    root.scrollTop = Math.ceil(pageCount / 6) * step - 600;
+    fireEvent.scroll(root);
+    fireEvent.click(
+      screen.getByRole("button", { name: "打开第 " + pageCount + " 页" }),
+    );
+    expect(open).toHaveBeenLastCalledWith(pageCount - 1);
+  },
+);
+
+test("滚离立即取消，重入后不接受旧结果", async () => {
+  const callbacks: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
+  mockIPC(async () => ({ pageCount: 1, rev: "1" }));
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(fn: (typeof callbacks)[number]) {
+        callbacks.push(fn);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const requests: { signal: AbortSignal; finish: () => void }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_src: string, { signal }: { signal: AbortSignal }) => {
+      return new Promise((resolve) =>
+        requests.push({
+          signal,
+          finish: () => resolve({ ok: true, blob: async () => new Blob() }),
+        }),
+      );
+    }),
+  );
+  render(<EditionPages id={1} mode="detail" open={vi.fn()} />);
+  await screen.findByRole("button", { name: "打开第 1 页" });
+  callbacks[0]([{ isIntersecting: true }]);
+  callbacks[0]([{ isIntersecting: false }]);
+  expect(requests[0].signal.aborted).toBe(true);
+  callbacks[0]([{ isIntersecting: true }]);
+  await act(async () => requests[0].finish());
+  expect(requests[1].signal.aborted).toBe(false);
+  expect(document.querySelector(".page-thumbnail img[src]")).toBeNull();
+  expect(document.querySelector("[data-failed]")).toBeNull();
+  await act(async () => requests[1].finish());
+  expect(document.querySelector(".page-thumbnail img[src]")).not.toBeNull();
+});
+
+test("缩略图失败后仍观察卡片，滚回时可以重新加载", async () => {
+  mockIPC(async () => ({ pageCount: 1, rev: "1" }));
+  const observe = vi.fn();
+  let visibility!: (entries: { isIntersecting: boolean }[]) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof visibility) {
+        visibility = callback;
+      }
+      observe = observe;
+      disconnect() {}
+    },
+  );
+  const fetchThumb = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false })
+    .mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(),
+    });
+  vi.stubGlobal("fetch", fetchThumb);
+  render(<EditionPages id={1} mode="summary" open={vi.fn()} />);
+  const card = await screen.findByRole("button", { name: "打开第 1 页" });
+  expect(observe).toHaveBeenCalledWith(card);
+  await act(async () => visibility([{ isIntersecting: true }]));
+  expect(card.querySelector("img[data-failed]")).not.toBeNull();
+  await act(async () => {
+    visibility([{ isIntersecting: false }]);
+    visibility([{ isIntersecting: true }]);
+  });
+  expect(fetchThumb).toHaveBeenCalledTimes(2);
+  expect(card.querySelector("img[src]:not([data-failed])")).not.toBeNull();
+});
+
+test("阅读器暂停期间预加载不推进，关闭后恢复原任务", async () => {
+  const { requests } = await mount();
+  vi.advanceTimersByTime(3000);
+  expect(requests).toHaveLength(2);
+  setThumbLoadingPaused(true);
+  for (const job of requests) {
+    expect(job.signal.aborted).toBe(true);
+    job.finish();
+  }
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(requests).toHaveLength(2);
+  setThumbLoadingPaused(false);
+  expect(requests.slice(2).map((job) => job.src)).toEqual(
+    requests.slice(0, 2).map((job) => job.src),
+  );
+  requests[2].finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests[4].src).toContain("/thumb/1/2/128?v=1");
 });

@@ -27,6 +27,7 @@ import { DuplicatesPage } from "../features/duplicates/DuplicatesPage";
 import { StatsPage } from "../features/stats/StatsPage";
 import { SuggestionsPage } from "../features/suggestions/SuggestionsPage";
 import { TagSettingsPage } from "../features/tags/TagSettingsPage";
+import { setThumbLoadingPaused } from "../components/thumbCache";
 import { Viewer, type ViewerHandle } from "../features/viewer/Viewer";
 import {
   commands,
@@ -169,6 +170,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     startPage?: number;
     title: string;
   }>();
+  const readingActive = !!reading;
+  useLayoutEffect(() => {
+    if (!readingActive) return;
+    setThumbLoadingPaused(true);
+    return () => setThumbLoadingPaused(false);
+  }, [readingActive]);
   const viewer = useRef<ViewerHandle>(null);
   const [lastSave, setLastSave] = useState<Promise<void>>();
   const [libraryRefresh, setLibraryRefresh] = useState(0);
