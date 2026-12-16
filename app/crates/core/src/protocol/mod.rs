@@ -28,6 +28,12 @@ const NO_STORE: &str = "no-store";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Route {
+    PageThumb {
+        id: EditionId,
+        index: u32,
+        rev: String,
+        width: u32,
+    },
     Cover {
         id: EditionId,
         rev: String,
@@ -89,6 +95,16 @@ pub fn parse(method: &str, uri: &str) -> Result<Route, Reject> {
     let id = segments.next().filter(|s| digits(s)).ok_or(NotFound)?;
     let id = EditionId(id.parse().map_err(|_| NotFound)?);
     match (kind, segments.next(), segments.next()) {
+        ("thumb", Some(index), Some(width @ ("128" | "192" | "256" | "384" | "512")))
+            if digits(index) && segments.next().is_none() =>
+        {
+            Ok(Route::PageThumb {
+                id,
+                index: index.parse().map_err(|_| NotFound)?,
+                rev: rev.into(),
+                width: width.parse().map_err(|_| NotFound)?,
+            })
+        }
         ("cover", None, None) => Ok(Route::Cover {
             id,
             rev: rev.into(),
@@ -104,7 +120,20 @@ pub fn parse(method: &str, uri: &str) -> Result<Route, Reject> {
 
 /// 适配层的共享状态。查询方法应在收到的截止时间前返回。
 pub trait ProtocolContext: Send + Sync + 'static {
-    /// 克隆共享句柄供后台使用。此方法只应复制句柄，不做阻塞操作。
+    /// 按主库修订生成或复用缩略图，返回编码字节和实际修订号。
+    fn page_thumb(
+        &self,
+        _source: &EditionSource,
+        _location: &EditionLocation,
+        _id: EditionId,
+        _index: u32,
+        _width: u32,
+        _deadline: Instant,
+    ) -> Result<(Arc<[u8]>, String), ErrorCode> {
+        Err(ErrorCode::UnsupportedFormat)
+    }
+
+    /// 为后台工作线程克隆上下文。
     fn clone_for_request(&self) -> Box<dyn ProtocolContext>;
     /// 根据版本 ID 查主库中的来源。
     fn edition(&self, id: EditionId, deadline: Instant)
@@ -246,12 +275,28 @@ fn serve(
     cover_timeout: Duration,
     events: &Sender<Event>,
 ) -> Result<Response, ErrorCode> {
-    let (Route::Cover { id, .. } | Route::Page { id, .. }) = route;
+    let (Route::Cover { id, .. } | Route::Page { id, .. } | Route::PageThumb { id, .. }) = route;
     let (source, location) = locate(ctx, id, deadline).map_err(|code| match code {
         ErrorCode::PathNotAllowed => ErrorCode::NotFound,
         other => other,
     })?;
     match route {
+        Route::PageThumb {
+            id,
+            index,
+            width,
+            rev,
+        } => match ctx.page_thumb(&source, &location?, id, index, width, deadline) {
+            Ok((bytes, current)) => Ok(image_response(
+                bytes.to_vec(),
+                if current == rev { IMMUTABLE } else { NO_STORE },
+            )),
+            Err(ErrorCode::UnsupportedFormat) => {
+                Ok(error_response(415, ErrorCode::UnsupportedFormat))
+            }
+            Err(ErrorCode::InvalidArgument) => Err(ErrorCode::NotFound),
+            Err(e) => Err(e),
+        },
         Route::Page { index, .. } => match read_page(ctx, location, index, deadline) {
             Ok(page) => Ok(image_response(page.bytes, NO_STORE)),
             Err(ErrorCode::UnsupportedFormat) => {
@@ -365,6 +410,7 @@ impl Drop for ReadSlot {
 pub struct ProtocolHandler {
     workers: ThreadPool,
     slots: Arc<ReadSlots>,
+    thumb_slots: Arc<ReadSlots>,
     cover_slots: Arc<ReadSlots>,
 }
 
@@ -391,6 +437,11 @@ impl ProtocolHandler {
         Ok(Self {
             workers,
             slots: ReadSlots::new(max_reads),
+            thumb_slots: ReadSlots::new(
+                std::thread::available_parallelism()
+                    .map_or(2, usize::from)
+                    .clamp(2, 4),
+            ),
             cover_slots: ReadSlots::new(max_covers),
         })
     }
@@ -456,8 +507,18 @@ impl ProtocolHandler {
         deadline: Instant,
         cover: Duration,
     ) -> Response {
-        let is_cover = matches!(&route, Route::Cover { .. });
+        // 缩略图与封面共享非阅读额度，额外限制解码并发，排队计入总超时。
+        let thumb_slot = if matches!(route, Route::PageThumb { .. }) {
+            match self.thumb_slots.take(deadline) {
+                Ok(slot) => Some(slot),
+                Err(e) => return failed(e),
+            }
+        } else {
+            None
+        };
+        let is_cover = matches!(&route, Route::Cover { .. }) || thumb_slot.is_some();
         let receive = match self.submit(ctx, deadline, is_cover, move |ctx, send| {
+            let _thumb_slot = thumb_slot;
             let result = serve(route, ctx, deadline, cover, &send);
             let _ = send.send(Event::Complete(result));
         }) {

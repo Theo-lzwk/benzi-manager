@@ -1,9 +1,11 @@
 //! 页面识别、自然排序和压缩包索引。
+mod catalog;
+pub use catalog::CatalogCache;
 mod read;
 mod zip;
 pub use read::{
-    read_page, read_raw_page, EditionLocation, EditionSource, ImageMime, PageBytes, PageError,
-    PageRead, RawPage,
+    read_page, read_page_cached, read_raw_page, read_raw_page_cached, EditionLocation,
+    EditionSource, ImageMime, PageBytes, PageError, PageRead, RawPage,
 };
 pub use zip::{zip_index, ZipEntry, ZipIndex};
 
