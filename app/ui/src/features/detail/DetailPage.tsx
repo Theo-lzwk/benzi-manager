@@ -1,3 +1,4 @@
+import { TagChip } from "../../components/TagChip";
 import { usePreloadSeconds, writeUiPref } from "../../state/uiPrefs";
 import { EditionPages } from "../../components/EditionPages";
 import { HiddenAds } from "../ads/Ads";
@@ -274,38 +275,22 @@ export function DetailPage({
                       <h4>{tagNames[namespace]}</h4>
                       <ul>
                         {tags.map((entry) => (
-                          <li
+                          <TagChip
                             key={entry.tag.id}
-                            id={"detail-tag-" + entry.tag.id}
-                            data-highlighted={highlightedTag === entry.tag.id}
-                            className={
+                            variant="removable"
+                            kind="work"
+                            tagId={entry.tag.id}
+                            label={entry.tag.name}
+                            highlighted={highlightedTag === entry.tag.id}
+                            automatic={entry.source !== "manual"}
+                            busy={!!optimistic}
+                            onActivate={() => onFilterTag(entry.tag)}
+                            onRemove={() =>
                               entry.source === "manual"
-                                ? "tag"
-                                : "tag automatic"
+                                ? removeTag(entry)
+                                : setConfirmTag(entry)
                             }
-                          >
-                            <button
-                              type="button"
-                              className="tag-filter-link"
-                              aria-label={"筛选标签 " + entry.tag.name}
-                              disabled={entry.tag.id < 1}
-                              onClick={() => onFilterTag(entry.tag)}
-                            >
-                              {entry.tag.name}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!!optimistic}
-                              aria-label={"删除标签 " + entry.tag.name}
-                              onClick={() =>
-                                entry.source === "manual"
-                                  ? removeTag(entry)
-                                  : setConfirmTag(entry)
-                              }
-                            >
-                              <Icon name="close" width="13" height="13" />
-                            </button>
-                          </li>
+                          />
                         ))}
                       </ul>
                     </div>

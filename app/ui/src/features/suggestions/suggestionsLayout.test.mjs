@@ -1,27 +1,20 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { styles } from "../../styles/loadCss.mjs";
 import { expect, test } from "vitest";
 
 test("待确认页的长标题和长建议可换行，操作按钮保持宽度", () => {
   const { document, getComputedStyle } = globalThis;
   const fixture = document.createElement("article");
   const stylesheet = document.createElement("style");
-  // Vitest 默认移除 CSS 导入，直接读取待测样式。
-  const source = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../../App.css",
-  );
-  stylesheet.textContent = readFileSync(source, "utf8");
-  fixture.className = "suggestion-work";
+  stylesheet.textContent = styles;
+  fixture.className = "suggestions-page";
   fixture.innerHTML = `
-    <h3><button>${"SyntheticTitle".repeat(100)}</button></h3>
+    <article class="suggestion-work"><h3><button>${"SyntheticTitle".repeat(100)}</button></h3>
     <ul class="suggestion-tags">
       <li class="tag automatic">
         <span>作者：${"SyntheticLabel".repeat(100)}</span>
         <button>✓</button><button>✕</button>
       </li>
-    </ul>`;
+    </ul></article>`;
   document.head.append(stylesheet);
   document.body.append(fixture);
   try {

@@ -1,3 +1,5 @@
+import { TagChip } from "../../components/TagChip";
+import { SuggestionTags } from "../suggestions/SuggestionTags";
 import { useCallback } from "react";
 import { Cover, type PreviewCover } from "../../components/Cover";
 import { EditionPages } from "../../components/EditionPages";
@@ -126,44 +128,29 @@ export function DetailDrawer({
                   {detail.tags.length === 0
                     ? "暂无标签"
                     : detail.tags.map(({ tag }) => (
-                        <button
+                        <TagChip
                           key={tag.id}
-                          className="tag library-link"
-                          aria-label={"筛选标签 " + tag.name}
-                          onClick={() => onFilterTag(tag)}
-                        >
-                          {tag.namespace === "ip"
-                            ? "原作"
-                            : tagNames[tag.namespace]}
-                          ：{tag.name}
-                        </button>
+                          variant="readonly"
+                          name={tag.name}
+                          label={
+                            (tag.namespace === "ip"
+                              ? "原作"
+                              : tagNames[tag.namespace]) +
+                            "：" +
+                            tag.name
+                          }
+                          onActivate={() => onFilterTag(tag)}
+                        />
                       ))}
                 </dd>
               </dl>
               {!!suggestions.value?.length && (
-                <ul className="suggestion-tags" aria-label="建议标签">
-                  {suggestions.value.map(({ id, namespace, name }) => (
-                    <li className="tag automatic" key={id}>
-                      <span>
-                        {tagNames[namespace]}：{name}
-                      </span>
-                      <button
-                        disabled={action.busy}
-                        aria-label={"接受建议 " + name}
-                        onClick={() => decide(id, true)}
-                      >
-                        接受
-                      </button>
-                      <button
-                        disabled={action.busy}
-                        aria-label={"忽略建议 " + name}
-                        onClick={() => decide(id, false)}
-                      >
-                        忽略
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <SuggestionTags
+                  summary
+                  items={suggestions.value}
+                  busy={action.busy}
+                  decide={decide}
+                />
               )}
             </div>
           </div>

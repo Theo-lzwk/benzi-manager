@@ -1,4 +1,4 @@
-import { Icon } from "../../components/Icon";
+import { TagChip } from "../../components/TagChip";
 import {
   useId,
   useLayoutEffect,
@@ -325,20 +325,15 @@ export function ActiveFilters({
     >
       正在筛选
       {conditions.map(({ key, label, fields }) => (
-        <span key={key}>
-          <button type="button" title={label} onClick={open}>
-            {label.replace(/^包含 /, "")}
-          </button>
-          <button
-            type="button"
-            aria-label={"移除条件 " + label}
-            onClick={() => update(fields)}
-          >
-            <span className="filter-close">
-              <Icon name="close" />
-            </span>
-          </button>
-        </span>
+        <TagChip
+          key={key}
+          variant="removable"
+          kind="filter"
+          title={label}
+          label={label.replace(/^包含 /, "")}
+          onActivate={open}
+          onRemove={() => update(fields)}
+        />
       ))}
       <button
         type="button"
@@ -436,17 +431,14 @@ export function FilterBar({
     <section className="filter-bar" id={id} aria-label="筛选条件">
       {query.text && (
         <div className="filter-chips" role="group" aria-label="已生效条件">
-          <button
-            type="button"
-            className="filter-search-chip"
-            onClick={clearText}
-            aria-label={"移除条件 搜索：" + query.text}
-          >
-            <span>搜索：{query.text}</span>
-            <span className="filter-close">
-              <Icon name="close" />
-            </span>
-          </button>
+          <TagChip
+            variant="removable"
+            kind="search"
+            title={"搜索：" + query.text}
+            label={"搜索：" + query.text}
+            onActivate={clearText}
+            onRemove={clearText}
+          />
           <button
             type="button"
             onClick={() => {
