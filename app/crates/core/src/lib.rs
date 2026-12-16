@@ -14,6 +14,7 @@ pub mod gloss;
 pub mod index_copy;
 pub mod jobs;
 pub mod naming;
+pub mod offline_packs;
 pub mod online;
 pub mod pages;
 pub mod plugins;

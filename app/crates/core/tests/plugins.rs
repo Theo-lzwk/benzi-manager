@@ -2,14 +2,15 @@ use benzi_core::plugins::{find, PluginError::*, WorkKind, REGISTRY};
 use serde_json::json;
 #[test]
 fn official_comic_sources() {
-    assert_eq!(REGISTRY.len(), 3);
+    assert_eq!(REGISTRY.len(), 4);
     for plugin in REGISTRY {
         let i = plugin.info();
         assert!(i.supported_kinds.contains(&WorkKind::Comic));
-        assert!(!i.allowed_hosts.is_empty());
+        assert_eq!(i.offline, i.id == "offline_eh");
+        assert_eq!(i.allowed_hosts.is_empty(), i.offline);
         assert_eq!(i.default_enabled, i.id != "hitomi");
         assert_eq!(i.supports_search, i.id != "hitomi");
-        assert!(i.supports_direct_lookup && !i.offline);
+        assert!(i.supports_direct_lookup);
     }
     assert_eq!(
         json!([

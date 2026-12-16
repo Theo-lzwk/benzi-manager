@@ -160,6 +160,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "资料库显示",
     "阅读器",
     "在线标签",
+    "离线作品数据包",
     "备份",
     "广告页",
     "资料库",
@@ -174,6 +175,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
     "plugins_list",
+    "offline_packs_list",
     "backup_settings",
     "gloss_settings_get",
     "settings_get",
@@ -405,6 +407,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
     "plugins_list",
+    "offline_packs_list",
     "backup_settings",
     "gloss_settings_get",
     "settings_get",
@@ -495,6 +498,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   expect(invoke.mock.calls.map(([name]) => name)).toEqual([
     "online_settings_get",
     "plugins_list",
+    "offline_packs_list",
     "backup_settings",
     "gloss_settings_get",
     "settings_get",
@@ -652,7 +656,8 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
   const group = within(screen.getByRole("group", { name: "来源权限与优先级" }));
   expect(
     group.getAllByRole("switch").map((s) => s.getAttribute("aria-checked")),
-  ).toEqual(["true", "true", "false"]);
+  ).toEqual(["true", "true", "false", "true"]);
+  expect(group.getByText(/仅本地查询/)).toBeTruthy();
   fireEvent.click(group.getByRole("switch", { name: "Hitomi" }));
   click("上移 Hitomi");
   click("下移 E-Hentai");
@@ -677,6 +682,7 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
         { id: "hitomi", enabled: true },
         { id: "eh", enabled: true },
         { id: "chaika", enabled: true },
+        { id: "offline_eh", enabled: true },
       ],
       timeoutSecs: 25,
       proxyUrl: "http://localhost:8123",

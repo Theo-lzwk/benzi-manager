@@ -161,6 +161,9 @@ impl NetGuard<'_> {
         request: PluginRequest,
         cancel: &AtomicBool,
     ) -> Result<String, E> {
+        if plugin.info().offline || plugin.info().allowed_hosts.is_empty() {
+            return Err(E::HostNotAllowed);
+        }
         let id = plugin.info().id;
         let registered = plugins::find(id).ok_or(E::SourceDisabled)?;
         let authorize = || {
@@ -277,6 +280,10 @@ mod tests {
         let req = || eh.search("test").unwrap();
         assert_eq!(guard.execute(eh, req(), &cancel), Err(E::Disabled));
         enabled.store(true, Ordering::Relaxed);
+        assert_eq!(
+            guard.execute(plugin("offline_eh"), req(), &cancel),
+            Err(E::HostNotAllowed)
+        );
         let hitomi = plugin("hitomi");
         assert_eq!(
             guard.execute(hitomi, hitomi.lookup("42").unwrap(), &cancel),
