@@ -16,7 +16,11 @@ vi.mock("../ipc", () => ({
     return () => {};
   },
 }));
-import { acquireThumb, invalidateThumbs } from "./thumbCache";
+import {
+  setThumbLoadingPaused,
+  acquireThumb,
+  invalidateThumbs,
+} from "./thumbCache";
 
 const page = (index: number, workId = 1) => ({
   workId,
@@ -35,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   writeUiPref("diag.perfEnabled", "false");
+  setThumbLoadingPaused(false);
   resetPerfStats();
   invalidateThumbs({ added: [], updated: [], removed: [], reset: true });
   vi.unstubAllGlobals();
@@ -72,7 +77,7 @@ test("显示和预加载共用在途读取，换尺寸或修订号重新读取",
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-test("WebView 仅解码一次，复用缩小后的 data URL", async () => {
+test("WebView 仅解码一次，复用后端缩略图 URL", async () => {
   writeUiPref("diag.perfEnabled", "true");
   vi.stubGlobal("isTauri", true);
   const decode = vi.fn(async () => {});
@@ -129,7 +134,9 @@ test("WebView 仅解码一次，复用缩小后的 data URL", async () => {
     decodeMs: { count: 0 },
   });
   expect(removed).toHaveBeenLastCalledWith(null);
-  expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 224, 336);
+  expect(first).toBe(page(0).src);
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(HTMLCanvasElement.prototype.toDataURL).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -145,4 +152,51 @@ test("最后一个使用者释放才统计取消，关闭后不增长", async ()
     await expect(a.result).rejects.toBeDefined();
     expect(JSON.parse(buildPerfSummary()).counts.cancels).toBe(1);
   }
+});
+
+test("共享四个名额，可见页插队，暂停取消在途，恢复仅重启仍需要的页", async () => {
+  const active = new Set<AbortSignal>();
+  const calls: string[] = [];
+  const finish: Array<() => void> = [];
+  vi.stubGlobal(
+    "fetch",
+    (src: string, { signal }: { signal: AbortSignal }) =>
+      new Promise((resolve) => {
+        calls.push(src);
+        active.add(signal);
+        signal.addEventListener("abort", () => active.delete(signal));
+        finish.push(() => {
+          active.delete(signal);
+          resolve({ ok: true, blob: async () => new Blob() });
+        });
+      }),
+  );
+  const jobs = Array.from({ length: 6 }, (_, i) =>
+    acquireThumb(page(i), "preload"),
+  );
+  const visible = acquireThumb(page(6));
+  const promoted = acquireThumb(page(5));
+  expect(active.size).toBe(4);
+  expect(calls).toHaveLength(4);
+  finish[0]();
+  await jobs[0].result;
+  expect(calls[4]).toBe(page(5).src);
+  expect(active.size).toBe(4);
+  finish[1]();
+  await jobs[1].result;
+  expect(calls[5]).toBe(page(6).src);
+  setThumbLoadingPaused(true);
+  expect(active.size).toBe(0);
+  const cancelled = jobs[4];
+  cancelled.release();
+  await expect(cancelled.result).rejects.toMatchObject({ name: "AbortError" });
+  expect(calls).toHaveLength(6);
+  setThumbLoadingPaused(false);
+  expect(active.size).toBe(4);
+  expect(calls.slice(6)).toEqual([5, 6, 2, 3].map((i) => page(i).src));
+  finish.slice(6).forEach((done) => done());
+  await Promise.all(
+    [jobs[2], jobs[3], jobs[5], visible, promoted].map((job) => job.result),
+  );
+  expect(active.size).toBe(0);
 });

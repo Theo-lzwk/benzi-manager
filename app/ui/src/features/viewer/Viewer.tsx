@@ -15,7 +15,6 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
-  useLayoutEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -39,7 +38,7 @@ import { useResource } from "../../state/useResource";
 import { useAdRemoval } from "../ads/useAdRemoval";
 import { useFeedback } from "../../state/feedback";
 import { useUiPref } from "../../state/uiPrefs";
-import { PageImage, usePageCache } from "./PageImage";
+import { PageImage, usePageCache, useDisplayedScreen } from "./PageImage";
 import { ReaderProgress } from "./ReaderProgress";
 import { ReaderViewport, fitLabels } from "./ReaderViewport";
 import { pageLabel, pagesIn, screenAt } from "./spread";
@@ -177,17 +176,6 @@ export function Viewer({
     panel === "contextDetail";
   const controls = useControls(pinned === "true", contextOpen);
   const [anchor, setAnchor] = useState<MenuAnchor>();
-  const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
-  const [pending, setPending] = useState<number[]>([]);
-  const loading = useCallback((index: number, active: boolean) => {
-    setPending((old) =>
-      active
-        ? [...old, index]
-        : old.includes(index)
-          ? old.filter((p) => p !== index)
-          : old,
-    );
-  }, []);
   const workId = edition?.workId;
   const readWork = useCallback(
     async () =>
@@ -231,9 +219,6 @@ export function Viewer({
   const currentPage = useRef(0);
   // 子页面在布局阶段读取同一次翻页的起点（双页共用），避免重试沿用旧时间。
   const turnStart = useRef<PerfTimer | undefined>(undefined);
-  useLayoutEffect(() => {
-    turnStart.current = undefined;
-  }, [rawPage]);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
   const progress = useRef<Promise<boolean>>(undefined);
 
@@ -255,6 +240,7 @@ export function Viewer({
         );
         setPage(currentPage.current);
         setAds(new Set(known));
+        setLandscapes(new Set());
         setEdition(result);
       } catch (failure) {
         if (active) setError(toIpcError(failure));
@@ -286,6 +272,31 @@ export function Viewer({
   }, []);
 
   const refreshing = useRef(false);
+  const refreshRevision = drawer?.refresh;
+  const lastRevision = useRef(refreshRevision);
+  useEffect(() => {
+    if (lastRevision.current === refreshRevision || !edition) return;
+    lastRevision.current = refreshRevision;
+    if (refreshing.current) return;
+    let active = true;
+    void commands.editionPreview({ editionId }).then(
+      (updated) => {
+        if (!active || refreshing.current || updated.rev === edition.rev)
+          return;
+        setLandscapes(new Set());
+        setEdition(updated);
+        setPage(
+          Math.max(0, Math.min(currentPage.current, updated.pageCount - 1)),
+        );
+      },
+      (failure) => {
+        if (active) report(failure);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [refreshRevision, edition, editionId, report]);
   const [retryRefresh, setRetryRefresh] = useState<() => void>();
   function saveProgress() {
     if (refreshing.current) return;
@@ -431,10 +442,64 @@ export function Viewer({
       ),
     [count, coverAlone, displayLandscapes, spread],
   );
+  const wanted = useMemo(() => {
+    if (!count) return [];
+    if (spread === "single")
+      return [page, page + 1, page + 2, page - 1, page - 2].filter(
+        (index) => index >= 0 && index < count,
+      );
+    const current = locate(page);
+    return [
+      ...pagesIn(current),
+      ...(current.last + 1 < count ? pagesIn(locate(current.last + 1)) : []),
+      ...(current.first > 0 ? pagesIn(locate(current.first - 1)) : []),
+    ];
+  }, [count, locate, page, spread]);
+  const confirmLandscape = useCallback((index: number) => {
+    setLandscapes((known) =>
+      known.has(index) ? known : new Set([...known, index]),
+    );
+  }, []);
+  const waitFrom =
+    edition && checkedEdition !== edition && showAds === "false"
+      ? edition.pageCount - 10
+      : Infinity;
+  const rawWanted = useMemo(
+    () => wanted.map((i) => visible[i]).filter((raw) => raw < waitFrom),
+    [wanted, visible, waitFrom],
+  );
+
   const screen = locate(page);
-  const firstPage = visible[screen.first] ?? 0;
+  const requestedScreen = useMemo(
+    () =>
+      count
+        ? pagesIn({ first: screen.first, last: screen.last }).map(
+            (i) => visible[i],
+          )
+        : [],
+    [count, screen.first, screen.last, visible],
+  );
+  const blocked = requestedScreen.some((raw) => raw >= waitFrom);
+  const load = usePageCache(
+    edition,
+    requestedScreen,
+    rawWanted,
+    confirmLandscape,
+  );
+  const displayedScreen = useDisplayedScreen(
+    edition,
+    requestedScreen,
+    blocked,
+    load,
+    turnStart,
+  );
+  const pictures = displayedScreen.pictures;
+  const firstPage = pictures?.[0]?.page ?? requestedScreen[0] ?? 0;
+  const transitioning = displayedScreen.pending && !!pictures?.length;
+  const pageUnavailable = !pictures?.length;
+
   async function toggleAd() {
-    if (!count || marking) return;
+    if (!count || marking || (pageUnavailable && !blocked)) return;
     dismiss();
     const marked = !ads.has(firstPage);
     setMarking({ page: firstPage, marked });
@@ -467,7 +532,7 @@ export function Viewer({
   const selected = bookmarks.value?.find((item) => item.page === firstPage);
   const [savingBookmark, setSavingBookmark] = useState(false);
   async function toggleBookmark() {
-    if (savingBookmark || !count || !bookmarks.value) return;
+    if (pageUnavailable || savingBookmark || !count || !bookmarks.value) return;
     dismiss();
     setSavingBookmark(true);
     try {
@@ -498,7 +563,7 @@ export function Viewer({
   const result = usePageInfo(
     editionId,
     firstPage,
-    count ? edition?.rev : undefined,
+    !pageUnavailable ? edition?.rev : undefined,
   );
   const image = () =>
     stage.current?.querySelector<HTMLImageElement>(
@@ -515,34 +580,6 @@ export function Viewer({
             value);
     });
   }
-  const wanted = useMemo(() => {
-    if (!count) return [];
-    if (spread === "single")
-      return [page, page + 1, page + 2, page - 1, page - 2].filter(
-        (index) => index >= 0 && index < count,
-      );
-    const current = locate(page);
-    return [
-      ...pagesIn(current),
-      ...(current.last + 1 < count ? pagesIn(locate(current.last + 1)) : []),
-      ...(current.first > 0 ? pagesIn(locate(current.first - 1)) : []),
-    ];
-  }, [count, locate, page, spread]);
-  const confirmLandscape = useCallback((index: number) => {
-    setLandscapes((known) =>
-      known.has(index) ? known : new Set([...known, index]),
-    );
-  }, []);
-  const waitFrom =
-    edition && checkedEdition !== edition && showAds === "false"
-      ? edition.pageCount - 10
-      : Infinity;
-  const rawWanted = useMemo(
-    () => wanted.map((i) => visible[i]).filter((raw) => raw < waitFrom),
-    [wanted, visible, waitFrom],
-  );
-  const load = usePageCache(edition, rawWanted, confirmLandscape);
-
   function go(target: number) {
     if (!count) return;
     const next = Math.max(0, Math.min(count - 1, target));
@@ -751,13 +788,16 @@ export function Viewer({
     (pages) => refreshAfterRemoval(pages, true),
   );
   const adLabel = ads.has(firstPage) ? "取消广告标记" : "标记为广告页";
+  const runFile = (action: Parameters<typeof actions.run>[0]) => {
+    if (!pageUnavailable) void actions.run(action);
+  };
   const fileItems: MenuAction[] = [
     {
       label: "打开所在位置",
-      run: () => void actions.run("reveal"),
+      run: () => runFile("reveal"),
     },
-    { label: "复制图片", run: () => void actions.run("clipboard") },
-    { label: "复制到…", run: () => void actions.run("copy") },
+    { label: "复制图片", run: () => runFile("clipboard") },
+    { label: "复制到…", run: () => runFile("copy") },
   ];
   type ViewOption = MenuAction & { checked: boolean };
   const layoutItems: ViewOption[] = [
@@ -1167,7 +1207,7 @@ export function Viewer({
             onZoom={changeZoom}
             stage={stage}
             fit={fit}
-            first={screen.first}
+            first={firstPage}
             rtl={rtl}
             ready={!!count}
             move={move}
@@ -1191,39 +1231,57 @@ export function Viewer({
               )
             ) : (
               <div
-                key={screen.first}
-                className={`viewer-frame${slideClass}`}
+                className={`viewer-frame${displayedScreen.pending ? "" : slideClass}`}
                 data-rotation={rotate}
               >
                 <div className="viewer-spread">
-                  {pagesIn(screen).map((index) =>
-                    visible[index] >= waitFrom ? null : (
+                  {requestedScreen.length > 0 &&
+                    (pictures?.length
+                      ? pictures
+                      : requestedScreen.map((page) => ({
+                          page,
+                          image: undefined,
+                        }))
+                    ).map(({ page, image }) => (
                       <PageImage
                         turnStart={turnStart}
-                        key={visible[index]}
-                        editionId={editionId}
-                        page={visible[index]}
-                        ad={ads.has(visible[index])}
-                        load={load}
-                        overlay={overlay}
-                        loading={loading}
-                        focusStage={focusStage}
+                        key={page}
+                        image={image}
+                        ad={ads.has(page)}
+                        pending={displayedScreen.pending}
                       />
-                    ),
-                  )}
+                    ))}
                 </div>
               </div>
             )}
           </ReaderViewport>
-          <div className="viewer-overlay" ref={setOverlay}>
-            {(pending.length > 0 ||
-              (count > 0 &&
-                pagesIn(screen).some(
-                  (index) => visible[index] >= waitFrom,
-                ))) && (
-              <p role="status" className="viewer-loading">
-                正在加载页面…
-              </p>
+          <div className="viewer-overlay">
+            {displayedScreen.error ? (
+              <div className="viewer-page-error">
+                <p role="alert">这一页无法显示：{displayedScreen.error}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    focusStage();
+                    displayedScreen.retry();
+                  }}
+                >
+                  重试
+                </button>
+              </div>
+            ) : (
+              displayedScreen.pending &&
+              (transitioning || blocked || displayedScreen.slow) && (
+                <p role="status" className="viewer-loading">
+                  {transitioning
+                    ? "正在加载第 " +
+                      requestedScreen.map((i) => i + 1).join("–") +
+                      " 页… 当前显示第 " +
+                      pictures?.map((p) => p.page + 1).join("–") +
+                      " 页"
+                    : "正在加载页面…"}
+                </p>
+              )
             )}
           </div>
           {!!count && edition && (
@@ -1270,7 +1328,7 @@ export function Viewer({
                 <button
                   type="button"
                   aria-label="打开所在位置"
-                  onClick={() => void actions.run("reveal")}
+                  onClick={() => runFile("reveal")}
                 >
                   <Icon name="folder" />
                   <Hint text="打开所在位置" />
