@@ -2,6 +2,17 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.3.0]
+
+第十六批 · 第三批优化（S003 D13.0 §17，对应工程优化确认单 13–16）：T-P2-056 官方 Rust 插件接口与宿主统一网络权限层 `NetGuard`、T-P2-057 通用多站点关联与单作品多源补标、T-P2-058 可选离线作品数据包。
+
+### 新增
+
+- **官方 Rust 插件第一版与跨媒体预留**：定义统一插件 trait、`WorkKind`（`comic` / `audio` / `video` / `game`）与统一候选/元数据/错误模型；内建 `eh`（E-Hentai）、`chaika`（Chaika / Panda Backup，支持搜索与直查）、`hitomi`（Hitomi，支持编号/链接直查）及 `offline_eh`（本地离线数据包）四个官方来源。
+- **宿主统一网络权限层 `NetGuard`**：集中管控联网总开关（默认关闭）、分源独立启停与优先级排序、HTTPS 强制校验、每源域名白名单与重定向拦截、独立限流与隔离（单源 451 / 429 / 超时不阻塞其他源）、请求超时与可选本地代理（`http://` / `https://`）；设置页「在线标签」组新增来源权限、允许域名展示、排序、超时与代理配置。
+- **通用多站点关联与单作品多源补标**：主库迁移 `0015_multi_source_refs.sql` 将 `work_online_refs` 升级为通用联合主键 `(work_id, provider, external_id)` + `extra_json`（完整迁移既有 E-Hentai 记录），并为 `tag_suggestions` 增加 `source_provider` 来源追溯列；新增 `metadata_refs_list`、`metadata_search`、`metadata_preview`、`metadata_apply` 命令；单作品查找打开时不自动发联网请求，发送前明确展示目标来源、允许域名及待发标题/编号，支持跨源去重（同名不同卷/语言/页数严禁误合并）、五类标签差异预览（新增/已有/已在待确认/已拒绝/不导入）与用户勾选确认导入，重复导入幂等无重复标签。
+- **可选离线作品数据包**：新增独立离线库 `<BENZI_DATA_DIR>/offline_packs/<pack_id>.db`（不随程序打包、不装包不建目录与索引）；支持本地导入 JSON、NDJSON/JSONL、Gzip 压缩 JSON/NDJSON 与只读 SQLite 快照，经临时库完整性校验后原子切换、更新失败自动回退保留旧包；关闭联网总开关且完全断网时仍可通过 `offline_eh` 完成查标补标；设置页新增独立「离线作品数据包」分组，卸载仅删包文件且完整保留已确认的作品标签与关联。
+
 ## [0.2.43]
 
 第十五批 · 第二批优化（S003 D12.0 §16，对应工程优化确认单 10–12）：T-P2-054 CSS 分域迁移与统一标签基础组件、T-P2-055 拆分 `Viewer.tsx` 与 `FilterBar.tsx` 大组件。
