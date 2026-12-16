@@ -34,7 +34,7 @@ fn authorize(
 
 fn identifier(provider: &str, id: &str, extra: Option<&str>) -> Result<String, IpcError> {
     if id.trim().is_empty()
-        || (matches!(provider, "eh" | "chaika" | "hitomi")
+        || (matches!(provider, "eh" | "chaika" | "hitomi" | "offline_eh")
             && !id.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(invalid());
@@ -109,20 +109,24 @@ impl Service {
         let priority: Vec<_> = settings.1.sources.iter().map(|s| s.id.clone()).collect();
         for id in priority.iter().filter(|id| args.providers.contains(id)) {
             let p = authorize(&settings, id, true)?;
-            match p
-                .search(&args.query)
-                .and_then(|r| send(p, r))
-                .and_then(|body| p.candidates(&body))
-            {
+            let result = if p.info().offline {
+                offline_packs::installed(&self.data_dir, id).and_then(|()| {
+                    benzi_core::offline_packs::search(&self.data_dir, id, &args.query, 20)
+                        .map_err(ipc_error)
+                })
+            } else {
+                p.search(&args.query)
+                    .and_then(|r| send(p, r))
+                    .and_then(|body| p.candidates(&body))
+                    .map_err(ipc_error)
+            };
+            match result {
                 Ok(items) => all.extend(items),
-                Err(e) => {
-                    let e = ipc_error(e);
-                    errors.push(SourceErrorDto {
-                        provider: id.clone(),
-                        code: e.code,
-                        message: e.message,
-                    })
-                }
+                Err(e) => errors.push(SourceErrorDto {
+                    provider: id.clone(),
+                    code: e.code,
+                    message: e.message,
+                }),
             }
         }
         let candidates = plugins::rank_candidates(all, &title, pages.filter(|n| *n > 0), &priority)
@@ -167,7 +171,6 @@ impl Service {
             (None, Some(id)) => identifier(&args.provider, &id, args.extra_json.as_deref())?,
             _ => return Err(invalid()),
         };
-        let request = p.lookup(&input).map_err(ipc_error)?;
         let work = WorkId(args.work_id.0);
         let exists = self
             .db
@@ -182,8 +185,15 @@ impl Service {
         if !exists {
             return Err(error(ErrorCode::NotFound));
         }
-        let body = send(p, request).map_err(ipc_error)?;
-        let m = p.metadata(&input, &body).map_err(ipc_error)?;
+        let m = if p.info().offline {
+            offline_packs::installed(&self.data_dir, &args.provider)?;
+            benzi_core::offline_packs::lookup(&self.data_dir, &args.provider, &input)
+                .map_err(ipc_error)?
+        } else {
+            let request = p.lookup(&input).map_err(ipc_error)?;
+            let body = send(p, request).map_err(ipc_error)?;
+            p.metadata(&input, &body).map_err(ipc_error)?
+        };
         let (dict, _) = self.local_vocabulary()?;
         let rows = self
             .db
@@ -229,7 +239,9 @@ impl Service {
             &args.external_id,
             args.extra_json.as_deref(),
         )?;
-        plugin.lookup(&input).map_err(ipc_error)?;
+        if !plugin.info().offline {
+            plugin.lookup(&input).map_err(ipc_error)?;
+        }
         let (dict, _) = self.local_vocabulary()?;
         let reference = online::WorkOnlineRef {
             provider: args.provider,

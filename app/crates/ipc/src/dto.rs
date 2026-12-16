@@ -489,6 +489,13 @@ wire_structs! {
     BackupPreview { created_at: String, version: String, #[ts(type = "number")] works: u64, token: String }
     RestoreBackupArgs { token: String, preferences: UiPreferences }
     BackupStartup { preferences: Option<UiPreferences>, failed: bool }
+    OfflinePackDto {
+        id: String, name: String, installed: bool, version: Option<String>,
+        #[ts(type = "number")] item_count: u64, imported_at: Option<f64>,
+        #[ts(type = "number")] bytes: u64, source_format: Option<String>
+    }
+    OfflinePackArgs { pack_id: String }
+    OfflinePackImportArgs { pack_id: String, path: String }
     PluginToggleDto { id: String, enabled: bool }
     PluginsSetConfigArgs { sources: Vec<PluginToggleDto>, timeout_secs: u32, proxy_url: Option<String> }
     PluginSourceDto {

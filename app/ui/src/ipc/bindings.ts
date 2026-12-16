@@ -173,6 +173,12 @@ export type MetadataTagDiffDto = { rawTag: string, namespace: TagNamespace | nul
 
 export type MetadataTagStatus = "new" | "existing" | "pending" | "rejected" | "skipped";
 
+export type OfflinePackArgs = { packId: string, };
+
+export type OfflinePackDto = { id: string, name: string, installed: boolean, version: string | null, itemCount: number, importedAt: number | null, bytes: number, sourceFormat: string | null, };
+
+export type OfflinePackImportArgs = { packId: string, path: string, };
+
 export type OnlineListArgs = { search: string | null, unmapped: boolean, };
 
 export type OnlineMapArgs = { namespace: string, raw: string, action: string, target: string | null, namespaceOverride: TagNamespace | null, };
@@ -423,6 +429,9 @@ export const commands = {
   tagsUsage: (args: TagsUsageArgs): Promise<TagUsagePage> => call("tags_usage", { args }),
   tagsMerge: (args: TagsMergeArgs): Promise<number> => call("tags_merge", { args }),
   tagsRename: (args: TagsRenameArgs): Promise<TagDto> => call("tags_rename", { args }),
+  offlinePacksList: (): Promise<Array<OfflinePackDto>> => call("offline_packs_list"),
+  offlinePacksImport: (args: OfflinePackImportArgs): Promise<OfflinePackDto> => call("offline_packs_import", { args }),
+  offlinePacksUninstall: (args: OfflinePackArgs): Promise<OfflinePackDto> => call("offline_packs_uninstall", { args }),
   pluginsList: (): Promise<PluginsStateDto> => call("plugins_list"),
   pluginsSetConfig: (args: PluginsSetConfigArgs): Promise<PluginsStateDto> => call("plugins_set_config", { args }),
   onlineSettingsGet: (): Promise<OnlineSettings> => call("online_settings_get"),

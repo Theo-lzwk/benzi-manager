@@ -57,6 +57,7 @@ import {
   type GlossSettings,
   type BackupSettings,
   type PluginsStateDto,
+  type OfflinePackDto,
   type PluginsSetConfigArgs,
   type OnlineSettings,
   type GalleryFetchArgs,
@@ -229,6 +230,17 @@ export function createLibraryMock(
     keep: 7,
     thumbnails: false,
   };
+  const emptyPack: OfflinePackDto = {
+    id: "offline_eh",
+    name: "离线数据包 (E-Hentai)",
+    installed: false,
+    version: null,
+    itemCount: 0,
+    bytes: 0,
+    importedAt: null,
+    sourceFormat: null,
+  };
+  let pack = emptyPack;
   let plugins: PluginsStateDto = {
     onlineEnabled: false,
     timeoutSecs: 15,
@@ -249,13 +261,14 @@ export function createLibraryMock(
         name: "Hitomi",
         allowedHosts: ["ltn.gold-usergeneratedcontent.net"],
       },
+      { id: pack.id, name: pack.name, allowedHosts: [] },
     ].map((p) => ({
       ...p,
       description: p.name,
       supportedKinds: ["comic"],
       supportsSearch: p.id !== "hitomi",
       supportsDirectLookup: true,
-      offline: false,
+      offline: p.id === pack.id,
       enabled: p.id !== "hitomi",
     })),
   };
@@ -1306,7 +1319,8 @@ export function createLibraryMock(
         return refs.get((args as WorkArgs).workId) ?? [];
       case "metadata_search": {
         const { providers, query } = args as MetadataSearchArgs;
-        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        if (!online.enabled && providers.some((id) => id !== pack.id))
+          return fail("online_disabled", "在线标签已关闭");
         return {
           errors: [],
           candidates: plugins.plugins
@@ -1332,7 +1346,8 @@ export function createLibraryMock(
       case "metadata_preview": {
         const { workId, provider, externalId, extraJson, directInput } =
           args as MetadataPreviewArgs;
-        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        if (!online.enabled && provider !== pack.id)
+          return fail("online_disabled", "在线标签已关闭");
         const pending = suggestions
           .get(workId)
           ?.some((t) => t.name === "合成作者");
@@ -1461,6 +1476,22 @@ export function createLibraryMock(
         return null;
       case "backup_startup":
         return { failed: false, preferences: null };
+      case "offline_packs_list":
+        return [pack];
+      case "offline_packs_import":
+        pack = {
+          ...emptyPack,
+          installed: true,
+          version: "v1",
+          itemCount: 2,
+          bytes: 20480,
+          importedAt: Date.now(),
+          sourceFormat: "json",
+        };
+        return pack;
+      case "offline_packs_uninstall":
+        pack = emptyPack;
+        return pack;
       case "plugins_list":
         return { ...plugins, onlineEnabled: online.enabled };
       case "plugins_set_config": {
