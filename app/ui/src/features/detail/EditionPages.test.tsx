@@ -241,14 +241,22 @@ test.each([360, 1500])(
     Object.defineProperty(root, "clientHeight", { value: 600 });
     const expand = await screen.findByRole("button", { name: /显示全部/ });
     const grid = container.querySelector(".preview-grid")!;
+    let gridOffset = 0;
     vi.spyOn(grid, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(0, -root.scrollTop, 472, 0),
+      () => new DOMRect(0, gridOffset - root.scrollTop, 472, 0),
     );
     const nodes = () => grid.querySelectorAll(".page-thumbnail");
     expect(nodes()).toHaveLength(12);
     fireEvent.click(expand);
     expect(nodes()).toHaveLength(28);
     const step = 104 * 1.4 + 38;
+    gridOffset = step * 8;
+    fireEvent.scroll(root);
+    expect(nodes()).toHaveLength(0);
+    expect(parseFloat((grid as HTMLElement).style.paddingBottom)).toBeCloseTo(
+      Math.ceil(pageCount / 4) * step - 8,
+    );
+    gridOffset = 0;
     root.scrollTop = step * 40 + 10;
     fireEvent.scroll(root);
     expect(nodes()).toHaveLength(36);
@@ -281,23 +289,65 @@ test("滚离立即取消，重入后不接受旧结果", async () => {
       disconnect() {}
     },
   );
-  const signals: AbortSignal[] = [];
+  const requests: { signal: AbortSignal; finish: () => void }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn((_src: string, { signal }: { signal: AbortSignal }) => {
-      signals.push(signal);
-      return new Promise(() => {});
+      return new Promise((resolve) =>
+        requests.push({
+          signal,
+          finish: () => resolve({ ok: true, blob: async () => new Blob() }),
+        }),
+      );
     }),
   );
   render(<EditionPages id={1} mode="detail" open={vi.fn()} />);
   await screen.findByRole("button", { name: "打开第 1 页" });
   callbacks[0]([{ isIntersecting: true }]);
   callbacks[0]([{ isIntersecting: false }]);
-  expect(signals[0].aborted).toBe(true);
+  expect(requests[0].signal.aborted).toBe(true);
   callbacks[0]([{ isIntersecting: true }]);
-  await act(async () => {});
-  expect(signals[1].aborted).toBe(false);
+  await act(async () => requests[0].finish());
+  expect(requests[1].signal.aborted).toBe(false);
+  expect(document.querySelector(".page-thumbnail img[src]")).toBeNull();
   expect(document.querySelector("[data-failed]")).toBeNull();
+  await act(async () => requests[1].finish());
+  expect(document.querySelector(".page-thumbnail img[src]")).not.toBeNull();
+});
+
+test("缩略图失败后仍观察卡片，滚回时可以重新加载", async () => {
+  mockIPC(async () => ({ pageCount: 1, rev: "1" }));
+  const observe = vi.fn();
+  let visibility!: (entries: { isIntersecting: boolean }[]) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof visibility) {
+        visibility = callback;
+      }
+      observe = observe;
+      disconnect() {}
+    },
+  );
+  const fetchThumb = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false })
+    .mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(),
+    });
+  vi.stubGlobal("fetch", fetchThumb);
+  render(<EditionPages id={1} mode="summary" open={vi.fn()} />);
+  const card = await screen.findByRole("button", { name: "打开第 1 页" });
+  expect(observe).toHaveBeenCalledWith(card);
+  await act(async () => visibility([{ isIntersecting: true }]));
+  expect(card.querySelector("img[data-failed]")).not.toBeNull();
+  await act(async () => {
+    visibility([{ isIntersecting: false }]);
+    visibility([{ isIntersecting: true }]);
+  });
+  expect(fetchThumb).toHaveBeenCalledTimes(2);
+  expect(card.querySelector("img[src]:not([data-failed])")).not.toBeNull();
 });
 
 test("阅读器暂停期间预加载不推进，关闭后恢复原任务", async () => {

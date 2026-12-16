@@ -23,6 +23,7 @@ function Thumbnail({
   index,
   ad,
   open,
+  inReader,
 }: {
   src: string;
   size?: number;
@@ -30,6 +31,7 @@ function Thumbnail({
   index: number;
   ad?: boolean;
   open?: (page: number) => void;
+  inReader?: boolean;
 }) {
   const ref = useRef<HTMLImageElement>(null);
   useLayoutEffect(() => {
@@ -45,7 +47,10 @@ function Thumbnail({
       if (!active || request) return;
       const started = perfStart();
       image.removeAttribute("data-failed");
-      const ticket = acquireThumb({ src, size, workId });
+      const ticket = acquireThumb(
+        { src, size, workId },
+        inReader ? "reader" : "visible",
+      );
       request = ticket;
       void request.result.then(
         (url) => {
@@ -67,7 +72,7 @@ function Thumbnail({
         ? null
         : new IntersectionObserver(
             (entries) => {
-              if (entries[entries.length - 1].isIntersecting) load();
+              if (entries.at(-1)?.isIntersecting) load();
               else {
                 request?.release();
                 request = undefined;
@@ -77,7 +82,8 @@ function Thumbnail({
             },
             { rootMargin: "200px 0px" },
           );
-    if (observer) observer.observe(image);
+    // 失败提示会隐藏 img，继续观察位置稳定的卡片才能在滚回时重试。
+    if (observer) observer.observe(image.parentElement ?? image);
     else load();
     return () => {
       active = false;
@@ -86,7 +92,7 @@ function Thumbnail({
       request?.release();
       image.removeAttribute("src");
     };
-  }, [src, size, workId]);
+  }, [src, size, workId, inReader]);
   if (open)
     return (
       <button
@@ -127,6 +133,7 @@ interface PagesProps {
   sync?: (el: HTMLDivElement) => void;
   preloadSeconds?: number;
   refresh?: number;
+  inReader?: boolean;
 }
 
 function PreviewGrid({
@@ -139,6 +146,7 @@ function PreviewGrid({
   preloadSeconds = 0,
   refresh,
   enteredAt,
+  inReader,
 }: PagesProps & { edition: OpenEditionResult; enteredAt: number }) {
   const [expanded, setExpanded] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
@@ -314,8 +322,10 @@ function PreviewGrid({
   }, [mode, preloadSeconds, count, thumb, enteredAt, edition.workId]);
 
   const rows = Math.ceil(count / columns);
-  const first = Math.min(start, rows) * columns;
+  const firstRow = Math.min(start, rows);
+  const first = firstRow * columns;
   const limit = Math.min(count, end * columns);
+  const mounted = Math.max(0, limit - first);
   const collapsed = !expanded && count > columns * 3;
   return (
     <div
@@ -324,13 +334,17 @@ function PreviewGrid({
         gap,
         gridAutoRows: step - gap,
         overflowAnchor: "none",
-        paddingTop: expanded ? Math.min(start, rows) * step : 0,
-        paddingBottom: expanded ? Math.max(0, rows - end) * step : 0,
+        paddingTop: expanded
+          ? Math.min(firstRow * step, Math.max(0, rows * step - gap))
+          : 0,
+        paddingBottom: expanded
+          ? Math.max(0, (rows - end) * step - (mounted ? 0 : gap))
+          : 0,
         gridTemplateColumns: "repeat(" + columns + ", minmax(0, 1fr))",
       }}
       className={"preview-grid " + mode + "-grid"}
     >
-      {Array.from({ length: Math.max(0, limit - first) }, (_, i) => {
+      {Array.from({ length: mounted }, (_, i) => {
         const index = first + i;
         return (
           <Thumbnail
@@ -338,6 +352,7 @@ function PreviewGrid({
             index={index}
             ad={ads?.has(index)}
             open={open}
+            inReader={inReader}
             {...thumb(index)}
           />
         );

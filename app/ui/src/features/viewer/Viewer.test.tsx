@@ -15,6 +15,7 @@ import {
   type IpcError,
   type ProgressArgs,
 } from "../../ipc";
+import { buildPerfSummary, resetPerfStats } from "../../state/perfDiag";
 import { writeUiPref } from "../../state/uiPrefs";
 import { LibraryStore } from "../../state/libraryStore";
 import { createRef } from "react";
@@ -43,6 +44,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  writeUiPref("diag.perfEnabled", "false");
+  resetPerfStats();
   writeUiPref("reader.direction", "ltr");
 });
 
@@ -241,6 +244,27 @@ test("末尾页最多等两秒，迟到的检查仍会隐藏广告", async () =>
   expect(screen.queryByText("正在检查广告页…")).toBeNull();
   await act(async () => finish([12]));
   expect(screen.getByText("[12/12]")).toBeTruthy();
+});
+
+test("末尾广告检查阻塞翻页时，呈现计时包含检查等待", async () => {
+  vi.useFakeTimers();
+  writeUiPref("diag.perfEnabled", "true");
+  let finish!: (pages: number[]) => void;
+  const check = new Promise<number[]>((resolve) => {
+    finish = resolve;
+  });
+  await open(0, null, 20, false, false, false, [], check);
+  resetPerfStats();
+  press("End");
+  expect(screen.getByRole("img", { name: "第 1 页" })).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(JSON.parse(buildPerfSummary()).displayMs.count).toBe(0);
+  await act(async () => finish([]));
+  expect(screen.getByRole("img", { name: "第 20 页" })).toBeTruthy();
+  expect(JSON.parse(buildPerfSummary()).displayMs).toMatchObject({
+    count: 1,
+    max: 500,
+  });
 });
 
 test("标记命令返回前即隐藏当前页，不等待末尾检查", async () => {
@@ -1708,10 +1732,12 @@ test("快速连翻后反向，过时解码不能覆盖最终双页，整屏同�
   expect(pages()).toEqual(["第 4 页", "第 5 页"]);
   await act(async () => pending.get(6)!());
   expect(pages()).toEqual(["第 6 页", "第 7 页"]);
-  await act(async () => pending.get(8)!());
-  expect(pages()).toEqual(["第 6 页", "第 7 页"]);
+  const stale = requests.find((img) => img.src === pageUrl(editionId, 8, rev));
+  expect(stale).toBeDefined();
   await act(async () => press("End"));
   expect(screen.getByText("[20/20]")).toBeTruthy();
+  expect(stale?.getAttribute("src")).toBeNull();
+  await act(async () => pending.get(8)!());
   expect(pages()).toEqual(["第 20 页"]);
 });
 

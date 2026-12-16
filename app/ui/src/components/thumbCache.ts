@@ -21,6 +21,7 @@ interface Pending {
   controller?: AbortController;
   thumb: Thumb;
   visible: number;
+  inReader: number;
   queued: PerfTimer | undefined;
   resolve: (url: string) => void;
   reject: (error: unknown) => void;
@@ -138,20 +139,20 @@ export function setThumbLoadingPaused(value: boolean) {
     return;
   }
   for (const entry of pending.values()) {
+    if (entry.inReader) continue;
     interrupt(entry);
     entry.queued = perfStart();
   }
 }
 
 function pump() {
-  if (paused) return;
   const jobs = [...pending.entries()];
   let slots = concurrency - jobs.filter(([, job]) => job.controller).length;
   for (const [key, job] of jobs.sort(
     ([, a], [, b]) => Number(b.visible > 0) - Number(a.visible > 0),
   )) {
     if (!slots) break;
-    if (job.controller) continue;
+    if (job.controller || (paused && !job.inReader)) continue;
     slots--;
     const controller = new AbortController();
     job.controller = controller;
@@ -180,7 +181,7 @@ function pump() {
 
 export function acquireThumb(
   thumb: Thumb,
-  priority: "visible" | "preload" = "visible",
+  priority: "visible" | "preload" | "reader" = "visible",
 ) {
   const { src, size, workId } = thumb;
   const key = JSON.stringify([workId, src, size]);
@@ -208,19 +209,33 @@ export function acquireThumb(
       reject,
       users: 0,
       visible: 0,
+      inReader: 0,
       queued: perfStart(),
     };
     pending.set(key, request);
   }
   const entry = request;
   entry.users++;
-  if (priority === "visible") entry.visible++;
+  if (priority !== "preload") entry.visible++;
+  if (priority === "reader") entry.inReader++;
   pump();
   return {
     result: entry.result,
     release() {
-      if (priority === "visible") entry.visible--;
+      if (priority !== "preload") entry.visible--;
+      if (priority === "reader") entry.inReader--;
       if (--entry.users === 0 && pending.get(key) === entry) cancel(key, entry);
+      else if (
+        paused &&
+        priority === "reader" &&
+        !entry.inReader &&
+        entry.controller &&
+        pending.get(key) === entry
+      ) {
+        interrupt(entry);
+        entry.queued = perfStart();
+        void Promise.resolve().then(pump);
+      }
       if (!cacheEnabled) discard(key);
     },
   };

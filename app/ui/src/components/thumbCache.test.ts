@@ -200,3 +200,38 @@ test("共享四个名额，可见页插队，暂停取消在途，恢复仅重�
   );
   expect(active.size).toBe(0);
 });
+
+test("阅读器内摘要仍可加载，离开后仅保留暂停的底层订阅", async () => {
+  const requests: { src: string; signal: AbortSignal; finish: () => void }[] =
+    [];
+  vi.stubGlobal(
+    "fetch",
+    (src: string, { signal }: { signal: AbortSignal }) =>
+      new Promise((resolve) =>
+        requests.push({
+          src,
+          signal,
+          finish: () => resolve({ ok: true, blob: async () => new Blob() }),
+        }),
+      ),
+  );
+  const detail = acquireThumb(page(0));
+  setThumbLoadingPaused(true);
+  const preload = acquireThumb(page(1), "preload");
+  expect(requests).toHaveLength(1);
+  expect(requests[0].signal.aborted).toBe(true);
+  const readerSummary = acquireThumb(page(0), "reader");
+  expect(readerSummary.result).toBe(detail.result);
+  expect(requests).toHaveLength(2);
+  expect(requests[1].src).toBe(page(0).src);
+  readerSummary.release();
+  expect(requests[1].signal.aborted).toBe(true);
+  expect(requests).toHaveLength(2);
+  setThumbLoadingPaused(false);
+  expect(requests.slice(2).map(({ src }) => src)).toEqual([
+    page(0).src,
+    page(1).src,
+  ]);
+  requests.forEach(({ finish }) => finish());
+  await Promise.all([detail.result, preload.result]);
+});
