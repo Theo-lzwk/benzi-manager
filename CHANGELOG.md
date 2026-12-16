@@ -2,6 +2,20 @@
 
 本文件采用 [Keep a Changelog](https://keepachangelog.com/) 格式。
 
+## [0.2.43]
+
+第十五批 · 第二批优化（S003 D12.0 §16，对应工程优化确认单 10–12）：T-P2-054 CSS 分域迁移与统一标签基础组件、T-P2-055 拆分 `Viewer.tsx` 与 `FilterBar.tsx` 大组件。
+
+### 改动
+
+- **CSS 分域迁移**：`App.css` 精简为 8 条按确定层叠顺序排列的 `@import`（`base` / `shell` / `components` / `library` / `detail` / `suggestions` / `settings` / `pages`）；新增 `styles/loadCss.mjs` 递归防环展开入口样式，升级布局测试并以深浅主题 51 个代表元素核对计算样式零视觉回归。
+- **统一标签基础组件**：新增 `components/TagChip.tsx`，统一只读标签、可移除标签（作品、筛选条件、搜索条件）与待确认建议标签的基础结构、对称 SVG 关闭图标、换行与键盘焦点，严格隔离筛选移除与作品标签删除语义。
+- **高改动大组件拆分**：`Viewer.tsx`（1,564 → 472 行）拆分为 `useReaderPages`、`useReaderAds`、`useReaderProgress`、`useReaderActions`、`useViewerWindow`、`ViewerMenus`、`ViewerToolbar` 7 个模块并补独立过渡测试；`FilterBar.tsx` 拆出 `ActiveFilters.tsx`（含搜索条件块）与 `FacetPicker.tsx`。不改变现有外观、路由与交互行为。
+
+### 修复
+
+- 修复详情页标签输入框连续退格删除自动标签时绕过确认框以及乐观更新进行中可能重复触发的问题。
+
 ## [0.2.42]
 
 第十四批 · 第一批优化（S003 D11.0 §15，对应工程优化确认单 01–09）：T-P2-050 轻量性能诊断与筛选移除图标、T-P2-051 后端页缩略图缓存与目录索引复用、T-P2-052 详情页共享队列与按行虚拟化及阅读器过渡、T-P2-053 广告页标记身份证明与重扫一致性。
