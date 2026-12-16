@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod naming;
 pub mod online;
 pub mod pages;
+pub mod plugins;
 pub mod protocol;
 pub mod query;
 pub mod scan;

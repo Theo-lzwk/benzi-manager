@@ -56,6 +56,8 @@ import {
   type TagAliasDeleteArgs,
   type GlossSettings,
   type BackupSettings,
+  type PluginsStateDto,
+  type PluginsSetConfigArgs,
   type OnlineSettings,
   type GalleryFetchArgs,
   type GallerySearchArgs,
@@ -222,6 +224,36 @@ export function createLibraryMock(
     intervalDays: 0,
     keep: 7,
     thumbnails: false,
+  };
+  let plugins: PluginsStateDto = {
+    onlineEnabled: false,
+    timeoutSecs: 15,
+    proxyUrl: null,
+    plugins: [
+      {
+        id: "eh",
+        name: "E-Hentai",
+        allowedHosts: ["e-hentai.org", "api.e-hentai.org"],
+      },
+      {
+        id: "chaika",
+        name: "Chaika / Panda Backup",
+        allowedHosts: ["panda.chaika.moe"],
+      },
+      {
+        id: "hitomi",
+        name: "Hitomi",
+        allowedHosts: ["ltn.gold-usergeneratedcontent.net"],
+      },
+    ].map((p) => ({
+      ...p,
+      description: p.name,
+      supportedKinds: ["comic"],
+      supportsSearch: p.id !== "hitomi",
+      supportsDirectLookup: true,
+      offline: false,
+      enabled: p.id !== "hitomi",
+    })),
   };
   let online: OnlineSettings = {
     enabled: false,
@@ -1266,7 +1298,11 @@ export function createLibraryMock(
       }
 
       case "gallery_search":
-        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        if (
+          !online.enabled ||
+          !plugins.plugins.some((p) => p.id === "eh" && p.enabled)
+        )
+          return fail("online_disabled", "在线标签已关闭");
         return [
           {
             title: (args as GallerySearchArgs).query,
@@ -1278,7 +1314,11 @@ export function createLibraryMock(
           },
         ];
       case "gallery_fetch": {
-        if (!online.enabled) return fail("online_disabled", "在线标签已关闭");
+        if (
+          !online.enabled ||
+          !plugins.plugins.some((p) => p.id === "eh" && p.enabled)
+        )
+          return fail("online_disabled", "在线标签已关闭");
         const { workId, link } = args as GalleryFetchArgs;
         if (link === null && !galleries.has(workId)) return false;
         if (
@@ -1329,6 +1369,24 @@ export function createLibraryMock(
         return null;
       case "backup_startup":
         return { failed: false, preferences: null };
+      case "plugins_list":
+        return { ...plugins, onlineEnabled: online.enabled };
+      case "plugins_set_config": {
+        const { sources, timeoutSecs, proxyUrl } = args as PluginsSetConfigArgs;
+        const remaining = new Map(plugins.plugins.map((p) => [p.id, p]));
+        const ordered = sources.flatMap((s) => {
+          const p = remaining.get(s.id);
+          remaining.delete(s.id);
+          return p ? [{ ...p, enabled: s.enabled }] : [];
+        });
+        plugins = {
+          onlineEnabled: online.enabled,
+          timeoutSecs,
+          proxyUrl,
+          plugins: [...ordered, ...remaining.values()],
+        };
+        return plugins;
+      }
       case "online_settings_get":
         return online;
       case "online_settings_set":

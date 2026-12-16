@@ -1,6 +1,6 @@
 import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
 import { SettingsSearch } from "./SettingsSearch";
-import { useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { displayPath } from "../components/displays";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import {
@@ -24,6 +24,8 @@ import {
 } from "../state/uiPrefs";
 import { useResource } from "../state/useResource";
 import { BackupSettingsGroup } from "./BackupSettingsGroup";
+import { createPortal } from "react-dom";
+import type { PluginsStateDto } from "../ipc";
 import { OnlineSettingsGroup } from "./OnlineSettingsGroup";
 import { BackendSettings } from "./BackendSettings";
 import { readSettings } from "./settingsStorage";
@@ -416,7 +418,7 @@ export function SettingsPage({
             description="非全屏阅读时使用阅读器顶栏控制窗口"
           />
         </SettingsGroup>
-        <OnlineSettingsGroup />
+        <OnlinePermissions />
         <BackupSettingsGroup />
         {settings.value ? (
           <BackendSettings initial={settings.value} logs={logs} />
@@ -504,5 +506,188 @@ export function SettingsPage({
         />
       )}
     </section>
+  );
+}
+
+// 将来源控件挂到原有在线标签折叠面板，沿用它的搜索、展开状态和总开关。
+function OnlinePermissions() {
+  const resource = useResource(commands.pluginsList);
+  const [panel, setPanel] = useState<Element | null>(null);
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    setPanel(node?.querySelector(".settings-group-body") ?? null);
+  }, []);
+  return (
+    <div className="online-permissions" ref={attach}>
+      <OnlineSettingsGroup />
+      {panel &&
+        createPortal(
+          resource.value ? (
+            <PluginEditor
+              initial={resource.value}
+              onSave={(saved) => resource.update(() => saved)}
+            />
+          ) : resource.error ? (
+            <button onClick={resource.reload}>重试读取来源</button>
+          ) : null,
+          panel,
+        )}
+    </div>
+  );
+}
+
+function validProxy(value: string) {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return (
+      /^https?:\/\/[^/\s]/i.test(value) &&
+      !/[\s\\?#]/.test(value) &&
+      !!url.hostname &&
+      !url.username &&
+      !url.password &&
+      url.pathname === "/" &&
+      url.port !== "0"
+    );
+  } catch {
+    return false;
+  }
+}
+function PluginEditor({
+  initial,
+  onSave,
+}: {
+  initial: PluginsStateDto;
+  onSave: (state: PluginsStateDto) => void;
+}) {
+  const [sources, setSources] = useState(initial.plugins);
+  const [timeout, setTimeoutValue] = useState(String(initial.timeoutSecs));
+  const [proxy, setProxy] = useState(initial.proxyUrl ?? "");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const { report } = useFeedback();
+  const seconds = Number(timeout);
+  const invalid =
+    !Number.isInteger(seconds) || seconds < 5 || seconds > 60
+      ? "请求超时须为 5 到 60 秒的整数"
+      : !validProxy(proxy.trim())
+        ? "代理地址须为 HTTP 或 HTTPS 地址，例如 http://127.0.0.1:8080"
+        : "";
+  function move(index: number, delta: number) {
+    const next = [...sources];
+    const [item] = next.splice(index, 1);
+    next.splice(index + delta, 0, item);
+    setSources(next);
+    setMessage("");
+  }
+  async function save() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const saved = await commands.pluginsSetConfig({
+        sources: sources.map(({ id, enabled }) => ({ id, enabled })),
+        timeoutSecs: seconds,
+        proxyUrl: proxy.trim() || null,
+      });
+      setSources(saved.plugins);
+      setTimeoutValue(String(saved.timeoutSecs));
+      setProxy(saved.proxyUrl ?? "");
+      onSave(saved);
+      setMessage("来源设置已保存");
+    } catch (e) {
+      report(e);
+      setMessage("保存失败，请检查来源设置后重试");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <fieldset className="plugin-editor" disabled={busy}>
+      <legend>来源权限与优先级</legend>
+      <p className="plugin-offline">已关闭联网，不会向任何来源发请求</p>
+      {sources.map((p, i) => (
+        <SettingsRow
+          key={p.id}
+          title={p.name}
+          description={
+            <>
+              <span className="plugin-capabilities">
+                {p.supportsSearch && <span>搜索</span>}
+                {p.supportsDirectLookup && <span>直查</span>}
+              </span>
+              允许域名 · {p.allowedHosts.join("、")}
+            </>
+          }
+        >
+          <SettingsSwitch
+            label={p.name}
+            checked={p.enabled}
+            onChange={(enabled) => {
+              setSources(
+                sources.map((s) => (s.id === p.id ? { ...s, enabled } : s)),
+              );
+              setMessage("");
+            }}
+          />
+          <button
+            type="button"
+            aria-label={"上移 " + p.name}
+            disabled={i === 0}
+            onClick={() => move(i, -1)}
+          >
+            上移
+          </button>
+          <button
+            type="button"
+            aria-label={"下移 " + p.name}
+            disabled={i === sources.length - 1}
+            onClick={() => move(i, 1)}
+          >
+            下移
+          </button>
+        </SettingsRow>
+      ))}
+      <SettingsRow
+        title="请求超时（秒）"
+        description="5 到 60 秒"
+        htmlFor="plugin-timeout"
+      >
+        <input
+          id="plugin-timeout"
+          type="number"
+          min={5}
+          max={60}
+          value={timeout}
+          onChange={(e) => {
+            setTimeoutValue(e.target.value);
+            setMessage("");
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow
+        title="本地代理地址"
+        description="支持 HTTP 或 HTTPS，留空直连"
+        htmlFor="plugin-proxy"
+      >
+        <input
+          id="plugin-proxy"
+          placeholder="http://127.0.0.1:8080"
+          value={proxy}
+          onChange={(e) => {
+            setProxy(e.target.value);
+            setMessage("");
+          }}
+        />
+      </SettingsRow>
+      <div className="plugin-save">
+        {invalid ? (
+          <span role="alert">{invalid}</span>
+        ) : (
+          <span role="status">{message}</span>
+        )}
+        <button type="button" disabled={!!invalid} onClick={() => void save()}>
+          保存来源设置
+        </button>
+      </div>
+    </fieldset>
   );
 }
