@@ -53,6 +53,10 @@ impl Plugin for Eh {
         {
             return Err(RateLimited);
         }
+        // 保留旧画廊 IPC 的状态映射，gdata 的逐条错误仍由详情解析处理。
+        if status == 404 {
+            return Err(Network);
+        }
         check_status(status)
     }
     fn metadata(&self, input: &str, body: &str) -> ResultOf<PluginMetadata> {
