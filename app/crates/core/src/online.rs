@@ -497,6 +497,17 @@ pub fn preview(
     raw_tags: &[String],
     dict: &Dictionary,
 ) -> Result<Vec<TagDiff>, DbError> {
+    preview_with_limits(conn, work, provider, raw_tags, dict, false)
+}
+
+fn preview_with_limits(
+    conn: &Connection,
+    work: WorkId,
+    provider: &str,
+    raw_tags: &[String],
+    dict: &Dictionary,
+    count_blocked: bool,
+) -> Result<Vec<TagDiff>, DbError> {
     let opts = settings(conn)?;
     let classifier = Classifier::load(conn, dict)?;
     let aliases = tag_aliases::Aliases::load(conn)?;
@@ -518,6 +529,7 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
         }
     }
     let mut ranked = Vec::new();
+    let mut skipped = Vec::new();
     let mut result = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for tag in raw_tags {
@@ -529,19 +541,19 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
 
         let (target, name, count, alias) = match classifier.classify(ns, raw).target {
             Target::Skip(reason) => {
-                let n = namespace(ns, raw);
-                if seen.insert((n, normalize(raw).trim().to_owned())) {
-                    result.push(TagDiff {
+                skipped.push((
+                    ns,
+                    TagDiff {
                         provider: provider.into(),
                         raw_tag: tag.clone(),
-                        namespace: n,
+                        namespace: namespace(ns, raw),
                         name: raw.into(),
                         status: "skipped",
                         reason,
                         default_selected: false,
                         online_alias: None,
-                    });
-                }
+                    },
+                ));
                 continue;
             }
             Target::Existing(id) => {
@@ -583,16 +595,20 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
     let (mut chars, mut content) = (0, 0usize);
     for (_, n, name, alias, tag) in ranked {
         let key = suggestions::comparison_key(n, &name);
-        if !seen.insert((Some(n), key.clone())) {
+        if !seen.insert((n, key.clone())) {
             continue;
         }
-        let (status, reason) = match states.get(&(n, key)).map(String::as_str) {
+        let state = states.get(&(n, key)).map(String::as_str);
+        // 旧批量上限按候选位置计算，避免重试时逐次导入上限之后的标签。
+        if count_blocked || state.is_none() {
+            chars += usize::from(n == Ns::Character);
+            content += usize::from(n == Ns::Content);
+        }
+        let (status, reason) = match state {
             Some("existing") => ("existing", "已有标签"),
             Some("pending") => ("pending", "已在待确认"),
             Some(_) => ("rejected", "曾被拒绝或手动移除"),
             None => {
-                chars += usize::from(n == Ns::Character);
-                content += usize::from(n == Ns::Content);
                 let reason = if n == Ns::Character && chars > 10 {
                     "超出角色标签上限"
                 } else if n == Ns::Content
@@ -617,6 +633,20 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
             online_alias: alias,
         });
     }
+    // 单条原始标签的跳过偏好不应遮住同一目标的其他可导入标签。
+    let mut unsupported = std::collections::HashSet::new();
+    result.extend(
+        skipped
+            .into_iter()
+            .filter(|(source_ns, tag)| {
+                if let Some(ns) = tag.namespace {
+                    seen.insert((ns, suggestions::comparison_key(ns, &tag.name)))
+                } else {
+                    unsupported.insert((*source_ns, normalize(&tag.name).trim().to_owned()))
+                }
+            })
+            .map(|(_, tag)| tag),
+    );
     Ok(result)
 }
 
@@ -629,7 +659,7 @@ pub fn apply(
     dict: &Dictionary,
     defaults_only: bool,
 ) -> Result<(u64, suggestions::Accepted), DbError> {
-    let items = preview(tx, work, &reference.provider, raw_tags, dict)?
+    let items = preview_with_limits(tx, work, &reference.provider, raw_tags, dict, defaults_only)?
         .into_iter()
         .filter(|t| t.status == "new" && (!defaults_only || t.default_selected))
         .filter_map(|t| Some((t.namespace?, t.name, t.online_alias)))

@@ -120,6 +120,7 @@ fn preview_is_read_only_and_confirm_is_idempotent() {
             [veto],
         )?;
         online::set(tx, "other", "ignored", "skip", None, 1)?;
+        online::set(tx, "cosplayer", "first", "skip", None, 1)?;
         let mut r = WorkOnlineRef {
             provider: "chaika".into(),
             external_id: "2".into(),
@@ -130,6 +131,7 @@ fn preview_is_read_only_and_confirm_is_idempotent() {
             "artist:alias",
             "artist:veto",
             "other:ignored",
+            "cosplayer:first",
             "artist:first",
             "artist:FIRST",
             "artist:second",
@@ -144,27 +146,57 @@ fn preview_is_read_only_and_confirm_is_idempotent() {
         assert_eq!(status("artist:veto"), "rejected");
         assert_eq!(status("other:ignored"), "skipped");
         assert_eq!(status("artist:first"), "new");
-        assert_eq!(online::apply(tx, w, &r, &raw[..5], &d, false)?.0, 1);
+        assert_eq!(online::apply(tx, w, &r, &raw[..6], &d, false)?.0, 1);
         let pending = suggestions::for_work(tx, w)?;
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].name, "first");
         assert_eq!(pending[0].source_provider.as_deref(), Some("chaika"));
         assert_eq!(
-            online::preview(tx, w, "hitomi", &raw[3..4], &d)?[0].status,
+            online::preview(tx, w, "hitomi", &raw[4..5], &d)?[0].status,
             "pending"
         );
         for p in ["chaika", "hitomi"] {
             r.provider = p.into();
-            assert_eq!(online::apply(tx, w, &r, &raw[..5], &d, false)?.0, 0);
+            assert_eq!(online::apply(tx, w, &r, &raw[..6], &d, false)?.0, 0);
         }
         suggestions::reject(tx, &[pending[0].id], 2)?;
         assert_eq!(
-            online::preview(tx, w, "eh", &raw[3..4], &d)?[0].status,
+            online::preview(tx, w, "eh", &raw[4..5], &d)?[0].status,
             "rejected"
         );
-        assert_eq!(online::apply(tx, w, &r, &raw[..5], &d, false)?.0, 0);
+        assert_eq!(online::apply(tx, w, &r, &raw[..6], &d, false)?.0, 0);
         assert!(suggestions::for_work(tx, w)?.is_empty());
         assert_eq!(online::list_work_refs(tx, w)?.len(), 2);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn legacy_import_keeps_its_default_limit_on_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(tmp.path()).unwrap();
+    db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO works(id,title,title_norm,created_at,updated_at)
+             VALUES(1,'合成','合成',0,0)",
+        )?;
+        let mut opts = online::settings(tx)?;
+        opts.enabled = true;
+        opts.content_limit = 5;
+        online::save_settings(tx, &opts, 1)?;
+        let work = WorkId(1);
+        let gallery = online::Gallery {
+            gid: 123,
+            token: "abcdef1234".into(),
+        };
+        let tags = ["a", "b", "c", "d", "e", "f"].map(|letter| format!("other:synthetic {letter}"));
+        let dict = Dictionary::default();
+        online::import(tx, work, &gallery, &tags, &dict, 1)?;
+        online::import(tx, work, &gallery, &tags, &dict, 2)?;
+        let pending = suggestions::for_work(tx, work)?;
+        assert_eq!(pending.len(), 5);
+        assert!(!pending.iter().any(|item| item.name == "synthetic f"));
         Ok(())
     })
     .unwrap();
