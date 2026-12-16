@@ -89,12 +89,14 @@ impl ProtocolContext for Context {
             index,
             width,
         };
-        let bytes = self.0.page_thumbs.get(key, || {
-            if Instant::now() >= deadline {
-                return Err(ErrorCode::Timeout);
-            }
-            self.page(location, index, deadline)
-        })?;
+        // 请求自身的截止时间不能成为同键任务的共享结果。
+        if Instant::now() >= deadline {
+            return Err(ErrorCode::Timeout);
+        }
+        let bytes = self
+            .0
+            .page_thumbs
+            .get(key, || read_page(location, index, &self.0.catalogs))?;
         Ok((bytes, rev))
     }
 
@@ -104,11 +106,19 @@ impl ProtocolContext for Context {
         index: u32,
         _: Instant,
     ) -> Result<PageBytes, ErrorCode> {
-        pages::read_page_cached(location, index, &self.0.catalogs).map_err(|e| match e {
-            PageError::OutOfRange => ErrorCode::InvalidArgument,
-            other => other.code(),
-        })
+        read_page(location, index, &self.0.catalogs)
     }
+}
+
+fn read_page(
+    location: &EditionLocation,
+    index: u32,
+    catalogs: &pages::CatalogCache,
+) -> Result<PageBytes, ErrorCode> {
+    pages::read_page_cached(location, index, catalogs).map_err(|e| match e {
+        PageError::OutOfRange => ErrorCode::InvalidArgument,
+        other => other.code(),
+    })
 }
 
 pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {

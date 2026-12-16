@@ -607,6 +607,36 @@ fn thumb_grammar() {
     }
 }
 
+#[test]
+fn queued_thumbnail_times_out_without_blocking_original_page() {
+    let (_dir, ctx) = Fake::new();
+    let handler = ProtocolHandler::new(2).unwrap();
+    let deadline = Instant::now() + TOTAL_TIMEOUT;
+    let limit = *handler.thumb_slots.available.lock().unwrap();
+    let slots: Vec<_> = (0..limit)
+        .map(|_| handler.thumb_slots.take(deadline).unwrap())
+        .collect();
+    let thumb = parse("GET", "benzi://localhost/thumb/1/1/128?v=a").unwrap();
+    let excess = handler.handle_until(
+        thumb.clone(),
+        &ctx,
+        Instant::now() + Duration::from_millis(50),
+        COVER_TIMEOUT,
+    );
+    assert_error(excess, 503, ErrorCode::Timeout);
+    assert!(ctx.page_calls.lock().unwrap().is_empty());
+
+    let page = parse("GET", "benzi://localhost/page/1/0?v=a").unwrap();
+    let response = handler.handle(page, &ctx);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, PNG);
+    assert_eq!(*ctx.page_calls.lock().unwrap(), [0]);
+
+    drop(slots);
+    assert_error(handler.handle(thumb, &ctx), 404, ErrorCode::CorruptFile);
+    assert_eq!(*ctx.page_calls.lock().unwrap(), [0, 1]);
+}
+
 fn synthetic_png(seed: u8) -> Vec<u8> {
     let image = image::RgbImage::from_fn(1200, 1600, |x, y| image::Rgb([x as u8, y as u8, seed]));
     let mut buf = std::io::Cursor::new(Vec::new());

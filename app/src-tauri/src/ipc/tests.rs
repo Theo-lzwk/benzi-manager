@@ -1784,6 +1784,21 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
             .contains(&("Cache-Control".into(), cache.into())));
     };
     thumb(&reading.rev, "public, max-age=31536000, immutable");
+    let core_edition = benzi_core::db::repo::EditionId(edition.0);
+    let (_, source) = service.edition_now(core_edition).unwrap().unwrap();
+    let location = service.edition_location(&source).unwrap();
+    assert_eq!(
+        protocol::ProtocolContext::page_thumb(
+            &context,
+            &source,
+            &location,
+            core_edition,
+            0,
+            192,
+            Instant::now(),
+        ),
+        Err(benzi_core::error::ErrorCode::Timeout)
+    );
     let cover_url = format!(
         "http://benzi.localhost/cover/{}?v={}",
         edition.0, ready[0].cover_rev
