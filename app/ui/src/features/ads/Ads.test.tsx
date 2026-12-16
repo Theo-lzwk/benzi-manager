@@ -85,9 +85,8 @@ test("广告设置管理指纹、检查队列、原样传递 JSON", async () => 
   expect(invoke).toHaveBeenCalledWith("ads_enable", {
     args: { enabled: false, qr: false },
   });
-  expect(screen.getByText("示例组")).toBeTruthy();
-  expect(screen.getByText(/命中 3 次/)).toBeTruthy();
-  expect(screen.getByAltText("样例页")).toBeTruthy();
+  expect(screen.queryByText("示例组")).toBeNull();
+  expect(screen.queryByAltText("样例页")).toBeNull();
   const run = async (name: string) =>
     act(async () => fireEvent.click(screen.getByRole("button", { name })));
   await run("检查全部作品");
@@ -97,7 +96,16 @@ test("广告设置管理指纹、检查队列、原样传递 JSON", async () => 
   await run("导出指纹库");
   expect(click).toHaveBeenCalled();
   expect(await (blob.mock.calls[0][0] as Blob).text()).toBe(json);
+  await run("显示更多");
+  const dialog = screen.getByRole("dialog", { name: "广告页指纹库" });
+  expect(dialog.contains(screen.getByText("示例组"))).toBe(true);
+  expect(dialog.contains(screen.getByText(/命中 3 次/))).toBe(true);
+  expect(dialog.contains(screen.getByAltText("样例页"))).toBe(true);
   await run("删除");
+  expect(screen.getByText("指纹库（0）")).toBeTruthy();
+  expect(screen.getByText("暂无指纹")).toBeTruthy();
+  await run("关闭");
+  expect(dialog.isConnected).toBe(false);
   expect(invoke).toHaveBeenCalledWith("ads_delete", { args: { id: 7 } });
   expect(screen.queryByText("示例组")).toBeNull();
   await act(async () =>

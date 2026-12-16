@@ -593,7 +593,7 @@
   border-radius: var(--radius);
 }
 :is(.library-page, .home-page) .tile-title {
-  line-height: var(--title-line);
+  line-height: 16px;
   min-height: calc(2 * var(--title-line));
 }
 :is(.library-page, .home-page)[data-full-titles="true"] .tile-title {
@@ -606,25 +606,7 @@
   -webkit-line-clamp: 3;
   white-space: normal;
   overflow-wrap: anywhere;
-  line-height: var(--title-line);
-}
-/* 只有带注音的标题加大行距，首行上方留 4px 给注音，其他标题不变。 */
-:is(.library-page, .home-page) .tile-title:has(.title-gloss),
-.library-page[data-full-titles="true"] .row-title:has(.title-gloss) {
-  line-height: var(--title-line);
-  padding-top: 4px;
-  /* 被截掉的下一行的注音会伸进最后一行的下行距，裁掉这 4px。 */
-  clip-path: inset(0 0 4px 0);
-}
-:is(.library-page, .home-page) .tile-title:not(:has(.title-gloss)),
-.library-page[data-full-titles="true"] .row-title:not(:has(.title-gloss)) {
   line-height: 16px;
-}
-:where(.library-page) .row-title:has(.title-gloss) {
-  padding-top: 8px;
-}
-.library-page .row-title .gloss-note {
-  bottom: calc(100% - 0.45em);
 }
 @media (max-width: 750px) {
   .library-page {
