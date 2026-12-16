@@ -1,0 +1,181 @@
+/* 让绝对定位的辅助文字随设置页滚动，避免撑高文档。 */
+.settings-page {
+  position: relative;
+}
+.settings-page .page-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  max-width: 920px;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+}
+.settings-page .page-heading input {
+  width: 240px;
+}
+.settings-page:has(input[type="search"]:not(:placeholder-shown)) > button,
+:where(.settings-page) .settings-results [hidden] {
+  display: none;
+}
+:where(.settings-page)
+  .settings-results
+  .settings-field[data-matched-options]::after {
+  content: attr(data-matched-options);
+  font-size: 13px;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.settings-page ::highlight(settings-match) {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.settings-page .settings-group-toggle:disabled {
+  opacity: 1;
+  cursor: default;
+}
+:where(.settings-page) .settings-group {
+  max-width: 920px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  border: 0;
+  background: var(--panel);
+  background: color-mix(in srgb, var(--bg) 95%, var(--text));
+}
+.settings-page .settings-group-toggle {
+  background: transparent;
+}
+.settings-page .settings-field:hover,
+.settings-page .settings-group-toggle:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+:where(.settings-page) .settings-group-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-12);
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  text-align: start;
+  white-space: normal;
+  font-size: 15px;
+}
+:where(.settings-page) .settings-group-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+}
+:where(.settings-page) .settings-group-chevron {
+  transform: rotate(-90deg);
+  color: var(--text-dim);
+}
+:where(.settings-page)
+  .settings-group-toggle[aria-expanded="true"]
+  .settings-group-chevron {
+  transform: none;
+}
+:where(.settings-page) .settings-group-copy,
+:where(.settings-page) .settings-field-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+:where(.settings-page) .settings-group-description,
+:where(.settings-page) .settings-field-copy p {
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 400;
+}
+:where(.settings-page) .settings-group-body {
+  padding: 0 12px 12px;
+}
+:where(.settings-page) .settings-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+}
+:where(.settings-page) .settings-field + .settings-field {
+  margin-top: 12px;
+}
+:where(.settings-page) .settings-field-copy {
+  flex: 1 1 13rem;
+  overflow-wrap: anywhere;
+}
+:where(.settings-page) .settings-field-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  position: relative;
+  max-width: 100%;
+  margin-inline-start: auto;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+:where(.settings-page) .settings-field-control input:not([type="radio"]),
+:where(.settings-page) .settings-field-control select {
+  width: 8rem;
+  max-width: 100%;
+}
+
+:where(.settings-page) .pref-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  justify-content: flex-end;
+}
+:where(.settings-page) .pref-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+:where(.settings-page) .pref-options input {
+  min-height: 0;
+  margin: 0;
+}
+:where(.settings-page) .pref-options label:has(:checked) {
+  border-color: var(--accent-ink);
+  background: var(--surface);
+}
+:where(.settings-page) .setting-saved {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 100%;
+  pointer-events: none;
+  color: var(--good);
+  font-size: 12px;
+  animation: setting-saved 1.5s forwards;
+}
+@keyframes setting-saved {
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+:where(.settings-page) .settings-hearts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+:where(.settings-page) .settings-hearts .heart {
+  width: 16px;
+  height: 16px;
+}
+:where(.settings-page) .settings-field p[role="alert"] {
+  margin-top: 4px;
+}
