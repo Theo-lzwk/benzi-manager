@@ -411,7 +411,7 @@ impl Gallery {
 pub fn remembered(conn: &Connection, work: WorkId) -> Result<Option<Gallery>, DbError> {
     Ok(conn
         .query_row(
-            "SELECT gid,token FROM work_online_refs WHERE work_id=?1 AND site='eh'",
+            "SELECT CAST(external_id AS INTEGER),json_extract(extra_json,'$.token') FROM work_online_refs WHERE work_id=?1 AND provider='eh' ORDER BY fetched_at DESC,external_id LIMIT 1",
             [work],
             |r| {
                 Ok(Gallery {
@@ -436,19 +436,116 @@ pub fn import(
     if !opts.enabled {
         return Err(DbError::InvalidArgument("在线标签已关闭"));
     }
-    let classifier = Classifier::load(tx, dict)?;
+    let reference = WorkOnlineRef {
+        provider: "eh".into(),
+        external_id: gallery.gid.to_string(),
+        extra_json: Some(serde_json::json!({"token":gallery.token}).to_string()),
+        fetched_at: now,
+    };
+    Ok(apply(tx, work, &reference, raw_tags, dict, true)?.1)
+}
+#[derive(Debug, Clone)]
+pub struct WorkOnlineRef {
+    pub provider: String,
+    pub external_id: String,
+    pub extra_json: Option<String>,
+    pub fetched_at: i64,
+}
+/// 列出全部关联。
+pub fn list_work_refs(conn: &Connection, work: WorkId) -> Result<Vec<WorkOnlineRef>, DbError> {
+    let mut stmt=conn.prepare("SELECT provider,external_id,extra_json,fetched_at FROM work_online_refs WHERE work_id=?1 ORDER BY fetched_at DESC,provider,external_id")?;
+    let rows = stmt.query_map([work], |r| {
+        Ok(WorkOnlineRef {
+            provider: r.get(0)?,
+            external_id: r.get(1)?,
+            extra_json: r.get(2)?,
+            fetched_at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+/// 只刷新指定的来源和编号。
+pub fn upsert_work_ref(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    provider: &str,
+    external_id: &str,
+    extra_json: Option<&str>,
+    now: i64,
+) -> Result<(), DbError> {
+    tx.execute("INSERT INTO work_online_refs(work_id,provider,external_id,extra_json,fetched_at) VALUES(?1,?2,?3,?4,?5)
+ON CONFLICT(work_id,provider,external_id) DO UPDATE SET extra_json=excluded.extra_json,fetched_at=excluded.fetched_at",params![work,provider,external_id,extra_json,now])?;
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct TagDiff {
+    pub provider: String,
+    pub raw_tag: String,
+    pub namespace: Option<Ns>,
+    pub name: String,
+    pub status: &'static str,
+    pub reason: &'static str,
+    pub default_selected: bool,
+    pub online_alias: Option<String>,
+}
+/// 只读计算差异，按本地标签和别名归一后应用默认上限。
+pub fn preview(
+    conn: &Connection,
+    work: WorkId,
+    provider: &str,
+    raw_tags: &[String],
+    dict: &Dictionary,
+) -> Result<Vec<TagDiff>, DbError> {
+    let opts = settings(conn)?;
+    let classifier = Classifier::load(conn, dict)?;
+    let aliases = tag_aliases::Aliases::load(conn)?;
+    let mut states = HashMap::new();
+    let mut stmt=conn.prepare("SELECT namespace,name,'existing' FROM work_tags JOIN tags ON tags.id=tag_id WHERE work_id=?1
+UNION ALL SELECT namespace,name,'rejected' FROM tag_vetoes JOIN tags ON tags.id=tag_id WHERE work_id=?1
+UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
+    let mut rows = stmt.query([work])?;
+    while let Some(r) = rows.next()? {
+        let (ns, name, state): (Ns, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let mut put = |n: Ns, s: &str| {
+            states
+                .entry((n, suggestions::comparison_key(n, s)))
+                .or_insert_with(|| state.clone());
+        };
+        put(ns, &name);
+        if let Some((n, s)) = aliases.resolve_tag(ns, &name) {
+            put(n, s);
+        }
+    }
     let mut ranked = Vec::new();
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for tag in raw_tags {
         let (ns, raw) = tag.split_once(':').unwrap_or(("temp", tag));
         let (ns, raw) = (ns.trim(), raw.trim());
         if raw.is_empty() {
             continue;
         }
-        record(tx, ns, raw, true)?;
+
         let (target, name, count, alias) = match classifier.classify(ns, raw).target {
-            Target::Skip(_) => continue,
+            Target::Skip(reason) => {
+                let n = namespace(ns, raw);
+                if seen.insert((n, normalize(raw).trim().to_owned())) {
+                    result.push(TagDiff {
+                        provider: provider.into(),
+                        raw_tag: tag.clone(),
+                        namespace: n,
+                        name: raw.into(),
+                        status: "skipped",
+                        reason,
+                        default_selected: false,
+                        online_alias: None,
+                    });
+                }
+                continue;
+            }
             Target::Existing(id) => {
-                let t = tags::get(tx, id)?;
+                let t = tags::get(conn, id)?;
                 (t.namespace, t.name, t.work_count, None)
             }
             Target::New {
@@ -475,32 +572,81 @@ pub fn import(
         } else {
             (3, 0)
         };
-        ranked.push((rank, (target, name, alias)));
+
+        let (target, name) = aliases
+            .resolve_tag(target, &name)
+            .map(|(n, s)| (n, s.to_owned()))
+            .unwrap_or((target, name));
+        ranked.push((rank, target, name, alias, tag));
     }
     ranked.sort_by_key(|x| x.0);
-    let mut seen = std::collections::HashSet::new();
     let (mut chars, mut content) = (0, 0usize);
-    let items = ranked
+    for (_, n, name, alias, tag) in ranked {
+        let key = suggestions::comparison_key(n, &name);
+        if !seen.insert((Some(n), key.clone())) {
+            continue;
+        }
+        let (status, reason) = match states.get(&(n, key)).map(String::as_str) {
+            Some("existing") => ("existing", "已有标签"),
+            Some("pending") => ("pending", "已在待确认"),
+            Some(_) => ("rejected", "曾被拒绝或手动移除"),
+            None => {
+                chars += usize::from(n == Ns::Character);
+                content += usize::from(n == Ns::Content);
+                let reason = if n == Ns::Character && chars > 10 {
+                    "超出角色标签上限"
+                } else if n == Ns::Content
+                    && opts.content_limit > 0
+                    && content > usize::from(opts.content_limit)
+                {
+                    "超出内容标签上限"
+                } else {
+                    ""
+                };
+                ("new", reason)
+            }
+        };
+        result.push(TagDiff {
+            provider: provider.into(),
+            raw_tag: tag.clone(),
+            namespace: Some(n),
+            name,
+            status,
+            reason,
+            default_selected: status == "new" && reason.is_empty(),
+            online_alias: alias,
+        });
+    }
+    Ok(result)
+}
+
+/// 写事务中重算差异，批量只选默认项，手动确认可选超限项。
+pub fn apply(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    reference: &WorkOnlineRef,
+    raw_tags: &[String],
+    dict: &Dictionary,
+    defaults_only: bool,
+) -> Result<(u64, suggestions::Accepted), DbError> {
+    let items = preview(tx, work, &reference.provider, raw_tags, dict)?
         .into_iter()
-        .map(|x| x.1)
-        .filter(|(ns, name, _)| {
-            if !seen.insert((ns.as_str(), normalize(name).trim().to_owned())) {
-                return false;
-            }
-            match ns {
-                Ns::Character => {
-                    chars += 1;
-                    chars <= 10
-                }
-                Ns::Content => {
-                    content += 1;
-                    opts.content_limit == 0 || content <= usize::from(opts.content_limit)
-                }
-                _ => true,
-            }
-        })
+        .filter(|t| t.status == "new" && (!defaults_only || t.default_selected))
+        .filter_map(|t| Some((t.namespace?, t.name, t.online_alias)))
         .collect();
-    tx.execute("INSERT INTO work_online_refs(work_id,site,gid,token,fetched_at) VALUES(?1,'eh',?2,?3,?4)
-    ON CONFLICT(work_id) DO UPDATE SET gid=excluded.gid,token=excluded.token,fetched_at=excluded.fetched_at",params![work,gallery.gid,gallery.token,now])?;
-    suggestions::add_online(tx, work, items, now)
+    for tag in raw_tags {
+        let (ns, raw) = tag.split_once(':').unwrap_or(("temp", tag));
+        if !raw.trim().is_empty() {
+            record(tx, ns.trim(), raw.trim(), true)?;
+        }
+    }
+    upsert_work_ref(
+        tx,
+        work,
+        &reference.provider,
+        &reference.external_id,
+        reference.extra_json.as_deref(),
+        reference.fetched_at,
+    )?;
+    suggestions::add_online(tx, work, &reference.provider, items, reference.fetched_at)
 }

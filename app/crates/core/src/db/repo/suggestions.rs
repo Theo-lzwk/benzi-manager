@@ -16,6 +16,7 @@ pub struct Item {
     pub name: String,
     pub confidence: f64,
     pub origin: naming::Origin,
+    pub source_provider: Option<String>,
 }
 
 /// 一件作品的待确认建议与封面信息。
@@ -115,13 +116,14 @@ fn item(row: &Row<'_>, start: usize) -> rusqlite::Result<Item> {
         name: row.get(start + 2)?,
         confidence: row.get(start + 3)?,
         origin,
+        source_provider: row.get(start + 5)?,
     })
 }
 
 /// 读取单件作品的全部待确认建议。
 pub fn for_work(conn: &Connection, work: WorkId) -> Result<Vec<Item>, DbError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id,namespace,name,confidence,origin FROM tag_suggestions
+        "SELECT id,namespace,name,confidence,origin,source_provider FROM tag_suggestions
          WHERE work_id=?1 AND state='pending' ORDER BY namespace,name_norm",
     )?;
     let items = stmt.query_map([work], |row| item(row, 0))?;
@@ -155,7 +157,7 @@ pub fn list(
         " GROUP BY work_id ORDER BY work_id DESC LIMIT ?4
          )
          SELECT w.id,w.title,e.id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,
-                s.id,s.namespace,s.name,s.confidence,s.origin
+                s.id,s.namespace,s.name,s.confidence,s.origin,s.source_provider
          FROM page p CROSS JOIN works w ON w.id=p.work_id
          LEFT JOIN editions e ON e.id=(
            SELECT id FROM editions WHERE work_id=w.id ORDER BY id LIMIT 1
@@ -207,7 +209,7 @@ pub fn list(
     Ok(Page { works, next })
 }
 
-fn comparison_key(namespace: TagNamespace, name: &str) -> String {
+pub(crate) fn comparison_key(namespace: TagNamespace, name: &str) -> String {
     let name = naming::canonical_tag(namespace, name).unwrap_or(name);
     if namespace == TagNamespace::Ip {
         naming::ip_key(name)
@@ -562,9 +564,11 @@ pub fn reject(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<u64, DbErro
 pub(crate) fn add_online(
     tx: &Transaction<'_>,
     work: WorkId,
+    provider: &str,
     items: Vec<(TagNamespace, String, Option<String>)>,
     now: i64,
-) -> Result<Accepted, DbError> {
+) -> Result<(u64, Accepted), DbError> {
+    let mut inserted = 0;
     let aliases = Aliases::load(tx)?;
     let mut blocked = blocked_keys(tx, work, &aliases)?;
     let mut stmt = tx.prepare("SELECT namespace,name FROM tag_suggestions WHERE work_id=?1")?;
@@ -584,11 +588,12 @@ pub(crate) fn add_online(
         } else {
             0.9
         };
-        tx.execute("INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at,online_alias)
-        VALUES(?1,?2,?3,?4,?5,'online',?6,?6,?7)",params![work,ns,name,normalize(&name).trim(),confidence,now,alias])?;
+        tx.execute("INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at,online_alias,source_provider)
+        VALUES(?1,?2,?3,?4,?5,'online',?6,?6,?7,?8)",params![work,ns,name,normalize(&name).trim(),confidence,now,alias,provider])?;
+        inserted += 1;
         if auto.contains(&ns) {
             ids.push(tx.last_insert_rowid())
         }
     }
-    accept(tx, &ids, now)
+    Ok((inserted, accept(tx, &ids, now)?))
 }
