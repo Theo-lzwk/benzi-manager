@@ -3958,3 +3958,53 @@ fn online_dictionary_and_mapping_round_trip() {
     assert_eq!(aliases.len(), 1);
     assert_eq!(aliases[0].pattern, "synthetic blue");
 }
+
+#[test]
+fn plugin_config_round_trip_and_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_app, window) = open_app(tmp.path());
+    let defaults = call::<Value>(&window, "plugins_list", json!({}));
+    assert_eq!(defaults["onlineEnabled"], false);
+    assert_eq!(defaults["timeoutSecs"], 15);
+    assert_eq!(defaults["plugins"][0]["id"], "eh");
+    assert_eq!(defaults["plugins"][2]["enabled"], false);
+    for (secs, url) in [
+        (4, ""),
+        (61, ""),
+        (15, "file:///tmp"),
+        (15, "https://"),
+        (15, "http:///bad"),
+        (15, "socks5://localhost:5"),
+        (15, "https://proxy.invalid/path"),
+        (15, "broken"),
+    ] {
+        assert_eq!(
+            fail(
+                &window,
+                "plugins_set_config",
+                json!({"args":{"sources":[],"timeoutSecs":secs,"proxyUrl":url}})
+            ),
+            benzi_ipc::ErrorCode::InvalidArgument
+        );
+    }
+    assert_eq!(call::<Value>(&window, "plugins_list", json!({})), defaults);
+    let args = json!({"sources":[{"id":"hitomi","enabled":true},{"id":"unknown","enabled":true},{"id":"eh","enabled":false},{"id":"eh","enabled":true}],"timeoutSecs":60,"proxyUrl":" http://127.0.0.1:8888 "});
+    let result = call::<Value>(&window, "plugins_set_config", json!({"args":args}));
+    assert_eq!(result["plugins"].as_array().unwrap().len(), 3);
+    assert_eq!(result["plugins"][0]["id"], "hitomi");
+    assert_eq!(result["plugins"][1]["enabled"], false);
+    assert_eq!(result["plugins"][2]["id"], "chaika");
+    assert_eq!(result["plugins"][2]["supportedKinds"], json!(["comic"]));
+    assert_eq!(result["timeoutSecs"], 60);
+    assert_eq!(result["proxyUrl"], "http://127.0.0.1:8888");
+    assert_eq!(call::<Value>(&window, "plugins_list", json!({})), result);
+    call::<OnlineSettings>(
+        &window,
+        "online_settings_set",
+        json!({"args":{"enabled":true,"newTagName":"zh","contentLimit":10}}),
+    );
+    assert_eq!(
+        call::<Value>(&window, "plugins_list", json!({}))["onlineEnabled"],
+        true
+    );
+}

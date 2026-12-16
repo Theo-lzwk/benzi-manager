@@ -177,6 +177,14 @@ export type PauseArgs = { paused: boolean, };
 
 export type PhaseProgress = { phase: JobPhase, queued: number, running: number, done: number, failed: number, };
 
+export type PluginSourceDto = { id: string, name: string, description: string, supportedKinds: Array<string>, allowedHosts: Array<string>, supportsSearch: boolean, supportsDirectLookup: boolean, offline: boolean, enabled: boolean, };
+
+export type PluginToggleDto = { id: string, enabled: boolean, };
+
+export type PluginsSetConfigArgs = { sources: Array<PluginToggleDto>, timeoutSecs: number, proxyUrl: string | null, };
+
+export type PluginsStateDto = { onlineEnabled: boolean, timeoutSecs: number, proxyUrl: string | null, plugins: Array<PluginSourceDto>, };
+
 export type ProgressArgs = { editionId: EditionId, page: number, };
 
 export type RatingCount = { bucket: number | null, count: number, };
@@ -389,6 +397,8 @@ export const commands = {
   tagsUsage: (args: TagsUsageArgs): Promise<TagUsagePage> => call("tags_usage", { args }),
   tagsMerge: (args: TagsMergeArgs): Promise<number> => call("tags_merge", { args }),
   tagsRename: (args: TagsRenameArgs): Promise<TagDto> => call("tags_rename", { args }),
+  pluginsList: (): Promise<PluginsStateDto> => call("plugins_list"),
+  pluginsSetConfig: (args: PluginsSetConfigArgs): Promise<PluginsStateDto> => call("plugins_set_config", { args }),
   onlineSettingsGet: (): Promise<OnlineSettings> => call("online_settings_get"),
   onlineSettingsSet: (args: OnlineSettings): Promise<OnlineSettings> => call("online_settings_set", { args }),
   ehtagStatus: (): Promise<EhtagStatus> => call("ehtag_status"),

@@ -61,6 +61,10 @@ fn dto_json_round_trips_match_wire_fixtures() {
         BackupPreview,
         RestoreBackupArgs,
         BackupStartup,
+        PluginToggleDto,
+        PluginsSetConfigArgs,
+        PluginSourceDto,
+        PluginsStateDto,
         OnlineSettings,
         GallerySearchArgs,
         GalleryFetchArgs,
@@ -248,7 +252,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 107);
+    assert_eq!(COMMANDS.len(), 109);
     assert_eq!(EVENTS.len(), 11);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -277,6 +281,8 @@ fn command_and_event_names_are_unique() {
         "tags_usage",
         "tags_merge",
         "tags_rename",
+        "plugins_list",
+        "plugins_set_config",
         "online_settings_get",
         "online_settings_set",
         "ehtag_status",

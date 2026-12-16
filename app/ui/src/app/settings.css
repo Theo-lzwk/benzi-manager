@@ -179,3 +179,45 @@
 :where(.settings-page) .settings-field p[role="alert"] {
   margin-top: 4px;
 }
+
+.online-permissions {
+  display: contents;
+}
+.plugin-editor {
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  padding: var(--space-12);
+  margin: 0;
+}
+.plugin-editor legend {
+  font-weight: 600;
+}
+.plugin-editor .settings-field-copy {
+  overflow-wrap: anywhere;
+}
+.plugin-capabilities {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0;
+}
+.plugin-capabilities span {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+  font-size: 12px;
+}
+.plugin-save {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-12);
+  padding-top: var(--space-12);
+}
+.settings-group-body:has(
+    > .settings-field:first-child [role="switch"][aria-checked="true"]
+  )
+  .plugin-offline {
+  display: none;
+}
