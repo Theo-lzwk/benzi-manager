@@ -74,6 +74,7 @@ impl Service {
         let location = self.edition_location(&source)?;
         let raw = read_raw_page(&location, page, PageRead::Full).map_err(|e| error(e.code()))?;
         let hash = thumbs::page_hash(&raw.bytes).map_err(|e| error(e.code()))?;
+        let page_hash = ads::page_content_hash(&raw.bytes);
         let related = ads::related(&self.db, &self.thumbs, id).map_err(database)?;
         let pages = self
             .db
@@ -85,7 +86,7 @@ impl Service {
                 {
                     return Err(DbError::Conflict("读取广告页期间版本已变化"));
                 }
-                let pages = ads::mark(tx, id, page, hash)?;
+                let pages = ads::mark(tx, id, page, hash, &raw.name, &page_hash)?;
                 ads::enqueue_related(tx, id, &related)?;
                 Ok(pages)
             })

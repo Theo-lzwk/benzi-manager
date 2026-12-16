@@ -10,7 +10,7 @@ use crate::{
     },
     error::{DbError, ErrorCode},
     jobs::{now_ms, JobContext, JobError, JobKind, JobResource, JobSpec, JobTarget},
-    pages::{read_raw_page, EditionLocation, PageRead},
+    pages::{read_raw_page, EditionLocation, PageError, PageRead},
     thumbs::{
         cover_rev,
         render::{dhash, page_rgb},
@@ -126,16 +126,28 @@ fn remember(
     Ok(tx.last_insert_rowid())
 }
 
+/// 用原始页字节校验身份，与用于相似匹配的感知指纹分开。
+pub fn page_content_hash(bytes: &[u8]) -> String {
+    format!("{:016x}", twox_hash::XxHash3_64::oneshot(bytes))
+}
+
 /// 手工标记会覆盖此前对此页的否决。
-pub fn mark(tx: &Transaction, id: EditionId, page: u32, hash: i64) -> Result<Vec<u32>, DbError> {
+pub fn mark(
+    tx: &Transaction,
+    id: EditionId,
+    page: u32,
+    hash: i64,
+    name: &str,
+    content_hash: &str,
+) -> Result<Vec<u32>, DbError> {
     let signature = remember(tx, hash, group(tx, id)?, Some(id), Some(page))?;
     tx.execute(
         "DELETE FROM page_marks WHERE edition_id=?1 AND page_index=?2",
         params![id, page],
     )?;
     tx.execute(
-        "INSERT INTO page_marks VALUES(?1,?2,'ad','manual',?3,?4,NULL)",
-        params![id, page, now_ms(), signature],
+        "INSERT INTO page_marks VALUES(?1,?2,'ad','manual',?3,?4,NULL,?5,?6)",
+        params![id, page, now_ms(), signature, name, content_hash],
     )?;
     tx.execute("UPDATE editions SET ad_rev=NULL WHERE id=?1", [id])?;
     pages(tx, id)
@@ -143,7 +155,7 @@ pub fn mark(tx: &Transaction, id: EditionId, page: u32, hash: i64) -> Result<Vec
 
 /// 取消人工决定，或永久否决此页的自动判断。
 pub fn unmark(tx: &Transaction, id: EditionId, page: u32) -> Result<Vec<u32>, DbError> {
-    tx.execute("INSERT OR IGNORE INTO page_marks SELECT edition_id,page_index,'not_ad','manual',?3,NULL,NULL FROM page_marks
+    tx.execute("INSERT OR IGNORE INTO page_marks SELECT edition_id,page_index,'not_ad','manual',?3,NULL,NULL,page_name,page_hash FROM page_marks
     WHERE edition_id=?1 AND page_index=?2 AND kind='ad' AND source='auto'",params![id,page,now_ms()])?;
     tx.execute(
         "DELETE FROM page_marks WHERE edition_id=?1 AND page_index=?2 AND kind='ad'",
@@ -327,6 +339,7 @@ struct Rules {
     qr: bool,
     signatures: Vec<(i64, i64)>,
     manual: BTreeMap<u32, bool>,
+    identities: BTreeMap<u32, (String, String)>,
 }
 impl Rules {
     fn load(conn: &Connection, id: EditionId) -> Result<Self, DbError> {
@@ -336,9 +349,19 @@ impl Rules {
             )?
             .query_map([group(conn, id)?], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let manual=conn.prepare("SELECT page_index,kind='ad' FROM page_marks WHERE edition_id=?1 AND source='manual'")?
-        .query_map([id],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut manual = BTreeMap::new();
+        let mut identities = BTreeMap::new();
+        let mut stmt=conn.prepare("SELECT page_index,kind='ad',page_name,page_hash FROM page_marks WHERE edition_id=?1 AND source='manual'")?;
+        let mut rows = stmt.query([id])?;
+        while let Some(row) = rows.next()? {
+            let p = row.get(0)?;
+            manual.insert(p, row.get(1)?);
+            if let (Some(name), Some(hash)) = (row.get(2)?, row.get(3)?) {
+                identities.insert(p, (name, hash));
+            }
+        }
         Ok(Self {
+            identities,
             qr: qr_enabled(conn)?,
             signatures,
             manual,
@@ -399,11 +422,32 @@ pub fn check(
     let first = count.min(3);
     let tail = first.max(count.saturating_sub(10))..count;
     let rules = db.read(|conn| Rules::load(conn, id))?;
+    // 即使版本修订号相同也要复核人工决定，包括首尾探测范围之外的页。
+    let mut manual = rules.manual.clone();
+    for (&p, (name, hash)) in &rules.identities {
+        if ctx.is_some_and(JobContext::is_cancelled) {
+            return Err(JobError::Code(ErrorCode::Cancelled));
+        }
+        let stale = if p >= count {
+            true
+        } else {
+            match read_raw_page(location, p, PageRead::Full) {
+                Ok(raw) => raw.name != *name || page_content_hash(&raw.bytes) != *hash,
+                Err(PageError::OutOfRange) => true,
+                // 无法核实人工决定时保留原有状态，避免它为连续规则提供证据。
+                Err(e) => return Err(JobError::Code(e.code())),
+            }
+        };
+        if stale {
+            manual.remove(&p);
+        }
+    }
     use std::hash::{Hash, Hasher};
     let mut key = twox_hash::XxHash3_64::new();
     rules.hash(&mut key);
     let checked = format!("{rev}:{:016x}", key.finish());
     if ctx.is_none()
+        && manual == rules.manual
         && db.read(|conn| {
             Ok(conn.query_row(
                 "SELECT ad_rev IS ?2 FROM editions WHERE id=?1",
@@ -416,23 +460,27 @@ pub fn check(
     }
     let cached = thumbs.read(|conn| {
         let mut stmt = conn.prepare_cached(
-            "SELECT page_index, hash, starts_z, qr FROM page_hashes
-             WHERE edition_id=?1 AND rev=?2 AND starts_z IS NOT NULL",
+            "SELECT page_index, hash, starts_z, qr, rev FROM page_hashes
+             WHERE edition_id=?1 AND starts_z IS NOT NULL",
         )?;
-        let rows = stmt.query_map(params![id, rev], |r| {
+        let rows = stmt.query_map([id], |r| {
             Ok((
                 r.get(0)?,
-                Evidence {
-                    hash: r.get(1)?,
-                    z: r.get(2)?,
-                    qr: r.get(3)?,
-                },
+                (
+                    r.get::<_, String>(4)?,
+                    Evidence {
+                        hash: r.get(1)?,
+                        z: r.get(2)?,
+                        qr: r.get(3)?,
+                    },
+                ),
             ))
         })?;
-        Ok(rows.collect::<rusqlite::Result<BTreeMap<u32, Evidence>>>()?)
+        Ok(rows.collect::<rusqlite::Result<BTreeMap<u32, _>>>()?)
     })?;
     let mut hits = Hits::new();
     let mut fresh = Vec::new();
+    let mut identities = BTreeMap::new();
     let mut failure = None;
     let mut unreadable = Vec::new();
     let mut names = false;
@@ -441,7 +489,7 @@ pub fn check(
         if ctx.is_some_and(JobContext::is_cancelled) {
             return Err(JobError::Code(ErrorCode::Cancelled));
         }
-        let probe = p >= first && normal < 3 && !rules.manual.contains_key(&p);
+        let probe = p >= first && normal < 3 && !manual.contains_key(&p);
         let need_qr = |e: Evidence| {
             probe
                 && rules.qr
@@ -449,54 +497,55 @@ pub fn check(
                 && !(names && e.z)
                 && rules.signature(e.hash).is_none()
         };
-        let evidence = if let Some(e) = cached.get(&p).copied().filter(|e| !need_qr(*e)) {
-            e
-        } else {
-            let raw = read_raw_page(location, p, PageRead::Full).map_err(|e| e.code());
-            let decoded = raw.and_then(|raw| {
-                let image = page_rgb(&raw.bytes).map_err(|e| e.code())?;
+        // 只复用同一页字节和文件名对应的识别结果，避免给旧命中补上新图的证明。
+        let decoded = read_raw_page(location, p, PageRead::Full)
+            .map_err(|e| e.code())
+            .and_then(|raw| {
+                let hash = page_content_hash(&raw.bytes);
                 let z = raw
                     .name
                     .rsplit(['/', '\\'])
                     .next()
                     .is_some_and(|s| s.starts_with(['z', 'Z']));
-                Ok((image, z))
-            });
-            let (image, z) = match decoded {
-                Ok(v) => v,
-                Err(code) => {
-                    failure = Some(code);
-                    unreadable.push(p);
-                    // 早停后仍读指纹，解码失败不能重新开启探测。人工否决无需解码。
-                    if p >= first && normal < 3 {
-                        if rules.manual.get(&p) == Some(&false) {
-                            normal += 1;
-                        } else {
-                            normal = 0;
-                        }
-                    }
-                    continue;
+                let page_rev = format!("{rev}:{hash}:{z}");
+                identities.insert(p, (raw.name, hash));
+                if let Some((_, e)) = cached
+                    .get(&p)
+                    .filter(|(r, e)| r == &page_rev && !need_qr(*e))
+                {
+                    return Ok(*e);
                 }
-            };
-            let hash = cached.get(&p).map_or_else(
-                || {
-                    dhash(image::DynamicImage::ImageLuma8(image::imageops::grayscale(
-                        &image,
-                    )))
-                },
-                |e| e.hash,
-            );
-            let mut e = Evidence { hash, z, qr: None };
-            if need_qr(e) {
-                e.qr = Some(qr::detect(&image))
+                let image = page_rgb(&raw.bytes).map_err(|e| e.code())?;
+                let hash = dhash(image::DynamicImage::ImageLuma8(image::imageops::grayscale(
+                    &image,
+                )));
+                let mut e = Evidence { hash, z, qr: None };
+                if need_qr(e) {
+                    e.qr = Some(qr::detect(&image));
+                }
+                fresh.push((p, page_rev, e));
+                Ok(e)
+            });
+        let evidence = match decoded {
+            Ok(v) => v,
+            Err(code) => {
+                failure = Some(code);
+                unreadable.push(p);
+                // 早停后仍读指纹，解码失败不能重新开启探测。人工否决无需解码。
+                if p >= first && normal < 3 {
+                    if manual.get(&p) == Some(&false) {
+                        normal += 1;
+                    } else {
+                        normal = 0;
+                    }
+                }
+                continue;
             }
-            fresh.push((p, e));
-            e
         };
         if p == 0 {
             names = !evidence.z;
         }
-        if !rules.manual.contains_key(&p) {
+        if !manual.contains_key(&p) {
             if let Some(sig) = rules.signature(evidence.hash) {
                 hits.insert(p, ("signature", Some(sig)));
             } else if probe && names && evidence.z {
@@ -506,8 +555,7 @@ pub fn check(
             }
         }
         if p >= first && normal < 3 {
-            if rules
-                .manual
+            if manual
                 .get(&p)
                 .copied()
                 .unwrap_or_else(|| hits.contains_key(&p))
@@ -518,14 +566,14 @@ pub fn check(
             }
         }
     }
-    runs(tail, &rules.manual, &mut hits);
+    runs(tail, &manual, &mut hits);
     if !fresh.is_empty() {
         thumbs.write(move |tx| {
             let mut stmt = tx.prepare_cached(
                 "INSERT OR REPLACE INTO page_hashes(edition_id,page_index,rev,hash,starts_z,qr)
                  VALUES(?1,?2,?3,?4,?5,?6)",
             )?;
-            for (p, e) in fresh {
+            for (p, rev, e) in fresh {
                 stmt.execute(params![id, p, rev, e.hash, e.z, e.qr])?;
             }
             Ok(())
@@ -541,36 +589,37 @@ pub fn check(
         {
             return pages(tx, id);
         }
-        let mut old = tx
-            .prepare(
-                "SELECT page_index,reason,signature_id FROM page_marks
-             WHERE edition_id=?1 AND source='auto'",
-            )?
-            .query_map([id], |r| {
-                Ok((
-                    r.get::<_, u32>(0)?,
-                    (r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?),
-                ))
-            })?
-            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-        for (p, (reason, sig)) in hits {
-            if old.remove(&p).is_some_and(|(r, s)| r == reason && s == sig) {
-                continue;
-            }
+        for p in rules.manual.keys().filter(|p| !manual.contains_key(p)) {
             tx.execute(
-                "INSERT OR REPLACE INTO page_marks VALUES(?1,?2,'ad','auto',?3,?4,?5)",
-                params![id, p, now_ms(), sig, reason],
-            )?;
-        }
-        for p in old.keys().filter(|p| !unreadable.contains(p)) {
-            tx.execute(
-                "DELETE FROM page_marks WHERE edition_id=?1 AND page_index=?2 AND source='auto'",
+                "DELETE FROM page_marks WHERE edition_id=?1 AND page_index=?2 AND source='manual'",
                 params![id, p],
             )?;
         }
+        let old = tx
+            .prepare("SELECT page_index FROM page_marks WHERE edition_id=?1 AND source='auto'")?
+            .query_map([id], |r| r.get::<_, u32>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for p in old {
+            if !hits.contains_key(&p) && !unreadable.contains(&p) {
+                tx.execute("DELETE FROM page_marks WHERE edition_id=?1 AND page_index=?2 AND source='auto'",params![id,p])?;
+            }
+        }
+        for (p, (reason, sig)) in hits {
+            let Some((name, hash)) = identities.get(&p) else {
+                continue;
+            };
+            tx.execute("INSERT INTO page_marks VALUES(?1,?2,'ad','auto',?3,?4,?5,?6,?7)
+                ON CONFLICT DO UPDATE SET created_at=excluded.created_at,signature_id=excluded.signature_id,
+                reason=excluded.reason,page_name=excluded.page_name,page_hash=excluded.page_hash
+                WHERE signature_id IS NOT ?4 OR reason IS NOT ?5 OR page_name IS NOT ?6 OR page_hash IS NOT ?7",
+                params![id,p,now_ms(),sig,reason,name,hash])?;
+        }
         tx.execute(
             "UPDATE editions SET ad_rev=?2 WHERE id=?1",
-            params![id, failure.is_none().then_some(checked)],
+            params![
+                id,
+                (failure.is_none() && manual == rules.manual).then_some(checked)
+            ],
         )?;
         pages(tx, id)
     };

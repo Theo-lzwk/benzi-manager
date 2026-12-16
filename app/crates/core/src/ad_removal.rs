@@ -15,7 +15,7 @@ use rusqlite::{params, Connection, Transaction};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 use zip::{ZipArchive, ZipWriter};
@@ -23,6 +23,14 @@ use zip::{ZipArchive, ZipWriter};
 const CHANGED: DbError = DbError::Recycle(
     ErrorCode::Conflict,
     "版本或广告标记已变化，请重新扫描后确认",
+);
+const MISSING_IDENTITY: DbError = DbError::Recycle(
+    ErrorCode::Conflict,
+    "广告页标记缺少页面校验信息，请重新检查并确认广告页后再删除",
+);
+const PAGE_CHANGED: DbError = DbError::Recycle(
+    ErrorCode::Conflict,
+    "广告页内容或顺序已变化，请重新检查并确认后再删除",
 );
 const INVALID: DbError = DbError::Recycle(ErrorCode::InvalidArgument, "广告页路径或页码无效");
 const BAD: DbError = DbError::Recycle(ErrorCode::Io, "压缩包复制或校验失败，未替换原包");
@@ -92,6 +100,13 @@ struct CheckedPlan {
     plan: Plan,
     edition: Edition,
     images: Vec<PageFile>,
+    targets: Vec<Target>,
+}
+
+struct Target {
+    page: u32,
+    name: String,
+    hash: String,
 }
 
 fn folder_files(path: &Path, folder: bool) -> Result<Option<Vec<PageFile>>, DbError> {
@@ -127,23 +142,50 @@ fn checked_plan(
     if name.and_then(|n| n.to_str()) != Some(&e.location.name) {
         return Err(CHANGED);
     }
-    let pages = ads::pages(conn, id)?;
-    if pages.is_empty() || pages.iter().any(|&p| i64::from(p) >= e.file.page_count) {
+    let mut stmt = conn.prepare(
+        "SELECT page_index,page_name,page_hash FROM page_marks
+        WHERE edition_id=?1 AND kind='ad' ORDER BY page_index",
+    )?;
+    let mut rows = stmt.query([id])?;
+    let mut targets = Vec::new();
+    while let Some(row) = rows.next()? {
+        targets.push(Target {
+            page: row.get(0)?,
+            name: row.get::<_, Option<String>>(1)?.ok_or(MISSING_IDENTITY)?,
+            hash: row.get::<_, Option<String>>(2)?.ok_or(MISSING_IDENTITY)?,
+        });
+    }
+    if targets.is_empty() {
         return Err(INVALID);
     }
     let files = folder_files(&path, folder)?;
-    check(&path, &e, files.as_deref())?;
+    let location = pages::EditionLocation {
+        path: path.clone(),
+        format: e.format,
+    };
     let mut images = Vec::new();
-    if let Some(files) = files {
-        for &page in &pages {
-            let file = files.get(page as usize).ok_or(INVALID)?;
+    let mut pages = Vec::new();
+    let mut hashes = String::new();
+    for target in &targets {
+        if i64::from(target.page) >= e.file.page_count {
+            return Err(PAGE_CHANGED);
+        }
+        if let Some(files) = &files {
+            let file = files.get(target.page as usize).ok_or(PAGE_CHANGED)?;
+            if file.name != target.name {
+                return Err(PAGE_CHANGED);
+            }
             checked_image(&path, file)?;
             images.push(file.clone());
         }
+        check_page_identity(&location, target)?;
+        pages.push(target.page);
+        hashes.push_str(&target.hash);
     }
+    check(&path, &e, files.as_deref())?;
     let image_times: Vec<_> = images.iter().map(|file| file.mtime_ns).collect();
     let revision = format!(
-        "{}:{}:{:?}:{}:{image_times:?}",
+        "{}:{}:{:?}:{}:{image_times:?}:{hashes}",
         e.location.root_id.0,
         e.file.mtime_ns,
         e.fingerprint.ok_or(CHANGED)?.bytes,
@@ -159,7 +201,17 @@ fn checked_plan(
         },
         edition: e,
         images,
+        targets,
     })
+}
+
+fn check_page_identity(location: &pages::EditionLocation, target: &Target) -> Result<(), DbError> {
+    let raw = pages::read_raw_page(location, target.page, pages::PageRead::Full)
+        .map_err(|_| PAGE_CHANGED)?;
+    if raw.name != target.name || ads::page_content_hash(&raw.bytes) != target.hash {
+        return Err(PAGE_CHANGED);
+    }
+    Ok(())
 }
 
 fn image(dir: &Path, name: &str) -> Result<(PathBuf, fs::Metadata), DbError> {
@@ -182,6 +234,19 @@ fn checked_image(dir: &Path, file: &PageFile) -> Result<PathBuf, DbError> {
     let (path, meta) = image(dir, &file.name)?;
     if meta.len() != file.size || pages::mtime(&meta).map_err(|_| CHANGED)? != file.mtime_ns {
         return Err(CHANGED);
+    }
+    Ok(path)
+}
+
+fn checked_image_content(dir: &Path, file: &PageFile, target: &Target) -> Result<PathBuf, DbError> {
+    let path = checked_image(dir, file)?;
+    // 按原文件名读取，先前回收的图片会改变剩余图片的页码。
+    let mut bytes = Vec::new();
+    File::open(&path)?
+        .take(file.size.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != file.size || ads::page_content_hash(&bytes) != target.hash {
+        return Err(PAGE_CHANGED);
     }
     Ok(path)
 }
@@ -284,7 +349,6 @@ fn replace_archive(
     let mut left = vec![0; 65536];
     let mut right = vec![0; 65536];
     for (out, i) in (0..source.len()).filter(|i| !skip.contains(i)).enumerate() {
-        use std::io::Read;
         let mut a = source.by_index_raw(i).map_err(|_| BAD)?;
         let mut b = copied.by_index_raw(out).map_err(|_| BAD)?;
         let mut remaining = a.compressed_size();
@@ -358,6 +422,7 @@ pub fn execute(
         plan,
         edition: e,
         images,
+        targets,
     } = checked_plan(tx, id, mount)?;
     if plan != confirmed {
         return Err(CHANGED);
@@ -369,17 +434,27 @@ pub fn execute(
     )?;
     let mut completed = Vec::new();
     if plan.folder {
-        for (&page, file) in plan.pages.iter().zip(&images) {
-            let result = checked_image(&plan.path, file)
+        for (target, file) in targets.iter().zip(&images) {
+            let result = checked_image_content(&plan.path, file, target)
                 .and_then(|p| bin.recycle(&p).map_err(DbError::from));
             match result {
-                Ok(()) => completed.push(page),
+                Ok(()) => completed.push(target.page),
                 Err(err) if completed.is_empty() => return Err(err),
                 Err(_) => break,
             }
         }
     } else {
-        replace_archive(&plan, bin, |path| check(path, &e, None))?;
+        let location = pages::EditionLocation {
+            path: plan.path.clone(),
+            format: e.format,
+        };
+        replace_archive(&plan, bin, |path| {
+            check(path, &e, None)?;
+            for target in &targets {
+                check_page_identity(&location, target)?;
+            }
+            Ok(())
+        })?;
         completed.extend_from_slice(&plan.pages);
     }
     let files = folder_files(&plan.path, plan.folder)?;

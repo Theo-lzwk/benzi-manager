@@ -15,7 +15,7 @@ use tempfile::tempdir;
 
 const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("ad_signatures","id:INTEGER hash:INTEGER group_tag_id:INTEGER sample_edition_id:INTEGER sample_page:INTEGER created_at:INTEGER"),
-    ("page_marks","edition_id:INTEGER page_index:INTEGER kind:TEXT source:TEXT created_at:INTEGER signature_id:INTEGER reason:TEXT"),
+    ("page_marks","edition_id:INTEGER page_index:INTEGER kind:TEXT source:TEXT created_at:INTEGER signature_id:INTEGER reason:TEXT page_name:TEXT page_hash:TEXT"),
     ("meta", "key:TEXT value:TEXT"),
     ("smart_collections", "id:INTEGER name:TEXT query:TEXT position:INTEGER created_at:INTEGER updated_at:INTEGER"),
     ("schema_migrations", "version:INTEGER name:TEXT checksum:TEXT applied_at:INTEGER app_version:TEXT"),
@@ -363,7 +363,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 13);
+        assert_eq!(integer_pragma(conn, "user_version"), 14);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
@@ -450,7 +450,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 13);
+        assert_eq!(integer_pragma(conn, "user_version"), 14);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -549,7 +549,7 @@ fn tag_suggestions_migration_leaves_v3_library_empty() {
     drop(conn);
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 13);
+        assert_eq!(integer_pragma(conn, "user_version"), 14);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(
             conn.query_row("SELECT id FROM works", [], |row| row.get::<_, i64>(0))?,
@@ -585,7 +585,7 @@ fn tag_aliases_migration_leaves_v4_library_empty() {
 
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 13);
+        assert_eq!(integer_pragma(conn, "user_version"), 14);
         assert!(benzi_core::db::repo::tag_aliases::list(conn)?.is_empty());
         Ok(())
     })
@@ -620,7 +620,7 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
     assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
     assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 13);
+        assert_eq!(integer_pragma(conn, "user_version"), 14);
         for &(table, _) in LIBRARY_TABLES {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
@@ -630,7 +630,7 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
                 | "page_favorites" | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 11),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 12),
                 _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
             }
         }
@@ -794,13 +794,43 @@ fn redirected_backup_directory_stops_upgrade() {
 }
 
 #[test]
+fn page_identity_upgrade_keeps_unverified_marks() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let mut conn = Connection::open(dir.path().join("library.db"))?;
+    apply_library(&mut conn, dir.path(), &library_migrations()[..13])?;
+    conn.execute_batch(
+        "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,17,0);
+         INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+         VALUES (1,1,'synthetic','Synthetic',0);
+         INSERT INTO works(id,title,title_norm,created_at,updated_at,search_key)
+         VALUES (1,'Synthetic','synthetic',0,0,'synthetic');
+         INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
+                              page_count,added_at,updated_at,seen_scan_id)
+         VALUES (1,1,1,'synthetic-book','Synthetic','folder',100,20,10,0,0,1);
+         INSERT INTO page_marks VALUES(1,2,'ad','manual',7,NULL,NULL);",
+    )?;
+    apply_library(&mut conn, dir.path(), library_migrations())?;
+    assert_eq!(integer_pragma(&conn, "user_version"), 14);
+    assert!(conn.query_row(
+        "SELECT page_name IS NULL AND page_hash IS NULL FROM page_marks
+        WHERE edition_id=1 AND page_index=2 AND kind='ad' AND source='manual' AND created_at=7",
+        [],
+        |row| row.get::<_, bool>(0)
+    )?);
+    Ok(())
+}
+
+#[test]
 fn altered_history_newer_version_and_invalid_identity_are_rejected() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("library.db");
     drop(LibraryDb::open(dir.path()).unwrap());
     let conn = Connection::open(&path).unwrap();
-    conn.execute("UPDATE schema_migrations SET checksum='bad'", [])
-        .unwrap();
+    conn.execute(
+        "UPDATE schema_migrations SET checksum='bad' WHERE version=14",
+        [],
+    )
+    .unwrap();
     assert_eq!(
         LibraryDb::open(dir.path()).err().unwrap().code(),
         ErrorCode::MigrationFailed
@@ -916,7 +946,7 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 13);
+    assert_eq!(integer_pragma(&conn, "user_version"), 14);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 

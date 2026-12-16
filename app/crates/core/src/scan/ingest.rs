@@ -151,6 +151,7 @@ pub(super) fn verify(s: &mut Session<'_>, ignore: &BTreeSet<String>) -> Result<(
                     Ok((fp,size,pages,modified))=>{
                         tx.prepare_cached("UPDATE editions SET fp=?2,fp_algo=?3,fp_at=?4,updated_at=?4,size_bytes=?5,page_count=?6,mtime_ns=?7 WHERE id=?1")?
                             .execute(params![id,fp.as_slice(),FP_ALGO,now(),size,pages,modified])?;
+                        invalidate_ads(tx,id)?;
                         if check_ads {
                             crate::ads::enqueue_change(tx, &crate::ads::job(id, volume, 3), now())?;
                         }
@@ -190,6 +191,14 @@ struct Item {
     refresh: bool,
 }
 
+fn invalidate_ads(tx: &Transaction, id: EditionId) -> Result<(), DbError> {
+    tx.prepare_cached("UPDATE editions SET ad_rev=NULL WHERE id=?1")?
+        .execute([id])?;
+    tx.prepare_cached("DELETE FROM page_marks WHERE edition_id=?1 AND source='auto'")?
+        .execute([id])?;
+    Ok(())
+}
+
 fn persist(
     tx: &Transaction<'_>,
     item: &Item,
@@ -226,12 +235,16 @@ fn persist(
     let (id, counts) = if let Some(old) = prior {
         let f = new.file;
         let returning = old.status == EditionStatus::Missing;
-        let changed = old.status != EditionStatus::Ok
-            || old.format != new.format
+        let content_changed = old.format != new.format
             || old.bytes != f.size_bytes
             || old.pages != f.page_count
+            || new.fingerprint.is_some_and(|fp| Some(fp.bytes) != old.fp);
+        if content_changed {
+            invalidate_ads(tx, old.id)?;
+        }
+        let changed = old.status != EditionStatus::Ok
+            || content_changed
             || old.mtime != f.mtime_ns
-            || new.fingerprint.is_some_and(|fp| Some(fp.bytes) != old.fp)
             || item.error.is_some();
         tx.prepare_cached("UPDATE editions SET dir_id=?2,format=?3,name=?4,size_bytes=?5,mtime_ns=?6,page_count=?7,
             seen_scan_id=?8,status='ok',missing_since=NULL,error_code=NULL,updated_at=CASE WHEN ?9 THEN ?10 ELSE updated_at END WHERE id=?1")?
