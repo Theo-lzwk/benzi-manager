@@ -5,6 +5,8 @@ import {
   toIpcError,
   type GalleryCandidate,
   type WorkCard,
+  type WorkDetail,
+  type MetadataCandidateDto,
   type WorkId,
   type MetadataPreviewDto,
   type MetadataSearchResult,
@@ -435,9 +437,82 @@ function referenceLabel(ref: Reference) {
   }
   return "#" + ref.externalId;
 }
+function LocalReference({ detail }: { detail: WorkDetail }) {
+  const labels = {
+    author: "作者",
+    circle: "社团",
+    ip: "原作",
+    language: "语言",
+  };
+  return (
+    <section className="metadata-local" aria-label="本地参考">
+      <strong>{detail.card.title}</strong>
+      <div className="metadata-row">
+        <b>本地参考 · {pageCountLabel(detail.card.pageCount)}</b>
+        {Object.entries(labels).map(([namespace, label]) => {
+          const names = detail.tags
+            .filter(({ tag }) => tag.namespace === namespace)
+            .map(({ tag }) => tag.name);
+          return names.length ? (
+            <span key={namespace}>
+              {label} {names.join("、")}
+            </span>
+          ) : null;
+        })}
+      </div>
+    </section>
+  );
+}
+
+function pageCountLabel(pages: number | null, local = 0) {
+  if (pages === null || pages === 0) return "未知页数";
+  if (local === 0) return `${pages} 页`;
+  const difference = Math.abs(pages - local);
+  return `${pages} 页 · ${difference ? `差 ${difference} 页` : "页数一致"}`;
+}
+
+function CandidateSummary({
+  candidate: c,
+  localPages,
+}: {
+  candidate: MetadataCandidateDto;
+  localPages: number;
+}) {
+  const japanese = c.titleJpn?.trim();
+  const priority = (tag: string) =>
+    Number(/^(artist|group|parody|character|language):/i.test(tag));
+  const tags = [...new Set(c.tagsPreview)]
+    .sort((a, b) => priority(b) - priority(a))
+    .slice(0, 8);
+  return (
+    <>
+      <span className="metadata-row">
+        <b className="metadata-source">{providerName(c.provider)}</b>
+        <b>{pageCountLabel(c.pageCount, localPages)}</b>
+        {c.language && <span>{c.language}</span>}
+        {c.category && <span>{c.category}</span>}
+        {c.relatedProviders.length > 0 && (
+          <span>
+            关联来源 {c.relatedProviders.map(providerName).join("、")}
+          </span>
+        )}
+      </span>
+      <strong>{c.title}</strong>
+      {japanese && japanese !== c.title.trim() && <span>{japanese}</span>}
+      {tags.length > 0 && (
+        <span className="metadata-row metadata-badges">
+          {tags.map((tag) => (
+            <span key={tag}>{tag}</span>
+          ))}
+        </span>
+      )}
+    </>
+  );
+}
+
 function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   const workId = ids[0];
-  const [card, setCard] = useState<WorkCard>();
+  const [detail, setDetail] = useState<WorkDetail>();
   const [plugins, setPlugins] = useState<PluginSourceDto[]>([]);
   const [refs, setRefs] = useState<WorkOnlineRefDto[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -471,7 +546,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
         );
         setPlugins(enabled);
         setRefs(links);
-        setCard(work.card);
+        setDetail(work);
         setQuery(clean(work.card.title));
         setSelected(enabled.filter((p) => p.supportsSearch).map((p) => p.id));
         setSource(enabled.find((p) => p.supportsDirectLookup)?.id ?? "");
@@ -545,20 +620,16 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   return (
     <Modal
       title="查找标签"
-      className="gallery-lookup"
+      className="gallery-lookup single-lookup"
       onClose={() => {
         if (!importing) close();
       }}
     >
       <h2>查找标签</h2>
-      {card && (
-        <p>
-          {card.title} · {card.pageCount} 页
-        </p>
-      )}
+      {detail && <LocalReference detail={detail} />}
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status">处理中…</p>}
-      {card && (
+      {detail && (
         <fieldset disabled={busy}>
           {preview ? (
             <>
@@ -656,21 +727,23 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                 </div>
               ) : (
                 <>
-                  {plugins
-                    .filter((p) => p.supportsSearch)
-                    .map((p) => (
-                      <label key={p.id}>
-                        <input
-                          type="checkbox"
-                          checked={selected.includes(p.id)}
-                          onChange={() => {
-                            setSelected(toggle(selected, p.id));
-                            setResult(undefined);
-                          }}
-                        />
-                        {p.name}
-                      </label>
-                    ))}
+                  <div className="metadata-row">
+                    {plugins
+                      .filter((p) => p.supportsSearch)
+                      .map((p) => (
+                        <label key={p.id}>
+                          <input
+                            type="checkbox"
+                            checked={selected.includes(p.id)}
+                            onChange={() => {
+                              setSelected(toggle(selected, p.id));
+                              setResult(undefined);
+                            }}
+                          />
+                          {p.name}
+                        </label>
+                      ))}
+                  </div>
                   <input
                     aria-label="搜索词"
                     value={query}
@@ -722,22 +795,10 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                       key={c.provider + ":" + c.externalId}
                       onClick={() => inspect(c)}
                     >
-                      <strong>{c.title}</strong>
-                      <span className="metadata-source">
-                        {providerName(c.provider)} · {c.pageCount ?? "未知"} 页{" "}
-                        {c.language}{" "}
-                        {c.pageMatch === "exact"
-                          ? "页数一致"
-                          : c.pageMatch === "near"
-                            ? "页数接近"
-                            : ""}
-                      </span>
-                      {c.relatedProviders.length > 0 && (
-                        <span>
-                          关联来源{" "}
-                          {c.relatedProviders.map(providerName).join("、")}
-                        </span>
-                      )}
+                      <CandidateSummary
+                        candidate={c}
+                        localPages={detail.card.pageCount}
+                      />
                       <small>
                         预览 · {destination(c.provider)} {referenceLabel(c)}
                       </small>

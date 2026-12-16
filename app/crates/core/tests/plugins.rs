@@ -65,7 +65,7 @@ fn chaika_search_and_matched_details() {
     let p = find("chaika").unwrap();
     assert_eq!(
         p.search("A & B").unwrap().url,
-        "https://panda.chaika.moe/jsearch/?gsp=A%20%26%20B"
+        "https://panda.chaika.moe/jsearch/?gsp=&title=A%20%26%20B"
     );
     let item = json!({"id":12,"gid":"34","provider":"eh","title":"Test","title_jpn":"合成","category":"test","filecount":"9","posted":123,"tags":["language:japanese","artist:test","plain"]});
     let list = json!({"count":16,"galleries":vec![item.clone();16]});
