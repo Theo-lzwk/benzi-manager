@@ -52,6 +52,10 @@ macro_rules! ipc_commands {
             async ehtag_status() -> EhtagStatus;
             async ehtag_update() -> EhtagStatus;
             async online_tags_map_list(OnlineListArgs) -> Vec<OnlineTag>;
+            async metadata_refs_list(WorkArgs) -> Vec<WorkOnlineRefDto>;
+            async metadata_search(MetadataSearchArgs) -> MetadataSearchResult;
+            async metadata_preview(MetadataPreviewArgs) -> MetadataPreviewDto;
+            async metadata_apply(MetadataApplyArgs) -> MetadataApplyResult;
             async gallery_search(GallerySearchArgs) -> Vec<GalleryCandidate>;
             async gallery_fetch(GalleryFetchArgs) -> bool;
             async online_tags_map_set(OnlineMapArgs) -> ();
@@ -92,8 +96,8 @@ macro_rules! ipc_commands {
             async history_delete(HistoryDeleteArgs) -> ();
             async history_clear() -> ();
             async suggestions_summary() -> SuggestionsSummaryDto;
-            async suggestions_list(SuggestionsListArgs) -> SuggestionsPage;
-            async suggestions_for_work(WorkArgs) -> Vec<SuggestionDto>;
+            async suggestions_list(SuggestionsListArgs) -> sourced::SuggestionsPage;
+            async suggestions_for_work(WorkArgs) -> Vec<sourced::SuggestionDto>;
             async suggestions_accept(SuggestionIdsArgs) -> u32;
             async suggestions_reject(SuggestionIdsArgs) -> u32;
             async suggestions_accept_where(SuggestionsFilterArgs) -> u32;

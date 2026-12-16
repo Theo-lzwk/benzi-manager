@@ -16,7 +16,7 @@ fn code(e: E) -> ErrorCode {
         E::InvalidInput | E::HostNotAllowed => ErrorCode::InvalidArgument,
     }
 }
-fn ipc_error(e: E) -> IpcError {
+pub(super) fn ipc_error(e: E) -> IpcError {
     error(code(e))
 }
 fn eh() -> Result<&'static dyn Plugin, IpcError> {

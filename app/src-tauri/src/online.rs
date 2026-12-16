@@ -1,5 +1,7 @@
 //! 唯一的在线标签请求入口。逐跳检查地址，不向调用方开放 URL 参数。
 mod gallery;
+#[path = "metadata.rs"]
+mod metadata;
 #[path = "net.rs"]
 mod net;
 #[path = "plugins.rs"]
@@ -206,6 +208,9 @@ impl Service {
     }
     fn vocabulary(&self) -> Result<(Arc<Dictionary>, EhtagStatus), IpcError> {
         self.check_online()?;
+        self.local_vocabulary()
+    }
+    fn local_vocabulary(&self) -> Result<(Arc<Dictionary>, EhtagStatus), IpcError> {
         let mut cache = self
             .vocabulary
             .lock()

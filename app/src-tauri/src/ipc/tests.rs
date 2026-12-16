@@ -235,7 +235,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        14
+        15
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -313,7 +313,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        14
+        15
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1579,7 +1579,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        14
+        15
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -4007,4 +4007,60 @@ fn plugin_config_round_trip_and_validation() {
         call::<Value>(&window, "plugins_list", json!({}))["onlineEnabled"],
         true
     );
+}
+
+#[test]
+fn metadata_confirmation_exposes_source_on_both_suggestion_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, window) = open_app(tmp.path());
+    let service = app.state::<AppState>().service().unwrap();
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO works(id,title,title_norm,created_at,updated_at)
+             VALUES(1,'合成','合成',0,0)",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let work = json!({"args":{"workId":1}});
+    assert_eq!(
+        call::<Value>(&window, "metadata_refs_list", work.clone()),
+        json!([])
+    );
+    assert_eq!(
+        fail(
+            &window,
+            "metadata_search",
+            json!({"args":{"workId":1,"query":"合成","providers":["eh"]}})
+        ),
+        benzi_ipc::ErrorCode::OnlineDisabled
+    );
+    call::<OnlineSettings>(
+        &window,
+        "online_settings_set",
+        json!({"args":{"enabled":true,"newTagName":"zh","contentLimit":15}}),
+    );
+    let args = json!({"args":{"workId":1,"provider":"chaika","externalId":"21","extraJson":null,"tags":[{"rawTag":"artist:synthetic"}]}});
+    assert_eq!(
+        call::<MetadataApplyResult>(&window, "metadata_apply", args.clone()).added_suggestions,
+        1
+    );
+    assert_eq!(
+        call::<MetadataApplyResult>(&window, "metadata_apply", args).skipped,
+        1
+    );
+    assert_eq!(
+        call::<Value>(&window, "metadata_refs_list", work.clone())[0]["provider"],
+        "chaika"
+    );
+    let items = call::<Value>(&window, "suggestions_for_work", work);
+    assert_eq!(items[0]["sourceProvider"], "chaika");
+    let page = call::<Value>(
+        &window,
+        "suggestions_list",
+        json!({"args":{"namespace":null,"highOnly":false,"cursor":null,"limit":100}}),
+    );
+    assert_eq!(page["works"][0]["items"], items);
 }
