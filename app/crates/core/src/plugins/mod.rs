@@ -142,7 +142,31 @@ fn check_status(status: u16) -> ResultOf<()> {
         _ => Err(Network),
     }
 }
-pub static REGISTRY: &[&dyn Plugin] = &[&eh::Eh, &chaika::Chaika, &hitomi::Hitomi];
+struct OfflineEh;
+
+impl Plugin for OfflineEh {
+    fn info(&self) -> &'static PluginInfo {
+        &PluginInfo {
+            id: crate::offline_packs::OFFLINE_EH_ID,
+            name: "离线数据包 (E-Hentai)",
+            description: "仅查询本地导入的作品记录",
+            supported_kinds: &[WorkKind::Comic],
+            allowed_hosts: &[],
+            supports_search: true,
+            supports_direct_lookup: true,
+            offline: true,
+            default_enabled: true,
+        }
+    }
+    fn lookup(&self, _: &str) -> ResultOf<PluginRequest> {
+        Err(HostNotAllowed)
+    }
+    fn metadata(&self, _: &str, _: &str) -> ResultOf<PluginMetadata> {
+        Err(HostNotAllowed)
+    }
+}
+
+pub static REGISTRY: &[&dyn Plugin] = &[&eh::Eh, &chaika::Chaika, &hitomi::Hitomi, &OfflineEh];
 /// 按稳定来源编号查找内建插件。
 pub fn find(id: &str) -> Option<&'static dyn Plugin> {
     REGISTRY.iter().copied().find(|p| p.info().id == id)

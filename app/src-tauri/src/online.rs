@@ -4,6 +4,8 @@ mod gallery;
 mod metadata;
 #[path = "net.rs"]
 mod net;
+#[path = "offline_packs.rs"]
+mod offline_packs;
 #[path = "plugins.rs"]
 mod plugins;
 use crate::{

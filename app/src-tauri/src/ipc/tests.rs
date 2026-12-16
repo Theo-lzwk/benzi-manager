@@ -3990,7 +3990,7 @@ fn plugin_config_round_trip_and_validation() {
     assert_eq!(call::<Value>(&window, "plugins_list", json!({})), defaults);
     let args = json!({"sources":[{"id":"hitomi","enabled":true},{"id":"unknown","enabled":true},{"id":"eh","enabled":false},{"id":"eh","enabled":true}],"timeoutSecs":60,"proxyUrl":" http://127.0.0.1:8888 "});
     let result = call::<Value>(&window, "plugins_set_config", json!({"args":args}));
-    assert_eq!(result["plugins"].as_array().unwrap().len(), 3);
+    assert_eq!(result["plugins"].as_array().unwrap().len(), 4);
     assert_eq!(result["plugins"][0]["id"], "hitomi");
     assert_eq!(result["plugins"][1]["enabled"], false);
     assert_eq!(result["plugins"][2]["id"], "chaika");
@@ -4007,6 +4007,124 @@ fn plugin_config_round_trip_and_validation() {
         call::<Value>(&window, "plugins_list", json!({}))["onlineEnabled"],
         true
     );
+}
+
+#[test]
+fn offline_pack_round_trip_preserves_tags_and_history() {
+    use benzi_core::db::repo::{settings, tags::TagNamespace};
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let library = tmp.path().join("library");
+    fs::create_dir(&library).unwrap();
+    fs::create_dir(&data).unwrap();
+    let source = library.join("sample.json");
+    let content = r#"[{"gid":123,"title":"合成作品","tags":["artist:synthetic","group:example"]}]"#;
+    fs::write(&source, content).unwrap();
+    let state = AppState::open(
+        config::AppInfo {
+            library: Some(library.clone()),
+            library_readable: true,
+            ..app_config(&data)
+        },
+        |_| {},
+    )
+    .unwrap();
+    let (app, window) = mock_app(state);
+    let service = app.state::<AppState>().service().unwrap();
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES (1,17,0);
+                 INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+                 VALUES (1,1,'synthetic','合成',0);
+                 INSERT INTO works(id,title,title_norm,created_at,updated_at)
+                 VALUES (1,'合成','合成',0,0);
+                 INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
+                                      page_count,added_at,updated_at,seen_scan_id)
+                 VALUES (1,1,1,'synthetic-edition','合成','zip',100,20,4,0,0,1);",
+            )?;
+            let mut opts = settings::get(tx)?;
+            opts.suggest_auto_accept = vec![TagNamespace::Author];
+            settings::set(tx, &opts, 1)
+        })
+        .unwrap();
+    let work = json!({"args":{"workId":1}});
+    let query = |id: &str| json!({"args":{"workId":1,"query":"合成","providers":[id]}});
+    let preview = json!({"args":{"workId":1,"provider":"offline_eh","externalId":"123","extraJson":null,"directInput":null}});
+    assert_eq!(
+        call::<Value>(&window, "offline_packs_list", json!({}))[0]["installed"],
+        false
+    );
+    assert_eq!(
+        call::<Value>(&window, "metadata_search", query("offline_eh"))["errors"][0]["message"],
+        "尚未导入离线数据包"
+    );
+    assert_eq!(
+        fail(&window, "metadata_preview", preview.clone()),
+        benzi_ipc::ErrorCode::NotFound
+    );
+    assert!(!data.join("offline_packs").exists());
+    assert_eq!(
+        fail(
+            &window,
+            "offline_packs_uninstall",
+            json!({"args":{"packId":"../library"}})
+        ),
+        benzi_ipc::ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        call::<Value>(
+            &window,
+            "offline_packs_import",
+            json!({"args":{"packId":"offline_eh","path":source}})
+        )["itemCount"],
+        1
+    );
+    for provider in ["eh", "chaika"] {
+        assert_eq!(
+            fail(&window, "metadata_search", query(provider)),
+            benzi_ipc::ErrorCode::OnlineDisabled
+        );
+    }
+    let result = call::<Value>(&window, "metadata_search", query("offline_eh"));
+    assert_eq!(result["candidates"][0]["externalId"], "123");
+    let diff = call::<Value>(&window, "metadata_preview", preview);
+    assert_eq!(diff["tags"].as_array().unwrap().len(), 2);
+    let selected: Vec<_> = diff["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| json!({"rawTag":t["rawTag"]}))
+        .collect();
+    let applied = call::<MetadataApplyResult>(
+        &window,
+        "metadata_apply",
+        json!({"args":{"workId":1,"provider":"offline_eh","externalId":"123","extraJson":diff["extraJson"],"tags":selected}}),
+    );
+    assert_eq!((applied.auto_accepted, applied.added_suggestions), (1, 1));
+    let read = || {
+        let tags = call::<WorkDetail>(&window, "work_get", work.clone()).tags;
+        let suggestions = call::<Value>(&window, "suggestions_for_work", work.clone());
+        let refs = call::<Value>(&window, "metadata_refs_list", work.clone());
+        assert_eq!(tags.len(), 1);
+        assert_eq!(suggestions[0]["sourceProvider"], "offline_eh");
+        assert_eq!(refs[0]["provider"], "offline_eh");
+        json!([tags, suggestions, refs])
+    };
+    let before = read();
+    assert_eq!(
+        call::<Value>(
+            &window,
+            "offline_packs_uninstall",
+            json!({"args":{"packId":"offline_eh"}})
+        )["installed"],
+        false
+    );
+    assert_eq!(read(), before);
+    assert!(!data.join("offline_packs").exists());
+    assert_eq!(fs::read_to_string(source).unwrap(), content);
+    assert_eq!(fs::read_dir(library).unwrap().count(), 1);
 }
 
 #[test]

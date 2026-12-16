@@ -26,6 +26,7 @@ import { useResource } from "../state/useResource";
 import { BackupSettingsGroup } from "./BackupSettingsGroup";
 import { createPortal } from "react-dom";
 import type { PluginsStateDto } from "../ipc";
+import { OfflinePacksGroup } from "./OfflinePacksGroup";
 import { OnlineSettingsGroup } from "./OnlineSettingsGroup";
 import { BackendSettings } from "./BackendSettings";
 import { readSettings } from "./settingsStorage";
@@ -419,6 +420,7 @@ export function SettingsPage({
           />
         </SettingsGroup>
         <OnlinePermissions />
+        <OfflinePacksGroup />
         <BackupSettingsGroup />
         {settings.value ? (
           <BackendSettings initial={settings.value} logs={logs} />
@@ -614,7 +616,11 @@ function PluginEditor({
                 {p.supportsSearch && <span>搜索</span>}
                 {p.supportsDirectLookup && <span>直查</span>}
               </span>
-              允许域名 · {p.allowedHosts.join("、")}
+              {p.offline ? (
+                "仅本地查询（不联网），不受联网总开关限制"
+              ) : (
+                <>允许域名 · {p.allowedHosts.join("、")}</>
+              )}
             </>
           }
         >
