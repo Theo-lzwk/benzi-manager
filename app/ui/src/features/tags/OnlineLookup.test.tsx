@@ -86,21 +86,24 @@ test("取消后停止队列", async () => {
   expect(calls).toHaveLength(1);
 });
 
-function single(apply?: Promise<unknown>) {
+function single(apply?: Promise<unknown>, offline = false) {
   const requests: { name: string; args: unknown }[] = [];
   mockIPC((name, payload) => {
     const args = (payload as { args: { provider: string } })?.args;
     switch (name) {
       case "online_settings_get":
-        return { enabled: true };
+        return { enabled: !offline };
+      case "offline_packs_list":
+        return [{ id: "offline_eh", installed: offline }];
       case "work_get":
         return { card: { id: 1, title: "[组] 合成甲【版】", pageCount: 12 } };
       case "plugins_list":
         return {
-          onlineEnabled: true,
-          plugins: ["eh", "chaika", "hitomi"].map((id, i) => ({
+          onlineEnabled: !offline,
+          plugins: ["eh", "chaika", "hitomi", "offline_eh"].map((id, i) => ({
             id,
-            name: ["E-Hentai", "Chaika", "Hitomi"][i],
+            name: ["E-Hentai", "Chaika", "Hitomi", "离线数据包 (E-Hentai)"][i],
+            offline: i === 3,
             enabled: true,
             supportsSearch: i !== 2,
             supportsDirectLookup: true,
@@ -118,7 +121,7 @@ function single(apply?: Promise<unknown>) {
         errors: [{ provider: "eh", code: "region_blocked", message: "失败" }],
         candidates: [
           {
-            provider: "chaika",
+            provider: offline ? "offline_eh" : "chaika",
             externalId: "22",
             extraJson: null,
             title: "合成候选",
@@ -149,6 +152,26 @@ function single(apply?: Promise<unknown>) {
   render(<OnlineLookup ids={[1]} />);
   return requests;
 }
+test("关闭联网时仅用已安装的离线数据包查标", async () => {
+  const calls = single(Promise.resolve({}), true);
+  await click("离线查找");
+  await screen.findByText(/本地，不联网/);
+  await click("搜索");
+  await click("合成候选");
+  await screen.findByText("标签差异预览");
+  await click("确认导入");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls.map((c) => c.name)).toEqual([
+    "metadata_search",
+    "metadata_preview",
+    "metadata_apply",
+  ]);
+  expect(calls[0].args).toMatchObject({ providers: ["offline_eh"] });
+  expect(calls[2].args).toMatchObject({
+    provider: "offline_eh",
+    tags: [{ rawTag: "artist:0" }, { rawTag: "artist:1" }],
+  });
+});
 test("打开不联网，搜索前展示目标和清理后的标题，一源 451 不影响其他候选", async () => {
   const calls = single();
   await click("在线查找");

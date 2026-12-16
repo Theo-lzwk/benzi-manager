@@ -73,15 +73,33 @@ export function rank(
 
 type Props = { ids: WorkId[]; batch?: boolean; changed?: () => void };
 
+async function availability() {
+  const settings = await commands.onlineSettingsGet();
+  if (settings.enabled) return "online";
+  const packs = await commands.offlinePacksList();
+  if (!packs?.some((p) => p.installed)) return null;
+  const state = await commands.pluginsList();
+  return state.plugins.some(
+    (p) =>
+      p.enabled &&
+      p.offline &&
+      packs.some((pack) => pack.id === p.id && pack.installed),
+  )
+    ? "offline"
+    : null;
+}
+async function batchAvailability() {
+  return (await commands.onlineSettingsGet()).enabled ? "online" : null;
+}
 export function OnlineLookup({
   ids,
   batch,
   changed,
   onOpenChange,
 }: Props & { onOpenChange?: (open: boolean) => void }) {
-  const settings = useResource(commands.onlineSettingsGet);
+  const settings = useResource(batch ? batchAvailability : availability);
   const [queue, setQueue] = useState<WorkId[]>();
-  if (!settings.value?.enabled) return null;
+  if (!settings.value) return null;
   const Dialog = batch ? LookupDialog : SingleLookup;
   return (
     <>
@@ -92,7 +110,11 @@ export function OnlineLookup({
           setQueue([...ids]);
         }}
       >
-        {batch ? "在线查找标签" : "在线查找"}
+        {batch
+          ? "在线查找标签"
+          : settings.value === "offline"
+            ? "离线查找"
+            : "在线查找"}
       </button>
       {queue && (
         <Dialog
@@ -375,10 +397,12 @@ function LookupDialog({
 export function providerName(id: string) {
   return (
     (
-      { eh: "E-Hentai", chaika: "Chaika", hitomi: "Hitomi" } as Record<
-        string,
-        string
-      >
+      {
+        offline_eh: "离线数据包 (E-Hentai)",
+        eh: "E-Hentai",
+        chaika: "Chaika",
+        hitomi: "Hitomi",
+      } as Record<string, string>
     )[id] ?? id
   );
 }
@@ -433,10 +457,17 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
       commands.pluginsList(),
       commands.metadataRefsList({ workId }),
     ])
-      .then(([work, state, links]) => {
+      .then(async ([work, state, links]) => {
+        const packs = state.plugins.some((p) => p.offline && p.enabled)
+          ? await commands.offlinePacksList().catch(() => [])
+          : [];
         if (!active) return;
         const enabled = state.plugins.filter(
-          (p) => p.enabled && (state.onlineEnabled || p.offline),
+          (p) =>
+            p.enabled &&
+            (p.offline
+              ? packs.some((pack) => pack.id === p.id && pack.installed)
+              : state.onlineEnabled),
         );
         setPlugins(enabled);
         setRefs(links);
@@ -457,7 +488,10 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   function destination(id: string) {
     const p = plugins.find((p) => p.id === id);
     return p
-      ? p.name + "（" + (p.offline ? "本地" : p.allowedHosts.join("、")) + "）"
+      ? p.name +
+          "（" +
+          (p.offline ? "本地，不联网" : p.allowedHosts.join("、")) +
+          "）"
       : providerName(id);
   }
   function toggle(values: string[], id: string) {
@@ -510,13 +544,13 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   const importing = busy && preview !== undefined;
   return (
     <Modal
-      title="在线查找标签"
+      title="查找标签"
       className="gallery-lookup"
       onClose={() => {
         if (!importing) close();
       }}
     >
-      <h2>在线查找标签</h2>
+      <h2>查找标签</h2>
       {card && (
         <p>
           {card.title} · {card.pageCount} 页
@@ -607,8 +641,11 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                     onChange={(e) => setInput(e.target.value)}
                   />
                   <p className="metadata-query">
-                    将发送至 {destination(source) || "未选择来源"} ·
-                    编号或链接「{input.trim()}」
+                    {plugins.find((p) => p.id === source)?.offline
+                      ? "本地查询"
+                      : "将发送至"}{" "}
+                    {destination(source) || "未选择来源"} · 编号或链接「
+                    {input.trim()}」
                   </p>
                   <button
                     disabled={!source || !input.trim()}
@@ -643,7 +680,11 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                     }}
                   />
                   <p className="metadata-query">
-                    将发送至{" "}
+                    {selected.some(
+                      (id) => plugins.find((p) => p.id === id)?.offline,
+                    )
+                      ? "查询来源"
+                      : "将发送至"}{" "}
                     {selected.map(destination).join("、") || "未选择来源"} ·
                     搜索词「{query.trim()}」
                   </p>

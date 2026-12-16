@@ -45,6 +45,9 @@ macro_rules! ipc_commands {
             async tags_usage(TagsUsageArgs) -> TagUsagePage;
             async tags_merge(TagsMergeArgs) -> u32;
             async tags_rename(TagsRenameArgs) -> TagDto;
+            async offline_packs_list() -> Vec<OfflinePackDto>;
+            async offline_packs_import(OfflinePackImportArgs) -> OfflinePackDto;
+            async offline_packs_uninstall(OfflinePackArgs) -> OfflinePackDto;
             async plugins_list() -> PluginsStateDto;
             async plugins_set_config(PluginsSetConfigArgs) -> PluginsStateDto;
             async online_settings_get() -> OnlineSettings;
