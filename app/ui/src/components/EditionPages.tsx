@@ -12,7 +12,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { commands, pageUrl, toIpcError, type OpenEditionResult } from "../ipc";
+import { commands, toIpcError, type OpenEditionResult } from "../ipc";
+import { pageThumbUrl, pickThumbWidth } from "../ipc/protocol";
 import { acquireThumb, watchPreload, type Thumb } from "./thumbCache";
 
 function Thumbnail({
@@ -22,6 +23,7 @@ function Thumbnail({
   index,
   ad,
   open,
+  inReader,
 }: {
   src: string;
   size?: number;
@@ -29,6 +31,7 @@ function Thumbnail({
   index: number;
   ad?: boolean;
   open?: (page: number) => void;
+  inReader?: boolean;
 }) {
   const ref = useRef<HTMLImageElement>(null);
   useLayoutEffect(() => {
@@ -43,10 +46,15 @@ function Thumbnail({
     const load = () => {
       if (!active || request) return;
       const started = perfStart();
-      request = acquireThumb({ src, size, workId });
+      image.removeAttribute("data-failed");
+      const ticket = acquireThumb(
+        { src, size, workId },
+        inReader ? "reader" : "visible",
+      );
+      request = ticket;
       void request.result.then(
         (url) => {
-          if (!active) return;
+          if (!active || request !== ticket) return;
           if (isCurrentPerfTimer(started))
             image.onload = () => {
               image.onload = null;
@@ -55,7 +63,7 @@ function Thumbnail({
           image.src = url;
         },
         () => {
-          if (active) image.dataset.failed = "true";
+          if (active && request === ticket) image.dataset.failed = "true";
         },
       );
     };
@@ -63,15 +71,19 @@ function Thumbnail({
       typeof IntersectionObserver === "undefined"
         ? null
         : new IntersectionObserver(
-            ([entry]) => {
-              if (entry.isIntersecting) {
-                observer?.disconnect();
-                load();
+            (entries) => {
+              if (entries.at(-1)?.isIntersecting) load();
+              else {
+                request?.release();
+                request = undefined;
+                image.onload = null;
+                image.removeAttribute("src");
               }
             },
-            { rootMargin: "300px" },
+            { rootMargin: "200px 0px" },
           );
-    if (observer) observer.observe(image);
+    // 失败提示会隐藏 img，继续观察位置稳定的卡片才能在滚回时重试。
+    if (observer) observer.observe(image.parentElement ?? image);
     else load();
     return () => {
       active = false;
@@ -80,7 +92,7 @@ function Thumbnail({
       request?.release();
       image.removeAttribute("src");
     };
-  }, [src, size, workId]);
+  }, [src, size, workId, inReader]);
   if (open)
     return (
       <button
@@ -121,6 +133,7 @@ interface PagesProps {
   sync?: (el: HTMLDivElement) => void;
   preloadSeconds?: number;
   refresh?: number;
+  inReader?: boolean;
 }
 
 function PreviewGrid({
@@ -133,6 +146,7 @@ function PreviewGrid({
   preloadSeconds = 0,
   refresh,
   enteredAt,
+  inReader,
 }: PagesProps & { edition: OpenEditionResult; enteredAt: number }) {
   const [expanded, setExpanded] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
@@ -171,28 +185,99 @@ function PreviewGrid({
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, [expanded, mode]);
-  const [columns, setColumns] = useState(3);
+  const [{ columns, step, start, end }, setRows] = useState({
+    columns: 3,
+    step: 180,
+    start: 0,
+    end: 3,
+  });
+  const anchor = useRef<{ root: HTMLElement; offset: number }>(null);
   const gap = mode === "summary" ? 6 : 8;
   const minWidth = mode === "summary" ? 86 : 112;
   useLayoutEffect(() => {
     const el = grid.current!;
+    let root = el.parentElement;
+    while (
+      root &&
+      !/auto|scroll|overlay/.test(getComputedStyle(root).overflowY)
+    )
+      root = root.parentElement;
+    const scroller = root ?? document.documentElement;
+    const offset = () =>
+      (root ? root.getBoundingClientRect().top + root.clientTop : 0) -
+      el.getBoundingClientRect().top;
+    let previous = { columns: 0, step: 0, top: 0 };
     const measure = () => {
-      if (!el.clientWidth) return;
-      setColumns(
-        Math.max(1, Math.floor((el.clientWidth + gap) / (minWidth + gap))),
+      const width = el.clientWidth || 3 * (minWidth + gap) - gap;
+      const columns = Math.max(1, Math.floor((width + gap) / (minWidth + gap)));
+      // 图片宽度扣除按钮内边距与边框，再加页码栏和行间距。
+      const step = ((width + gap) / columns - gap - 8) * 1.4 + 30 + gap;
+      let top = offset();
+      if (
+        expanded &&
+        previous.step &&
+        (previous.step !== step || previous.columns !== columns) &&
+        previous.top > 0
+      ) {
+        const row = Math.floor(previous.top / previous.step);
+        top =
+          (Math.floor((row * previous.columns) / columns) +
+            previous.top / previous.step -
+            row) *
+          step;
+        anchor.current = { root: scroller, offset: top };
+      }
+      previous = { columns, step, top };
+      const height = scroller.clientHeight || window.innerHeight;
+      const start = expanded ? Math.max(0, Math.floor(top / step) - 2) : 0;
+      const end = expanded
+        ? Math.max(start, Math.ceil((top + height) / step) + 3)
+        : 3;
+      setRows((old) =>
+        old.columns === columns &&
+        old.step === step &&
+        old.start === start &&
+        old.end === end
+          ? old
+          : { columns, step, start, end },
       );
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [gap, minWidth]);
+    observer.observe(scroller);
+    const target = root ?? window;
+    target.addEventListener("scroll", measure);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      target.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+    };
+  }, [gap, minWidth, expanded]);
+  useLayoutEffect(() => {
+    if (!anchor.current) return;
+    const { root, offset } = anchor.current;
+    anchor.current = null;
+    const top =
+      root === document.documentElement
+        ? 0
+        : root.getBoundingClientRect().top + root.clientTop;
+    root.scrollTop += offset + grid.current!.getBoundingClientRect().top - top;
+  }, [columns, step]);
 
   const { pageCount: count, rev } = edition;
   const source = useCallback(
     (index: number) =>
-      preview ? preview(id + index, rev) : pageUrl(id, index, rev),
-    [id, rev, preview],
+      preview
+        ? preview(id + index, rev)
+        : pageThumbUrl(
+            id,
+            index,
+            rev,
+            pickThumbWidth(minWidth, window.devicePixelRatio || 1),
+          ),
+    [id, rev, preview, minWidth],
   );
   const thumb = useCallback(
     (index: number) => ({
@@ -210,7 +295,7 @@ function PreviewGrid({
     const pending = new Set<ReturnType<typeof acquireThumb>>();
     function loadNext() {
       if (stopped || next >= count) return;
-      const request = acquireThumb(thumb(next++));
+      const request = acquireThumb(thumb(next++), "preload");
       pending.add(request);
       const done = () => {
         if (pending.delete(request)) {
@@ -236,26 +321,42 @@ function PreviewGrid({
     });
   }, [mode, preloadSeconds, count, thumb, enteredAt, edition.workId]);
 
-  const limit = expanded ? count : columns * 3;
-  const collapsed = count > limit;
+  const rows = Math.ceil(count / columns);
+  const firstRow = Math.min(start, rows);
+  const first = firstRow * columns;
+  const limit = Math.min(count, end * columns);
+  const mounted = Math.max(0, limit - first);
+  const collapsed = !expanded && count > columns * 3;
   return (
     <div
       ref={grid}
       style={{
         gap,
+        gridAutoRows: step - gap,
+        overflowAnchor: "none",
+        paddingTop: expanded
+          ? Math.min(firstRow * step, Math.max(0, rows * step - gap))
+          : 0,
+        paddingBottom: expanded
+          ? Math.max(0, (rows - end) * step - (mounted ? 0 : gap))
+          : 0,
         gridTemplateColumns: "repeat(" + columns + ", minmax(0, 1fr))",
       }}
       className={"preview-grid " + mode + "-grid"}
     >
-      {Array.from({ length: Math.min(limit, count) }, (_, index) => (
-        <Thumbnail
-          key={refresh + ":" + index}
-          index={index}
-          ad={ads?.has(index)}
-          open={open}
-          {...thumb(index)}
-        />
-      ))}
+      {Array.from({ length: mounted }, (_, i) => {
+        const index = first + i;
+        return (
+          <Thumbnail
+            key={refresh + ":" + index}
+            index={index}
+            ad={ads?.has(index)}
+            open={open}
+            inReader={inReader}
+            {...thumb(index)}
+          />
+        );
+      })}
       {collapsed && (
         <div className="preview-fade">
           <button className="primary" onClick={() => setExpanded(true)}>
@@ -386,7 +487,12 @@ function PagesContent(props: PagesProps) {
                     src={
                       preview
                         ? preview(id + index, edition.rev)
-                        : pageUrl(id, index, edition.rev)
+                        : pageThumbUrl(
+                            id,
+                            index,
+                            edition.rev,
+                            pickThumbWidth(size, window.devicePixelRatio || 1),
+                          )
                     }
                   />
                 );

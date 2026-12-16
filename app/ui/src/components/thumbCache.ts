@@ -18,7 +18,13 @@ export interface Thumb {
 }
 
 interface Pending {
-  controller: AbortController;
+  controller?: AbortController;
+  thumb: Thumb;
+  visible: number;
+  inReader: number;
+  queued: PerfTimer | undefined;
+  resolve: (url: string) => void;
+  reject: (error: unknown) => void;
   result: Promise<string>;
   users: number;
   workId?: WorkId;
@@ -56,9 +62,7 @@ export function invalidateThumbs(change: LibraryChanged) {
   for (const [key, entry] of ready) if (affected(entry.workId)) discard(key);
   for (const [key, entry] of pending) {
     if (affected(entry.workId)) {
-      pending.delete(key);
-      countPerf("cancels");
-      entry.controller.abort();
+      cancel(key, entry);
     }
   }
 }
@@ -72,7 +76,7 @@ if (isTauri()) {
   });
 }
 
-async function read({ src, size }: Thumb, signal: AbortSignal) {
+async function read({ src }: Thumb, signal: AbortSignal) {
   const started = perfStart();
   if (isTauri()) {
     // WebView 的 CSP 仅允许 img 读取页面协议，且 img-src 允许 data:、不允许 blob:。
@@ -81,7 +85,7 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
     const cancel = () => image.removeAttribute("src");
     signal.addEventListener("abort", cancel);
     try {
-      // 协议图片的 load 是可观察的拉取边界，剩余解码与画布转码合并统计。
+      // 协议图片的 load 是可观察的拉取边界，其后统计解码时间。
       let loaded: PerfTimer | undefined;
       if (started !== undefined)
         image.onload = () => {
@@ -93,20 +97,8 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
       image.src = src;
       await image.decode();
       signal.throwIfAborted();
-      const canvas = document.createElement("canvas");
-      const scale = Math.min(
-        1,
-        (size * 2) / image.naturalWidth,
-        (size * 3) / image.naturalHeight,
-      );
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("无法生成缩略图");
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const url = canvas.toDataURL("image/webp", 0.88);
       elapsedPerf("decodeMs", loaded ?? started);
-      return url;
+      return src;
     } finally {
       if (started !== undefined) image.onload = null;
       signal.removeEventListener("abort", cancel);
@@ -121,9 +113,76 @@ async function read({ src, size }: Thumb, signal: AbortSignal) {
   return URL.createObjectURL(blob);
 }
 
-export function acquireThumb(thumb: Thumb) {
-  const queued = perfStart();
-  // pageUrl 已包含版本 id、页码与 rev。
+const concurrency = 4;
+let paused = false;
+
+function interrupt(entry: Pending) {
+  countPerf("cancels");
+  entry.controller?.abort();
+  entry.controller = undefined;
+}
+
+function cancel(key: string, entry: Pending) {
+  pending.delete(key);
+  interrupt(entry);
+  entry.reject(new DOMException("已取消", "AbortError"));
+  // 批量卸载或失效时，等本轮全部释放后再调度。
+  void Promise.resolve().then(pump);
+}
+
+// 暂停时只保留使用者订阅，恢复时按最新可见性重新调度。
+export function setThumbLoadingPaused(value: boolean) {
+  if (paused === value) return;
+  paused = value;
+  if (!paused) {
+    pump();
+    return;
+  }
+  for (const entry of pending.values()) {
+    if (entry.inReader) continue;
+    interrupt(entry);
+    entry.queued = perfStart();
+  }
+}
+
+function pump() {
+  const jobs = [...pending.entries()];
+  let slots = concurrency - jobs.filter(([, job]) => job.controller).length;
+  for (const [key, job] of jobs.sort(
+    ([, a], [, b]) => Number(b.visible > 0) - Number(a.visible > 0),
+  )) {
+    if (!slots) break;
+    if (job.controller || (paused && !job.inReader)) continue;
+    slots--;
+    const controller = new AbortController();
+    job.controller = controller;
+    elapsedPerf("queueMs", job.queued);
+    void read(job.thumb, controller.signal).then(
+      (url) => {
+        if (controller.signal.aborted) {
+          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+          return;
+        }
+        pending.delete(key);
+        ready.set(key, { url, workId: job.workId });
+        if (ready.size > 800) discard(ready.keys().next().value!);
+        job.resolve(url);
+        pump();
+      },
+      (error) => {
+        if (controller.signal.aborted) return;
+        pending.delete(key);
+        job.reject(error);
+        pump();
+      },
+    );
+  }
+}
+
+export function acquireThumb(
+  thumb: Thumb,
+  priority: "visible" | "preload" | "reader" = "visible",
+) {
   const { src, size, workId } = thumb;
   const key = JSON.stringify([workId, src, size]);
   const hit = ready.get(key);
@@ -136,33 +195,46 @@ export function acquireThumb(thumb: Thumb) {
   let request = pending.get(key);
   countPerf(request ? "cacheHits" : "cacheMisses");
   if (!request) {
-    const controller = new AbortController();
-    elapsedPerf("queueMs", queued);
-    const result = read(thumb, controller.signal)
-      .then((url) => {
-        if (controller.signal.aborted) {
-          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
-          controller.signal.throwIfAborted();
-        }
-        ready.set(key, { url, workId });
-        if (ready.size > 800) discard(ready.keys().next().value!);
-        return url;
-      })
-      .finally(() => {
-        if (pending.get(key)?.controller === controller) pending.delete(key);
-      });
-    request = { controller, result, users: 0, workId };
+    let resolve!: Pending["resolve"];
+    let reject!: Pending["reject"];
+    const result = new Promise<string>((ok, fail) => {
+      resolve = ok;
+      reject = fail;
+    });
+    request = {
+      thumb,
+      workId,
+      result,
+      resolve,
+      reject,
+      users: 0,
+      visible: 0,
+      inReader: 0,
+      queued: perfStart(),
+    };
     pending.set(key, request);
   }
   const entry = request;
   entry.users++;
+  if (priority !== "preload") entry.visible++;
+  if (priority === "reader") entry.inReader++;
+  pump();
   return {
     result: entry.result,
     release() {
-      if (--entry.users === 0 && pending.get(key) === entry) {
-        pending.delete(key);
-        countPerf("cancels");
-        entry.controller.abort();
+      if (priority !== "preload") entry.visible--;
+      if (priority === "reader") entry.inReader--;
+      if (--entry.users === 0 && pending.get(key) === entry) cancel(key, entry);
+      else if (
+        paused &&
+        priority === "reader" &&
+        !entry.inReader &&
+        entry.controller &&
+        pending.get(key) === entry
+      ) {
+        interrupt(entry);
+        entry.queued = perfStart();
+        void Promise.resolve().then(pump);
       }
       if (!cacheEnabled) discard(key);
     },
