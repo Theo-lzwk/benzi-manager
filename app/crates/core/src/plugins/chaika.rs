@@ -72,7 +72,7 @@ impl Plugin for Chaika {
         }
     }
     fn search(&self, q: &str) -> ResultOf<PluginRequest> {
-        query_url("https://panda.chaika.moe/jsearch/?gsp=", q)
+        query_url("https://panda.chaika.moe/jsearch/?gsp=&title=", q)
     }
     fn candidates(&self, body: &str) -> ResultOf<Vec<PluginCandidate>> {
         let json: Value = serde_json::from_str(body).map_err(|_| ParseFailed)?;
