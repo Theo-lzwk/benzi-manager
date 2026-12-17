@@ -20,6 +20,7 @@ import { writeUiPref } from "../../state/uiPrefs";
 import { LibraryStore } from "../../state/libraryStore";
 import { createRef } from "react";
 import { Viewer, type ViewerHandle } from "./Viewer";
+import { WindowButtons } from "./ReaderWindow";
 
 const editionId = 17;
 const pageCount = 8;
@@ -76,6 +77,11 @@ async function open(
   const invoke = vi.fn((name, payload) => {
     if (name === "app_window_decorations") return null;
     if (name === "plugin:window|is_maximized") return false;
+    if (
+      name === "plugin:window|minimize" ||
+      name === "plugin:window|toggle_maximize"
+    )
+      return null;
     if (name === "work_get" && failWorkOnce) {
       failWorkOnce = false;
       throw new Error("读取失败");
@@ -802,7 +808,7 @@ test("固定工具栏后两处控件保持显示，图标按钮均有提示和�
   const iconButtons = Array.from(
     layout?.querySelectorAll("button") ?? [],
   ).filter((button) => button.querySelector("svg"));
-  expect(iconButtons).toHaveLength(17);
+  expect(iconButtons).toHaveLength(19);
   for (const button of iconButtons) {
     expect(button.getAttribute("aria-label")).toBeTruthy();
     expect(button.title || button.querySelector(".viewer-hint")).toBeTruthy();
@@ -855,16 +861,24 @@ test("进度条有焦点时保留方向键，F11 和 Esc 仍可用", async () =>
 });
 
 test("F11 调用全屏，第一次 Esc 退出全屏，第二次 Esc 才关闭", async () => {
-  const { invoke, onClose } = await open();
+  const { invoke, onClose, container } = await open();
   await act(async () => press("F11"));
   expect(invoke).toHaveBeenCalledWith("window_set_fullscreen", {
     args: { fullscreen: true },
   });
   expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
+  expect(container.querySelector("header[data-tauri-drag-region]")).toBeNull();
+  expect(screen.queryByRole("button", { name: "最小化" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "最大化" })).toBeNull();
   await act(async () => press("Escape"));
   expect(invoke).toHaveBeenCalledWith("window_set_fullscreen", {
     args: { fullscreen: false },
   });
+  expect(
+    container.querySelector("header[data-tauri-drag-region]"),
+  ).toBeTruthy();
+  expect(button("最小化")).toBeTruthy();
+  expect(button("最大化")).toBeTruthy();
   expect(onClose).not.toHaveBeenCalled();
   await act(async () => press("Escape"));
   expect(onClose).toHaveBeenCalledOnce();
@@ -1545,14 +1559,21 @@ test.each(["ltr", "rtl"] as const)(
   },
 );
 test.each(["true", "false"] as const)(
-  "阅读时隐藏窗口标题栏 %s",
+  "阅读时隐藏窗口标题栏 %s 时，窗口化阅读器均可拖动和控制窗口",
   async (hidden) => {
     writeUiPref("reader.hideTitleBar", hidden);
     const { invoke, unmount, container } = await open();
     expect(
-      container.querySelector("header")?.hasAttribute("data-tauri-drag-region"),
-    ).toBe(hidden === "true");
-    if (hidden === "true") expect(button("最小化")).toBeTruthy();
+      container.querySelector("header[data-tauri-drag-region]"),
+    ).toBeTruthy();
+    fireEvent.click(button("最小化"));
+    fireEvent.click(button("最大化"));
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(
+      expect.arrayContaining([
+        "plugin:window|minimize",
+        "plugin:window|toggle_maximize",
+      ]),
+    );
     unmount();
     expect(
       invoke.mock.calls
@@ -1565,6 +1586,12 @@ test.each(["true", "false"] as const)(
     );
   },
 );
+
+test("非 Tauri 环境不挂载阅读器窗口按钮", () => {
+  Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  const { container } = render(<WindowButtons />);
+  expect(container.querySelector("button")).toBeNull();
+});
 
 test("后退按下即卸载后仍然拦截松开和辅助点击", async () => {
   const { unmount } = await open();
