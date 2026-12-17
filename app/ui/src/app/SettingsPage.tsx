@@ -237,7 +237,7 @@ export function SettingsPage({
           <PrefControl
             name="surfaceStyle"
             label="外观材质"
-            description="亚克力与云母会透出并跟随桌面背景变化；柔光渐变保留内置渐变玻璃效果"
+            description="亚克力实时透出并模糊后方窗口与桌面，云母随桌面壁纸取色；柔光渐变保留内置渐变玻璃效果"
             labels={{
               acrylic: "亚克力玻璃",
               mica: "云母玻璃",
