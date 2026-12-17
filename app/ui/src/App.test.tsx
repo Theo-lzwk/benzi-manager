@@ -669,6 +669,7 @@ test.each(["starting", "failed", "ready"] as const)(
     expect(details.textContent).toContain(error.message);
     expect(details.querySelector("code")?.textContent).toBe("io");
     fireEvent.pointerDown(document.body, { button: 3 });
+    expect(statusRegion.getByRole("dialog")).toBe(details);
     fireEvent.mouseDown(document.body, { button: 3 });
     expect(statusRegion.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(summary.closest("button"));
@@ -1169,20 +1170,30 @@ test("减少透明度随系统切换标题栏，关闭时恢复用户材质", as
   try {
     const mock = createLibraryMock(0, lifetime.signal);
     const caption = vi.fn();
+    let resolveMica!: (value: boolean) => void;
     mockIPC(
       (command, payload) => {
-        if (command === "sync_caption") caption(payload);
+        if (command === "sync_caption") {
+          caption(payload);
+          if (payload && "backdrop" in payload && payload.backdrop === "mica")
+            return new Promise<boolean>((resolve) => {
+              resolveMica = resolve;
+            });
+        }
         return mock(command, payload);
       },
       { shouldMockEvents: true },
     );
     const { unmount } = render(<App />);
+    const { dataset } = document.documentElement;
     expect(matchMedia).toHaveBeenCalledWith(
       "(prefers-reduced-transparency: reduce)",
     );
     expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(dataset.surface).toBe("solid");
     act(() => writeUiPref("surfaceStyle", "mica"));
     expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(dataset.surface).toBe("solid");
     async function change(matches: boolean) {
       media.matches = matches;
       await act(async () => {
@@ -1191,8 +1202,12 @@ test("减少透明度随系统切换标题栏，关闭时恢复用户材质", as
     }
     await change(false);
     expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "mica" });
+    expect(dataset.surface).toBe("mica");
     await change(true);
     expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(dataset.surface).toBe("solid");
+    await act(async () => resolveMica(true));
+    expect(dataset.nativeBackdrop).toBe("false");
     unmount();
     caption.mockClear();
     await change(false);

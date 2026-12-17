@@ -220,18 +220,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   useLayoutEffect(() => {
     const { dataset } = document.documentElement;
     dataset.theme = theme;
-    dataset.surface = surface;
     const preference = window.matchMedia?.(
       "(prefers-reduced-transparency: reduce)",
     );
     let revision = 0;
     function synchronize() {
       const request = ++revision;
+      const effectiveSurface = preference?.matches ? "solid" : surface;
+      dataset.surface = effectiveSurface;
       dataset.nativeBackdrop = "false";
-      void syncCaption(
-        theme === "dark",
-        preference?.matches ? "solid" : surface,
-      ).then((applied) => {
+      void syncCaption(theme === "dark", effectiveSurface).then((applied) => {
         if (request === revision) dataset.nativeBackdrop = String(applied);
       });
     }
