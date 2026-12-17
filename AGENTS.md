@@ -15,11 +15,18 @@
 - Release 试用构建直接覆盖 `app/target/release/benzi-manager.exe`，不新建子目录。
 - 试用确认与反馈单统一使用 Markdown（`.md`）格式，直接放到 `本子管理器/反馈/`。
 
-## 常用命令（在 app/ 目录执行）
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-pnpm -C ui lint && pnpm -C ui typecheck && pnpm -C ui test
+## 常用命令（在 app/ 目录执行；按 S001 D1.15 按改动范围执行，发版前在 main 跑全量）
+- 纯前端改动（未改 Rust 时跳过 cargo）：
+  pnpm -C ui lint && pnpm -C ui typecheck && pnpm -C ui test <相关测试文件>
+- 后端改动（只跑受影响 crate 与相关测试，未改前端时跳过 pnpm）：
+  cargo fmt --all -- --check
+  cargo clippy -p <crate> --all-targets -- -D warnings
+  cargo test -q -p <crate> <相关过滤词>
+- 发版 / Release 前全量回归（总工程师在 main 运行）：
+  cargo fmt --all -- --check
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo test -q --workspace
+  pnpm -C ui lint && pnpm -C ui typecheck && pnpm -C ui test
 
 ## 交付
 写 review/reviews/<任务编号>-r<N>-交付.md（模板见 S001 第 9 节），提交到 task/<任务编号> 分支（不推送）。
