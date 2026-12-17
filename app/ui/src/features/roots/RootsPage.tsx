@@ -25,6 +25,65 @@ const scanActions: { mode: ScanMode; label: string }[] = [
   { mode: "verify", label: "校验" },
 ];
 
+export function PruneMissingButton({
+  rootId,
+  count,
+  reload,
+  disabled,
+}: {
+  rootId: RootDto["id"] | null;
+  count: number;
+  reload: () => void;
+  disabled?: boolean;
+}) {
+  const [confirmCount, setConfirmCount] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const { report, notify } = useFeedback();
+  async function prune() {
+    setConfirmCount(undefined);
+    setBusy(true);
+    try {
+      const { editionsRemoved } = await commands.rootsPruneMissing({ rootId });
+      reload();
+      notify(
+        editionsRemoved
+          ? "已清理 " + editionsRemoved + " 条失效记录，后台正在清理对应缩略图"
+          : "没有失效记录",
+      );
+    } catch (error) {
+      report(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        disabled={disabled || busy || !count}
+        onClick={() => setConfirmCount(count)}
+      >
+        {count
+          ? (rootId === null ? "清理" : "清理失效") + "（" + count + "）"
+          : "没有失效记录"}
+      </button>
+      {confirmCount !== undefined && (
+        <ConfirmDialog
+          title="清理失效记录及缩略图"
+          message={
+            "将从索引中移除 " +
+            confirmCount +
+            " 条已失效的文件记录并清理其缩略图缓存（不会修改硬盘上的任何文件），确认继续吗？"
+          }
+          action="确认清理"
+          onCancel={() => setConfirmCount(undefined)}
+          onConfirm={() => void prune()}
+        />
+      )}
+    </>
+  );
+}
+
 export function RootsPage({
   roots,
   error,
@@ -237,6 +296,14 @@ export function RootsPage({
                   {label}
                 </button>
               ))}
+              {root.missingCount > 0 && (
+                <PruneMissingButton
+                  rootId={root.id}
+                  count={root.missingCount}
+                  reload={reload}
+                  disabled={pending !== undefined}
+                />
+              )}
               <button
                 className="icon-action danger"
                 aria-label="删除"

@@ -5,7 +5,7 @@ use crate::{
     state::{now_ms, work_ids, RootRemoval, Service},
 };
 use benzi_core::{
-    db::repo::{jobs as repo_jobs, roots, JobId, RootId, VolumeId},
+    db::repo::{editions, jobs as repo_jobs, roots, JobId, RootId, VolumeId},
     error::{DbError, ErrorCode},
     index_copy::{self, CopySummary},
 };
@@ -194,6 +194,33 @@ impl Service {
 
     pub(crate) fn roots_remove(&self, args: wire::RemoveRootArgs) -> Result<(), wire::IpcError> {
         self.remove_root(RootId(args.root_id.0), || {})
+    }
+
+    pub(crate) fn roots_prune_missing(
+        &self,
+        args: wire::PruneMissingArgs,
+    ) -> Result<wire::PruneMissingResult, wire::IpcError> {
+        let root = args.root_id.map(|id| RootId(id.0));
+        let (editions_removed, works_removed) = self
+            .db
+            .write(move |tx| {
+                let counts = editions::prune_missing(tx, root)?;
+                if counts.0 > 0 {
+                    repo_jobs::enqueue(tx, &jobs::gc_job(), now_ms())?;
+                }
+                Ok(counts)
+            })
+            .map_err(database)?;
+        if editions_removed > 0 {
+            self.events.reset();
+            self.events.suggestions_changed(&self.db);
+            self.wake();
+            log::info!("清理失效版本 {editions_removed}，孤儿作品 {works_removed}");
+        }
+        Ok(wire::PruneMissingResult {
+            editions_removed,
+            works_removed,
+        })
     }
 
     pub(crate) fn remove_root(

@@ -34,6 +34,7 @@ import {
   type PageCopyArgs,
   type ProgressArgs,
   type RatingSource,
+  type PruneMissingArgs,
   type RemoveRootArgs,
   type RemoveTagArgs,
   type RescanArgs,
@@ -1132,13 +1133,25 @@ export function createLibraryMock(
           rootId: (args as RemoveRootArgs).rootId,
           mode: "full",
         });
+      case "roots_prune_missing":
       case "roots_remove": {
-        const { rootId } = args as RemoveRootArgs;
-        required(roots.get(rootId), "找不到示例根目录");
-        roots.delete(rootId);
+        const prune = name === "roots_prune_missing";
+        const { rootId } = args as PruneMissingArgs | RemoveRootArgs;
+        let removed = 0;
+        if (!prune) {
+          const root = rootId === null ? undefined : roots.get(rootId);
+          roots.delete(required(root, "找不到示例根目录").id);
+        }
         const previousSuggestionWorks = suggestions.size;
         for (const [id, root] of rootOf) {
-          if (root !== rootId) continue;
+          if (rootId !== null && root !== rootId) continue;
+          if (prune) {
+            if (cards.get(id)?.status !== "missing") continue;
+            const info = required(roots.get(root), "找不到示例根目录");
+            info.editionCount--;
+            info.missingCount--;
+            removed++;
+          }
           cards.delete(id);
           favorites = favorites.filter((f) => f.workId !== id);
           coverQueue.delete(id);
@@ -1148,15 +1161,19 @@ export function createLibraryMock(
           vetoes.delete(id);
           suggestions.delete(id);
         }
-        scans.get(rootId)?.();
-        if (suggestions.size !== previousSuggestionWorks) suggestionsChanged();
+        if (prune && !removed) return { editionsRemoved: 0, worksRemoved: 0 };
+        if (!prune && rootId !== null) scans.get(rootId)?.();
+        if (prune || suggestions.size !== previousSuggestionWorks)
+          suggestionsChanged();
         void emitMockEvent(EVENTS.libraryChanged, {
           added: [],
           updated: [],
           removed: [],
           reset: true,
         });
-        return null;
+        return prune
+          ? { editionsRemoved: removed, worksRemoved: removed }
+          : null;
       }
       case "roots_rescan":
         return startScan(args as RescanArgs);

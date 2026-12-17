@@ -15,6 +15,7 @@ export const uiPrefValues = {
   "search.expandIp": ["true", "false"],
   "display.katakanaGloss": ["false", "true"],
   gridDensity: ["auto", "5", "6", "8"],
+  hideMissing: ["false", "true"],
   filterBarOpen: ["false", "true"],
   closeAction: ["ask", "tray", "exit"],
   "reader.direction": ["ltr", "rtl"],

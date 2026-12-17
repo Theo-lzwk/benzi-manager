@@ -215,6 +215,10 @@ export type PluginsStateDto = { onlineEnabled: boolean, timeoutSecs: number, pro
 
 export type ProgressArgs = { editionId: EditionId, page: number, };
 
+export type PruneMissingArgs = { rootId: RootId | null, };
+
+export type PruneMissingResult = { editionsRemoved: number, worksRemoved: number, };
+
 export type RatingCount = { bucket: number | null, count: number, };
 
 export type RatingSource = "manual" | "folder";
@@ -402,6 +406,7 @@ export const commands = {
   rootsAdd: (args: AddRootArgs): Promise<RootDto> => call("roots_add", { args }),
   rootsRestoreIndex: (args: RestoreIndexArgs): Promise<JobId> => call("roots_restore_index", { args }),
   rootsRemove: (args: RemoveRootArgs): Promise<null> => call("roots_remove", { args }),
+  rootsPruneMissing: (args: PruneMissingArgs): Promise<PruneMissingResult> => call("roots_prune_missing", { args }),
   rootsRescan: (args: RescanArgs): Promise<JobId> => call("roots_rescan", { args }),
   volumesList: (): Promise<Array<VolumeDto>> => call("volumes_list"),
   collectionsList: (): Promise<Array<SmartCollection>> => call("collections_list"),

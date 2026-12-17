@@ -32,7 +32,7 @@ function renderRoots(report = vi.fn(), withRoot = false) {
                   online: true,
                   enabled: true,
                   editionCount: 0,
-                  missingCount: 0,
+                  missingCount: 2,
                   lastFullScanAt: null,
                   lastCheckAt: null,
                   scanning: false,
@@ -80,6 +80,18 @@ test.each(["添加你的第一个资料库文件夹", "浏览…"])(
   },
 );
 
+test("确认清理仅传入当前根目录并刷新", async () => {
+  const invoke = vi.fn(() => ({ editionsRemoved: 2, worksRemoved: 1 }));
+  mockIPC(invoke);
+  const reload = renderRoots(vi.fn(), true);
+  fireEvent.click(screen.getByText("清理失效（2）"));
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByText("确认清理")));
+  expect(invoke).toHaveBeenCalledWith("roots_prune_missing", {
+    args: { rootId: root.id },
+  });
+  expect(reload).toHaveBeenCalledOnce();
+});
 test("根目录垃圾桶打开删除记录确认框", async () => {
   const invoke = vi.fn();
   mockIPC(invoke);
