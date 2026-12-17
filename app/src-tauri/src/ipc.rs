@@ -217,6 +217,7 @@ fn sync_caption<R: Runtime>(
         let kind = match backdrop.as_deref() {
             Some("acrylic") => WindowBackdrop::Acrylic,
             Some("mica") => WindowBackdrop::Mica,
+            Some("gradient") => WindowBackdrop::Gradient,
             _ => WindowBackdrop::None,
         };
         match window.hwnd() {

@@ -16,6 +16,7 @@ use windows::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowBackdrop {
     None,
+    Gradient,
     Acrylic,
     Mica,
 }
@@ -23,7 +24,7 @@ pub enum WindowBackdrop {
 impl WindowBackdrop {
     fn kind(self) -> DWM_SYSTEMBACKDROP_TYPE {
         match self {
-            Self::None => DWMSBT_NONE,
+            Self::None | Self::Gradient => DWMSBT_NONE,
             Self::Acrylic => DWMSBT_TRANSIENTWINDOW,
             Self::Mica => DWMSBT_MAINWINDOW,
         }
@@ -67,24 +68,30 @@ pub fn set_window_appearance(window: HWND, dark: bool, backdrop: WindowBackdrop)
         )
     };
 
-    if backdrop != WindowBackdrop::None && set_backdrop(window, backdrop).is_ok() {
-        let defaults = [COLORREF(DWMWA_COLOR_DEFAULT); 2];
-        if let Err(error) = extend_frame(window, -1).and_then(|()| apply_colors(window, defaults)) {
-            let _ = restore_window_appearance(window, dark);
-            return Err(error);
+    let fallback = match backdrop {
+        WindowBackdrop::None | WindowBackdrop::Gradient => backdrop,
+        WindowBackdrop::Acrylic | WindowBackdrop::Mica => {
+            if set_backdrop(window, backdrop).is_ok() {
+                let result = extend_frame(window, -1)
+                    .and_then(|()| apply_colors(window, colors(backdrop, dark)));
+                if let Err(error) = result {
+                    let _ = restore_window_appearance(window, dark, WindowBackdrop::Gradient);
+                    return Err(error);
+                }
+                return Ok(true);
+            }
+            WindowBackdrop::Gradient
         }
-        return Ok(true);
-    }
-
-    restore_window_appearance(window, dark)?;
+    };
+    restore_window_appearance(window, dark, fallback)?;
     Ok(false)
 }
 
-fn restore_window_appearance(window: HWND, dark: bool) -> Result<()> {
+fn restore_window_appearance(window: HWND, dark: bool, fallback: WindowBackdrop) -> Result<()> {
     // 切换原生材质失败时，也要尝试关闭窗口上先前启用的材质。
     let supported = set_backdrop(window, WindowBackdrop::None).is_ok();
     let frame = extend_frame(window, 0);
-    let caption = set_caption_colors(window, dark);
+    let caption = apply_colors(window, colors(fallback, dark));
     // 旧系统也可能不支持标题栏颜色，此时沿用系统默认配色。
     if supported {
         frame?;
@@ -96,22 +103,29 @@ fn restore_window_appearance(window: HWND, dark: bool) -> Result<()> {
 #[test]
 fn backdrop_maps_to_system_material() {
     assert_eq!(WindowBackdrop::None.kind(), DWMSBT_NONE);
+    assert_eq!(WindowBackdrop::Gradient.kind(), DWMSBT_NONE);
     assert_eq!(WindowBackdrop::Acrylic.kind(), DWMSBT_TRANSIENTWINDOW);
     assert_eq!(WindowBackdrop::Mica.kind(), DWMSBT_MAINWINDOW);
 }
 
-// 对应 tokens.css 的 --panel 和 --text，COLORREF 按 BGR 存放。
-fn colors(dark: bool) -> [COLORREF; 2] {
+// COLORREF 按 BGR 存放，渐变起色与 tokens.css 的 --gradient-top 同步。
+fn colors(backdrop: WindowBackdrop, dark: bool) -> [COLORREF; 2] {
+    let (night, day) = match backdrop {
+        WindowBackdrop::None => (0x2b2826, 0xf2f5f5),
+        WindowBackdrop::Gradient => (0x2e241f, 0xfaf5f2),
+        WindowBackdrop::Acrylic => (0x2f2d2d, 0xf2f0ef),
+        WindowBackdrop::Mica => return [COLORREF(DWMWA_COLOR_DEFAULT); 2],
+    };
     if dark {
-        [COLORREF(0x2b2826), COLORREF(0xe3e6e6)]
+        [COLORREF(night), COLORREF(0xe3e6e6)]
     } else {
-        [COLORREF(0xf2f5f5), COLORREF(0x1f1d1c)]
+        [COLORREF(day), COLORREF(0x1f1d1c)]
     }
 }
 
 /// 同步系统标题栏颜色。旧版 Windows 不支持这些属性时保留系统默认值。
 pub fn set_caption_colors(window: HWND, dark: bool) -> Result<()> {
-    apply_colors(window, colors(dark))
+    apply_colors(window, colors(WindowBackdrop::None, dark))
 }
 
 fn apply_colors(window: HWND, palette: [COLORREF; 2]) -> Result<()> {
@@ -133,13 +147,29 @@ fn apply_colors(window: HWND, palette: [COLORREF; 2]) -> Result<()> {
 }
 
 #[test]
-fn theme_colors_match_panel_and_text() {
-    assert_eq!(
-        colors(true).map(|c| c.0.to_le_bytes()),
-        [[38, 40, 43, 0], [230, 230, 227, 0]]
-    );
-    assert_eq!(
-        colors(false).map(|c| c.0.to_le_bytes()),
-        [[245, 245, 242, 0], [28, 29, 31, 0]]
-    );
+fn caption_colors_match_theme_rgb_bytes() {
+    for (backdrop, dark, light) in [
+        (WindowBackdrop::None, [38, 40, 43, 0], [245, 245, 242, 0]),
+        (
+            WindowBackdrop::Gradient,
+            [31, 36, 46, 0],
+            [242, 245, 250, 0],
+        ),
+        (WindowBackdrop::Acrylic, [45, 45, 47, 0], [239, 240, 242, 0]),
+    ] {
+        assert_eq!(
+            colors(backdrop, true).map(|c| c.0.to_le_bytes()),
+            [dark, [230, 230, 227, 0]]
+        );
+        assert_eq!(
+            colors(backdrop, false).map(|c| c.0.to_le_bytes()),
+            [light, [28, 29, 31, 0]]
+        );
+    }
+    for dark in [true, false] {
+        assert_eq!(
+            colors(WindowBackdrop::Mica, dark),
+            [COLORREF(DWMWA_COLOR_DEFAULT); 2]
+        );
+    }
 }

@@ -101,7 +101,7 @@
 }
 .sidebar nav button[aria-current="page"] {
   color: var(--text);
-  background: var(--raised);
+  background: var(--glass-active, var(--raised));
   border-inline-start: 3px solid var(--accent);
   padding-inline-start: 10px;
 }
@@ -158,7 +158,7 @@
   flex-shrink: 0;
 }
 .sidebar-actions button[aria-current="page"] {
-  background: var(--raised);
+  background: var(--glass-active, var(--raised));
   border-color: var(--accent-ink);
 }
 .main-area {
@@ -188,6 +188,25 @@
   box-shadow:
     inset 0 1px var(--glass-highlight),
     var(--glass-shadow);
+}
+:root:not([data-surface="solid"]):not([data-native-backdrop="true"]) .top-bar {
+  background: linear-gradient(
+    180deg,
+    var(--gradient-top) 0%,
+    var(--gradient-top-fade) 100%
+  );
+  box-shadow: var(--glass-shadow);
+}
+[data-native-backdrop="true"][data-surface="acrylic"] :is(.top-bar, .sidebar),
+[data-native-backdrop="true"][data-surface="mica"] :is(.top-bar, .sidebar) {
+  backdrop-filter: none;
+  box-shadow: none;
+}
+[data-native-backdrop="true"][data-surface="acrylic"] .sidebar-edge-toggle,
+[data-native-backdrop="true"][data-surface="mica"] .sidebar-edge-toggle {
+  background: var(--glass-surface);
+  box-shadow: none;
+  backdrop-filter: blur(12px);
 }
 :root[data-surface="solid"] :is(.top-bar, .sidebar, .sidebar-edge-toggle) {
   backdrop-filter: none;

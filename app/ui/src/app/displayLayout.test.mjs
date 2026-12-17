@@ -215,33 +215,130 @@ test.each(["dark", "light"])(
       root.dataset.theme = theme;
       for (const surface of ["acrylic", "mica", "gradient", "solid"]) {
         root.dataset.surface = surface;
-        for (const applied of ["true", "false"]) {
+        for (const applied of surface === "gradient"
+          ? ["false"]
+          : ["true", "false"]) {
           root.dataset.nativeBackdrop = applied;
           checkStyles(
-            '<div class="app-frame"><dialog class="viewer" open></dialog></div>',
+            '<div class="app-frame"><header class="top-bar"></header><aside class="sidebar"><button class="sidebar-edge-toggle"></button></aside><dialog class="viewer" open></dialog></div>',
             (style) => {
               const html = getComputedStyle(root);
               const body = getComputedStyle(document.body);
               const frame = style(".app-frame");
+              const top = style(".top-bar");
+              const dark = theme === "dark";
               expect(style(".viewer").background).toBe(
                 html.getPropertyValue("--reader-bg"),
               );
               if (surface === "solid") {
+                expect(top.background).toBe(html.getPropertyValue("--panel"));
                 for (const layer of [html, body, frame])
                   expect(layer.background).toBe(html.getPropertyValue("--bg"));
               } else if (surface !== "gradient" && applied === "true") {
-                expect(html.getPropertyValue("--glass-bg")).toContain(
-                  theme === "dark" ? "46%" : "40%",
+                expect(html.background).toBe("transparent");
+                expect(body.background).toBe("transparent");
+                const veil =
+                  surface === "acrylic"
+                    ? dark
+                      ? "rgb(24 24 26 / 66%)"
+                      : "rgb(245 245 247 / 66%)"
+                    : dark
+                      ? "rgb(32 32 34 / 18%)"
+                      : "rgb(245 245 247 / 18%)";
+                expect(html.getPropertyValue("--backdrop-veil")).toBe(veil);
+                expect(frame.getPropertyValue("--test-background")).toBe(veil);
+                for (const bar of [top, style(".sidebar")]) {
+                  expect(bar.getPropertyValue("--test-background")).toBe(
+                    dark ? "rgb(255 255 255 / 2%)" : "rgb(255 255 255 / 24%)",
+                  );
+                  expect(bar.getPropertyValue("backdrop-filter")).toBe("none");
+                  expect(bar.boxShadow).toBe("none");
+                }
+                const edgeToggle = style(".sidebar-edge-toggle");
+                expect(edgeToggle.getPropertyValue("--test-background")).toBe(
+                  html.getPropertyValue("--glass-surface"),
                 );
-                for (const layer of [html, body, frame])
-                  expect(layer.background).toBe("transparent");
+                expect(edgeToggle.getPropertyValue("backdrop-filter")).toBe(
+                  "blur(12px)",
+                );
+                expect(edgeToggle.boxShadow).toBe("none");
               } else {
                 expect(body.background).toContain("radial-gradient(");
+                expect(
+                  top
+                    .getPropertyValue("--test-background")
+                    .replace(/\s+/g, " "),
+                ).toContain(
+                  dark
+                    ? "linear-gradient( 180deg, #1f242e 0%, rgb(31 36 46 / 74%) 100%"
+                    : "linear-gradient( 180deg, #f2f5fa 0%, rgb(242 245 250 / 72%) 100%",
+                );
+                expect(top.boxShadow).toBe(
+                  html.getPropertyValue("--glass-shadow"),
+                );
               }
             },
-            styles + viewerStyles,
+            // happy-dom 无法解析含百分比透明度的现代 rgb 背景，镜像声明以验证层叠与变量解析。
+            styles.replace(
+              /(\s)background: ([^;{}]+);/g,
+              "$& --test-background: $2;",
+            ) + viewerStyles,
           );
         }
+      }
+    } finally {
+      delete root.dataset.theme;
+      delete root.dataset.surface;
+      delete root.dataset.nativeBackdrop;
+    }
+  },
+);
+
+test.each(["dark", "light"])(
+  "%s 主题减少透明度时覆盖原生色罩和渐变",
+  (theme) => {
+    const { document, getComputedStyle } = globalThis;
+    const root = document.documentElement;
+    try {
+      root.dataset.theme = theme;
+      for (const [surface, applied] of [
+        [undefined, undefined],
+        ["acrylic", "true"],
+        ["mica", "true"],
+        ["gradient", "false"],
+        ["acrylic", "false"],
+        ["mica", "false"],
+      ]) {
+        if (surface !== undefined) root.dataset.surface = surface;
+        if (applied !== undefined) root.dataset.nativeBackdrop = applied;
+        checkStyles(
+          '<div class="app-frame"><header class="top-bar"></header><aside class="sidebar"></aside></div>',
+          (style) => {
+            const html = getComputedStyle(root);
+            const token = (name) => html.getPropertyValue("--" + name);
+            for (const layer of [
+              html,
+              getComputedStyle(document.body),
+              style(".app-frame"),
+            ])
+              expect(layer.background).toBe(token("bg"));
+            expect(style(".sidebar").background).toBe(token("panel"));
+            if (applied === "true")
+              expect(style(".top-bar").background).toBe(token("panel"));
+            expect(token("backdrop-veil")).toBe(token("bg"));
+            for (const name of [
+              "glass-bg",
+              "gradient-top",
+              "gradient-top-fade",
+            ])
+              expect(token(name)).toBe(token("panel"));
+            expect(token("glass-active")).toBe(token("raised"));
+          },
+          styles.replaceAll(
+            "@media (prefers-reduced-transparency: reduce)",
+            "@media all",
+          ),
+        );
       }
     } finally {
       delete root.dataset.theme;
