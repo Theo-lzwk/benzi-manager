@@ -1,10 +1,12 @@
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -204,7 +206,7 @@ async function open(
     throw new Error(name);
   });
   mockWindows("main");
-  mockIPC(invoke);
+  mockIPC(invoke, { shouldMockEvents: true });
   const handle = createRef<ViewerHandle>();
   const viewer = render(
     <Viewer
@@ -1591,6 +1593,35 @@ test("非 Tauri 环境不挂载阅读器窗口按钮", () => {
   Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
   const { container } = render(<WindowButtons />);
   expect(container.querySelector("button")).toBeNull();
+});
+
+test("阅读器跟随原生窗口尺寸变化，忽略过期的最大化状态", async () => {
+  let resolveOld!: (maximized: boolean) => void;
+  const old = new Promise<boolean>((resolve) => {
+    resolveOld = resolve;
+  });
+  const maximized = vi.fn().mockReturnValueOnce(old).mockReturnValue(true);
+  mockWindows("main");
+  mockIPC(
+    (command) => {
+      expect(command).toBe("plugin:window|is_maximized");
+      return maximized();
+    },
+    { shouldMockEvents: true },
+  );
+  const { unmount } = render(<WindowButtons />);
+  await waitFor(() => expect(maximized).toHaveBeenCalledTimes(1));
+
+  const resize = () =>
+    getCurrentWindow().emit("tauri://resize", { width: 1200, height: 800 });
+  await act(resize);
+  expect(screen.getByRole("button", { name: "还原" })).toBeTruthy();
+  await act(async () => resolveOld(false));
+  expect(screen.getByRole("button", { name: "还原" })).toBeTruthy();
+
+  await act(async () => unmount());
+  await act(resize);
+  expect(maximized).toHaveBeenCalledTimes(2);
 });
 
 test("后退按下即卸载后仍然拦截松开和辅助点击", async () => {
