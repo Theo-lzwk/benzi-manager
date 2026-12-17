@@ -50,9 +50,14 @@ fn reject_local_search_inputs() {
         let p = find(id).unwrap();
         for q in [
             "X:/test",
+            "X:合成",
+            r"\\?\X:\合成",
             "../test",
             "/test",
             "synthetic.CBZ",
+            "合成.cb7",
+            "合成.gif.",
+            "合成.bmp",
             "0123456789abcdef0123456789abcdef",
             "test\nlist",
         ] {
@@ -260,7 +265,12 @@ fn hitomi_rejects_private_queries_and_malformed_index() {
     let plugin = find("hitomi").unwrap();
     for q in [
         "C:/private/test",
+        "C:合成",
+        r"\\?\C:\合成",
         "test.cbz",
+        "合成.cb7",
+        "合成.gif.",
+        "合成.bmp",
         "https://example.invalid",
         "abc\n",
         "0123456789abcdef0123456789abcdef",
@@ -297,6 +307,7 @@ fn hitomi_rejects_private_queries_and_malformed_index() {
         vec![0; 463],
         node("alpha", u64::MAX, 8, 0, 0),
         node("gamma", 0, 8, u64::MAX, 0),
+        node("alpha", 0, 8, 0, u64::MAX),
     ] {
         assert_eq!(
             plugin.search_candidates("alpha", &mut |r| Ok(if r.url.ends_with("version") {

@@ -260,6 +260,9 @@ fn step(mut data: &[u8], key: &[u8]) -> ResultOf<Step> {
     }
     for i in 0..=B {
         let addr = u64::from_be_bytes(read(&mut data)?);
+        if addr.checked_add(NODE_SIZE as u64 - 1).is_none() {
+            return Err(ParseFailed);
+        }
         if pos == Err(i) {
             next = Step::Child(addr)
         }

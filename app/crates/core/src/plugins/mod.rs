@@ -205,23 +205,30 @@ fn validate_query(query: &str) -> ResultOf<&str> {
         || q.starts_with("~/")
         || q.starts_with("../")
         || q.starts_with("./")
-        || (q.as_bytes().get(1) == Some(&b':') && q.as_bytes().get(2) == Some(&b'/'))
-        || q.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "zip"
-                    | "cbz"
-                    | "rar"
-                    | "cbr"
-                    | "7z"
-                    | "pdf"
-                    | "jpeg"
-                    | "jpg"
-                    | "png"
-                    | "webp"
-                    | "avif"
-            )
-        })
+        || (q.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && q.as_bytes().get(1) == Some(&b':')
+            && !q[2..].starts_with(char::is_whitespace))
+        || q.trim_end_matches('.')
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "zip"
+                        | "cbz"
+                        | "rar"
+                        | "cbr"
+                        | "7z"
+                        | "cb7"
+                        | "pdf"
+                        | "jpeg"
+                        | "jpg"
+                        | "png"
+                        | "webp"
+                        | "avif"
+                        | "gif"
+                        | "bmp"
+                )
+            })
         || (matches!(q.len(), 32 | 40 | 64 | 128) && q.bytes().all(|b| b.is_ascii_hexdigit()))
         || q.contains("://")
         || query.chars().any(char::is_control)
