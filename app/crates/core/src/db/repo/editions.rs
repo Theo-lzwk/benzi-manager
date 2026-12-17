@@ -213,6 +213,25 @@ pub(super) fn fingerprint(
         .map(|(bytes, algorithm)| Fingerprint { bytes, algorithm }))
 }
 
+/// 仅清理索引。主版本由卡片查询按剩余版本选取，作品表不存版本指针。
+pub fn prune_missing(tx: &Transaction<'_>, root: Option<RootId>) -> Result<(u64, u64), DbError> {
+    let removed = match root {
+        Some(id) => tx.execute(
+            "DELETE FROM editions WHERE status='missing' AND root_id=?1",
+            [id],
+        )?,
+        None => tx.execute("DELETE FROM editions WHERE status='missing'", [])?,
+    };
+    if removed == 0 {
+        return Ok((0, 0));
+    }
+    let works = tx.execute(
+        "DELETE FROM works WHERE NOT EXISTS (SELECT 1 FROM editions WHERE work_id=works.id)",
+        [],
+    )?;
+    Ok((removed as u64, works as u64))
+}
+
 fn as_edition(r: &Row<'_>) -> rusqlite::Result<Edition> {
     Ok(Edition {
         id: r.get(0)?,
@@ -396,7 +415,7 @@ pub struct CardFields {
 }
 
 /// 在读连接上按输入顺序读取作品卡片数据，跳过不存在的作品。
-/// 目前每个作品只有一个版本；多版本时取 ID 最小的版本。
+/// 多版本时优先取正常版本，再按 ID 升序选择。
 pub fn cards_by_work_ids(conn: &Connection, ids: &[WorkId]) -> Result<Vec<CardFields>, DbError> {
     cards(
         conn,
@@ -423,7 +442,7 @@ fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>,
          e.seen_scan_id,e.fp,e.fp_algo,e.added_at,p.page,p.page_count,p.updated_at,roots.volume_id
          FROM json_each(?1) requested
          JOIN editions e ON e.id=CASE WHEN ?2
-             THEN (SELECT id FROM editions WHERE work_id=requested.value ORDER BY id LIMIT 1)
+             THEN (SELECT id FROM editions WHERE work_id=requested.value ORDER BY (status='ok') DESC,id LIMIT 1)
              ELSE requested.value END
          JOIN works w ON w.id=e.work_id
          JOIN roots ON roots.id=e.root_id
@@ -506,4 +525,46 @@ pub fn list_ids(conn: &Connection) -> Result<Vec<EditionId>, DbError> {
     let mut statement = conn.prepare("SELECT id FROM editions")?;
     let rows = statement.query_map([], |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn prune_missing_scopes_and_reselects_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::LibraryDb::open(dir.path()).unwrap();
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,1,1);
+             INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+             VALUES(1,1,'a','a',1),(2,1,'b','b',1);
+             INSERT INTO works(id,title,title_norm,created_at,updated_at)
+             VALUES(1,'a','a',1,1),(2,'b','b',1,1),(3,'c','c',1,1);
+             INSERT INTO editions(id,work_id,root_id,rel_path,name,format,
+                 size_bytes,mtime_ns,page_count,status,added_at,updated_at,seen_scan_id)
+             VALUES(1,1,1,'a','a','folder',1,1,1,'missing',1,1,1),
+                   (2,2,2,'b','b','folder',1,1,1,'ok',1,1,1),
+                   (3,1,1,'c','c','folder',1,1,1,'missing',1,1,1),
+                   (4,3,2,'d','d','folder',1,1,1,'missing',1,1,1),
+                   (5,1,2,'e','e','folder',1,1,1,'ok',1,1,1),
+                   (6,2,2,'f','f','folder',1,1,1,'unreadable',1,1,1);",
+            )?;
+            assert_eq!(prune_missing(tx, Some(RootId(1)))?, (2, 0));
+            assert_eq!(list_ids(tx)?.len(), 4);
+            assert!(get(tx, EditionId(4))?.is_some());
+            assert_eq!(
+                cards_by_work_ids(tx, &[WorkId(1)])?[0].edition_id,
+                EditionId(5)
+            );
+            assert_eq!(prune_missing(tx, Some(RootId(1)))?, (0, 0));
+            assert_eq!(prune_missing(tx, None)?, (1, 1));
+            assert_eq!(list_ids(tx)?.len(), 3);
+            for id in [2, 5, 6] {
+                assert!(get(tx, EditionId(id))?.is_some());
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
 }

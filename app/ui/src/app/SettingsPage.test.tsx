@@ -44,7 +44,14 @@ function mount(
   }),
 ) {
   let effective = initial;
+  let missing = 3;
   const invoke = vi.fn((name: string, payload?: unknown) => {
+    if (name === "roots_list")
+      return missing ? [{ missingCount: 1 }, { missingCount: 2 }] : [];
+    if (name === "roots_prune_missing") {
+      missing = 0;
+      return { editionsRemoved: 3, worksRemoved: 2 };
+    }
     if (name === "gloss_settings_get") return loadGloss();
     if (name === "gloss_settings_set")
       return (payload as { args: unknown }).args;
@@ -55,7 +62,7 @@ function mount(
       return effective;
     }
   });
-  mockIPC(invoke);
+  mockIPC(invoke, { shouldMockEvents: true });
   const result = render(
     <FeedbackContext.Provider
       value={{ notify, report, mountToasts: () => () => {} }}
@@ -72,7 +79,22 @@ afterEach(() => {
   localStorage.clear();
 });
 
+test("确认后清理全部根目录并刷新失效数", async () => {
+  const { invoke } = mount();
+  fireEvent.click(await screen.findByText("清理（3）"));
+  expect(
+    invoke.mock.calls.some(([name]) => name === "roots_prune_missing"),
+  ).toBe(false);
+  fireEvent.click(screen.getByText("确认清理"));
+  expect(
+    (await screen.findByText("没有失效记录")).hasAttribute("disabled"),
+  ).toBe(true);
+  expect(invoke).toHaveBeenCalledWith("roots_prune_missing", {
+    args: { rootId: null },
+  });
+});
 const fields = [
+  ["hideMissing", "隐藏失效文件", null, "true"],
   ["settings.treeStyle", "分组引导线缩进", null, "false"],
   ["diag.perfEnabled", "本地性能诊断", null, "true"],
   ["theme", "主题", "浅色", "light"],
@@ -179,6 +201,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "plugins_list",
     "offline_packs_list",
     "backup_settings",
+    "roots_list",
     "gloss_settings_get",
     "settings_get",
     "ads_settings",
@@ -306,7 +329,7 @@ test("读取设置失败时仍可打开日志文件夹", async () => {
         retryable: false,
       } satisfies IpcError;
   });
-  mockIPC(invoke);
+  mockIPC(invoke, { shouldMockEvents: true });
   render(<SettingsPage onReset={() => {}} />);
   await screen.findByRole("alert");
   click("打开日志文件夹");
@@ -405,7 +428,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
       } satisfies IpcError;
     }
   });
-  mockIPC(invoke);
+  mockIPC(invoke, { shouldMockEvents: true });
   render(<SettingsPage onReset={() => {}} />);
   await screen.findByLabelText("监控静默秒数");
   change("监控静默秒数", "5");
@@ -416,6 +439,7 @@ test("保存写入后返回错误时，显示对应项错误并同步重读的�
     "plugins_list",
     "offline_packs_list",
     "backup_settings",
+    "roots_list",
     "gloss_settings_get",
     "settings_get",
     "ads_settings",
@@ -528,6 +552,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
     "plugins_list",
     "offline_packs_list",
     "backup_settings",
+    "roots_list",
     "gloss_settings_get",
     "settings_get",
     "ads_settings",
@@ -739,7 +764,7 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
       throw { code: "invalid_argument", message: "合成错误" };
     return mock(name, args);
   });
-  mockIPC(invoke);
+  mockIPC(invoke, { shouldMockEvents: true });
   render(
     <FeedbackContext.Provider
       value={{ notify, report, mountToasts: () => () => {} }}

@@ -92,6 +92,16 @@ fn present_copy_time<'de, D: serde::Deserializer<'de>>(
     Option::<i64>::deserialize(deserializer).map(Some)
 }
 
+/// 实际从索引移除的版本和作品数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneMissingResult {
+    #[ts(type = "number")]
+    pub editions_removed: u64,
+    #[ts(type = "number")]
+    pub works_removed: u64,
+}
+
 macro_rules! wire_structs {
     ($($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),+ $(,)? })+) => {$(
         #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
@@ -613,6 +623,7 @@ wire_structs! {
     RestoreIndexArgs { root_id: RootId, #[ts(optional)] restore: Option<bool> }
     AddRootArgs { path: String }
     RemoveRootArgs { root_id: RootId }
+    PruneMissingArgs { root_id: Option<RootId> }
     RescanArgs { root_id: RootId, mode: ScanMode }
     GlossSettings { enabled: bool, source: GlossSource }
     GlossUpdated { texts: Vec<String> }

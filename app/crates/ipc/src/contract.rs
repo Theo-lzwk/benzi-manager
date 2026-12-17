@@ -18,6 +18,7 @@ macro_rules! ipc_commands {
             async roots_add(AddRootArgs) -> RootDto;
             async roots_restore_index(RestoreIndexArgs) -> JobId;
             async roots_remove(RemoveRootArgs) -> ();
+            async roots_prune_missing(PruneMissingArgs) -> PruneMissingResult;
             async roots_rescan(RescanArgs) -> JobId;
             async volumes_list() -> Vec<VolumeDto>;
             async collections_list() -> Vec<SmartCollection>;
