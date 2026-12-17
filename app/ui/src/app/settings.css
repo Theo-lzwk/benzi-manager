@@ -190,6 +190,26 @@
   border-color: var(--accent-ink);
   background: var(--surface);
 }
+[data-native-backdrop="true"][data-surface="acrylic"]
+  .settings-page
+  .pref-options
+  label,
+[data-native-backdrop="true"][data-surface="mica"]
+  .settings-page
+  .pref-options
+  label {
+  border-color: var(--glass-border);
+}
+[data-native-backdrop="true"][data-surface="acrylic"]
+  .settings-page
+  .pref-options
+  label:has(:checked),
+[data-native-backdrop="true"][data-surface="mica"]
+  .settings-page
+  .pref-options
+  label:has(:checked) {
+  background: var(--glass-active);
+}
 :where(.settings-page) .setting-saved {
   position: absolute;
   inset-inline-end: 0;

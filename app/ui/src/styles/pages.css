@@ -88,9 +88,9 @@
   padding: 16px;
   max-width: 920px;
   margin-bottom: 14px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
-  background: var(--panel);
+  background: var(--glass-surface);
 }
 .tag-settings-hint {
   color: var(--text-dim);
