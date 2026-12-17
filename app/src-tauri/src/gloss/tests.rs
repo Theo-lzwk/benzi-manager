@@ -192,6 +192,32 @@ fn worker_obeys_deadlines_after_success_and_bad_response() {
 }
 
 #[test]
+fn malformed_response_backs_off_without_caching() {
+    struct Malformed;
+    impl Transport for Malformed {
+        fn get(&self, _: Url, allowed: impl FnOnce() -> bool) -> Result<String, ErrorCode> {
+            assert!(allowed());
+            Ok("[]".into())
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(data.path()).unwrap();
+    let events = Events::start(|_| {}).unwrap();
+    let worker = Translator::default();
+    let start = Instant::now();
+    worker.lock().unwrap().enqueue("メイド", "合成");
+    assert_eq!(
+        worker.step(&Malformed, &db, &events, start),
+        Some(Duration::ZERO)
+    );
+    assert!(worker.step(&Malformed, &db, &events, start).unwrap() >= Duration::from_secs(60));
+    assert_eq!(worker.lock().unwrap().batch(), ["メイド"]);
+    assert_eq!(db.read(|c| cache::lookup(c, "メイド")).unwrap(), None);
+    events.stop();
+}
+
+#[test]
 fn mismatched_batch_is_halved() {
     let data = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(data.path()).unwrap();
@@ -233,6 +259,7 @@ fn configured_proxy_only() {
     for (raw, valid) in [
         ("http://127.0.0.1:8080", true),
         ("file:///invalid", false),
+        ("http:///localhost:8080", false),
         ("https://localhost/path", false),
     ] {
         let config = Config {
@@ -282,9 +309,13 @@ fn bounds_and_spacing() {
 #[test]
 fn invalid_and_empty_translations() {
     let words = ["メイド".to_owned()];
-    for body in ["", "[]", "[[]]", "[[[null]]]", r#"[[["extra\nline"]]]"#] {
-        assert_eq!(parse(body, &words), Err(ErrorCode::ParseFailed));
+    for body in ["", "[]", "[[]]", "[[[null]]]"] {
+        assert_eq!(parse(body, &words), Err(ErrorCode::Network));
     }
+    assert_eq!(
+        parse(r#"[[["extra\nline"]]]"#, &words),
+        Err(ErrorCode::ParseFailed)
+    );
     for value in ["", "   ", "メイド", "123 日文"] {
         assert_eq!(
             parse(&serde_json::json!([[[value]]]).to_string(), &words).unwrap(),

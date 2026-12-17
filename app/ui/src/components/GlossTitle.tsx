@@ -53,7 +53,6 @@ function flush() {
     void request(texts.slice(i, i + 500));
 }
 
-// 一个标题只做一次排版，跨行词以首段为准。
 function wordLines(word: HTMLElement) {
   const rects = Array.from(word.getClientRects());
   // inline-block 自身只有一个框，内部折行时只测量正文，不计绝对定位的注音。
@@ -61,11 +60,12 @@ function wordLines(word: HTMLElement) {
     const range = document.createRange();
     range.selectNodeContents(word.firstChild);
     const lines = Array.from(range.getClientRects());
-    if (lines.length > 1) return lines;
+    if (lines.length) return lines;
   }
   return rects;
 }
 
+// 一个标题只做一次排版，跨行词以最宽的可见段为准。
 export function layoutTitle(title: HTMLElement) {
   const bounds = title.getBoundingClientRect();
   if (!bounds.width) return;
@@ -81,9 +81,12 @@ export function layoutTitle(title: HTMLElement) {
     const word = note.parentElement!;
     const lines = wordLines(word);
     const first = lines[0] ?? word.getBoundingClientRect();
-    const rect = lines.reduce(
+    const visible = lines.filter(
+      (line) => line.top < bounds.bottom && line.bottom > bounds.top,
+    );
+    const rect = visible.reduce(
       (best, line) => (line.width > best.width ? line : best),
-      first,
+      visible[0] ?? first,
     );
     const box = note.getBoundingClientRect();
     return {
