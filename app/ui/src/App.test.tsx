@@ -663,12 +663,16 @@ test.each(["starting", "failed", "ready"] as const)(
       emitMockEvent(EVENTS.appServices, { state: "failed", error }),
     );
     const summary = statusRegion.getByText("后台服务启动失败");
-    const details = summary.closest("details");
-    expect(details?.open).toBe(false);
+    expect(statusRegion.queryByRole("dialog")).toBeNull();
     fireEvent.click(summary);
-    expect(details?.open).toBe(true);
-    expect(details?.textContent).toContain(error.message);
-    expect(details?.querySelector("code")?.textContent).toBe("io");
+    const details = statusRegion.getByRole("dialog", { name: "后台状态详情" });
+    expect(details.textContent).toContain(error.message);
+    expect(details.querySelector("code")?.textContent).toBe("io");
+    fireEvent.pointerDown(document.body, { button: 3 });
+    expect(statusRegion.getByRole("dialog")).toBe(details);
+    fireEvent.mouseDown(document.body, { button: 3 });
+    expect(statusRegion.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(summary.closest("button"));
     await act(() =>
       emitMockEvent(EVENTS.appServices, { state: "ready", error: null }),
     );
@@ -1157,4 +1161,58 @@ test("侧栏拉手独立切换，底部只有主题和设置", async () => {
   await waitFor(() => expect(sidebar.dataset.collapsed).toBe("true"));
   fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
   await waitFor(() => expect(sidebar.dataset.collapsed).toBe("false"));
+});
+
+test("减少透明度随系统切换标题栏，关闭时恢复用户材质", async () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const matchMedia = vi.fn(() => media);
+  vi.stubGlobal("matchMedia", matchMedia);
+  try {
+    const mock = createLibraryMock(0, lifetime.signal);
+    const caption = vi.fn();
+    let resolveMica!: (value: boolean) => void;
+    mockIPC(
+      (command, payload) => {
+        if (command === "sync_caption") {
+          caption(payload);
+          if (payload && "backdrop" in payload && payload.backdrop === "mica")
+            return new Promise<boolean>((resolve) => {
+              resolveMica = resolve;
+            });
+        }
+        return mock(command, payload);
+      },
+      { shouldMockEvents: true },
+    );
+    const { unmount } = render(<App />);
+    const { dataset } = document.documentElement;
+    expect(matchMedia).toHaveBeenCalledWith(
+      "(prefers-reduced-transparency: reduce)",
+    );
+    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(dataset.surface).toBe("solid");
+    act(() => writeUiPref("surfaceStyle", "mica"));
+    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(dataset.surface).toBe("solid");
+    async function change(matches: boolean) {
+      media.matches = matches;
+      await act(async () => {
+        media.dispatchEvent(new Event("change"));
+      });
+    }
+    await change(false);
+    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "mica" });
+    expect(dataset.surface).toBe("mica");
+    await change(true);
+    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(dataset.surface).toBe("solid");
+    await act(async () => resolveMica(true));
+    expect(dataset.nativeBackdrop).toBe("false");
+    unmount();
+    caption.mockClear();
+    await change(false);
+    expect(caption).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

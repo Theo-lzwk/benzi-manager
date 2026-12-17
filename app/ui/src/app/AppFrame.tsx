@@ -117,6 +117,7 @@ function dismissLayer() {
   const layer =
     root.querySelector(".context-menu") ??
     root.querySelector(".tag-suggestions")?.previousElementSibling ??
+    root.querySelector('.top-status [aria-expanded="true"]') ??
     root.querySelector('.toolbar-popover [aria-expanded="true"]');
   if (layer) {
     layer.dispatchEvent(
@@ -219,14 +220,24 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   useLayoutEffect(() => {
     const { dataset } = document.documentElement;
     dataset.theme = theme;
-    dataset.surface = surface;
-    dataset.nativeBackdrop = "false";
-    let active = true;
-    void syncCaption(theme === "dark", surface).then((applied) => {
-      if (active) dataset.nativeBackdrop = String(applied);
-    });
+    const preference = window.matchMedia?.(
+      "(prefers-reduced-transparency: reduce)",
+    );
+    let revision = 0;
+    function synchronize() {
+      const request = ++revision;
+      const effectiveSurface = preference?.matches ? "solid" : surface;
+      dataset.surface = effectiveSurface;
+      dataset.nativeBackdrop = "false";
+      void syncCaption(theme === "dark", effectiveSurface).then((applied) => {
+        if (request === revision) dataset.nativeBackdrop = String(applied);
+      });
+    }
+    synchronize();
+    preference?.addEventListener?.("change", synchronize);
     return () => {
-      active = false;
+      revision++;
+      preference?.removeEventListener?.("change", synchronize);
       delete dataset.surface;
       delete dataset.nativeBackdrop;
     };

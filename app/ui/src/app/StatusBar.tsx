@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { commands } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import type {
@@ -17,6 +18,49 @@ const phaseLabels: Record<
   verify: "校验",
   folder_rules: "应用规则",
 };
+
+type Activity = { id: string; label: string; total?: number; done?: number };
+
+function ProgressRow({
+  activity,
+  paused = false,
+  idle = false,
+}: {
+  activity: Activity;
+  paused?: boolean;
+  idle?: boolean;
+}) {
+  const { label, total, done } = activity;
+  const percent =
+    total && total > 0 && done !== undefined
+      ? Math.min(100, Math.max(0, Math.round((done / total) * 100)))
+      : undefined;
+  return (
+    <div className="status-item">
+      <div className="status-count">
+        <span>{label}</span>
+        <strong>{percent === undefined ? "进行中" : percent + "%"}</strong>
+      </div>
+      <div
+        className="status-meter"
+        aria-hidden="true"
+        data-state={
+          idle
+            ? "idle"
+            : percent === undefined
+              ? "indeterminate"
+              : "determinate"
+        }
+        data-paused={paused}
+      >
+        <div
+          className="status-meter-fill"
+          style={percent === undefined ? undefined : { width: percent + "%" }}
+        />
+      </div>
+    </div>
+  );
+}
 
 export function StatusBar({
   scans,
@@ -57,13 +101,15 @@ export function StatusBar({
     { total: 0, done: 0, found: 0 },
   );
 
-  const activities: { label: string; total?: number; done?: number }[] = [];
-  if (services?.state === "starting") activities.push({ label: "正在启动…" });
+  const activities: Activity[] = [];
+  if (services?.state === "starting")
+    activities.push({ id: "starting", label: "正在启动…" });
   if (active) {
     const label = unknown
       ? "扫描：已发现 " + progress.found + " 本"
       : "扫描 " + progress.done + " / " + progress.total;
     activities.push({
+      id: "scan",
       label: label + (scanPhase?.failed ? " · 失败 " + scanPhase.failed : ""),
       total: unknown ? 0 : progress.total,
       done: unknown ? undefined : progress.done,
@@ -74,12 +120,14 @@ export function StatusBar({
       continue;
     if (phase === "restore_index" || phase === "thumbs_gc") {
       activities.push({
+        id: phase,
         label: phase === "restore_index" ? "正在恢复索引" : "清理缩略图",
       });
       continue;
     }
     const total = done + failed + queued + running;
     activities.push({
+      id: phase,
       label:
         phaseLabels[phase] +
         " " +
@@ -95,103 +143,243 @@ export function StatusBar({
     scans.some((scan) => scan.mode === "verify") &&
     !phases.some((p) => p.phase === "verify")
   )
-    activities.push({ label: "正在校验" });
+    activities.push({ id: "verify", label: "正在校验" });
   if (
     jobs?.applyingFolderRules &&
     !phases.some((p) => p.phase === "folder_rules")
   )
-    activities.push({ label: "正在应用文件夹规则" });
+    activities.push({ id: "folder_rules", label: "正在应用文件夹规则" });
   if (otherJobs > 0)
-    activities.push({ label: "后台任务 " + otherJobs + " 项" });
+    activities.push({ id: "other", label: "后台任务 " + otherJobs + " 项" });
 
   const current = activities[0];
   const failed = services?.state === "failed";
-  const state = jobs?.paused
-    ? "paused"
-    : failed
-      ? "failed"
+
+  const state = failed
+    ? "failed"
+    : jobs?.paused
+      ? "paused"
       : current
         ? "busy"
         : jobs
           ? "idle"
           : "unknown";
   const offlineCount = roots?.filter((root) => !root.online).length ?? 0;
+  const onlineCount = (roots?.length ?? 0) - offlineCount;
+  const missingTotal =
+    roots?.reduce((sum, root) => sum + root.missingCount, 0) ?? 0;
+  const visible =
+    offlineCount > 0 || (state !== "unknown" && (state !== "idle" || !!roots));
+  const [expanded, setExpanded] = useState(false);
+  const open = visible && expanded;
+  const region = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    dialog.current?.focus({ preventScroll: true });
+    function outside(event: PointerEvent) {
+      // 返回侧键由 AppFrame 的 mousedown 统一处理，避免同时后退一页。
+      if (
+        event.button !== 3 &&
+        event.target instanceof Node &&
+        !region.current?.contains(event.target)
+      )
+        setExpanded(false);
+    }
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, [open]);
+  if (!visible && expanded) setExpanded(false);
+  const [heading, description] = {
+    failed: ["后台服务启动失败", services?.error?.message ?? "未知错误"],
+    paused: ["后台已暂停", "恢复后将继续未完成任务"],
+    busy: active
+      ? ["正在扫描资料库", "正在检索目录与登记新增作品"]
+      : ["后台处理中", "正在执行后台任务队列"],
+    idle: ["后台静默空闲", "所有监听与索引已就绪"],
+    unknown: ["后台状态未知", "等待后台任务信息"],
+  }[state];
   const title = [
-    jobs?.paused && "已暂停",
-    failed && "后台服务启动失败：" + (services.error?.message ?? "未知错误"),
-    state === "idle" && "后台空闲",
-    ...activities.map((activity) => activity.label),
-    roots &&
-      "在线根目录 " + (roots.length - offlineCount) + " / " + roots.length,
+    state === "idle" ? "后台空闲" : heading,
+    failed && description,
+    ...activities.map((a) => a.label),
+    roots && "在线根目录 " + onlineCount + " / " + roots.length,
+    offlineCount > 0 && "离线 " + offlineCount,
   ]
     .filter(Boolean)
     .join(" · ");
-
+  const paused = state === "paused";
+  function setPaused(paused: boolean) {
+    void commands.jobsSetPaused({ paused }).catch(report);
+  }
   return (
     <div
       className="top-status"
+      ref={region}
       role="region"
       aria-label="后台状态"
       data-state={state}
       title={title}
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.stopPropagation();
+          event.preventDefault();
+          setExpanded(false);
+          trigger.current?.focus();
+        }
+      }}
     >
-      {failed && (
-        <details className="service-failure">
-          <summary>后台服务启动失败</summary>
-          <div>
-            {services.error?.message ?? "未知错误"}{" "}
-            {services.error && <code>{services.error.code}</code>}
-          </div>
-        </details>
+      {visible && (
+        <button
+          type="button"
+          ref={trigger}
+          className="status-trigger"
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-label={
+            "后台状态：" +
+            heading +
+            (offlineCount ? " · 离线 " + offlineCount : "")
+          }
+          title={title}
+          onClick={() => setExpanded(!open)}
+        >
+          {failed || paused ? (
+            <span role="status" className="status-alert">
+              <span className="status-light" />
+              {failed ? "后台服务启动失败" : "已暂停"}
+            </span>
+          ) : state === "busy" ? (
+            <>
+              <svg
+                className="status-dots"
+                viewBox="0 0 20 20"
+                aria-hidden="true"
+              >
+                {Array.from({ length: 8 }, (_, i) => (
+                  <circle
+                    key={i}
+                    cx="10"
+                    cy="3"
+                    r="1.6"
+                    fill="currentColor"
+                    transform={"rotate(" + i * 45 + " 10 10)"}
+                    opacity={(i + 1) / 8}
+                  />
+                ))}
+              </svg>
+              <span className="status-phase" role="status">
+                <span>{current.label}</span>
+                {current.total !== undefined && (
+                  <progress
+                    aria-label={current.label}
+                    max={current.total || 1}
+                    value={current.done}
+                  />
+                )}
+              </span>
+            </>
+          ) : (
+            !offlineCount && <span className="idle-dot" aria-hidden="true" />
+          )}
+          {offlineCount > 0 && (
+            <span className="status-roots">
+              <span className="status-light" />
+              离线 {offlineCount}
+            </span>
+          )}
+        </button>
       )}
-      {jobs?.paused ? (
-        <>
-          <span role="status">已暂停</span>
-          <button
-            type="button"
-            aria-label="继续后台任务"
-            onClick={() =>
-              void commands.jobsSetPaused({ paused: false }).catch(report)
-            }
-          >
-            继续
-          </button>
-        </>
-      ) : state === "busy" ? (
-        <>
-          <svg className="status-dots" viewBox="0 0 20 20" aria-hidden="true">
-            {Array.from({ length: 8 }, (_, i) => (
-              <circle
-                key={i}
-                cx="10"
-                cy="3"
-                r="1.6"
-                fill="currentColor"
-                transform={"rotate(" + i * 45 + " 10 10)"}
-                opacity={(i + 1) / 8}
-              />
-            ))}
-          </svg>
-          <div className="status-phase" role="status">
-            <span>{current.label}</span>
-            {current.total !== undefined && (
-              <progress
-                aria-label={current.label}
-                max={current.total || 1}
-                value={current.done}
-              />
+      {paused && (
+        <button
+          type="button"
+          aria-label="继续后台任务"
+          onClick={() => setPaused(false)}
+        >
+          继续
+        </button>
+      )}
+      {open && (
+        <section
+          ref={dialog}
+          className="status-popover"
+          role="dialog"
+          aria-label="后台状态详情"
+          tabIndex={-1}
+        >
+          <header className="status-popover-header">
+            <span className="status-beacon" aria-hidden="true" />
+            <div>
+              <strong>{heading}</strong>
+              <small>{description}</small>
+              {failed && services?.error?.detail && (
+                <small className="status-error-detail">
+                  {services.error.detail}
+                </small>
+              )}
+              {failed && services?.error && <code>{services.error.code}</code>}
+            </div>
+            {jobs && !failed && (
+              <button type="button" onClick={() => setPaused(!paused)}>
+                {paused ? "恢复" : "暂停"}
+              </button>
+            )}
+          </header>
+          <div className="status-popover-metrics">
+            <div>
+              <small>已添加本数</small>
+              <strong>
+                {roots
+                  ? roots.reduce((sum, root) => sum + root.editionCount, 0) +
+                    " 本"
+                  : "—"}
+              </strong>
+              {active && progress.found > 0 ? (
+                <small>本次发现 {progress.found} 本</small>
+              ) : (
+                missingTotal > 0 && <small>缺失 {missingTotal} 本</small>
+              )}
+            </div>
+            <div>
+              <small>根目录状态</small>
+              <strong>
+                {roots ? "在线 " + onlineCount + " / " + roots.length : "—"}
+              </strong>
+              {offlineCount > 0 ? (
+                <small className="status-roots">离线 {offlineCount} 个</small>
+              ) : (
+                !!roots?.length && <small>全部在线</small>
+              )}
+            </div>
+          </div>
+          <div className="status-popover-progress">
+            {state === "idle" ? (
+              <>
+                <ProgressRow
+                  idle
+                  activity={{
+                    id: "idle",
+                    label: "任务进度",
+                    done: 1,
+                    total: 1,
+                  }}
+                />
+                <small>无排队任务</small>
+              </>
+            ) : paused && !current ? (
+              "队列为空"
+            ) : (
+              activities.map((activity) => (
+                <ProgressRow
+                  key={activity.id}
+                  activity={activity}
+                  paused={paused || failed}
+                />
+              ))
             )}
           </div>
-        </>
-      ) : (
-        state === "idle" &&
-        roots &&
-        !offlineCount && (
-          <span className="idle-dot" role="img" aria-label={title} />
-        )
-      )}
-      {offlineCount > 0 && (
-        <span className="status-roots">离线 {offlineCount}</span>
+        </section>
       )}
     </div>
   );
