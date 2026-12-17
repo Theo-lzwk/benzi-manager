@@ -12,6 +12,7 @@
     "windows": [
       {
         "label": "main",
+        "transparent": true,
         "create": false,
         "dragDropEnabled": false,
         "title": "本子管理器",

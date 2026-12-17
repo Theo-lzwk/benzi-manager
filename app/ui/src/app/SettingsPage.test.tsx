@@ -76,6 +76,7 @@ const fields = [
   ["settings.treeStyle", "分组引导线缩进", null, "false"],
   ["diag.perfEnabled", "本地性能诊断", null, "true"],
   ["theme", "主题", "浅色", "light"],
+  ["surfaceStyle", "外观材质", "云母玻璃", "mica"],
   ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
   ["ads.confirmDelete", "删除广告页前确认", null, "false"],
   ["duplicates.confirmDelete", "删除重复作品前确认", null, "false"],
@@ -494,12 +495,27 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
     JSON.parse(localStorage.getItem("benzi.ui.listColumns") ?? "null"),
   ).toEqual(defaultListColumns);
   expect(localStorage.getItem("benzi.ui.theme")).toBe("light");
+  const surfaces = within(screen.getByRole("group", { name: "外观材质" }));
+  expect(surfaces.getAllByRole("radio")).toHaveLength(4);
+  for (const [name, value] of [
+    ["云母玻璃", "mica"],
+    ["亚克力玻璃", "acrylic"],
+    ["柔光渐变", "gradient"],
+    ["纯色", "solid"],
+  ] as const) {
+    fireEvent.click(surfaces.getByRole("radio", { name }));
+    expect(localStorage.getItem("benzi.ui.surfaceStyle")).toBe(value);
+  }
   click("恢复界面偏好默认值");
   click("取消");
   expect(localStorage.getItem("benzi.ui.other")).toBe("old");
   click("恢复界面偏好默认值");
   click("恢复默认值");
   expect(onReset).toHaveBeenCalledOnce();
+  expect(
+    surfaces.getByRole<HTMLInputElement>("radio", { name: "亚克力玻璃" })
+      .checked,
+  ).toBe(true);
   expect(page.getAttribute("data-tree-style")).toBe("true");
   expect(Object.keys(localStorage).sort()).toEqual(["benzi.ui", "unrelated"]);
   expect(

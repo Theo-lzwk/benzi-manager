@@ -1,5 +1,6 @@
 import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { PrefValue } from "../state/uiPrefs";
 import { ERROR_CODES, type IpcError } from "./bindings";
 
 export function isIpcError(error: unknown): error is IpcError {
@@ -58,9 +59,19 @@ export async function listenRaw<T>(
   }
 }
 
-export function syncCaption(dark: boolean) {
-  if ("__TAURI_INTERNALS__" in window)
-    void call<void>("sync_caption", { dark }).catch((error: unknown) =>
-      console.debug("无法同步标题栏颜色", error),
+export async function syncCaption(
+  dark: boolean,
+  surface: PrefValue<"surfaceStyle"> = "gradient",
+): Promise<boolean> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
+    return false;
+  try {
+    return (
+      (await call<boolean>("sync_caption", { dark, backdrop: surface })) ===
+      true
     );
+  } catch (error) {
+    console.debug("无法同步窗口外观", error);
+    return false;
+  }
 }

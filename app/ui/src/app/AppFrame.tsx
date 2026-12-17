@@ -163,6 +163,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [store] = useState(() => new LibraryStore(report));
   const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
+  const [surface] = useUiPref("surfaceStyle");
   const [sidebar, setSidebar] = useUiPref("sidebar.collapsed");
   const collapsed = sidebar === "true";
   const sidebarLabel = collapsed ? "展开侧栏" : "收起侧栏";
@@ -216,9 +217,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   }
 
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    syncCaption(theme === "dark");
-  }, [theme]);
+    const { dataset } = document.documentElement;
+    dataset.theme = theme;
+    dataset.surface = surface;
+    dataset.nativeBackdrop = "false";
+    let active = true;
+    void syncCaption(theme === "dark", surface).then((applied) => {
+      if (active) dataset.nativeBackdrop = String(applied);
+    });
+    return () => {
+      active = false;
+      delete dataset.surface;
+      delete dataset.nativeBackdrop;
+    };
+  }, [theme, surface]);
 
   function changeLibrary(change: LibraryChanged) {
     store.invalidate(change);

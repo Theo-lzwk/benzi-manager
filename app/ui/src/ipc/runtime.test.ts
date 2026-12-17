@@ -7,9 +7,37 @@ import {
   type IpcError,
   type ThumbReady,
 } from "./bindings";
-import { call, isIpcError } from "./runtime";
+import { call, isIpcError, syncCaption } from "./runtime";
 
 afterEach(clearMocks);
+
+test("同步标题栏传递主题及材质，省略时使用渐变", async () => {
+  const invoke = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+  mockIPC(invoke);
+  await expect(syncCaption(true, "mica")).resolves.toBe(true);
+  expect(invoke).toHaveBeenCalledWith("sync_caption", {
+    dark: true,
+    backdrop: "mica",
+  });
+  await expect(syncCaption(false)).resolves.toBe(false);
+  expect(invoke).toHaveBeenCalledWith("sync_caption", {
+    dark: false,
+    backdrop: "gradient",
+  });
+});
+
+test("外观命令失败或缺少运行环境时不启用透视", async () => {
+  mockIPC(() => {
+    throw new Error("unsupported");
+  });
+  await expect(syncCaption(true, "acrylic")).resolves.toBe(false);
+  vi.stubGlobal("window", {});
+  try {
+    await expect(syncCaption(false, "mica")).resolves.toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 test("命令包装把参数放在 args 中", async () => {
   const invoke = vi.fn(() => null);

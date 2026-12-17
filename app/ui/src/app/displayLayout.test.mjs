@@ -206,11 +206,50 @@ test("深浅主题使用玻璃材质，虚拟化卡片和文字行不单独模�
   );
 });
 
-test("设置搜索框与标题居中，框高略小于标题字号", () => {
+test.each(["dark", "light"])(
+  "%s 主题仅成功启用亚克力或云母时透出系统背景，纯色使用实底",
+  (theme) => {
+    const { document, getComputedStyle } = globalThis;
+    const root = document.documentElement;
+    try {
+      root.dataset.theme = theme;
+      for (const surface of ["acrylic", "mica", "gradient", "solid"]) {
+        root.dataset.surface = surface;
+        for (const applied of ["true", "false"]) {
+          root.dataset.nativeBackdrop = applied;
+          checkStyles('<div class="app-frame"></div>', (style) => {
+            const html = getComputedStyle(root);
+            const body = getComputedStyle(document.body);
+            const frame = style(".app-frame");
+            if (surface === "solid") {
+              for (const layer of [html, body, frame])
+                expect(layer.background).toBe(html.getPropertyValue("--bg"));
+            } else if (surface !== "gradient" && applied === "true") {
+              expect(html.getPropertyValue("--glass-bg")).toContain(
+                theme === "dark" ? "46%" : "40%",
+              );
+              for (const layer of [html, body, frame])
+                expect(layer.background).toBe("transparent");
+            } else {
+              expect(body.background).not.toBe("transparent");
+            }
+          });
+        }
+      }
+    } finally {
+      delete root.dataset.theme;
+      delete root.dataset.surface;
+      delete root.dataset.nativeBackdrop;
+    }
+  },
+);
+
+test("设置搜索框与标题底对齐，框高略小于标题字号", () => {
   checkStyles(
     '<div class="settings-page"><div class="page-heading"><h2>设置</h2><input type="search"></div></div>',
     (style) => {
-      expect(style(".page-heading").alignItems).toBe("center");
+      expect(style(".page-heading").alignItems).toBe("flex-end");
+      expect(style("input").marginBottom).toBe("3px");
       expect(style("input").height).toBe("28px");
       expect(style("input").minHeight).toBe("28px");
       expect(style("input").width).toBe("200px");
