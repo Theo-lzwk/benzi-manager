@@ -362,3 +362,53 @@ test("设置搜索框与标题底对齐，框高略小于标题字号", () => {
     },
   );
 });
+
+test("信号灯、浮层与进度动效随减少动态效果关闭", () => {
+  const html =
+    '<div class="top-status"><span class="idle-dot"></span><section class="status-popover"><header class="status-popover-header"><span class="status-beacon"></span></header><div class="status-meter" data-state="indeterminate"><div class="status-meter-fill"></div></div></section></div>';
+  const animations = {
+    ".idle-dot": "status-lamp-pulse",
+    ".status-popover": "status-popover-in",
+    ".status-popover-header": "status-item-in",
+    ".status-meter-fill": "status-meter-indeterminate",
+  };
+  checkStyles(html, (style) => {
+    for (const [selector, name] of Object.entries(animations)) {
+      expect(styles).toContain("@keyframes " + name);
+      expect(style(selector).animation).toContain(name);
+    }
+    expect(style(".status-meter-fill").transition).toContain("width");
+  });
+  for (const name of ["status-beacon-ring", "status-meter-shimmer"]) {
+    expect(styles).toContain("@keyframes " + name);
+    expect(styles).toContain("animation: " + name);
+  }
+  expect(styles).toMatch(
+    /\.top-status \*::after\s*\{\s*animation: none !important/,
+  );
+  checkStyles(
+    html,
+    (style) => {
+      for (const selector of Object.keys(animations))
+        expect(style(selector).animation).toBe("none");
+      expect(style(".status-meter-fill").transition).toBe("none");
+    },
+    styles.replaceAll("@media (prefers-reduced-motion: reduce)", "@media all"),
+  );
+});
+test("纯色和减少透明度都关闭状态浮层模糊", () => {
+  const panel = '<section class="status-popover"></section>';
+  const check = (style) =>
+    expect(style(".status-popover").getPropertyValue("backdrop-filter")).toBe(
+      "none",
+    );
+  checkStyles('<div data-surface="solid">' + panel + "</div>", check);
+  checkStyles(
+    panel,
+    check,
+    styles.replaceAll(
+      "@media (prefers-reduced-transparency: reduce)",
+      "@media all",
+    ),
+  );
+});

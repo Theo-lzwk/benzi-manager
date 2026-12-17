@@ -1,7 +1,19 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { commands, type JobPhase, type JobsSummary } from "../ipc";
+import {
+  commands,
+  type JobPhase,
+  type JobsSummary,
+  type RootDto,
+  type ScanProgress,
+} from "../ipc";
 import { StatusBar } from "./StatusBar";
 
 afterEach(() => {
@@ -32,7 +44,11 @@ test("广告检查不影响空闲状态、其他进度和恢复按钮", () => {
   expect(region.textContent).toBe("");
   expect(region.querySelector(".status-dots")).toBeNull();
   expect(screen.queryByRole("progressbar")).toBeNull();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button"));
+  expect(screen.getByText("无排队任务")).toBeTruthy();
+  expect(region.textContent).not.toMatch(/后台任务|检查广告页/);
+  fireEvent.click(screen.getByRole("button", { expanded: true }));
   rerender(
     <StatusBar
       scans={[]}
@@ -97,4 +113,158 @@ test("恢复阶段排队或运行时显示正在恢复索引，扫描阶段不�
   expect(region.dataset.state).toBe("idle");
   expect(region.textContent).toBe("");
   expect(region.querySelector(".status-dots")).toBeNull();
+});
+
+const idle: JobsSummary = {
+  queued: [0, 0, 0, 0],
+  running: 0,
+  failed: 0,
+  paused: false,
+  applyingFolderRules: false,
+  phases: [],
+};
+function root(id: number, editionCount: number): RootDto {
+  return {
+    id,
+    volumeId: id,
+    displayName: "示例",
+    path: null,
+    lastKnownPath: "示例",
+    online: true,
+    enabled: true,
+    editionCount,
+    missingCount: 0,
+    lastFullScanAt: null,
+    lastCheckAt: null,
+    scanning: false,
+  };
+}
+test("绿灯汇总全部根目录，支持再次点击、外部按下和 Escape 关闭", () => {
+  render(
+    <StatusBar jobs={idle} roots={[root(1, 2000), root(2, 804)]} scans={[]} />,
+  );
+  const trigger = screen.getByRole("button", {
+    name: /后台静默空闲/,
+    expanded: false,
+  });
+  expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+  fireEvent.click(trigger);
+  const panel = screen.getByRole("dialog", { name: "后台状态详情" });
+  for (const label of [
+    "后台静默空闲",
+    "2804 本",
+    "在线 2 / 2",
+    "全部在线",
+    "100%",
+    "无排队任务",
+  ])
+    expect(within(panel).getByText(label)).toBeTruthy();
+  expect(panel.querySelector('.status-meter[data-state="idle"]')).toBeTruthy();
+  fireEvent.keyDown(within(panel).getByRole("button"), { key: "Escape" });
+  expect(document.activeElement).toBe(trigger);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+test("扫描和多项任务实时切换，暂停后保留进度并支持恢复", () => {
+  const invoke = vi.fn(() => null);
+  mockIPC(invoke);
+  const jobs: JobsSummary = {
+    ...idle,
+    running: 2,
+    phases: [
+      { phase: "cover", done: 2, queued: 0, running: 1, failed: 0 },
+      { phase: "restore_index", done: 0, queued: 0, running: 1, failed: 0 },
+    ],
+  };
+  const scan: ScanProgress = {
+    jobId: 1,
+    rootId: 1,
+    mode: "full",
+    phase: "ingesting",
+    dirsDone: 12,
+    dirsTotal: 40,
+    editionsFound: 8,
+  };
+  const { rerender } = render(<StatusBar jobs={jobs} scans={[scan]} />);
+  fireEvent.click(screen.getByRole("button"));
+  const panel = screen.getByRole("dialog");
+  const view = within(panel);
+  for (const label of [
+    "正在扫描资料库",
+    "本次发现 8 本",
+    "扫描 12 / 40",
+    "30%",
+    "封面 2 / 3",
+    "67%",
+    "正在恢复索引",
+    "进行中",
+  ])
+    expect(view.getByText(label)).toBeTruthy();
+  expect(view.getAllByText("—")).toHaveLength(2);
+  expect(
+    panel.querySelector<HTMLElement>(
+      '[data-state="determinate"] .status-meter-fill',
+    )?.style.width,
+  ).toBe("30%");
+  expect(panel.querySelectorAll('[data-state="indeterminate"]')).toHaveLength(
+    1,
+  );
+  rerender(<StatusBar jobs={jobs} scans={[{ ...scan, phase: "listing" }]} />);
+  expect(view.getAllByText("进行中")).toHaveLength(2);
+  rerender(<StatusBar jobs={jobs} scans={[]} />);
+  expect(view.getByText("后台处理中")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "暂停" }));
+  expect(invoke).toHaveBeenCalledWith("jobs_set_paused", {
+    args: { paused: true },
+  });
+  rerender(<StatusBar jobs={{ ...jobs, paused: true }} scans={[]} />);
+  expect(view.getByText("后台已暂停")).toBeTruthy();
+  expect(view.getByText("67%")).toBeTruthy();
+  expect(panel.querySelectorAll('[data-paused="true"]')).toHaveLength(2);
+  fireEvent.click(view.getByRole("button", { name: "恢复" }));
+  expect(invoke).toHaveBeenLastCalledWith("jobs_set_paused", {
+    args: { paused: false },
+  });
+  rerender(<StatusBar jobs={{ ...idle, paused: true }} scans={[]} />);
+  expect(view.getByText("队列为空")).toBeTruthy();
+});
+test("离线和启动失败均可查看详情，失败时隐藏控制按钮", () => {
+  const { rerender } = render(
+    <StatusBar
+      roots={[{ ...root(1, 9), online: false, missingCount: 2 }]}
+      scans={[]}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /离线 1/ }));
+  const view = within(screen.getByRole("dialog"));
+  for (const label of ["在线 0 / 1", "离线 1 个", "缺失 2 本"])
+    expect(view.getByText(label)).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("button", { expanded: true }), {
+    key: "Escape",
+  });
+  rerender(
+    <StatusBar
+      scans={[]}
+      jobs={idle}
+      services={{
+        state: "failed",
+        error: {
+          message: "读取失败",
+          code: "io",
+          detail: null,
+          retryable: true,
+        },
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /后台服务启动失败/ }));
+  const failure = within(screen.getByRole("dialog"));
+  expect(failure.getByText("读取失败")).toBeTruthy();
+  expect(failure.getByText("io")).toBeTruthy();
+  expect(failure.queryByRole("button")).toBeNull();
 });
