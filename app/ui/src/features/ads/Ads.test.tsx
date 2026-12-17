@@ -102,11 +102,28 @@ test("广告设置管理指纹、检查队列、原样传递 JSON", async () => 
   await run("导出指纹库");
   expect(click).toHaveBeenCalled();
   expect(await (blob.mock.calls[0][0] as Blob).text()).toBe(json);
+  const more = screen.getByRole("button", { name: "显示更多" });
+  expect(more.previousElementSibling).toBe(
+    screen.getByRole("button", { name: "导入指纹库" }),
+  );
+  expect(more.parentElement?.querySelector("button:last-of-type")).toBe(more);
+  expect(more.title).toBe("显示更多");
+  expect(more.querySelector("svg")?.dataset.icon).toBe("next");
   await run("显示更多");
   const dialog = screen.getByRole("dialog", { name: "广告页指纹库" });
   expect(dialog.contains(screen.getByText("示例组"))).toBe(true);
   expect(dialog.contains(screen.getByText(/命中 3 次/))).toBe(true);
   expect(dialog.contains(screen.getByAltText("样例页"))).toBe(true);
+  expect(screen.getByRole("button", { name: "删除" }).title).toBe("删除");
+  expect(
+    screen.getByRole("button", { name: "删除" }).querySelector("svg")?.dataset
+      .icon,
+  ).toBe("trash");
+  expect(screen.getByRole("button", { name: "关闭" }).title).toBe("关闭");
+  expect(
+    screen.getByRole("button", { name: "关闭" }).querySelector("svg")?.dataset
+      .icon,
+  ).toBe("close");
   delayRefresh = true;
   await run("删除");
   expect(screen.getByText("指纹库（0）")).toBeTruthy();

@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon";
 import { useRef, useState, type ReactNode } from "react";
 import type { DuplicateMember } from "../../ipc";
 import { EditionPages } from "../../components/EditionPages";
@@ -36,20 +37,36 @@ export function Comparison({
   return (
     <section className="comparison" aria-label="版本对比">
       <div className="duplicate-actions">
-        <button className="comparison-back" type="button" onClick={back}>
-          ← 返回
+        <button
+          className="icon-action comparison-back"
+          aria-label="返回"
+          title="返回"
+          type="button"
+          onClick={back}
+        >
+          <Icon name="previous" />
         </button>
-        <span>缩略图大小</span>
-        {(["small", "medium", "large"] as const).map((key, i) => (
-          <button
-            type="button"
-            aria-pressed={size === key}
-            key={key}
-            onClick={() => setSize(key)}
-          >
-            {["小", "中", "大"][i]}
-          </button>
-        ))}
+        <div role="group" aria-label="缩略图大小">
+          {(
+            [
+              ["small", "小", "gridSmall"],
+              ["medium", "中", "gridMedium"],
+              ["large", "大", "gridLarge"],
+            ] as const
+          ).map(([key, label, icon]) => (
+            <button
+              className="icon-action"
+              aria-label={label + "缩略图"}
+              title={label + "缩略图"}
+              type="button"
+              aria-pressed={size === key}
+              key={key}
+              onClick={() => setSize(key)}
+            >
+              <Icon name={icon} />
+            </button>
+          ))}
+        </div>
         <label>
           <input
             type="checkbox"

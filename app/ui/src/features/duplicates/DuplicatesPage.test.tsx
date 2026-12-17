@@ -76,6 +76,22 @@ afterEach(() => {
   clearMocks();
   localStorage.clear();
 });
+test("刷新图标重新加载重复作品", async () => {
+  const invoke = await mount();
+  expect(screen.getByRole("button", { name: "刷新" }).title).toBe("刷新");
+  expect(
+    screen.getByRole("button", { name: "刷新" }).querySelector("svg")?.dataset
+      .icon,
+  ).toBe("refresh");
+
+  invoke.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  await waitFor(() =>
+    expect(invoke.mock.calls.some(([name]) => name === "duplicates_list")).toBe(
+      true,
+    ),
+  );
+});
 test("分类、建议、忽略和撤销更新待处理数", async () => {
   const invoke = await mount();
   expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
@@ -85,14 +101,28 @@ test("分类、建议、忽略和撤销更新待处理数", async () => {
   ]);
   fireEvent.click(screen.getByRole("tab", { name: "疑似重复（1）" }));
   expect(screen.getAllByText("建议保留")).toHaveLength(1);
-  fireEvent.click(screen.getByText("不是重复"));
+  expect(screen.getByRole("button", { name: "不是重复" }).title).toBe(
+    "不是重复",
+  );
+  expect(
+    screen.getByRole("button", { name: "不是重复" }).querySelector("svg")
+      ?.dataset.icon,
+  ).toBe("close");
+  fireEvent.click(screen.getByRole("button", { name: "不是重复" }));
   await screen.findByText("已忽略（1）");
   expect(invoke).toHaveBeenCalledWith("duplicates_ignore", {
     args: { kind: "suspected", key: "suspected", members: [5, 6] },
   });
   expect(screen.getByRole("button", { name: /重复作品\s*2/ })).toBeTruthy();
   fireEvent.click(screen.getByText("已忽略（1）"));
-  fireEvent.click(screen.getByText("撤销忽略"));
+  expect(screen.getByRole("button", { name: "撤销忽略" }).title).toBe(
+    "撤销忽略",
+  );
+  expect(
+    screen.getByRole("button", { name: "撤销忽略" }).querySelector("svg")
+      ?.dataset.icon,
+  ).toBe("rotate");
+  fireEvent.click(screen.getByRole("button", { name: "撤销忽略" }));
   await screen.findByText("疑似重复（1）");
   expect(invoke).toHaveBeenCalledWith("duplicates_unignore", {
     args: { kind: "suspected", key: "suspected", members: [5, 6] },
@@ -100,7 +130,22 @@ test("分类、建议、忽略和撤销更新待处理数", async () => {
 });
 test("打开位置与详情对应所选版本", async () => {
   const invoke = await mount();
-  fireEvent.click(screen.getAllByText("在资源管理器中显示")[1]);
+  expect(
+    screen.getAllByRole("button", { name: "在资源管理器中显示" })[1].title,
+  ).toBe("在资源管理器中显示");
+  expect(
+    screen
+      .getAllByRole("button", { name: "在资源管理器中显示" })[1]
+      .querySelector("svg")?.dataset.icon,
+  ).toBe("folder");
+  expect(screen.getAllByRole("button", { name: "删除" })[0].title).toBe("删除");
+  expect(
+    screen.getAllByRole("button", { name: "删除" })[0].querySelector("svg")
+      ?.dataset.icon,
+  ).toBe("trash");
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "在资源管理器中显示" })[1],
+  );
   fireEvent.click(screen.getAllByText("详情")[1]);
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("work_get", { args: { workId: 2 } }),
@@ -172,7 +217,9 @@ test("对比入口、版本信息、虚拟页面、同步滚动与三种返回�
   expect(view.getAllByText(/中文.*无修正/)).toHaveLength(2);
   expect(view.getAllByText(/加入于/)).toHaveLength(2);
   expect(view.getAllByText("阅读")).toHaveLength(2);
-  expect(view.getAllByText("在资源管理器中显示")).toHaveLength(2);
+  expect(
+    view.getAllByRole("button", { name: "在资源管理器中显示" }),
+  ).toHaveLength(2);
   await waitFor(() =>
     expect(document.querySelectorAll(".comparison-grid")).toHaveLength(2),
   );
@@ -206,16 +253,29 @@ test("对比入口、版本信息、虚拟页面、同步滚动与三种返回�
   a.scrollTop = 3000;
   fireEvent.scroll(a);
   expect(b.scrollTop).toBe(7500);
-  fireEvent.click(view.getByText("大"));
+  const sizes = view.getByRole("group", { name: "缩略图大小" });
+  expect(
+    Array.from(sizes.querySelectorAll("svg"), (svg) => svg.dataset.icon),
+  ).toEqual(["gridSmall", "gridMedium", "gridLarge"]);
+  fireEvent.click(view.getByRole("button", { name: "大缩略图" }));
   fireEvent.keyDown(window, { key: "Escape" });
   expect(list.hidden).toBe(false);
   expect(list.scrollTop).toBe(102);
   fireEvent.click(document.querySelector(".duplicate-group")!);
-  expect(screen.getByText("大").getAttribute("aria-pressed")).toBe("true");
+  expect(
+    screen
+      .getByRole("button", { name: "大缩略图" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
   fireEvent.mouseDown(window, { button: 3 });
   expect(list.hidden).toBe(false);
   fireEvent.click(screen.getByText("对比"));
-  fireEvent.click(screen.getByText("← 返回"));
+  expect(screen.getByRole("button", { name: "返回" }).title).toBe("返回");
+  expect(
+    screen.getByRole("button", { name: "返回" }).querySelector("svg")?.dataset
+      .icon,
+  ).toBe("previous");
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(list.hidden).toBe(false);
 });
 test("离线列独立提示", async () => {
@@ -227,7 +287,7 @@ test("离线列独立提示", async () => {
 test("取消不删除，确认后自动返回，跳过确认可在设置中恢复", async () => {
   const invoke = await mount();
   const invalidate = vi.spyOn(LibraryStore.prototype, "invalidate");
-  fireEvent.click(screen.getAllByText("删除")[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
   const dialog = within(screen.getByRole("dialog"));
   dialog.getByRole("heading", { name: "删除重复作品" });
   dialog.getByText(/MB · \d+ 页/);
@@ -248,7 +308,7 @@ test("取消不删除，确认后自动返回，跳过确认可在设置中恢�
   expect(invalidate).toHaveBeenCalledWith(
     expect.objectContaining({ updated: [1] }),
   );
-  expect(screen.queryByText("← 返回")).toBeNull();
+  expect(screen.queryByRole("button", { name: "返回" })).toBeNull();
   expect(screen.getByText("完全相同（0）")).toBeTruthy();
   expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).toBe(
     "false",
@@ -257,7 +317,7 @@ test("取消不删除，确认后自动返回，跳过确认可在设置中恢�
     args: { editionId: 1 },
   });
   fireEvent.click(screen.getByText("同一作品的多个版本（1）"));
-  fireEvent.click(screen.getAllByText("删除")[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
   await screen.findByText("同一作品的多个版本（0）");
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "设置" }));
@@ -270,11 +330,11 @@ test("取消不删除，确认后自动返回，跳过确认可在设置中恢�
 });
 test("删除失败不改列表或偏好", async () => {
   await mount(6, "edition_trash");
-  fireEvent.click(screen.getAllByText("删除")[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
   fireEvent.click(screen.getByText("以后不再询问"));
   fireEvent.click(screen.getByText("移到回收站"));
   await screen.findByText("文件被占用");
-  expect(screen.getAllByText("删除")).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: "删除" })).toHaveLength(2);
   expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).not.toBe(
     "false",
   );
@@ -284,13 +344,13 @@ test("三个版本回收一个后继续对比剩下两列", async () => {
   const invoke = await mount(7, "triple");
   fireEvent.click(screen.getByText("对比"));
   const view = within(screen.getByRole("region", { name: "版本对比" }));
-  expect(view.getAllByText("删除")).toHaveLength(3);
-  fireEvent.click(view.getAllByText("删除")[2]);
+  expect(view.getAllByRole("button", { name: "删除" })).toHaveLength(3);
+  fireEvent.click(view.getAllByRole("button", { name: "删除" })[2]);
   fireEvent.click(screen.getByText("移到回收站"));
   await screen.findByText("已移到回收站");
   expect(invoke).toHaveBeenCalledWith("edition_trash", {
     args: { editionId: 7 },
   });
-  expect(view.getAllByText("删除")).toHaveLength(2);
+  expect(view.getAllByRole("button", { name: "删除" })).toHaveLength(2);
   expect(view.queryByText("合成第三版")).toBeNull();
 });
