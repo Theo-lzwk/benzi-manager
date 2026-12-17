@@ -2,13 +2,22 @@
 use crate::error::DbError;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Settings {
     pub enabled: bool,
     pub google: bool,
 }
 
-/// 未设置或值无效时保持离线。
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            google: true,
+        }
+    }
+}
+
+/// 默认关闭注音。未设置来源时选 Google，显式无效值按离线处理。
 pub fn settings(conn: &Connection) -> Result<Settings, DbError> {
     let mut s = Settings::default();
     let mut stmt = conn

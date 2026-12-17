@@ -20,7 +20,7 @@ use std::{
 
 const ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 const MAX_URL: usize = 4000;
-const MAX_WORDS: usize = 100;
+const MAX_WORDS: usize = 25;
 
 fn url(words: &[String]) -> Result<Url, ErrorCode> {
     if words.is_empty()
@@ -55,16 +55,41 @@ trait Transport {
     fn get(&self, url: Url, allowed: impl FnOnce() -> bool) -> Result<String, ErrorCode>;
 }
 
-struct Web;
-impl Transport for Web {
+// 插件保存时已校验代理，这里也拒绝损坏的配置。
+fn proxy_url(db: &LibraryDb) -> Option<String> {
+    let raw = db.read(benzi_core::plugins::config).ok()?.proxy_url?;
+    let url = Url::parse(&raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && raw
+            .to_ascii_lowercase()
+            .starts_with(&format!("{}://", url.scheme()))
+        && !raw.contains(['\\', ' ', '\t', '\n', '\r'])
+        && raw
+            .split_once("://")
+            .is_some_and(|(_, s)| !s.starts_with('/'))
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.port() != Some(0))
+    .then_some(raw)
+}
+
+struct Web<'a>(&'a LibraryDb);
+impl Transport for Web<'_> {
     fn get(&self, url: Url, allowed: impl FnOnce() -> bool) -> Result<String, ErrorCode> {
-        let client = reqwest::blocking::Client::builder()
+        let mut builder = reqwest::blocking::Client::builder()
+            .no_proxy()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|_| ErrorCode::Network)?;
+            .timeout(Duration::from_secs(15));
+        if let Some(proxy) = proxy_url(self.0).and_then(|url| reqwest::Proxy::all(url).ok()) {
+            builder = builder.proxy(proxy);
+        }
+        let client = builder.build().map_err(|_| ErrorCode::Network)?;
         let req = client.get(url).build().map_err(|_| ErrorCode::Network)?;
         if req.url().scheme() != "https" || req.url().as_str().split('?').next() != Some(ENDPOINT) {
             return Err(ErrorCode::InvalidArgument);
@@ -82,23 +107,24 @@ impl Transport for Web {
             .read_to_string(&mut body)
             .map_err(|_| ErrorCode::Network)?;
         if body.len() > 1_048_576 {
-            return Err(ErrorCode::ParseFailed);
+            return Err(ErrorCode::Network);
         }
         Ok(body)
     }
 }
 
 fn parse(body: &str, words: &[String]) -> Result<Vec<Option<String>>, ErrorCode> {
-    let data: serde_json::Value = serde_json::from_str(body).map_err(|_| ErrorCode::ParseFailed)?;
+    // 仅行数错位可以通过拆批恢复，响应格式异常时走网络失败退避。
+    let data: serde_json::Value = serde_json::from_str(body).map_err(|_| ErrorCode::Network)?;
     let parts = data[0]
         .as_array()
         .filter(|v| !v.is_empty())
-        .ok_or(ErrorCode::ParseFailed)?;
+        .ok_or(ErrorCode::Network)?;
     let mut translated = String::new();
     for part in parts {
-        translated.push_str(part[0].as_str().ok_or(ErrorCode::ParseFailed)?);
+        translated.push_str(part[0].as_str().ok_or(ErrorCode::Network)?);
     }
-    // Google 可能把同一行拆成多个片段。只按换行对齐，错位时整批放弃。
+    // Google 可能把同一行拆成多个片段。只按换行对齐，错位时由队列拆批重试。
     let mut lines: Vec<_> = translated.split('\n').collect();
     if lines.len() == words.len() + 1 && lines.last() == Some(&"") {
         lines.pop();
@@ -127,8 +153,8 @@ struct Queue {
     words: VecDeque<String>,
     // 直到写入缓存才移除，飞行中的请求也能合并新标题。
     titles: HashMap<String, BTreeSet<String>>,
-    // 整批译文行数对不上时，这些词改为逐个查询。
-    solo: BTreeSet<String>,
+    // 保存二分后的批次边界，避免重新合并为原批。
+    retries: VecDeque<Vec<String>>,
     generation: u64,
     running: bool,
     stopped: bool,
@@ -140,7 +166,7 @@ impl Queue {
         self.generation += 1;
         self.words.clear();
         self.titles.clear();
-        self.solo.clear();
+        self.retries.clear();
     }
 
     fn enqueue(&mut self, word: &str, text: &str) {
@@ -151,7 +177,14 @@ impl Queue {
         titles.insert(text.to_owned());
     }
 
+    fn pending(&self) -> bool {
+        !self.words.is_empty() || !self.retries.is_empty()
+    }
+
     fn batch(&mut self) -> Vec<String> {
+        if let Some(batch) = self.retries.pop_front() {
+            return batch;
+        }
         let mut words = Vec::new();
         // 每个允许的字符均为三字节 UTF-8，编码后每字节占三个字符。
         let mut len = ENDPOINT.len() + "?client=gtx&sl=ja&tl=en&dt=t&q=".len();
@@ -159,14 +192,6 @@ impl Queue {
             let Some(word) = self.words.pop_front() else {
                 break;
             };
-            if self.solo.contains(&word) {
-                if words.is_empty() {
-                    words.push(word);
-                } else {
-                    self.words.push_front(word);
-                }
-                break;
-            }
             len += word.len() * 3 + if words.is_empty() { 0 } else { 3 };
             if len > MAX_URL {
                 if words.is_empty() {
@@ -235,7 +260,7 @@ impl Translator {
                     .collect())
             })
             .map_err(database)?;
-        if !q.running && !q.words.is_empty() {
+        if !q.running && q.pending() {
             let worker = self.clone();
             let db = Arc::downgrade(db);
             let events = events.clone();
@@ -244,7 +269,7 @@ impl Translator {
                 .spawn(move || {
                     while let Some(delay) = db
                         .upgrade()
-                        .and_then(|db| worker.step(&Web, &db, &events, Instant::now()))
+                        .and_then(|db| worker.step(&Web(&db), &db, &events, Instant::now()))
                     {
                         if !delay.is_zero() {
                             std::thread::sleep(delay);
@@ -265,7 +290,7 @@ impl Translator {
         now: Instant,
     ) -> Option<Duration> {
         let mut q = self.lock().ok()?;
-        if q.words.is_empty() {
+        if !q.pending() {
             q.running = false;
             return None;
         }
@@ -308,11 +333,10 @@ impl Translator {
         let result = match result {
             Err(ErrorCode::ParseFailed) if words.len() == 1 => Ok(vec![None]),
             Err(ErrorCode::ParseFailed) => {
-                log::warn!("注音整批对不上，改为逐个查询 count={}", words.len());
-                q.solo.extend(words.iter().cloned());
-                for word in words.into_iter().rev() {
-                    q.words.push_front(word);
-                }
+                let mut left = words;
+                let right = left.split_off(left.len() / 2);
+                q.retries.push_front(right);
+                q.retries.push_front(left);
                 q.throttle(Instant::now(), false);
                 return;
             }
@@ -325,14 +349,11 @@ impl Translator {
         });
         if let Err(code) = result {
             log::warn!("注音查询失败 count={} code={}", words.len(), code.as_str());
-            q.words.extend(words);
+            q.retries.push_back(words);
             q.throttle(Instant::now(), true);
             return;
         }
         q.throttle(Instant::now(), false);
-        for word in &words {
-            q.solo.remove(word);
-        }
         let texts: BTreeSet<_> = words
             .iter()
             .filter_map(|w| q.titles.remove(w))

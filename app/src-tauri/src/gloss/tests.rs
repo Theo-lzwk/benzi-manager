@@ -53,14 +53,24 @@ fn consent_cache_events_and_cancellation() {
     };
     let check_empty = || {
         let q = s.gloss.lock().unwrap();
-        assert!(q.words.is_empty() && q.titles.is_empty());
+        assert!(!q.pending() && q.titles.is_empty());
     };
     let first = "甲/合成 ﾒｲﾄﾞ 01.txt";
     let second = "乙メイド+コーヒー・ブレイク ア";
+    let defaults = s.gloss_settings_get().unwrap();
+    assert!(!defaults.enabled);
+    assert_eq!(defaults.source, GlossSource::Google);
+    s.db.write(|tx| {
+        tx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('gloss.enabled','true',0)",[])?;
+        Ok(())
+    }).unwrap();
     assert_eq!(
-        s.gloss_settings_get().unwrap().source,
-        GlossSource::Dictionary
+        annotate("ブルアカ")[0].gloss.as_deref(),
+        Some("Blue Archive")
     );
+    assert!(annotate("メイドコーヒー").iter().all(|s| s.gloss.is_none()));
+    assert_eq!(take().1, ["メイドコーヒー"]);
+    s.gloss_cache_clear().unwrap();
     for (enabled, source) in [
         (true, GlossSource::Dictionary),
         (false, GlossSource::Google),
@@ -72,8 +82,8 @@ fn consent_cache_events_and_cancellation() {
     assert!(fake.0.borrow().is_empty());
     settings(true, GlossSource::Google);
     let local = annotate(first);
-    assert_eq!(local[1].gloss.as_deref(), Some("maid"));
-    let local_second = annotate(second);
+    assert!(local.iter().all(|s| s.gloss.is_none()));
+    annotate(second);
     let (generation, words) = take();
     assert_eq!(words, ["メイド", "コーヒー・ブレイク"]);
     let third = "丙メイド";
@@ -102,7 +112,10 @@ fn consent_cache_events_and_cancellation() {
     let cached = annotate(first);
     assert_eq!(cached[1].text, "ﾒｲﾄﾞ");
     assert_eq!(cached[1].gloss.as_deref(), Some("attendant"));
-    assert_eq!(&annotate(second)[2..], &local_second[2..]);
+    assert!(annotate(second)
+        .iter()
+        .filter_map(|s| s.gloss.as_deref())
+        .eq(["attendant"]));
     assert_eq!(
         s.db.read(|conn| cache::lookup(conn, "コーヒー・ブレイク"))
             .unwrap(),
@@ -179,7 +192,33 @@ fn worker_obeys_deadlines_after_success_and_bad_response() {
 }
 
 #[test]
-fn mismatched_batch_is_split_into_single_words() {
+fn malformed_response_backs_off_without_caching() {
+    struct Malformed;
+    impl Transport for Malformed {
+        fn get(&self, _: Url, allowed: impl FnOnce() -> bool) -> Result<String, ErrorCode> {
+            assert!(allowed());
+            Ok("[]".into())
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(data.path()).unwrap();
+    let events = Events::start(|_| {}).unwrap();
+    let worker = Translator::default();
+    let start = Instant::now();
+    worker.lock().unwrap().enqueue("メイド", "合成");
+    assert_eq!(
+        worker.step(&Malformed, &db, &events, start),
+        Some(Duration::ZERO)
+    );
+    assert!(worker.step(&Malformed, &db, &events, start).unwrap() >= Duration::from_secs(60));
+    assert_eq!(worker.lock().unwrap().batch(), ["メイド"]);
+    assert_eq!(db.read(|c| cache::lookup(c, "メイド")).unwrap(), None);
+    events.stop();
+}
+
+#[test]
+fn mismatched_batch_is_halved() {
     let data = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(data.path()).unwrap();
     let events = Events::start(|_| {}).unwrap();
@@ -187,11 +226,11 @@ fn mismatched_batch_is_split_into_single_words() {
     let fake = Fake::default();
     {
         let mut q = worker.lock().unwrap();
-        for word in ["メイド", "コーヒー", "テスト"] {
+        for word in ["メイド", "コーヒー", "テスト", "サイト"] {
             q.enqueue(word, "合成");
         }
     }
-    // 样例响应只有两行，三个词的整批对不上：拆开后逐个请求，不进入 60 秒退避。
+    // 样例响应只有两行，四个词的整批对不上，拆为两个双词批次，不进入 60 秒退避。
     let mut now = Instant::now();
     while let Some(delay) = worker.step(&fake, &db, &events, now) {
         now += delay.max(Duration::from_millis(1));
@@ -199,15 +238,37 @@ fn mismatched_batch_is_split_into_single_words() {
         assert!(next.is_none_or(|n| n <= now + Duration::from_secs(2)));
     }
     let urls = fake.0.borrow();
-    assert_eq!(urls.len(), 4);
-    for url in &urls[1..] {
+    assert_eq!(urls.len(), 3);
+    for (url, expected) in urls[1..].iter().zip(["メイド\nコーヒー", "テスト\nサイト"])
+    {
         let q = url.query_pairs().find(|(k, _)| k == "q").unwrap().1;
-        assert!(!q.contains('\n'));
+        assert_eq!(q, expected);
     }
-    for word in ["メイド", "コーヒー", "テスト"] {
+    for word in ["メイド", "コーヒー", "テスト", "サイト"] {
         assert!(db.read(|c| cache::lookup(c, word)).unwrap().is_some());
     }
     events.stop();
+}
+
+#[test]
+fn configured_proxy_only() {
+    use benzi_core::plugins::{save_config, Config};
+    let data = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(data.path()).unwrap();
+    assert_eq!(proxy_url(&db), None);
+    for (raw, valid) in [
+        ("http://127.0.0.1:8080", true),
+        ("file:///invalid", false),
+        ("http:///localhost:8080", false),
+        ("https://localhost/path", false),
+    ] {
+        let config = Config {
+            proxy_url: Some(raw.into()),
+            ..Config::default()
+        };
+        db.write(move |tx| save_config(tx, &config, 0)).unwrap();
+        assert_eq!(proxy_url(&db).as_deref(), valid.then_some(raw));
+    }
 }
 
 #[test]
@@ -218,7 +279,7 @@ fn bounds_and_spacing() {
             q.enqueue(&format!("{a}{b}"), "合成");
         }
     }
-    assert_eq!(q.batch().len(), 100);
+    assert_eq!(q.batch().len(), 25);
     assert!(!q.batch().is_empty());
     q.cancel();
     q.enqueue(&"ア".repeat(500), "合成");
@@ -232,7 +293,7 @@ fn bounds_and_spacing() {
     }
     assert!(url(&["ア".repeat(500)]).is_err());
     assert!(url(&["アア".into(), "合成/アア".into()]).is_err());
-    assert!(url(&vec!["アア".into(); 101]).is_err());
+    assert!(url(&vec!["アア".into(); 26]).is_err());
     let now = Instant::now();
     for (failed, seconds) in [(false, 2), (true, 60)] {
         q.throttle(now, failed);
@@ -248,9 +309,13 @@ fn bounds_and_spacing() {
 #[test]
 fn invalid_and_empty_translations() {
     let words = ["メイド".to_owned()];
-    for body in ["", "[]", "[[]]", "[[[null]]]", r#"[[["extra\nline"]]]"#] {
-        assert_eq!(parse(body, &words), Err(ErrorCode::ParseFailed));
+    for body in ["", "[]", "[[]]", "[[[null]]]"] {
+        assert_eq!(parse(body, &words), Err(ErrorCode::Network));
     }
+    assert_eq!(
+        parse(r#"[[["extra\nline"]]]"#, &words),
+        Err(ErrorCode::ParseFailed)
+    );
     for value in ["", "   ", "メイド", "123 日文"] {
         assert_eq!(
             parse(&serde_json::json!([[[value]]]).to_string(), &words).unwrap(),
