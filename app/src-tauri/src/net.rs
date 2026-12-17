@@ -1,7 +1,7 @@
 //! 插件共用的请求出口。只接受注册表内的来源，不跟随重定向。
 use super::LIMIT;
 use benzi_core::plugins::{self, Config, Method, Plugin, PluginError as E, PluginRequest};
-use reqwest::{blocking::Client, Url};
+use reqwest::{blocking::Client, header, Url};
 use std::{
     collections::HashMap,
     io::Read,
@@ -98,26 +98,61 @@ impl HostTransport for Web {
         if matches!(status, 300..=399 | 451 | 429 | 503) {
             return Ok((status, vec![]));
         }
+        let limit = response_read_limit(request, status, response.headers())?;
         let mut bytes = vec![];
-        response
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::TimedOut
-                    || e.get_ref()
-                        .and_then(|e| e.downcast_ref::<reqwest::Error>())
-                        .is_some_and(reqwest::Error::is_timeout)
-                {
-                    E::Timeout
-                } else {
-                    E::Network
-                }
-            })?;
+        response.take(limit).read_to_end(&mut bytes).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut
+                || e.get_ref()
+                    .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                    .is_some_and(reqwest::Error::is_timeout)
+            {
+                E::Timeout
+            } else {
+                E::Network
+            }
+        })?;
         if bytes.len() as u64 > LIMIT {
             return Err(E::ParseFailed);
         }
         Ok((status, bytes))
     }
+}
+
+fn response_read_limit(
+    request: &PluginRequest,
+    status: u16,
+    headers: &header::HeaderMap,
+) -> Result<u64, E> {
+    let Some((_, range)) = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+    else {
+        return Ok(LIMIT + 1);
+    };
+    if !(200..300).contains(&status) {
+        return Ok(0);
+    }
+    let span = range.strip_prefix("bytes=").ok_or(E::ParseFailed)?;
+    let (start, end) = span.split_once('-').ok_or(E::ParseFailed)?;
+    let start: u64 = start.parse().map_err(|_| E::ParseFailed)?;
+    let end: u64 = end.parse().map_err(|_| E::ParseFailed)?;
+    let len = end
+        .checked_sub(start)
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= LIMIT)
+        .ok_or(E::ParseFailed)?;
+    // 在读取响应体前拒绝整文件或错误的偏移量。
+    if status != 206
+        || !headers
+            .get(header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix(&format!("bytes {span}/")))
+            .is_some_and(|total| total == "*" || total.parse::<u64>().is_ok_and(|n| n > end))
+    {
+        return Err(E::ParseFailed);
+    }
+    Ok(len)
 }
 
 #[derive(Default)]
@@ -347,6 +382,32 @@ mod tests {
             .execute(eh, req(), &cancel),
             Err(E::ParseFailed)
         );
+    }
+    #[test]
+    fn range_response_is_checked_before_reading() {
+        let request = plugin("hitomi")
+            .lookup("42")
+            .unwrap()
+            .with_range(100, 40103);
+        let mut headers = header::HeaderMap::new();
+        assert_eq!(
+            response_read_limit(&request, 200, &headers),
+            Err(E::ParseFailed)
+        );
+        assert_eq!(
+            response_read_limit(&request, 206, &headers),
+            Err(E::ParseFailed)
+        );
+        for (value, expected) in [
+            ("bytes 100-40103/80000", Ok(40004)),
+            ("bytes 100-40103/*", Ok(40004)),
+            ("bytes 101-40104/80000", Err(E::ParseFailed)),
+            ("bytes 100-40103/40103", Err(E::ParseFailed)),
+        ] {
+            headers.insert(header::CONTENT_RANGE, value.parse().unwrap());
+            assert_eq!(response_read_limit(&request, 206, &headers), expected);
+        }
+        assert_eq!(response_read_limit(&request, 404, &headers), Ok(0));
     }
     #[test]
     fn hitomi_partial_content_checks_guard() {

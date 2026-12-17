@@ -17,17 +17,33 @@ import {
 import { useResource } from "../../state/useResource";
 import "./lookup.css";
 
+function stripRoundEdge(title: string, fromEnd = false) {
+  const [open, close] = fromEnd ? [")）", "(（"] : ["(（", ")）"];
+  let depth = 0;
+  let consumed = 0;
+  for (let offset = 0; offset < title.length; offset++) {
+    const index = fromEnd ? title.length - 1 - offset : offset;
+    const char = title.charAt(index);
+    if (open.includes(char)) {
+      depth++;
+    } else if (depth > 0 && close.includes(char)) {
+      depth--;
+      if (depth === 0) consumed = offset + 1;
+    } else if (depth === 0 && char.trim()) {
+      break;
+    }
+  }
+  return (
+    fromEnd ? title.slice(0, title.length - consumed) : title.slice(consumed)
+  ).trim();
+}
+
 function clean(title: string) {
   const stripped = title
     .replace(/\[[^\]]*\]|【[^】]*】|［[^］]*］/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
-  const core = stripped
-    .replace(
-      /^(?:[（(][^()（）]*[)）]\s*)+|(?:\s*[（(][^()（）]*[)）])+$/gu,
-      "",
-    )
-    .trim();
+  const core = stripRoundEdge(stripRoundEdge(stripped), true);
   return core || stripped || title.trim();
 }
 
