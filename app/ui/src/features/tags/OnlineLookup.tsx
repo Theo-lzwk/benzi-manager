@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Modal } from "../../components/Feedback";
 import {
@@ -17,10 +18,17 @@ import { useResource } from "../../state/useResource";
 import "./lookup.css";
 
 function clean(title: string) {
-  return title
+  const stripped = title
     .replace(/\[[^\]]*\]|【[^】]*】|［[^］]*］/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
+  const core = stripped
+    .replace(
+      /^(?:[（(][^()（）]*[)）]\s*)+|(?:\s*[（(][^()（）]*[)）])+$/gu,
+      "",
+    )
+    .trim();
+  return core || stripped || title.trim();
 }
 
 // 用相邻字符对的 Dice 系数衡量标题相似度。
@@ -658,7 +666,14 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                   </span>
                 </label>
               ))}
-              <button onClick={() => setPreview(undefined)}>返回</button>
+              <button
+                className="lookup-back"
+                aria-label="返回"
+                title="返回"
+                onClick={() => setPreview(undefined)}
+              >
+                <Icon name="previous" />
+              </button>
               <button onClick={() => confirmImport(preview)}>确认导入</button>
             </>
           ) : (
@@ -787,7 +802,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                     </p>
                   ))}
                   {result && !result.candidates.length && (
-                    <p>没有候选，可改用直查。</p>
+                    <p>没有候选，可精简搜索词、切换其他来源或改用直查。</p>
                   )}
                   {result?.candidates.map((c) => (
                     <button

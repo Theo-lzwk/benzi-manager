@@ -37,7 +37,11 @@ function setup(
         return { enabled: true };
       case "work_get":
         return {
-          card: { id: args.workId, title: "[组] 合成甲【版】", pageCount: 12 },
+          card: {
+            id: args.workId,
+            title: "(C101) [社团] 合成甲【版】 (原作)（附注）",
+            pageCount: 12,
+          },
         };
       case "gallery_fetch":
         calls.push(args);
@@ -87,7 +91,12 @@ test("取消后停止队列", async () => {
   expect(calls).toHaveLength(1);
 });
 
-function single(apply?: Promise<unknown>, offline = false, localPages = 12) {
+function single(
+  apply?: Promise<unknown>,
+  offline = false,
+  localPages = 12,
+  localTitle = "(C101) [社团] 合成甲【版】 (原作)（附注）",
+) {
   const requests: { name: string; args: unknown }[] = [];
   mockIPC((name, payload) => {
     const args = (payload as { args: { provider: string } })?.args;
@@ -98,7 +107,11 @@ function single(apply?: Promise<unknown>, offline = false, localPages = 12) {
         return [{ id: "offline_eh", installed: offline }];
       case "work_get":
         return {
-          card: { id: 1, title: "[组] 合成甲【版】", pageCount: localPages },
+          card: {
+            id: 1,
+            title: localTitle,
+            pageCount: localPages,
+          },
           tags: ["author", "circle", "ip", "language", "personal"].map(
             (namespace) => ({ tag: { namespace, name: "合成" + namespace } }),
           ),
@@ -111,7 +124,7 @@ function single(apply?: Promise<unknown>, offline = false, localPages = 12) {
             name: ["E-Hentai", "Chaika", "Hitomi", "离线数据包 (E-Hentai)"][i],
             offline: i === 3,
             enabled: true,
-            supportsSearch: i !== 2,
+            supportsSearch: true,
             supportsDirectLookup: true,
             allowedHosts: [id + ".example"],
           })),
@@ -183,12 +196,21 @@ function single(apply?: Promise<unknown>, offline = false, localPages = 12) {
   render(<OnlineLookup ids={[1]} />);
   return requests;
 }
+test.each([
+  ["[组] （标题）", "（标题）"],
+  ["【标题】", "【标题】"],
+  ["（展会）甲 (中) 乙 (注)", "甲 (中) 乙"],
+])("清洗搜索词保留有效标题 %s", async (title, expected) => {
+  single(undefined, false, 12, title);
+  await click("在线查找");
+  expect(await screen.findByDisplayValue(expected)).toBeTruthy();
+});
 test("本地参考展示原始标题、页数和四类已有标签，搜索只发送清理后的标题", async () => {
   const calls = single();
   await click("在线查找");
   const local = within(await screen.findByRole("region", { name: "本地参考" }));
   for (const text of [
-    "[组] 合成甲【版】",
+    "(C101) [社团] 合成甲【版】 (原作)（附注）",
     "本地参考 · 12 页",
     "作者 合成author",
     "社团 合成circle",
@@ -204,7 +226,7 @@ test("本地参考展示原始标题、页数和四类已有标签，搜索只�
   expect(calls[0].args).toEqual({
     workId: 1,
     query: "合成甲",
-    providers: ["eh", "chaika"],
+    providers: ["eh", "chaika", "hitomi"],
   });
 });
 test("候选对照日文标题、页差、来源和优先标签，省略同名副标题", async () => {
@@ -276,7 +298,11 @@ test("打开不联网，搜索前展示目标和清理后的标题，一源 451 
   expect(calls).toEqual([
     {
       name: "metadata_search",
-      args: { workId: 1, query: "合成甲", providers: ["eh", "chaika"] },
+      args: {
+        workId: 1,
+        query: "合成甲",
+        providers: ["eh", "chaika", "hitomi"],
+      },
     },
   ]);
   await click("合成候选");
@@ -286,6 +312,11 @@ test("打开不联网，搜索前展示目标和清理后的标题，一源 451 
     provider: "chaika",
     directInput: null,
   });
+  const back = screen.getByRole("button", { name: "返回" });
+  expect(back.title).toBe("返回");
+  expect(back.querySelector("svg")).toBeTruthy();
+  fireEvent.click(back);
+  expect(await screen.findByText("合成候选")).toBeTruthy();
 });
 test.each(["hitomi", "chaika"])(
   "直查 %s，确认时只提交选中项",

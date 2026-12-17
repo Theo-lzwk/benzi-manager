@@ -64,10 +64,21 @@ fn network(e: reqwest::Error) -> E {
 
 pub(super) trait HostTransport {
     fn send(&self, request: &PluginRequest, config: &Config) -> Result<(u16, String), E>;
+    fn send_bytes(&self, request: &PluginRequest, config: &Config) -> Result<(u16, Vec<u8>), E> {
+        self.send(request, config)
+            .map(|(status, text)| (status, text.into_bytes()))
+    }
 }
 pub(super) struct Web;
 impl HostTransport for Web {
     fn send(&self, request: &PluginRequest, config: &Config) -> Result<(u16, String), E> {
+        let (status, bytes) = self.send_bytes(request, config)?;
+        Ok((
+            status,
+            String::from_utf8(bytes).map_err(|_| E::ParseFailed)?,
+        ))
+    }
+    fn send_bytes(&self, request: &PluginRequest, config: &Config) -> Result<(u16, Vec<u8>), E> {
         let client = client(config, "BenziManager")?;
         let mut req = match request.method {
             Method::Get => client.get(&request.url),
@@ -85,7 +96,7 @@ impl HostTransport for Web {
             .map_err(network)?;
         let status = response.status().as_u16();
         if matches!(status, 300..=399 | 451 | 429 | 503) {
-            return Ok((status, String::new()));
+            return Ok((status, vec![]));
         }
         let mut bytes = vec![];
         response
@@ -105,10 +116,7 @@ impl HostTransport for Web {
         if bytes.len() as u64 > LIMIT {
             return Err(E::ParseFailed);
         }
-        Ok((
-            status,
-            String::from_utf8(bytes).map_err(|_| E::ParseFailed)?,
-        ))
+        Ok((status, bytes))
     }
 }
 
@@ -122,6 +130,7 @@ impl Throttle {
         let interval = match id {
             "eh" if self.sent < 4 => Duration::ZERO,
             "eh" => Duration::from_secs(5),
+            "hitomi" => Duration::from_millis(50),
             _ => Duration::from_millis(500),
         };
         self.last.map_or(Duration::ZERO, |last| {
@@ -161,6 +170,14 @@ impl NetGuard<'_> {
         request: PluginRequest,
         cancel: &AtomicBool,
     ) -> Result<String, E> {
+        String::from_utf8(self.execute_bytes(plugin, request, cancel)?).map_err(|_| E::ParseFailed)
+    }
+    pub(super) fn execute_bytes(
+        &self,
+        plugin: &dyn Plugin,
+        request: PluginRequest,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, E> {
         if plugin.info().offline || plugin.info().allowed_hosts.is_empty() {
             return Err(E::HostNotAllowed);
         }
@@ -208,7 +225,7 @@ impl NetGuard<'_> {
         }
         let config = authorize()?;
         check_cancel(cancel)?;
-        let result = self.http.send(&request, &config);
+        let result = self.http.send_bytes(&request, &config);
         check_cancel(cancel)?;
         let (status, body) = result?;
         if (300..400).contains(&status) {
@@ -217,7 +234,7 @@ impl NetGuard<'_> {
         if body.len() as u64 > LIMIT {
             return Err(E::ParseFailed);
         }
-        registered.check_response(status, &body)?;
+        registered.check_response(status, std::str::from_utf8(&body).unwrap_or_default())?;
         Ok(body)
     }
 }
@@ -230,12 +247,23 @@ impl super::Service {
         request: PluginRequest,
         cancel: &AtomicBool,
     ) -> Result<String, E> {
-        NetGuard {
+        self.with_plugin_guard(|guard| guard.execute(plugin, request, cancel))
+    }
+    /// 逐片执行插件请求，每次重新检查授权。
+    pub(crate) fn execute_plugin_bytes(
+        &self,
+        plugin: &dyn Plugin,
+        request: PluginRequest,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, E> {
+        self.with_plugin_guard(|guard| guard.execute_bytes(plugin, request, cancel))
+    }
+    fn with_plugin_guard<T>(&self, run: impl FnOnce(NetGuard<'_>) -> Result<T, E>) -> Result<T, E> {
+        run(NetGuard {
             http: &Web,
             settings: &|| self.plugin_settings().map_err(|_| E::Network),
             limits: &LIMITS,
-        }
-        .execute(plugin, request, cancel)
+        })
         .inspect_err(|error| {
             if matches!(
                 error,
@@ -274,7 +302,11 @@ mod tests {
         let guard = NetGuard {
             http: &http,
             limits: &limits,
-            settings: &|| Ok((enabled.load(Ordering::Relaxed), Config::default())),
+            settings: &|| {
+                let mut config = Config::default();
+                config.sources.retain(|s| s.id != "hitomi");
+                Ok((enabled.load(Ordering::Relaxed), config))
+            },
         };
         let eh = plugin("eh");
         let req = || eh.search("test").unwrap();
@@ -315,6 +347,36 @@ mod tests {
             .execute(eh, req(), &cancel),
             Err(E::ParseFailed)
         );
+    }
+    #[test]
+    fn hitomi_partial_content_checks_guard() {
+        let p = plugin("hitomi");
+        let cancel = AtomicBool::new(false);
+        let req = || p.lookup("42").unwrap().with_range(0, 3);
+        for status in [206, 302] {
+            let http = Fake(&|r, _| {
+                assert_eq!(r.headers[0].1, "bytes=0-3");
+                Ok((status, "data".into()))
+            });
+            let guard = NetGuard {
+                http: &http,
+                limits: &Limits::new(),
+                settings: &|| Ok((true, Config::default())),
+            };
+            let mut bad = req();
+            bad.url = "https://outside.invalid/".into();
+            assert_eq!(guard.execute_bytes(p, bad, &cancel), Err(E::HostNotAllowed));
+            let expected = if status == 206 {
+                Ok(b"data".to_vec())
+            } else {
+                Err(E::HostNotAllowed)
+            };
+            assert_eq!(guard.execute_bytes(p, req(), &cancel), expected);
+            assert_eq!(
+                guard.execute_bytes(p, req(), &AtomicBool::new(true)),
+                Err(E::Cancelled)
+            );
+        }
     }
     #[test]
     fn enabled_hitomi_uses_the_guard() {

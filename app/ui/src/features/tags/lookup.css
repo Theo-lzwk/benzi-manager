@@ -113,3 +113,9 @@ dialog.gallery-lookup.single-lookup {
 .gallery-lookup .metadata-query {
   white-space: pre-wrap;
 }
+
+.gallery-lookup .lookup-back {
+  border: none;
+  background: transparent;
+  vertical-align: middle;
+}
