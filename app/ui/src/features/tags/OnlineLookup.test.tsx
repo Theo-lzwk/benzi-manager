@@ -96,6 +96,7 @@ function single(
   offline = false,
   localPages = 12,
   localTitle = "(C101) [社团] 合成甲【版】 (原作)（附注）",
+  failBlock = false,
 ) {
   const requests: { name: string; args: unknown }[] = [];
   mockIPC((name, payload) => {
@@ -134,6 +135,13 @@ function single(
       default:
         requests.push({ name, args });
     }
+    if (name === "online_tags_map_set" && failBlock)
+      throw {
+        code: "internal",
+        message: "屏蔽写入失败",
+        detail: null,
+        retryable: false,
+      };
     if (name === "metadata_apply") return apply;
     if (name === "metadata_search")
       return {
@@ -185,7 +193,13 @@ function single(
         tags: ["new", "new", "existing", "skipped", "rejected", "pending"].map(
           (status, i) => ({
             name: "标签" + i,
-            rawTag: "artist:" + i,
+            rawTag:
+              offline && i === 3
+                ? " temp name "
+                : offline && i === 4
+                  ? " artist : a:b "
+                  : "artist:" + i,
+            reason: offline && i === 3 ? "不导入" : "",
             status,
             defaultSelected: i < 2,
             provider: args.provider,
@@ -269,6 +283,71 @@ test("本地页数未知时只显示候选页数", async () => {
   expect(card.getByText("13 页")).toBeTruthy();
   expect(card.queryByText(/差 \d+ 页|页数一致/)).toBeNull();
 });
+async function offlinePreview(failBlock = false) {
+  const calls = single(Promise.resolve({}), true, 12, undefined, failBlock);
+  await click("离线查找");
+  await screen.findByText(/本地，不联网/);
+  await click("搜索");
+  await click("合成候选");
+  await screen.findByText("标签差异预览");
+  return calls;
+}
+
+test("离线屏蔽和撤销仅写本地偏好，确认导入排除屏蔽项", async () => {
+  const calls = await offlinePreview();
+  const press = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  const box = screen.getByLabelText<HTMLInputElement>("标签0");
+  const row = within(box.closest<HTMLElement>(".metadata-tag")!);
+  expect(row.getByRole("button").closest("label")).toBeNull();
+  await press("屏蔽 标签0");
+  await row.findByText("不导入");
+  expect(box.checked).toBe(false);
+  expect(box.disabled).toBe(true);
+  await press("取消屏蔽 标签0");
+  await row.findByText("新增");
+  expect(box.checked).toBe(true);
+  await press("取消屏蔽 标签3");
+  await screen.findByRole("button", { name: "屏蔽 标签3" });
+  expect(screen.getByLabelText<HTMLInputElement>("标签3").disabled).toBe(false);
+  await press("屏蔽 标签4");
+  await press("取消屏蔽 标签4");
+  await screen.findByText("已拒绝/忽略");
+  await press("屏蔽 标签1");
+  await screen.findByRole("button", { name: "取消屏蔽 标签1" });
+  await click("确认导入");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls.map((c) => c.name)).toEqual([
+    "metadata_search",
+    "metadata_preview",
+    ...Array(6).fill("online_tags_map_set"),
+    "metadata_apply",
+  ]);
+  const args = {
+    namespace: "artist",
+    raw: "0",
+    target: null,
+    namespaceOverride: null,
+  };
+  expect(calls[2].args).toEqual({ ...args, action: "skip" });
+  expect(calls[3].args).toEqual({ ...args, action: "clear" });
+  expect(calls[4].args).toMatchObject({
+    namespace: "temp",
+    raw: "temp name",
+    action: "clear",
+  });
+  expect(calls[5].args).toMatchObject({ namespace: "artist", raw: "a:b" });
+  expect(calls[8].args).toMatchObject({ tags: [{ rawTag: "artist:0" }] });
+});
+
+test("屏蔽失败保留选择和操作", async () => {
+  await offlinePreview(true);
+  fireEvent.click(screen.getByRole("button", { name: "屏蔽 标签0" }));
+  await screen.findByText("屏蔽写入失败");
+  expect(screen.getByLabelText<HTMLInputElement>("标签0").checked).toBe(true);
+  screen.getByRole("button", { name: "屏蔽 标签0" });
+});
+
 test("关闭联网时仅用已安装的离线数据包查标", async () => {
   const calls = single(Promise.resolve({}), true);
   await click("离线查找");
@@ -344,6 +423,7 @@ test.each(["hitomi", "chaika"])(
       externalId: null,
     });
     expect(screen.getAllByText("新增")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /屏蔽 标签3/ })).toBeNull();
     for (const s of ["已有", "不导入", "已拒绝/忽略", "已在待确认"])
       expect(screen.getByText(s)).toBeTruthy();
     expect(

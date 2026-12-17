@@ -216,6 +216,18 @@ export function AdControls() {
         </SettingsRow>
         <SettingsRow
           title={`指纹库（${signatures.length}）`}
+          trailing={
+            <button
+              className="icon-action"
+              aria-label="显示更多"
+              title="显示更多"
+              type="button"
+              disabled={!signatures.length}
+              onClick={() => setShowSignatures(true)}
+            >
+              <Icon name="next" />
+            </button>
+          }
           description="导入时按汉化组名称匹配，删除指纹不会取消手工标记。"
         >
           <button
@@ -231,16 +243,6 @@ export function AdControls() {
             onClick={() => file.current?.click()}
           >
             导入指纹库
-          </button>{" "}
-          <button
-            className="icon-action"
-            aria-label="显示更多"
-            title="显示更多"
-            type="button"
-            disabled={!signatures.length}
-            onClick={() => setShowSignatures(true)}
-          >
-            <Icon name="next" />
           </button>
           <input
             hidden

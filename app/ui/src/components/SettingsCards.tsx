@@ -111,6 +111,7 @@ export function SettingsRow({
   descriptionId,
   keywords,
   pref,
+  trailing,
   children,
 }: {
   title: ReactNode;
@@ -120,6 +121,7 @@ export function SettingsRow({
   descriptionId?: string;
   keywords?: string;
   pref?: string;
+  trailing?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -135,6 +137,7 @@ export function SettingsRow({
         <p id={descriptionId}>{description}</p>
       </div>
       <div className="settings-field-control">{children}</div>
+      {trailing && <div className="settings-field-trailing">{trailing}</div>}
     </div>
   );
 }

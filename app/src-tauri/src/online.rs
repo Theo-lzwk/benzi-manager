@@ -269,7 +269,7 @@ impl Service {
         &self,
         args: OnlineListArgs,
     ) -> Result<Vec<OnlineTag>, IpcError> {
-        let (dict, _) = self.vocabulary()?;
+        let (dict, _) = self.local_vocabulary()?;
         let rows = self
             .db
             .read(move |conn| {
@@ -319,7 +319,6 @@ impl Service {
             .collect()
     }
     pub(crate) fn online_tags_map_set(&self, a: OnlineMapArgs) -> Result<(), IpcError> {
-        self.check_online()?;
         let n = a
             .namespace_override
             .map(crate::library::core_namespace)
