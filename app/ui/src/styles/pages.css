@@ -317,6 +317,7 @@
 :where(.stats-page) .stats-metrics > div {
   border-radius: var(--radius);
 }
+.root-form,
 .root-card {
   border-radius: var(--radius-lg);
 }
@@ -574,12 +575,12 @@
 }
 
 .home-page .history-link {
-  border: none;
-  padding: 0;
-  background: transparent;
+  padding: 0 14px;
+  min-height: 32px;
+  gap: 4px;
   color: var(--text-dim);
 }
 .home-page .history-link:hover:enabled {
-  background: transparent;
+  background: var(--raised);
   color: var(--accent);
 }
