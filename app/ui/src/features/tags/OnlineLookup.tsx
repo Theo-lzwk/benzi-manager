@@ -1,5 +1,11 @@
 import { Icon } from "../../components/Icon";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { Modal } from "../../components/Feedback";
 import {
   commands,
@@ -543,6 +549,49 @@ function splitTag(rawTag: string) {
     : { namespace: rawTag.slice(0, i).trim(), raw: rawTag.slice(i + 1).trim() };
 }
 
+type CachedSearch = {
+  query: string;
+  providers: string[];
+  result: MetadataSearchResult;
+  at: number;
+};
+const searches = new Map<WorkId, CachedSearch>();
+
+export function clearLookupCacheForTests() {
+  searches.clear();
+}
+
+function rememberSearch(workId: WorkId, search: CachedSearch) {
+  searches.delete(workId);
+  searches.set(workId, search);
+  if (searches.size > 50) {
+    const oldest = searches.keys().next();
+    if (!oldest.done) searches.delete(oldest.value);
+  }
+}
+
+function restoreSearch(workId: WorkId, enabled: string[]) {
+  const cached = searches.get(workId);
+  if (!cached) return;
+  if (Date.now() - cached.at >= 15 * 60_000) {
+    searches.delete(workId);
+    return;
+  }
+  const providers = cached.providers.filter((id) => enabled.includes(id));
+  if (!providers.length) return;
+  const allowed = (item: { provider: string }) =>
+    providers.includes(item.provider);
+  return {
+    query: cached.query,
+    providers,
+    result: {
+      ...cached.result,
+      candidates: cached.result.candidates.filter(allowed),
+      errors: cached.result.errors.filter(allowed),
+    },
+  };
+}
+
 function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   const workId = ids[0];
   const [detail, setDetail] = useState<WorkDetail>();
@@ -555,6 +604,13 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<MetadataSearchResult>();
   const [preview, setPreview] = useState<MetadataPreviewDto>();
+  const fieldset = useRef<HTMLFieldSetElement>(null);
+  const listScroll = useRef(0);
+  const showingPreview = !!preview;
+  useLayoutEffect(() => {
+    const dialog = fieldset.current?.closest("dialog");
+    if (dialog) dialog.scrollTop = showingPreview ? 0 : listScroll.current;
+  }, [showingPreview]);
   const snapshots = useRef(new Map<string, PreviewTag>());
   const [checked, setChecked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -581,8 +637,13 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
         setPlugins(enabled);
         setRefs(links);
         setDetail(work);
-        setQuery(clean(work.card.title));
-        setSelected(enabled.filter((p) => p.supportsSearch).map((p) => p.id));
+        const searchable = enabled
+          .filter((p) => p.supportsSearch)
+          .map((p) => p.id);
+        const cached = restoreSearch(workId, searchable);
+        setQuery(cached?.query ?? clean(work.card.title));
+        setSelected(cached?.providers ?? searchable);
+        setResult(cached?.result);
         setSource(enabled.find((p) => p.supportsDirectLookup)?.id ?? "");
         setDirect(!enabled.some((p) => p.supportsSearch));
       })
@@ -632,6 +693,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
         directInput: ref ? null : input.trim(),
       });
       snapshots.current.clear();
+      listScroll.current = fieldset.current?.closest("dialog")?.scrollTop ?? 0;
       setPreview(data);
       setChecked(
         data.tags.filter((t) => t.defaultSelected).map((t) => t.rawTag),
@@ -698,7 +760,9 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
       title="查找标签"
       className="gallery-lookup single-lookup"
       onClose={() => {
-        if (!importing) close();
+        if (importing) return;
+        if (preview) setPreview(undefined);
+        else close();
       }}
     >
       <h2>查找标签</h2>
@@ -706,7 +770,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status">处理中…</p>}
       {detail && (
-        <fieldset disabled={busy}>
+        <fieldset ref={fieldset} disabled={busy}>
           {preview ? (
             <>
               <h3>标签差异预览</h3>
@@ -869,13 +933,19 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                     onClick={() =>
                       void run(async () => {
                         setResult(undefined);
-                        setResult(
-                          await commands.metadataSearch({
-                            workId,
-                            query: query.trim(),
-                            providers: selected,
-                          }),
-                        );
+                        const search = {
+                          workId,
+                          query: query.trim(),
+                          providers: selected,
+                        };
+                        const result = await commands.metadataSearch(search);
+                        rememberSearch(workId, {
+                          query: search.query,
+                          providers: selected,
+                          result,
+                          at: Date.now(),
+                        });
+                        setResult(result);
                       })
                     }
                   >

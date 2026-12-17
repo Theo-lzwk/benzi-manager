@@ -42,7 +42,7 @@ impl Plugin for Hitomi {
     fn search_candidates(
         &self,
         query: &str,
-        fetch: &mut dyn FnMut(PluginRequest) -> ResultOf<Vec<u8>>,
+        fetch: &(dyn Fn(PluginRequest) -> ResultOf<Vec<u8>> + Sync),
     ) -> ResultOf<Vec<PluginCandidate>> {
         let normalized = validate_query(query)?
             .nfkc()
@@ -67,10 +67,10 @@ impl Plugin for Hitomi {
         let root = read_range(fetch, &base, "index", 0, NODE_SIZE)?;
         let mut scores = HashMap::<i32, usize>::new();
         let mut hits = 0;
-        for token in tokens {
+        let matches = parallel(tokens, |token| {
             let key = sha256(token.as_bytes());
             let Some((offset, length)) = lookup_key(fetch, &base, &root, &key[..4])? else {
-                continue;
+                return Ok(HashSet::new());
             };
             let bytes = read_range(fetch, &base, "data", offset, length.min(40004))?;
             let mut data = bytes.as_slice();
@@ -85,6 +85,10 @@ impl Plugin for Hitomi {
                     ids.insert(id);
                 }
             }
+            Ok(ids)
+        })?;
+        for ids in matches {
+            let ids = ids?;
             if !ids.is_empty() {
                 hits += 1;
                 for id in ids {
@@ -98,14 +102,16 @@ impl Plugin for Hitomi {
             ranked.retain(|(n, _)| *n == hits);
         }
         let mut candidates = vec![];
-        for (_, id) in ranked.into_iter().take(8) {
+        let galleries = parallel(ranked.into_iter().take(8), |(_, id)| {
             let input = id.to_string();
-            let result = fetch(self.lookup(&input)?).and_then(|bytes| {
+            self.lookup(&input).and_then(fetch).and_then(|bytes| {
                 self.metadata(
                     &input,
                     std::str::from_utf8(&bytes).map_err(|_| ParseFailed)?,
                 )
-            });
+            })
+        })?;
+        for result in galleries {
             let m = match result {
                 Ok(m) => m,
                 Err(NotFound | ParseFailed) => continue,
@@ -193,11 +199,30 @@ impl Plugin for Hitomi {
 }
 
 const INDEX: &str = "https://ltn.gold-usergeneratedcontent.net/galleriesindex";
+// 两个阶段的输入分别限于 5 词和 8 个画廊。按输入顺序回收所有线程，避免提前返回遗漏 panic。
+fn parallel<T: Send, R: Send>(
+    items: impl IntoIterator<Item = T>,
+    run: impl Fn(T) -> R + Sync,
+) -> ResultOf<Vec<R>> {
+    std::thread::scope(|scope| {
+        let run = &run;
+        let handles: Vec<_> = items
+            .into_iter()
+            .map(|item| std::thread::Builder::new().spawn_scoped(scope, move || run(item)))
+            .collect();
+        let joined: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.map_err(|_| Network)?.join().map_err(|_| Network))
+            .collect();
+        joined.into_iter().collect()
+    })
+}
+
 const NODE_SIZE: usize = 464;
 const B: usize = 16;
 
 fn read_range(
-    fetch: &mut dyn FnMut(PluginRequest) -> ResultOf<Vec<u8>>,
+    fetch: &(dyn Fn(PluginRequest) -> ResultOf<Vec<u8>> + Sync),
     base: &str,
     ext: &str,
     start: u64,
@@ -271,7 +296,7 @@ fn step(mut data: &[u8], key: &[u8]) -> ResultOf<Step> {
 }
 
 fn lookup_key(
-    fetch: &mut dyn FnMut(PluginRequest) -> ResultOf<Vec<u8>>,
+    fetch: &(dyn Fn(PluginRequest) -> ResultOf<Vec<u8>> + Sync),
     base: &str,
     root: &[u8],
     key: &[u8],
