@@ -538,14 +538,17 @@ function OnlinePermissions() {
   const resource = useResource(commands.pluginsList);
   return (
     <OnlineSettingsGroup>
-      {resource.value ? (
-        <PluginEditor
-          initial={resource.value}
-          onSave={(saved) => resource.update(() => saved)}
-        />
-      ) : resource.error ? (
-        <button onClick={resource.reload}>重试读取来源</button>
-      ) : null}
+      {(onlineEnabled) =>
+        resource.value ? (
+          <PluginEditor
+            initial={resource.value}
+            onlineEnabled={onlineEnabled}
+            onSave={(saved) => resource.update(() => saved)}
+          />
+        ) : resource.error ? (
+          <button onClick={resource.reload}>重试读取来源</button>
+        ) : null
+      }
     </OnlineSettingsGroup>
   );
 }
@@ -569,9 +572,11 @@ function validProxy(value: string) {
 }
 function PluginEditor({
   initial,
+  onlineEnabled,
   onSave,
 }: {
   initial: PluginsStateDto;
+  onlineEnabled: boolean | undefined;
   onSave: (state: PluginsStateDto) => void;
 }) {
   const [sources, setSources] = useState(initial.plugins);
@@ -618,7 +623,7 @@ function PluginEditor({
   return (
     <fieldset className="plugin-editor" disabled={busy}>
       <legend>来源权限与优先级</legend>
-      <p className="plugin-offline">已关闭联网，不会向任何来源发请求</p>
+      {onlineEnabled === false && <p>已关闭联网，不会向任何来源发请求</p>}
       {sources.map((p, i) => (
         <SettingsRow
           key={p.id}

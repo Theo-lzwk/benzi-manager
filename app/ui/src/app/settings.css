@@ -238,10 +238,6 @@
   gap: var(--space-12);
   padding-top: var(--space-12);
 }
-.settings-subgroup:has(> .settings-parent [role="switch"][aria-checked="true"])
-  .plugin-offline {
-  display: none;
-}
 .settings-parent {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
