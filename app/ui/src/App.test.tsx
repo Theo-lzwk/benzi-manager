@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { writeUiPref } from "./state/uiPrefs";
 import { App } from "./App";
 import { reportFailure } from "./components/Feedback";
 import {
@@ -58,6 +59,49 @@ afterEach(() => {
   cleanup();
   clearMocks();
   localStorage.clear();
+});
+
+test("外观随材质与主题同步，过期回复和卸载不留下透视状态", async () => {
+  const mock = createLibraryMock(0, lifetime.signal);
+  let resolveBackdrop!: (value: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => {
+    resolveBackdrop = resolve;
+  });
+  const caption = vi.fn();
+  mockIPC(
+    (command, payload) => {
+      if (command === "sync_caption") {
+        caption(payload);
+        if (payload && "backdrop" in payload && payload.backdrop === "mica")
+          return pending;
+      }
+      return mock(command, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  const { unmount } = render(<App />);
+  const { dataset } = document.documentElement;
+  await waitFor(() => expect(dataset.nativeBackdrop).toBe("true"));
+  expect(dataset.surface).toBe("acrylic");
+  expect(caption).toHaveBeenCalledWith({ dark: true, backdrop: "acrylic" });
+  act(() => writeUiPref("theme", "light"));
+  expect(caption).toHaveBeenLastCalledWith({
+    dark: false,
+    backdrop: "acrylic",
+  });
+  act(() => writeUiPref("surfaceStyle", "mica"));
+  expect(dataset.surface).toBe("mica");
+  expect(caption).toHaveBeenLastCalledWith({ dark: false, backdrop: "mica" });
+  act(() => writeUiPref("surfaceStyle", "solid"));
+  expect(caption).toHaveBeenLastCalledWith({ dark: false, backdrop: "solid" });
+  await act(async () => {
+    resolveBackdrop(true);
+  });
+  expect(dataset.surface).toBe("solid");
+  expect(dataset.nativeBackdrop).toBe("false");
+  unmount();
+  expect(dataset.surface).toBeUndefined();
+  expect(dataset.nativeBackdrop).toBeUndefined();
 });
 
 test("显示版本、数据与日志目录，深浅主题可切换", async () => {
