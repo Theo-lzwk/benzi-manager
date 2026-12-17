@@ -448,6 +448,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             </span>
           </h1>
         </div>
+        <StatusBar
+          scans={scanProgress}
+          jobs={currentJobs}
+          roots={roots.value}
+          services={startup}
+        />
       </header>
       {databaseError && (
         <div className="database-banner" role="alert">
@@ -509,15 +515,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             {link("stats", "数据统计", "stats")}
             {link("duplicates", "重复作品", "duplicates")}
           </nav>
+          <button
+            type="button"
+            className="sidebar-edge-toggle"
+            aria-label={sidebarLabel}
+            title={sidebarLabel}
+            onClick={() => setSidebar(collapsed ? "false" : "true")}
+          >
+            <Icon name={collapsed ? "next" : "previous"} />
+          </button>
           <div className="sidebar-actions">
-            <button
-              type="button"
-              aria-label={sidebarLabel}
-              title={sidebarLabel}
-              onClick={() => setSidebar(collapsed ? "false" : "true")}
-            >
-              <Icon name={collapsed ? "arrow" : "arrowLeft"} />
-            </button>
             <button
               type="button"
               aria-label={themeLabel}
@@ -701,12 +708,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           )}
         </main>
       </div>
-      <StatusBar
-        scans={scanProgress}
-        jobs={currentJobs}
-        roots={roots.value}
-        services={startup}
-      />
       <IndexCopyPrompt roots={roots.value} reload={roots.reload} />
       {detail !== undefined && (
         <DetailDrawer
