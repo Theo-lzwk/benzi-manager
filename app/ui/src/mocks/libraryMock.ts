@@ -266,10 +266,10 @@ export function createLibraryMock(
       ...p,
       description: p.name,
       supportedKinds: ["comic"],
-      supportsSearch: p.id !== "hitomi",
+      supportsSearch: true,
       supportsDirectLookup: true,
       offline: p.id === pack.id,
-      enabled: p.id !== "hitomi",
+      enabled: true,
     })),
   };
   let online: OnlineSettings = {

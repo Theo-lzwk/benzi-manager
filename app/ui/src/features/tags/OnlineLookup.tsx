@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Modal } from "../../components/Feedback";
 import {
@@ -16,11 +17,34 @@ import {
 import { useResource } from "../../state/useResource";
 import "./lookup.css";
 
+function stripRoundEdge(title: string, fromEnd = false) {
+  const [open, close] = fromEnd ? [")）", "(（"] : ["(（", ")）"];
+  let depth = 0;
+  let consumed = 0;
+  for (let offset = 0; offset < title.length; offset++) {
+    const index = fromEnd ? title.length - 1 - offset : offset;
+    const char = title.charAt(index);
+    if (open.includes(char)) {
+      depth++;
+    } else if (depth > 0 && close.includes(char)) {
+      depth--;
+      if (depth === 0) consumed = offset + 1;
+    } else if (depth === 0 && char.trim()) {
+      break;
+    }
+  }
+  return (
+    fromEnd ? title.slice(0, title.length - consumed) : title.slice(consumed)
+  ).trim();
+}
+
 function clean(title: string) {
-  return title
+  const stripped = title
     .replace(/\[[^\]]*\]|【[^】]*】|［[^］]*］/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
+  const core = stripRoundEdge(stripRoundEdge(stripped), true);
+  return core || stripped || title.trim();
 }
 
 // 用相邻字符对的 Dice 系数衡量标题相似度。
@@ -658,7 +682,14 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                   </span>
                 </label>
               ))}
-              <button onClick={() => setPreview(undefined)}>返回</button>
+              <button
+                className="lookup-back"
+                aria-label="返回"
+                title="返回"
+                onClick={() => setPreview(undefined)}
+              >
+                <Icon name="previous" />
+              </button>
               <button onClick={() => confirmImport(preview)}>确认导入</button>
             </>
           ) : (
@@ -787,7 +818,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                     </p>
                   ))}
                   {result && !result.candidates.length && (
-                    <p>没有候选，可改用直查。</p>
+                    <p>没有候选，可精简搜索词、切换其他来源或改用直查。</p>
                   )}
                   {result?.candidates.map((c) => (
                     <button

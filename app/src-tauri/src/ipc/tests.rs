@@ -3967,7 +3967,9 @@ fn plugin_config_round_trip_and_validation() {
     assert_eq!(defaults["onlineEnabled"], false);
     assert_eq!(defaults["timeoutSecs"], 15);
     assert_eq!(defaults["plugins"][0]["id"], "eh");
-    assert_eq!(defaults["plugins"][2]["enabled"], false);
+    assert_eq!(defaults["plugins"][2]["id"], "hitomi");
+    assert_eq!(defaults["plugins"][2]["enabled"], true);
+    assert_eq!(defaults["plugins"][2]["supportsSearch"], true);
     for (secs, url) in [
         (4, ""),
         (61, ""),
