@@ -126,7 +126,7 @@ COMMON_ENV="$(cat <<EOF
 - **.git 目录在沙箱里是只读的**：可以用 git status / diff / log / ls-files / check-ignore 等只读命令，
   但不要执行 git init / remote / fetch / add / commit / checkout / switch / branch / reset 等写操作（会因权限失败）。
 - 分支已由总工程师准备好，当前分支：${BRANCH}。
-- 改动范围（S001 D1.15）：本次 `-S ${SCOPE}`。**只跑与本任务改动直接相关的检查与测试**（纯前端跳过全部 cargo；局部后端只跑受影响 crate 与测试过滤词，跳过无关的 pnpm 或全工作区测试）；全量回归由总工程师发版前在 main 统一运行。
+- 改动范围（S001 D1.15）：本次 -S ${SCOPE}。**只跑与本任务改动直接相关的检查与测试**（纯前端跳过全部 cargo；局部后端只跑受影响 crate 与测试过滤词，跳过无关的 pnpm 或全工作区测试）；全量回归由总工程师发版前在 main 统一运行。
 - CARGO_HOME（${CARGO_HOME:-未启用}）和 pnpm 存储目录已指向数据目录下（可写），相关依赖已在沙箱外预取。不要安装新的 Rust 工具链。
 - 若启用了 Rust 镜像，cargo 的 crates.io 已替换为本机镜像（http://127.0.0.1:${MIRROR_PORT:-0}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，
   **不要**修改 CARGO_HOME/config.toml，也不要自己写下载脚本绕过；Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。

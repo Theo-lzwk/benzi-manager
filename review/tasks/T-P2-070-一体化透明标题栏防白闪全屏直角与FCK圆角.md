@@ -16,6 +16,8 @@
     - `app/ui/src/state/uiPrefs.ts`
     - `app/ui/src/state/uiPrefs.test.ts`
     - `app/ui/src/app/AppFrame.tsx`
+    - `app/ui/src/app/StatusBar.tsx`
+    - `app/ui/src/app/StatusBar.test.tsx`
     - `app/ui/src/app/SettingsPage.tsx`
     - `app/ui/src/app/SettingsPage.test.tsx`
     - `app/ui/src/app/displayLayout.test.mjs`
@@ -93,6 +95,10 @@
        }
        ```
      - 同时保证 `:root[data-sharp-corners="true"] input[type="radio"]:checked` 在直角下仍清晰美观（例如使用居中实心方点 `box-shadow: inset 0 0 0 3px var(--panel); background: var(--accent);` 替代圆形 `radial-gradient`）。
+
+### 5. 收口 T-P2-072 自审 #1：短探测结束后滞后 `jobs:summary` 不尾部闪烁（`StatusBar.tsx` + `StatusBar.test.tsx`）
+
+- 当一次零本增量静默探测（`probing`）尚未满 2000ms 就结束（`scans` 被 `scan:finished` 清空），而节流的 `jobs:summary` 仍短暂保留无失败的 `scanPhase` 时，保留短暂的尾部静默冷却（直到 `scanPhase` 消失或冷却满 1500ms；若期间出现新的发现/全量/失败则立刻解除静默），避免短探测刚结束又闪出一次「扫描：已发现 0 本」动画；补充对应回归单测。
 
 ---
 
