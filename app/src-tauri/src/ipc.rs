@@ -33,6 +33,16 @@ macro_rules! tauri_command {
             .await
         }
     };
+    (window_command window_set_fullscreen($args:ty) -> $returns:ty) => {
+        // 在窗口线程内连贯执行全屏切换与 DWM 圆角更新。
+        #[tauri::command]
+        fn window_set_fullscreen<R: Runtime>(
+            app: tauri::AppHandle<R>,
+            args: $args,
+        ) -> Result<$returns, IpcError> {
+            crate::window::window_set_fullscreen(app, args)
+        }
+    };
     (window_command $name:ident($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn $name<R: Runtime>(

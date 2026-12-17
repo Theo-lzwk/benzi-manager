@@ -89,8 +89,12 @@ function WindowControls() {
         console.debug("无法读取窗口状态", error);
       }
     };
-    const listener = current.onResized(refresh).catch(report);
-    void refresh();
+    const listener = current.onResized(refresh).catch((failure: unknown) => {
+      if (!disposed) report(failure);
+    });
+    void listener.then(() => {
+      if (!disposed) void refresh();
+    });
     return () => {
       disposed = true;
       void listener.then((unlisten) => unlisten?.()).catch(console.debug);
@@ -535,7 +539,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     <div className="app-frame">
       {/* Tauri 在拖动区处理单击拖动和双击最大化，自动跳过按钮。 */}
       <header className="top-bar" data-tauri-drag-region="">
-        <div className="brand" data-tauri-drag-region="">
+        <div className="brand" data-tauri-drag-region="deep">
           <span className="brand-icon">
             <Icon name="library" />
           </span>

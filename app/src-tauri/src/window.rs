@@ -111,14 +111,14 @@ pub(super) fn window_set_fullscreen<R: Runtime>(
     args: benzi_ipc::SetFullscreenArgs,
 ) -> Result<(), IpcError> {
     let window = main_window(&app)?;
+    #[cfg(windows)]
+    let hwnd = window.hwnd().map_err(ipc_error)?;
     window.set_fullscreen(args.fullscreen).map_err(ipc_error)?;
     #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
-        app.state::<WindowMode>()
-            .fullscreen_changed(args.fullscreen, |sharp| {
-                benzi_platform::set_window_corners(hwnd, sharp);
-            });
-    }
+    app.state::<WindowMode>()
+        .fullscreen_changed(args.fullscreen, |sharp| {
+            benzi_platform::set_window_corners(hwnd, sharp);
+        });
     Ok(())
 }
 

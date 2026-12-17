@@ -1281,12 +1281,15 @@ test("顶栏拖动区和窗口按钮分离，尺寸变更同步还原按钮", as
   const { container } = render(<App />);
   expect(
     container.querySelector(
-      ".top-bar[data-tauri-drag-region] .brand[data-tauri-drag-region]",
+      '.top-bar[data-tauri-drag-region] .brand[data-tauri-drag-region="deep"] h1',
     ),
   ).toBeTruthy();
   const controls = within(
     container.querySelector<HTMLElement>(".window-controls")!,
   );
+  expect(
+    controls.getByRole("button", { name: "最小化" }).dataset.tauriDragRegion,
+  ).toBeUndefined();
   fireEvent.click(controls.getByRole("button", { name: "最小化" }));
   fireEvent.click(controls.getByRole("button", { name: "最大化" }));
   maximized = true;
