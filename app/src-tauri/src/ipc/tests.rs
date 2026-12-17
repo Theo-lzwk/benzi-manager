@@ -4233,3 +4233,81 @@ fn metadata_confirmation_exposes_source_on_both_suggestion_commands() {
     );
     assert_eq!(page["works"][0]["items"], items);
 }
+
+#[cfg(windows)]
+#[test]
+fn prune_missing_collects_only_orphan_thumbnails() {
+    use benzi_core::db::repo::{thumbs as cache, EditionId as DbEditionId};
+    let data = tempfile::tempdir().unwrap();
+    let (app, window) = open_app(data.path());
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    service
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,1,1);
+             INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+             VALUES(1,1,'a','a',1),(2,1,'b','b',1);
+             INSERT INTO works(id,title,title_norm,created_at,updated_at)
+             VALUES(1,'a','a',1,1),(2,'b','b',1,1);
+             INSERT INTO editions(id,work_id,root_id,rel_path,name,format,
+                 size_bytes,mtime_ns,page_count,status,added_at,updated_at,seen_scan_id)
+             VALUES(1,1,1,'a','a','folder',1,1,1,'missing',1,1,1),
+                   (2,2,2,'b','b','folder',1,1,1,'ok',1,1,1);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    service
+        .thumbs
+        .write(|tx| {
+            for id in [1, 2] {
+                cache::put(
+                    tx,
+                    &cache::NewCover {
+                        edition_id: DbEditionId(id),
+                        cover: cache::Cover {
+                            rev: "0123456789abcdef".into(),
+                            bytes: vec![1],
+                        },
+                        page_index: 0,
+                        width: 1,
+                        height: 1,
+                        created_at: 1,
+                    },
+                )?;
+            }
+            cache::record_failure(
+                tx,
+                &cache::CoverFailure {
+                    edition_id: DbEditionId(1),
+                    rev: "fedcba9876543210".into(),
+                    code: benzi_core::error::ErrorCode::Internal,
+                    failed_at: 2,
+                },
+            )
+        })
+        .unwrap();
+    let result: benzi_ipc::PruneMissingResult = call(
+        &window,
+        "roots_prune_missing",
+        json!({"args":{"rootId":null}}),
+    );
+    assert_eq!((result.editions_removed, result.works_removed), (1, 1));
+    let cover = |id| {
+        service
+            .thumbs
+            .read(|conn| cache::get(conn, DbEditionId(id)))
+            .unwrap()
+    };
+    wait_for(|| cover(1).is_none());
+    assert!(cover(2).is_some());
+    assert!(service
+        .thumbs
+        .read(|conn| cache::get_failure(conn, DbEditionId(1), "fedcba9876543210"))
+        .unwrap()
+        .is_none());
+    state.shutdown();
+}

@@ -1,3 +1,4 @@
+import { useUiPref } from "../../state/uiPrefs";
 import { useTitleLayout } from "../library/useTitleLayout";
 import {
   useCallback,
@@ -122,7 +123,16 @@ function RecentWorks({
     pending.current = new AbortController();
     return recentWorks(columns * 2, pending.current.signal);
   }, [columns]);
-  const { value, error, reload } = useResource(load, refresh, queueMicrotask);
+  const {
+    value: recent,
+    error,
+    reload,
+  } = useResource(load, refresh, queueMicrotask);
+  const [hideMissing] = useUiPref("hideMissing");
+  const value =
+    hideMissing === "true"
+      ? recent?.filter(({ card }) => card.status !== "missing")
+      : recent;
   const clicks = useWorkClicks({
     open,
     dismiss: () => open(undefined),
@@ -156,7 +166,9 @@ function RecentWorks({
       ) : !value ? (
         <p role="status">正在加载阅读历史…</p>
       ) : !value.length ? (
-        <EmptyState title="还没有看过的作品">
+        <EmptyState
+          title={recent?.length ? "最近作品已按设置隐藏" : "还没有看过的作品"}
+        >
           <button className="primary" onClick={showLibrary}>
             去资料库
           </button>

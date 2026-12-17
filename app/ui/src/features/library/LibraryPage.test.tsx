@@ -246,6 +246,34 @@ test("显示浮层设为完整显示后，封面墙和详情都应用偏好", as
   expect(cover.closest(".cover-fit-contain")).toBeTruthy();
 });
 
+test("隐藏失效只影响实际查询，可主动查看失效，清除后恢复隐藏", async () => {
+  writeUiPref("hideMissing", "true");
+  const mock = createLibraryMock(20, lifetime.signal);
+  const queries: string[] = [];
+  const facets: string[] = [];
+  mockIPC(
+    (name, payload) => {
+      if (name === "library_query" || name === "library_facets")
+        (name === "library_query" ? queries : facets).push(
+          (payload as { args: LibraryQuery }).args.status,
+        );
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  await screen.findByText("サンプル作品 00001");
+  expect(queries.at(-1)).toBe("ok");
+  expect(screen.queryByText("全部清除")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  await waitFor(() => expect(facets).toContain("ok"));
+  fireEvent.click(screen.getByRole("button", { name: /^失效/ }));
+  await screen.findByText("サンプル作品 00019");
+  expect(queries.at(-1)).toBe("missing");
+  fireEvent.click(screen.getByText("全部清除"));
+  await waitFor(() => expect(queries.at(-1)).toBe("ok"));
+});
 test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快捷项与取消", async () => {
   const mock = createLibraryMock(20, lifetime.signal);
   const limits: LibraryQuery["ratingMin"][] = [];
