@@ -20,6 +20,23 @@ body {
   color: var(--text);
   background: var(--ambient);
 }
+
+[data-native-backdrop="true"][data-surface="acrylic"],
+[data-native-backdrop="true"][data-surface="mica"],
+[data-native-backdrop="true"][data-surface="acrylic"] :where(body, .app-frame),
+[data-native-backdrop="true"][data-surface="mica"] :where(body, .app-frame) {
+  background: transparent;
+}
+:root[data-surface="solid"],
+:root[data-surface="solid"] :where(body, .app-frame) {
+  background: var(--bg);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme],
+  :root[data-theme] :where(body, .app-frame) {
+    background: var(--bg);
+  }
+}
 h1,
 h2,
 h3,

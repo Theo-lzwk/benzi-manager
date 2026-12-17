@@ -427,6 +427,14 @@ dialog:where(:not(.viewer)),
     var(--glass-shadow),
     0 14px 40px rgb(0 0 0 / 14%);
 }
+:root[data-surface="solid"]
+  :is(dialog:not(.viewer), .context-menu, .toolbar-popover-panel) {
+  backdrop-filter: none;
+}
+:root[data-surface="solid"] .viewer .viewer-glass {
+  background: var(--panel);
+  backdrop-filter: none;
+}
 @media (prefers-reduced-transparency: reduce) {
   .sidebar,
   .sidebar .sidebar-edge-toggle,

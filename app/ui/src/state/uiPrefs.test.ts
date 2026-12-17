@@ -10,9 +10,10 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test("三项偏好缺失或值非法时都使用默认值", () => {
+test("界面偏好缺失或值非法时都使用默认值", () => {
   const defaults = [
     ["theme", "dark"],
+    ["surfaceStyle", "acrylic"],
     ["coverFit", "crop"],
     ["gridDensity", "auto"],
   ] as const;
@@ -20,6 +21,14 @@ test("三项偏好缺失或值非法时都使用默认值", () => {
     expect(readUiPref(name)).toBe(value);
     localStorage.setItem("benzi.ui." + name, "invalid");
     expect(readUiPref(name)).toBe(value);
+  }
+});
+
+test("四种外观材质均可持久化", () => {
+  for (const surface of ["mica", "gradient", "solid", "acrylic"] as const) {
+    writeUiPref("surfaceStyle", surface);
+    expect(localStorage.getItem("benzi.ui.surfaceStyle")).toBe(surface);
+    expect(readUiPref("surfaceStyle")).toBe(surface);
   }
 });
 

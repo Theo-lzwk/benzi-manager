@@ -162,7 +162,12 @@ function pathsOverlap(left: string, right: string) {
 
 export function installLibraryMock(count: number) {
   mockWindows("main");
-  mockIPC(createLibraryMock(count), { shouldMockEvents: true });
+  // 浏览器预览没有 DWM，保留渐变回退。测试可直接使用下方模拟器。
+  const mock = createLibraryMock(count);
+  mockIPC(
+    (name, payload) => (name === "sync_caption" ? false : mock(name, payload)),
+    { shouldMockEvents: true },
+  );
 }
 
 export function createLibraryMock(
@@ -1092,10 +1097,15 @@ export function createLibraryMock(
         return false;
       case "plugin:window|minimize":
       case "plugin:window|toggle_maximize":
-      case "sync_caption":
       case "app_window_decorations":
       case "window_set_fullscreen":
         return null;
+      case "sync_caption":
+        return (
+          !!payload &&
+          "backdrop" in payload &&
+          (payload.backdrop === "acrylic" || payload.backdrop === "mica")
+        );
       case "window_is_fullscreen":
         return false;
       case "roots_list":

@@ -66,8 +66,34 @@
   --glass-blur: 18px;
 }
 
+[data-native-backdrop="true"][data-surface="acrylic"],
+[data-native-backdrop="true"][data-surface="mica"] {
+  --glass-bg: rgb(24 27 34 / 46%);
+  --glass-surface: rgb(24 27 34 / 52%);
+  --glass-border: rgb(216 228 255 / 22%);
+  --glass-highlight: rgb(255 255 255 / 16%);
+}
+
+[data-native-backdrop="true"][data-surface="acrylic"][data-theme="light"],
+[data-native-backdrop="true"][data-surface="mica"][data-theme="light"] {
+  --glass-bg: rgb(255 255 255 / 40%);
+  --glass-surface: rgb(255 255 255 / 48%);
+  --glass-border: rgb(51 72 97 / 22%);
+}
+
+:root[data-surface="solid"] {
+  --ambient: var(--bg);
+  --glass-bg: var(--panel);
+  --glass-bg-strong: var(--panel);
+  --glass-surface: var(--surface);
+  --glass-border: var(--border);
+  --glass-highlight: transparent;
+  --glass-shadow: 0 0 transparent;
+}
+
 @media (prefers-reduced-transparency: reduce) {
-  :root[data-theme] {
+  :root[data-theme],
+  :root[data-theme][data-surface] {
     --ambient: var(--bg);
     --glass-bg: var(--panel);
     --glass-bg-strong: var(--panel);

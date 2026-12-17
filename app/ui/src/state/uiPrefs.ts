@@ -5,6 +5,7 @@ export const uiPrefValues = {
   "settings.treeStyle": ["true", "false"],
   "diag.perfEnabled": ["false", "true"],
   theme: ["dark", "light"],
+  surfaceStyle: ["acrylic", "mica", "gradient", "solid"],
   "sidebar.collapsed": ["false", "true"],
   coverFit: ["crop", "contain"],
   "ads.confirmDelete": ["true", "false"],

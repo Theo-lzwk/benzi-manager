@@ -206,18 +206,30 @@ async fn background<T: Send + 'static>(
 
 // 仅主窗口外观使用，不经过核心服务。
 #[tauri::command]
-fn sync_caption<R: Runtime>(window: tauri::WebviewWindow<R>, dark: bool) {
+fn sync_caption<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    dark: bool,
+    backdrop: Option<String>,
+) -> bool {
     #[cfg(windows)]
-    match window.hwnd() {
-        Ok(hwnd) => {
-            if let Err(error) = benzi_platform::set_caption_colors(hwnd, dark) {
-                log::debug!("系统标题栏颜色不可用: {error}");
-            }
+    {
+        use benzi_platform::WindowBackdrop;
+        let kind = match backdrop.as_deref() {
+            Some("acrylic") => WindowBackdrop::Acrylic,
+            Some("mica") => WindowBackdrop::Mica,
+            _ => WindowBackdrop::None,
+        };
+        match window.hwnd() {
+            Ok(hwnd) => match benzi_platform::set_window_appearance(hwnd, dark, kind) {
+                Ok(applied) => return applied,
+                Err(error) => log::debug!("无法同步窗口外观: {error}"),
+            },
+            Err(error) => log::debug!("无法取得窗口句柄: {error}"),
         }
-        Err(error) => log::debug!("无法取得窗口句柄: {error}"),
     }
     #[cfg(not(windows))]
-    let _ = (window, dark);
+    let _ = (window, dark, backdrop);
+    false
 }
 
 macro_rules! register_commands {
