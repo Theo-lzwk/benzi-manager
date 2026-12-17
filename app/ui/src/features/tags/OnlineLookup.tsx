@@ -534,6 +534,15 @@ function CandidateSummary({
   );
 }
 
+type PreviewTag = MetadataPreviewDto["tags"][number];
+
+function splitTag(rawTag: string) {
+  const i = rawTag.indexOf(":");
+  return i < 0
+    ? { namespace: "temp", raw: rawTag.trim() }
+    : { namespace: rawTag.slice(0, i).trim(), raw: rawTag.slice(i + 1).trim() };
+}
+
 function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   const workId = ids[0];
   const [detail, setDetail] = useState<WorkDetail>();
@@ -546,6 +555,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<MetadataSearchResult>();
   const [preview, setPreview] = useState<MetadataPreviewDto>();
+  const snapshots = useRef(new Map<string, PreviewTag>());
   const [checked, setChecked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -621,10 +631,52 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
         extraJson: ref?.extraJson ?? null,
         directInput: ref ? null : input.trim(),
       });
+      snapshots.current.clear();
       setPreview(data);
       setChecked(
         data.tags.filter((t) => t.defaultSelected).map((t) => t.rawTag),
       );
+    });
+  }
+  function changeBlock(
+    data: MetadataPreviewDto,
+    tag: PreviewTag,
+    clear: boolean,
+  ) {
+    void run(async () => {
+      const { rawTag } = tag;
+      await commands.onlineTagsMapSet({
+        ...splitTag(rawTag),
+        action: clear ? "clear" : "skip",
+        target: null,
+        namespaceOverride: null,
+      });
+      let next: PreviewTag;
+      if (clear) {
+        next = snapshots.current.get(rawTag) ?? {
+          ...tag,
+          status: "new",
+          reason: "",
+          defaultSelected: false,
+        };
+        snapshots.current.delete(rawTag);
+      } else {
+        snapshots.current.set(rawTag, tag);
+        next = {
+          ...tag,
+          status: "skipped",
+          reason: "不导入",
+          defaultSelected: false,
+        };
+      }
+      setChecked((values) => {
+        const others = values.filter((value) => value !== rawTag);
+        return next.defaultSelected ? [...others, rawTag] : others;
+      });
+      setPreview({
+        ...data,
+        tags: data.tags.map((t) => (t === tag ? next : t)),
+      });
     });
   }
   function confirmImport(data: MetadataPreviewDto) {
@@ -664,24 +716,44 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
               </p>
               {preview.titleJpn && <p>{preview.titleJpn}</p>}
               {!preview.tags.length && <p>没有标签，可仅保存关联。</p>}
-              {preview.tags.map((t) => (
-                <label className="metadata-tag" key={t.rawTag}>
-                  <input
-                    type="checkbox"
-                    aria-label={t.name}
-                    disabled={t.status !== "new"}
-                    checked={checked.includes(t.rawTag)}
-                    onChange={() => setChecked(toggle(checked, t.rawTag))}
-                  />
-                  <span>
-                    {t.name} · <strong>{statusLabels[t.status]}</strong>
-                    <small>
-                      {t.rawTag} · 来自 {providerName(t.provider)}
-                      {t.reason && " · " + t.reason}
-                    </small>
-                  </span>
-                </label>
-              ))}
+              {preview.tags.map((t) => {
+                const blocked = t.status === "skipped" && t.reason === "不导入";
+                const action = blocked ? "取消屏蔽" : "屏蔽";
+                return (
+                  <div className="metadata-tag" key={t.rawTag}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        aria-label={t.name}
+                        disabled={t.status !== "new"}
+                        checked={checked.includes(t.rawTag)}
+                        onChange={() => setChecked(toggle(checked, t.rawTag))}
+                      />
+                      <span>
+                        {t.name} · <strong>{statusLabels[t.status]}</strong>
+                        <small>
+                          {t.rawTag} · 来自 {providerName(t.provider)}
+                          {!blocked && t.reason && " · " + t.reason}
+                        </small>
+                      </span>
+                    </label>
+                    {(blocked || t.status !== "skipped") && (
+                      <button
+                        type="button"
+                        aria-label={action + " " + t.name}
+                        title={
+                          blocked
+                            ? "恢复该标签的导入"
+                            : "永久屏蔽，以后补标不再导入"
+                        }
+                        onClick={() => changeBlock(preview, t, blocked)}
+                      >
+                        {action}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
               <button
                 className="lookup-back"
                 aria-label="返回"

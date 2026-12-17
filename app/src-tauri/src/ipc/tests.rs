@@ -4091,7 +4091,42 @@ fn offline_pack_round_trip_preserves_tags_and_history() {
     }
     let result = call::<Value>(&window, "metadata_search", query("offline_eh"));
     assert_eq!(result["candidates"][0]["externalId"], "123");
+    let change = |action: &str| {
+        call::<()>(
+            &window,
+            "online_tags_map_set",
+            json!({"args":{"namespace":"artist","raw":"synthetic","action":action,
+                           "target":null,"namespaceOverride":null}}),
+        );
+        let rows = call::<Vec<OnlineTag>>(
+            &window,
+            "online_tags_map_list",
+            json!({"args":{"search":null,"unmapped":false}}),
+        );
+        rows.into_iter()
+            .find(|row| row.namespace == "artist" && row.raw == "synthetic")
+            .unwrap()
+            .pref
+    };
+    assert_eq!(change("skip").as_deref(), Some("skip"));
+    let blocked = call::<Value>(&window, "metadata_preview", preview.clone());
+    let artist = |diff: &Value| {
+        diff["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tag| tag["rawTag"] == "artist:synthetic")
+            .unwrap()
+            .clone()
+    };
+    let tag = artist(&blocked);
+    assert_eq!(tag["status"], "skipped");
+    assert_eq!(tag["reason"], "不导入");
+    assert_eq!(tag["defaultSelected"], false);
+    assert_eq!(change("clear"), None);
     let diff = call::<Value>(&window, "metadata_preview", preview);
+    assert_eq!(artist(&diff)["status"], "new");
+    assert_eq!(artist(&diff)["defaultSelected"], true);
     assert_eq!(diff["tags"].as_array().unwrap().len(), 2);
     let selected: Vec<_> = diff["tags"]
         .as_array()

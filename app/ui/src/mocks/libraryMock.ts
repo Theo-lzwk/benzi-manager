@@ -285,6 +285,11 @@ export function createLibraryMock(
   const refs = new Map<WorkId, WorkOnlineRefDto[]>();
   const galleries = new Set<WorkId>();
   const mappings: OnlineTag[] = [];
+  const artistBlocked = () =>
+    mappings.some(
+      (m) =>
+        m.namespace === "artist" && m.raw === "合成作者" && m.pref === "skip",
+    );
   let settings: Settings = {
     scanThreads: 4,
     watchQuietSecs: 3,
@@ -1348,6 +1353,7 @@ export function createLibraryMock(
           args as MetadataPreviewArgs;
         if (!online.enabled && provider !== pack.id)
           return fail("online_disabled", "在线标签已关闭");
+        const blocked = artistBlocked();
         const pending = suggestions
           .get(workId)
           ?.some((t) => t.name === "合成作者");
@@ -1365,9 +1371,9 @@ export function createLibraryMock(
               rawTag: "artist:合成作者",
               namespace: "author",
               name: "合成作者",
-              status: pending ? "pending" : "new",
-              reason: "",
-              defaultSelected: !pending,
+              status: blocked ? "skipped" : pending ? "pending" : "new",
+              reason: blocked ? "不导入" : "",
+              defaultSelected: !blocked && !pending,
               onlineAlias: null,
             },
           ],
@@ -1378,6 +1384,7 @@ export function createLibraryMock(
           args as MetadataApplyArgs;
         const items = suggestions.get(workId) ?? [];
         const added =
+          !artistBlocked() &&
           tags.some((t) => t.rawTag === "artist:合成作者") &&
           !items.some((t) => t.name === "合成作者");
         if (added)
@@ -1559,7 +1566,7 @@ export function createLibraryMock(
             zh: "合成译名",
             encounters: 0,
             target: null,
-            pref: null,
+            pref: a.action === "skip" ? "skip" : null,
           });
         else if (a.action === "map" && a.target) {
           row.target = findOrCreateTag({

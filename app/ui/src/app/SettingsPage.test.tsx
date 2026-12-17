@@ -577,6 +577,18 @@ test("四个子设置独立折叠，搜索临时展开并保留匹配行和父�
   search("片假名终结者");
   screen.getByRole("combobox", { name: "注音来源" });
   search("显示更多");
+  const more = screen.getByRole("button", { name: "显示更多" });
+  expect(
+    more.closest(".settings-field-trailing")?.closest(".settings-sublist"),
+  ).toBeTruthy();
+  expect(
+    toggles[1].closest(".settings-parent")?.querySelector(".settings-field"),
+  ).toBeTruthy();
+  expect(
+    toggles[1]
+      .closest(".settings-group")
+      ?.querySelector(".settings-group-chevron"),
+  ).toBeTruthy();
   expect(toggles[1].getAttribute("aria-expanded")).toBe("true");
   screen.getByRole("switch", { name: "自动识别广告页" });
   expect(
