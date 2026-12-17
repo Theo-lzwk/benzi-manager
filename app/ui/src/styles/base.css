@@ -234,7 +234,7 @@ button.icon-action {
   background: transparent;
   border-radius: var(--radius-sm);
 }
-button.icon-action:hover:enabled {
+button.icon-action:hover:enabled:where(:not([aria-pressed="true"])) {
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 button.icon-action.danger {

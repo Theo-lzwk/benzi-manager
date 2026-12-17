@@ -57,7 +57,11 @@ function Vocabulary({ disabled }: { disabled: boolean }) {
     </SettingsRow>
   );
 }
-export function OnlineSettingsGroup({ children }: { children?: ReactNode }) {
+export function OnlineSettingsGroup({
+  children,
+}: {
+  children?: (onlineEnabled: boolean | undefined) => ReactNode;
+}) {
   const searching = useContext(SearchingSettings);
   const resource = useResource(commands.onlineSettingsGet);
   const s = resource.value;
@@ -145,7 +149,7 @@ export function OnlineSettingsGroup({ children }: { children?: ReactNode }) {
             </SettingsRow>
           </>
         )}
-        {children}
+        {children?.(s?.enabled)}
       </SettingsSubgroup>
     </SettingsGroup>
   );

@@ -40,7 +40,12 @@ function matchRange(node: Text, start: number, end: number) {
 function filter(root: HTMLElement, query: string) {
   const ranges: Range[] = [];
   function matches(row: HTMLElement) {
-    let match = fold(row.dataset.keywords ?? "").includes(query);
+    const iconButtons = row.querySelectorAll("button.icon-action[aria-label]");
+    let match =
+      fold(row.dataset.keywords ?? "").includes(query) ||
+      Array.from(iconButtons).some((button) =>
+        fold(button.getAttribute("aria-label") ?? "").includes(query),
+      );
     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
     const options: string[] = [];
     while (walker.nextNode()) {
@@ -81,9 +86,9 @@ function filter(root: HTMLElement, query: string) {
       ".settings-subgroup",
     )) {
       const parent = subgroup.querySelector<HTMLElement>(
-        ".settings-parent .settings-field",
-      )!;
-      const parentMatch = matches(parent);
+        ":scope > .settings-parent > .settings-field",
+      );
+      const parentMatch = parent ? matches(parent) : false;
       let visible = wholeGroup || parentMatch;
       for (const child of subgroup.querySelectorAll<HTMLElement>(
         ".settings-sublist > :is(.settings-field,.plugin-editor,button)",
