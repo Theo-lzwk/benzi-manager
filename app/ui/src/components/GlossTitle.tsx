@@ -54,7 +54,19 @@ function flush() {
 }
 
 // 一个标题只做一次排版，跨行词以首段为准。
-function layoutTitle(title: HTMLElement) {
+function wordLines(word: HTMLElement) {
+  const rects = Array.from(word.getClientRects());
+  // inline-block 自身只有一个框，内部折行时只测量正文，不计绝对定位的注音。
+  if (rects.length === 1 && word.firstChild?.nodeType === Node.TEXT_NODE) {
+    const range = document.createRange();
+    range.selectNodeContents(word.firstChild);
+    const lines = Array.from(range.getClientRects());
+    if (lines.length > 1) return lines;
+  }
+  return rects;
+}
+
+export function layoutTitle(title: HTMLElement) {
   const bounds = title.getBoundingClientRect();
   if (!bounds.width) return;
   const notes = Array.from(title.querySelectorAll<HTMLElement>(".gloss-note"));
@@ -63,15 +75,22 @@ function layoutTitle(title: HTMLElement) {
     note.style.maxWidth = "";
     note.style.visibility = "";
     note.style.left = "0px";
+    note.style.translate = "";
   }
   const items = notes.map((note) => {
     const word = note.parentElement!;
-    const rect = word.getClientRects()[0] ?? word.getBoundingClientRect();
+    const lines = wordLines(word);
+    const first = lines[0] ?? word.getBoundingClientRect();
+    const rect = lines.reduce(
+      (best, line) => (line.width > best.width ? line : best),
+      first,
+    );
     const box = note.getBoundingClientRect();
     return {
       left: rect.left - bounds.left,
       right: rect.right - bounds.left,
       top: rect.top,
+      offset: rect.top - first.top,
       origin: box.left - bounds.left,
       width: box.width,
       size: parseFloat(getComputedStyle(note).fontSize),
@@ -84,6 +103,7 @@ function layoutTitle(title: HTMLElement) {
     if (!position) note.style.visibility = "hidden";
     else {
       note.style.left = position.left - items[i].origin + "px";
+      if (items[i].offset) note.style.translate = `0 ${items[i].offset}px`;
       note.style.fontSize = position.size + "px";
       note.style.maxWidth = position.width + "px";
     }
