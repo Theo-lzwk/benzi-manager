@@ -261,7 +261,7 @@
   accent-color: var(--accent);
 }
 .status-roots {
-  color: var(--warn);
+  color: color-mix(in srgb, var(--warn) 75%, var(--text));
   font-weight: 600;
 }
 .service-failure {
