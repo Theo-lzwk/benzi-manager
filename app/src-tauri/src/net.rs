@@ -1,7 +1,7 @@
 //! 插件共用的请求出口。只接受注册表内的来源，不跟随重定向。
 use super::LIMIT;
 use benzi_core::plugins::{self, Config, Method, Plugin, PluginError as E, PluginRequest};
-use reqwest::{blocking::Client, Url};
+use reqwest::{blocking::Client, header, Url};
 use std::{
     collections::HashMap,
     io::Read,
@@ -64,10 +64,21 @@ fn network(e: reqwest::Error) -> E {
 
 pub(super) trait HostTransport {
     fn send(&self, request: &PluginRequest, config: &Config) -> Result<(u16, String), E>;
+    fn send_bytes(&self, request: &PluginRequest, config: &Config) -> Result<(u16, Vec<u8>), E> {
+        self.send(request, config)
+            .map(|(status, text)| (status, text.into_bytes()))
+    }
 }
 pub(super) struct Web;
 impl HostTransport for Web {
     fn send(&self, request: &PluginRequest, config: &Config) -> Result<(u16, String), E> {
+        let (status, bytes) = self.send_bytes(request, config)?;
+        Ok((
+            status,
+            String::from_utf8(bytes).map_err(|_| E::ParseFailed)?,
+        ))
+    }
+    fn send_bytes(&self, request: &PluginRequest, config: &Config) -> Result<(u16, Vec<u8>), E> {
         let client = client(config, "BenziManager")?;
         let mut req = match request.method {
             Method::Get => client.get(&request.url),
@@ -85,31 +96,84 @@ impl HostTransport for Web {
             .map_err(network)?;
         let status = response.status().as_u16();
         if matches!(status, 300..=399 | 451 | 429 | 503) {
-            return Ok((status, String::new()));
+            return Ok((status, vec![]));
         }
+        let limit = response_read_limit(request, status, response.headers())?;
         let mut bytes = vec![];
-        response
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::TimedOut
-                    || e.get_ref()
-                        .and_then(|e| e.downcast_ref::<reqwest::Error>())
-                        .is_some_and(reqwest::Error::is_timeout)
-                {
-                    E::Timeout
-                } else {
-                    E::Network
-                }
-            })?;
+        response.take(limit).read_to_end(&mut bytes).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut
+                || e.get_ref()
+                    .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                    .is_some_and(reqwest::Error::is_timeout)
+            {
+                E::Timeout
+            } else {
+                E::Network
+            }
+        })?;
         if bytes.len() as u64 > LIMIT {
             return Err(E::ParseFailed);
         }
-        Ok((
-            status,
-            String::from_utf8(bytes).map_err(|_| E::ParseFailed)?,
-        ))
+        Ok((status, bytes))
     }
+}
+
+fn response_read_limit(
+    request: &PluginRequest,
+    status: u16,
+    headers: &header::HeaderMap,
+) -> Result<u64, E> {
+    let Some((_, range)) = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+    else {
+        return Ok(LIMIT + 1);
+    };
+    if !(200..300).contains(&status) {
+        return Ok(0);
+    }
+    let span = range.strip_prefix("bytes=").ok_or(E::ParseFailed)?;
+    let (start, end) = span.split_once('-').ok_or(E::ParseFailed)?;
+    let start: u64 = start.parse().map_err(|_| E::ParseFailed)?;
+    let end: u64 = end.parse().map_err(|_| E::ParseFailed)?;
+    let len = end
+        .checked_sub(start)
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= LIMIT)
+        .ok_or(E::ParseFailed)?;
+    // 在读取响应体前拒绝整文件或错误的偏移量，同时兼容文件末尾的合法截断分片。
+    if status != 206 {
+        return Err(E::ParseFailed);
+    }
+    let header_value = headers
+        .get(header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes "))
+        .ok_or(E::ParseFailed)?;
+    let (resp_span, total) = header_value.split_once('/').ok_or(E::ParseFailed)?;
+    let (resp_start, resp_end) = resp_span.split_once('-').ok_or(E::ParseFailed)?;
+    let resp_start: u64 = resp_start.parse().map_err(|_| E::ParseFailed)?;
+    let resp_end: u64 = resp_end.parse().map_err(|_| E::ParseFailed)?;
+    if resp_start != start || resp_end < resp_start || resp_end > end {
+        return Err(E::ParseFailed);
+    }
+    let valid_total = if resp_end < end {
+        total
+            .parse::<u64>()
+            .is_ok_and(|n| n == resp_end.saturating_add(1))
+    } else {
+        total == "*" || total.parse::<u64>().is_ok_and(|n| n > resp_end)
+    };
+    if !valid_total {
+        return Err(E::ParseFailed);
+    }
+    let actual_len = resp_end
+        .checked_sub(resp_start)
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= len)
+        .ok_or(E::ParseFailed)?;
+    Ok(actual_len)
 }
 
 #[derive(Default)]
@@ -122,6 +186,7 @@ impl Throttle {
         let interval = match id {
             "eh" if self.sent < 4 => Duration::ZERO,
             "eh" => Duration::from_secs(5),
+            "hitomi" => Duration::from_millis(50),
             _ => Duration::from_millis(500),
         };
         self.last.map_or(Duration::ZERO, |last| {
@@ -161,6 +226,14 @@ impl NetGuard<'_> {
         request: PluginRequest,
         cancel: &AtomicBool,
     ) -> Result<String, E> {
+        String::from_utf8(self.execute_bytes(plugin, request, cancel)?).map_err(|_| E::ParseFailed)
+    }
+    pub(super) fn execute_bytes(
+        &self,
+        plugin: &dyn Plugin,
+        request: PluginRequest,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, E> {
         if plugin.info().offline || plugin.info().allowed_hosts.is_empty() {
             return Err(E::HostNotAllowed);
         }
@@ -208,7 +281,7 @@ impl NetGuard<'_> {
         }
         let config = authorize()?;
         check_cancel(cancel)?;
-        let result = self.http.send(&request, &config);
+        let result = self.http.send_bytes(&request, &config);
         check_cancel(cancel)?;
         let (status, body) = result?;
         if (300..400).contains(&status) {
@@ -217,7 +290,7 @@ impl NetGuard<'_> {
         if body.len() as u64 > LIMIT {
             return Err(E::ParseFailed);
         }
-        registered.check_response(status, &body)?;
+        registered.check_response(status, std::str::from_utf8(&body).unwrap_or_default())?;
         Ok(body)
     }
 }
@@ -230,12 +303,23 @@ impl super::Service {
         request: PluginRequest,
         cancel: &AtomicBool,
     ) -> Result<String, E> {
-        NetGuard {
+        self.with_plugin_guard(|guard| guard.execute(plugin, request, cancel))
+    }
+    /// 逐片执行插件请求，每次重新检查授权。
+    pub(crate) fn execute_plugin_bytes(
+        &self,
+        plugin: &dyn Plugin,
+        request: PluginRequest,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, E> {
+        self.with_plugin_guard(|guard| guard.execute_bytes(plugin, request, cancel))
+    }
+    fn with_plugin_guard<T>(&self, run: impl FnOnce(NetGuard<'_>) -> Result<T, E>) -> Result<T, E> {
+        run(NetGuard {
             http: &Web,
             settings: &|| self.plugin_settings().map_err(|_| E::Network),
             limits: &LIMITS,
-        }
-        .execute(plugin, request, cancel)
+        })
         .inspect_err(|error| {
             if matches!(
                 error,
@@ -274,7 +358,11 @@ mod tests {
         let guard = NetGuard {
             http: &http,
             limits: &limits,
-            settings: &|| Ok((enabled.load(Ordering::Relaxed), Config::default())),
+            settings: &|| {
+                let mut config = Config::default();
+                config.sources.retain(|s| s.id != "hitomi");
+                Ok((enabled.load(Ordering::Relaxed), config))
+            },
         };
         let eh = plugin("eh");
         let req = || eh.search("test").unwrap();
@@ -315,6 +403,62 @@ mod tests {
             .execute(eh, req(), &cancel),
             Err(E::ParseFailed)
         );
+    }
+    #[test]
+    fn range_response_is_checked_before_reading() {
+        let request = plugin("hitomi")
+            .lookup("42")
+            .unwrap()
+            .with_range(100, 40103);
+        let mut headers = header::HeaderMap::new();
+        assert_eq!(
+            response_read_limit(&request, 200, &headers),
+            Err(E::ParseFailed)
+        );
+        assert_eq!(
+            response_read_limit(&request, 206, &headers),
+            Err(E::ParseFailed)
+        );
+        for (value, expected) in [
+            ("bytes 100-40103/80000", Ok(40004)),
+            ("bytes 100-40103/*", Ok(40004)),
+            ("bytes 101-40104/80000", Err(E::ParseFailed)),
+            ("bytes 100-40103/40103", Err(E::ParseFailed)),
+        ] {
+            headers.insert(header::CONTENT_RANGE, value.parse().unwrap());
+            assert_eq!(response_read_limit(&request, 206, &headers), expected);
+        }
+        assert_eq!(response_read_limit(&request, 404, &headers), Ok(0));
+    }
+    #[test]
+    fn hitomi_partial_content_checks_guard() {
+        let p = plugin("hitomi");
+        let cancel = AtomicBool::new(false);
+        let req = || p.lookup("42").unwrap().with_range(0, 3);
+        for status in [206, 302] {
+            let http = Fake(&|r, _| {
+                assert_eq!(r.headers[0].1, "bytes=0-3");
+                Ok((status, "data".into()))
+            });
+            let guard = NetGuard {
+                http: &http,
+                limits: &Limits::new(),
+                settings: &|| Ok((true, Config::default())),
+            };
+            let mut bad = req();
+            bad.url = "https://outside.invalid/".into();
+            assert_eq!(guard.execute_bytes(p, bad, &cancel), Err(E::HostNotAllowed));
+            let expected = if status == 206 {
+                Ok(b"data".to_vec())
+            } else {
+                Err(E::HostNotAllowed)
+            };
+            assert_eq!(guard.execute_bytes(p, req(), &cancel), expected);
+            assert_eq!(
+                guard.execute_bytes(p, req(), &AtomicBool::new(true)),
+                Err(E::Cancelled)
+            );
+        }
     }
     #[test]
     fn enabled_hitomi_uses_the_guard() {

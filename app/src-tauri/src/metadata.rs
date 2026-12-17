@@ -77,13 +77,13 @@ impl Service {
         args: MetadataSearchArgs,
     ) -> Result<MetadataSearchResult, IpcError> {
         self.search_with(args, |p, r| {
-            self.execute_plugin(p, r, &AtomicBool::new(false))
+            self.execute_plugin_bytes(p, r, &AtomicBool::new(false))
         })
     }
     fn search_with(
         &self,
         args: MetadataSearchArgs,
-        send: impl Fn(&dyn Plugin, PluginRequest) -> Result<String, PluginError>,
+        send: impl Fn(&dyn Plugin, PluginRequest) -> Result<Vec<u8>, PluginError>,
     ) -> Result<MetadataSearchResult, IpcError> {
         if args.providers.is_empty() || args.query.trim().is_empty() {
             return Err(invalid());
@@ -115,9 +115,7 @@ impl Service {
                         .map_err(ipc_error)
                 })
             } else {
-                p.search(&args.query)
-                    .and_then(|r| send(p, r))
-                    .and_then(|body| p.candidates(&body))
+                p.search_candidates(&args.query, &mut |r| send(p, r))
                     .map_err(ipc_error)
             };
             match result {
@@ -282,6 +280,29 @@ mod tests {
         calls: Cell<usize>,
     }
     impl HostTransport for Fake {
+        fn send_bytes(
+            &self,
+            req: &PluginRequest,
+            config: &Config,
+        ) -> Result<(u16, Vec<u8>), PluginError> {
+            if req.url.contains("/galleriesindex/") {
+                self.calls.set(self.calls.get() + 1);
+                if req.url.ends_with("/version") {
+                    return Ok((200, b"123".to_vec()));
+                }
+                if req.url.ends_with(".index") {
+                    let mut root = vec![0; 464];
+                    root[..16].copy_from_slice(&[
+                        0, 0, 0, 1, 0, 0, 0, 4, 0xa5, 0x65, 0x14, 0x42, 0, 0, 0, 1,
+                    ]);
+                    root[27] = 8;
+                    return Ok((206, root));
+                }
+                return Ok((206, vec![0, 0, 0, 1, 0, 0, 0, 3]));
+            }
+            self.send(req, config)
+                .map(|(status, text)| (status, text.into_bytes()))
+        }
         fn send(&self, req: &PluginRequest, _: &Config) -> Result<(u16, String), PluginError> {
             self.calls.set(self.calls.get() + 1);
             let row = r#"{"id":2,"title":"合成","tags":["artist:chaika author"]}"#;
@@ -292,7 +313,7 @@ mod tests {
                 return Ok((200, row.into()));
             }
             if req.url.contains("gold-usergeneratedcontent.net/") {
-                return Ok((200,r#"var galleryinfo = {"id":3,"title":"合成","artists":[{"artist":"hitomi author"}]};"#.into()));
+                return Ok((200,r#"var galleryinfo = {"id":3,"title":"合成第三项","artists":[{"artist":"hitomi author"}]};"#.into()));
             }
             if req.body.is_some() {
                 return Ok((200,r#"{"gmetadata":[{"gid":1,"title":"合成","title_jpn":"","category":"Manga","filecount":10,"tags":["artist:synthetic"]}]}"#.into()));
@@ -300,7 +321,7 @@ mod tests {
             Ok((self.eh?, String::new()))
         }
     }
-    fn mock_send(fake: &Fake, p: &dyn Plugin, r: PluginRequest) -> Result<String, PluginError> {
+    fn mock_send(fake: &Fake, p: &dyn Plugin, r: PluginRequest) -> Result<Vec<u8>, PluginError> {
         let mut config = Config::default();
         for s in &mut config.sources {
             s.enabled = true;
@@ -310,7 +331,7 @@ mod tests {
             settings: &|| Ok((true, config.clone())),
             limits: &Limits::new(),
         }
-        .execute(p, r, &AtomicBool::new(false))
+        .execute_bytes(p, r, &AtomicBool::new(false))
     }
     #[test]
     fn isolated_search_and_three_provider_round_trip() {
@@ -329,7 +350,7 @@ mod tests {
         let args = MetadataSearchArgs {
             work_id: Id(1),
             query: "合成".into(),
-            providers: vec!["eh".into(), "chaika".into()],
+            providers: vec!["eh".into(), "chaika".into(), "hitomi".into()],
         };
         let fake = Fake {
             eh: Ok(451),
@@ -370,17 +391,19 @@ mod tests {
             let result = svc
                 .search_with(args.clone(), |p, r| mock_send(&transport, p, r))
                 .unwrap();
-            assert_eq!(result.candidates[0].provider, "chaika");
+            assert!(result.candidates.iter().any(|c| c.provider == "chaika"));
             assert_eq!(result.errors.len(), 1);
             assert_eq!(result.errors[0].provider, "eh");
             assert_eq!(serde_json::json!(result.errors[0].code), expected);
-            assert_eq!(transport.calls.get(), 2);
+            assert_eq!(transport.calls.get(), 6);
+            let hit = result
+                .candidates
+                .iter()
+                .find(|c| c.provider == "hitomi")
+                .unwrap();
+            assert_eq!(hit.tags_preview, ["artist:hitomi author"]);
         }
-        for providers in [
-            vec![],
-            vec!["chaika".into(), "hitomi".into()],
-            vec!["unknown".into()],
-        ] {
+        for providers in [vec![], vec!["unknown".into()]] {
             assert!(svc
                 .search_with(
                     MetadataSearchArgs {
@@ -411,7 +434,10 @@ mod tests {
                 extra_json: None,
                 direct_input: None,
             },
-            |p, r| mock_send(&fake, p, r),
+            |p, r| {
+                mock_send(&fake, p, r)
+                    .and_then(|b| String::from_utf8(b).map_err(|_| PluginError::ParseFailed))
+            },
         );
         assert_eq!(missing.unwrap_err().code, benzi_ipc::ErrorCode::NotFound);
         assert_eq!(fake.calls.get(), 1);
@@ -425,7 +451,11 @@ mod tests {
                         extra_json: (provider == "eh").then(|| r#"{"token":"abcdef1234"}"#.into()),
                         direct_input: (provider == "hitomi").then(|| "3".into()),
                     },
-                    |p, r| mock_send(&fake, p, r),
+                    |p, r| {
+                        mock_send(&fake, p, r).and_then(|b| {
+                            String::from_utf8(b).map_err(|_| PluginError::ParseFailed)
+                        })
+                    },
                 )
                 .unwrap();
             assert_eq!(preview.external_id, id);

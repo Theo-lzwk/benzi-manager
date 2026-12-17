@@ -753,7 +753,7 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
   const group = within(screen.getByRole("group", { name: "来源权限与优先级" }));
   expect(
     group.getAllByRole("switch").map((s) => s.getAttribute("aria-checked")),
-  ).toEqual(["true", "true", "false", "true"]);
+  ).toEqual(["true", "true", "true", "true"]);
   expect(group.getByText(/仅本地查询/)).toBeTruthy();
   fireEvent.click(group.getByRole("switch", { name: "Hitomi" }));
   for (const [name, icon] of [
@@ -784,7 +784,7 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
   expect(invoke).toHaveBeenCalledWith("plugins_set_config", {
     args: {
       sources: [
-        { id: "hitomi", enabled: true },
+        { id: "hitomi", enabled: false },
         { id: "eh", enabled: true },
         { id: "chaika", enabled: true },
         { id: "offline_eh", enabled: true },

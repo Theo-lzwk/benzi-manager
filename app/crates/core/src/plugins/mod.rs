@@ -5,6 +5,8 @@ pub use ranking::{rank_candidates, RankedCandidate};
 mod eh;
 mod hitomi;
 use crate::error::DbError;
+#[doc(hidden)]
+pub use hitomi::sha256;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,6 +79,12 @@ pub struct PluginRequest {
     pub headers: Vec<(String, String)>,
 }
 impl PluginRequest {
+    /// 指定包含两端的字节范围。
+    pub fn with_range(mut self, start: u64, end: u64) -> Self {
+        self.headers
+            .push(("Range".into(), format!("bytes={start}-{end}")));
+        self
+    }
     fn get(url: String) -> Self {
         Self {
             method: Method::Get,
@@ -119,6 +127,15 @@ pub trait Plugin: Sync {
     /// 只接受用户确认的搜索词。
     fn search(&self, _query: &str) -> ResultOf<PluginRequest> {
         Err(InvalidInput)
+    }
+    /// 执行搜索，默认解析单次请求的文本响应。
+    fn search_candidates(
+        &self,
+        query: &str,
+        fetch: &mut dyn FnMut(PluginRequest) -> ResultOf<Vec<u8>>,
+    ) -> ResultOf<Vec<PluginCandidate>> {
+        let bytes = fetch(self.search(query)?)?;
+        self.candidates(std::str::from_utf8(&bytes).map_err(|_| ParseFailed)?)
     }
     /// 解析搜索响应。
     fn candidates(&self, _body: &str) -> ResultOf<Vec<PluginCandidate>> {
@@ -180,7 +197,7 @@ fn number(id: &str) -> ResultOf<u64> {
 fn numeric(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
-fn query_url(base: &str, query: &str) -> ResultOf<PluginRequest> {
+fn validate_query(query: &str) -> ResultOf<&str> {
     let q = query.trim();
     if q.is_empty()
         || q.contains('\\')
@@ -188,29 +205,40 @@ fn query_url(base: &str, query: &str) -> ResultOf<PluginRequest> {
         || q.starts_with("~/")
         || q.starts_with("../")
         || q.starts_with("./")
-        || (q.as_bytes().get(1) == Some(&b':') && q.as_bytes().get(2) == Some(&b'/'))
-        || q.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "zip"
-                    | "cbz"
-                    | "rar"
-                    | "cbr"
-                    | "7z"
-                    | "pdf"
-                    | "jpeg"
-                    | "jpg"
-                    | "png"
-                    | "webp"
-                    | "avif"
-            )
-        })
+        || (q.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && q.as_bytes().get(1) == Some(&b':')
+            && !q[2..].starts_with(char::is_whitespace))
+        || q.trim_end_matches('.')
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "zip"
+                        | "cbz"
+                        | "rar"
+                        | "cbr"
+                        | "7z"
+                        | "cb7"
+                        | "pdf"
+                        | "jpeg"
+                        | "jpg"
+                        | "png"
+                        | "webp"
+                        | "avif"
+                        | "gif"
+                        | "bmp"
+                )
+            })
         || (matches!(q.len(), 32 | 40 | 64 | 128) && q.bytes().all(|b| b.is_ascii_hexdigit()))
         || q.contains("://")
-        || q.chars().any(char::is_control)
+        || query.chars().any(char::is_control)
     {
         return Err(InvalidInput);
     }
+    Ok(q)
+}
+fn query_url(base: &str, query: &str) -> ResultOf<PluginRequest> {
+    let q = validate_query(query)?;
     let mut url = base.to_owned();
     for b in q.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
