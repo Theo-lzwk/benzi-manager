@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useState, useContext, type ReactNode } from "react";
 import {
   SettingsGroup,
+  SettingsSubgroup,
+  SearchingSettings,
   SettingsRow,
   SettingsSwitch,
 } from "../components/SettingsCards";
@@ -8,7 +10,7 @@ import { commands, type OnlineSettings } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { useResource } from "../state/useResource";
 
-function Vocabulary() {
+function Vocabulary({ disabled }: { disabled: boolean }) {
   const status = useResource(commands.ehtagStatus);
   const [busy, setBusy] = useState(false);
   const { report } = useFeedback();
@@ -47,7 +49,7 @@ function Vocabulary() {
       </span>
       <button
         type="button"
-        disabled={busy || !info}
+        disabled={disabled || busy || !info}
         onClick={() => void download()}
       >
         {busy ? "下载中…" : info?.version ? "更新" : "下载"}
@@ -55,7 +57,12 @@ function Vocabulary() {
     </SettingsRow>
   );
 }
-export function OnlineSettingsGroup() {
+export function OnlineSettingsGroup({
+  children,
+}: {
+  children?: (onlineEnabled: boolean | undefined) => ReactNode;
+}) {
+  const searching = useContext(SearchingSettings);
   const resource = useResource(commands.onlineSettingsGet);
   const s = resource.value;
   const { report } = useFeedback();
@@ -79,63 +86,71 @@ export function OnlineSettingsGroup() {
       title="在线标签"
       description="E-Hentai 查找与中文标签词表"
     >
-      <SettingsRow
-        title="允许在线查找标签"
-        description="打开后，可以在作品详情里从 E-Hentai 查找标签。只在你点按钮时联网，只发送作品标题或画廊链接。"
+      <SettingsSubgroup
+        id="online"
+        summary="允许在线查找标签"
+        parent={
+          <SettingsRow
+            title="允许在线查找标签"
+            description="打开后，可以在作品详情里从 E-Hentai 查找标签。只在你点按钮时联网，只发送作品标题或画廊链接。"
+          >
+            {resource.error ? (
+              <button type="button" onClick={resource.reload}>
+                重试读取设置
+              </button>
+            ) : (
+              <SettingsSwitch
+                label="允许在线查找标签"
+                checked={!!s?.enabled}
+                disabled={!s || busy}
+                onChange={(enabled) => void save({ enabled })}
+              />
+            )}
+          </SettingsRow>
+        }
       >
-        {resource.error ? (
-          <button type="button" onClick={resource.reload}>
-            重试读取设置
-          </button>
-        ) : (
-          <SettingsSwitch
-            label="允许在线查找标签"
-            checked={!!s?.enabled}
-            disabled={!s || busy}
-            onChange={(enabled) => void save({ enabled })}
-          />
+        {s && (s.enabled || searching) && (
+          <>
+            <Vocabulary disabled={!s.enabled} />
+            <SettingsRow
+              title="新标签名称"
+              description="没有中文译名时使用原始英文名"
+              htmlFor="online-name"
+            >
+              <select
+                id="online-name"
+                disabled={busy || !s.enabled}
+                value={s.newTagName}
+                onChange={(e) => void save({ newTagName: e.target.value })}
+              >
+                <option value="zh">优先用中文名</option>
+                <option value="raw">新标签用原始英文名</option>
+              </select>
+            </SettingsRow>
+            <SettingsRow
+              title="内容标签上限"
+              description="每次查找最多导入的内容标签数"
+              htmlFor="online-limit"
+            >
+              <select
+                id="online-limit"
+                disabled={busy || !s.enabled}
+                value={s.contentLimit}
+                onChange={(e) =>
+                  void save({ contentLimit: Number(e.target.value) })
+                }
+              >
+                {[5, 10, 15, 0].map((n) => (
+                  <option key={n} value={n}>
+                    {n || "全部"}
+                  </option>
+                ))}
+              </select>
+            </SettingsRow>
+          </>
         )}
-      </SettingsRow>
-      {s?.enabled && (
-        <>
-          <Vocabulary />
-          <SettingsRow
-            title="新标签名称"
-            description="没有中文译名时使用原始英文名"
-            htmlFor="online-name"
-          >
-            <select
-              id="online-name"
-              disabled={busy}
-              value={s.newTagName}
-              onChange={(e) => void save({ newTagName: e.target.value })}
-            >
-              <option value="zh">优先用中文名</option>
-              <option value="raw">新标签用原始英文名</option>
-            </select>
-          </SettingsRow>
-          <SettingsRow
-            title="内容标签上限"
-            description="每次查找最多导入的内容标签数"
-            htmlFor="online-limit"
-          >
-            <select
-              id="online-limit"
-              disabled={busy}
-              value={s.contentLimit}
-              onChange={(e) =>
-                void save({ contentLimit: Number(e.target.value) })
-              }
-            >
-              {[5, 10, 15, 0].map((n) => (
-                <option key={n} value={n}>
-                  {n || "全部"}
-                </option>
-              ))}
-            </select>
-          </SettingsRow>
-        </>
-      )}
+        {children?.(s?.enabled)}
+      </SettingsSubgroup>
     </SettingsGroup>
   );
 }

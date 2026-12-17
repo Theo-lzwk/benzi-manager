@@ -40,7 +40,12 @@ function matchRange(node: Text, start: number, end: number) {
 function filter(root: HTMLElement, query: string) {
   const ranges: Range[] = [];
   function matches(row: HTMLElement) {
-    let match = fold(row.dataset.keywords ?? "").includes(query);
+    const iconButtons = row.querySelectorAll("button.icon-action[aria-label]");
+    let match =
+      fold(row.dataset.keywords ?? "").includes(query) ||
+      Array.from(iconButtons).some((button) =>
+        fold(button.getAttribute("aria-label") ?? "").includes(query),
+      );
     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
     const options: string[] = [];
     while (walker.nextNode()) {
@@ -58,8 +63,13 @@ function filter(root: HTMLElement, query: string) {
         index = text.indexOf(query, index + query.length);
       }
     }
-    if (options.length) row.dataset.matchedOptions = options.join("、");
-    else delete row.dataset.matchedOptions;
+    const control = row.querySelector<HTMLElement>(
+      ":scope > .settings-field-control",
+    );
+    if (control) {
+      if (options.length) control.dataset.matchedOptions = options.join("、");
+      else delete control.dataset.matchedOptions;
+    }
     return match;
   }
   for (const group of root.querySelectorAll<HTMLElement>(".settings-group")) {
@@ -67,9 +77,28 @@ function filter(root: HTMLElement, query: string) {
     const wholeGroup = heading ? matches(heading) : false;
     let found = wholeGroup;
     for (const row of group.querySelectorAll<HTMLElement>(".settings-field")) {
+      if (row.closest(".settings-subgroup")) continue;
       const match = matches(row);
       row.hidden = !wholeGroup && !match;
       found ||= match;
+    }
+    for (const subgroup of group.querySelectorAll<HTMLElement>(
+      ".settings-subgroup",
+    )) {
+      const parent = subgroup.querySelector<HTMLElement>(
+        ":scope > .settings-parent > .settings-field",
+      );
+      const parentMatch = parent ? matches(parent) : false;
+      let visible = wholeGroup || parentMatch;
+      for (const child of subgroup.querySelectorAll<HTMLElement>(
+        ".settings-sublist > :is(.settings-field,.plugin-editor,button)",
+      )) {
+        const match = matches(child);
+        child.hidden = !wholeGroup && !parentMatch && !match;
+        visible ||= match;
+      }
+      subgroup.hidden = !visible;
+      found ||= visible;
     }
     group.hidden = !found;
   }
@@ -122,7 +151,7 @@ export function SettingsSearch({ children }: { children: ReactNode }) {
       if (typeof Highlight !== "undefined")
         CSS.highlights.delete("settings-match");
       for (const item of el.querySelectorAll<HTMLElement>(
-        ".settings-group,.settings-field",
+        ".settings-group,.settings-field,.settings-subgroup,.settings-sublist > :is(.plugin-editor,button),[data-matched-options]",
       )) {
         item.hidden = false;
         delete item.dataset.matchedOptions;

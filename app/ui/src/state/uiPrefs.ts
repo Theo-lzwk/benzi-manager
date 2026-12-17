@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { LibraryQuery, TagDto } from "../ipc";
 
 export const uiPrefValues = {
+  "settings.treeStyle": ["true", "false"],
   "diag.perfEnabled": ["false", "true"],
   theme: ["dark", "light"],
   "sidebar.collapsed": ["false", "true"],

@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon";
 import { Comparison } from "./Comparison";
 import { useUiPref } from "../../state/uiPrefs";
 import { ConfirmDialog } from "../../components/Feedback";
@@ -196,6 +197,9 @@ export function DuplicatesPage({
           </p>
           <div className="duplicate-actions">
             <button
+              className="icon-action"
+              aria-label="在资源管理器中显示"
+              title="在资源管理器中显示"
               type="button"
               onClick={() =>
                 void commands
@@ -203,7 +207,7 @@ export function DuplicatesPage({
                   .catch(report)
               }
             >
-              在资源管理器中显示
+              <Icon name="folder" />
             </button>
             <button
               type="button"
@@ -217,8 +221,10 @@ export function DuplicatesPage({
               </button>
             )}
             <button
+              className="icon-action danger"
+              aria-label="删除"
+              title="删除"
               type="button"
-              className="danger"
               disabled={busy}
               onClick={() => {
                 if (confirm === "true") {
@@ -227,7 +233,7 @@ export function DuplicatesPage({
                 } else void trash(m);
               }}
             >
-              删除
+              <Icon name="trash" />
             </button>
           </div>
         </div>
@@ -257,11 +263,14 @@ export function DuplicatesPage({
             对比
           </button>
           <button
+            className="icon-action"
+            aria-label={group.ignored ? "撤销忽略" : "不是重复"}
+            title={group.ignored ? "撤销忽略" : "不是重复"}
             type="button"
             disabled={busy}
             onClick={() => void toggle(group)}
           >
-            {group.ignored ? "撤销忽略" : "不是重复"}
+            <Icon name={group.ignored ? "rotate" : "close"} />
           </button>
         </header>
         {group.members.map((m) => member(group, m))}
@@ -312,8 +321,14 @@ export function DuplicatesPage({
       >
         <div className="page-heading">
           <h2>重复作品</h2>
-          <button type="button" onClick={reload}>
-            刷新
+          <button
+            className="icon-action"
+            aria-label="刷新"
+            title="刷新"
+            type="button"
+            onClick={reload}
+          >
+            <Icon name="refresh" />
           </button>
         </div>
         <div className="duplicate-actions" role="tablist" aria-label="重复类别">

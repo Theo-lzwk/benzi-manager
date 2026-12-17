@@ -1,9 +1,11 @@
+import { Icon } from "../../components/Icon";
 import { Modal } from "../../components/Feedback";
 import { useAdRemoval } from "./useAdRemoval";
 import { useContext, useEffect, useCallback, useRef, useState } from "react";
 import {
   SearchingSettings,
   SettingsGroup,
+  SettingsSubgroup,
   SettingsRow,
   SettingsSwitch,
 } from "../../components/SettingsCards";
@@ -161,91 +163,104 @@ export function AdControls() {
   const { enabled, qr, signatures } = settings.value;
   return (
     <>
-      <SettingsRow
-        title="自动识别广告页"
-        description="扫描或打开作品时检查前 3 页和后 10 页。隐藏广告页不会修改文件。"
+      <SettingsSubgroup
+        id="ads"
+        summary="自动识别广告页"
+        parent={
+          <SettingsRow
+            title="自动识别广告页"
+            description="扫描或打开作品时检查前 3 页和后 10 页。隐藏广告页不会修改文件。"
+          >
+            <SettingsSwitch
+              label="自动识别广告页"
+              checked={enabled}
+              disabled={busy}
+              onChange={(enabled) =>
+                void run(() => commands.adsEnable({ enabled, qr }))
+              }
+            />
+          </SettingsRow>
+        }
       >
-        <SettingsSwitch
-          label="自动识别广告页"
-          checked={enabled}
-          disabled={busy}
-          onChange={(enabled) =>
-            void run(() => commands.adsEnable({ enabled, qr }))
-          }
-        />
-      </SettingsRow>
-      <SettingsRow
-        title="用二维码识别广告页"
-        description="在末尾 10 页检查二维码，跳过白名单网站。"
-      >
-        <SettingsSwitch
-          label="用二维码识别广告页"
-          checked={qr}
-          disabled={busy}
-          onChange={(qr) => void run(() => commands.adsEnable({ enabled, qr }))}
-        />
-      </SettingsRow>
-      <SettingsRow
-        title="检查全部作品"
-        description="可在状态栏暂停或继续后台任务。"
-      >
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void run(commands.adsScan, "已安排检查")}
+        <SettingsRow
+          title="用二维码识别广告页"
+          description="在末尾 10 页检查二维码，跳过白名单网站。"
         >
-          检查全部作品
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void run(commands.adsCancel, "已取消检查")}
+          <SettingsSwitch
+            label="用二维码识别广告页"
+            checked={qr}
+            disabled={busy}
+            onChange={(qr) =>
+              void run(() => commands.adsEnable({ enabled, qr }))
+            }
+          />
+        </SettingsRow>
+        <SettingsRow
+          title="检查全部作品"
+          description="可在状态栏暂停或继续后台任务。"
         >
-          取消检查
-        </button>
-      </SettingsRow>
-      <SettingsRow
-        title={`指纹库（${signatures.length}）`}
-        description="导入时按汉化组名称匹配，删除指纹不会取消手工标记。"
-      >
-        <button
-          type="button"
-          disabled={!signatures.length}
-          onClick={() => setShowSignatures(true)}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(commands.adsScan, "已安排检查")}
+          >
+            检查全部作品
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(commands.adsCancel, "已取消检查")}
+          >
+            取消检查
+          </button>
+        </SettingsRow>
+        <SettingsRow
+          title={`指纹库（${signatures.length}）`}
+          description="导入时按汉化组名称匹配，删除指纹不会取消手工标记。"
         >
-          显示更多
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void run(download)}
-        >
-          导出指纹库
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => file.current?.click()}
-        >
-          导入指纹库
-        </button>
-        <input
-          hidden
-          ref={file}
-          aria-label="指纹库 JSON"
-          type="file"
-          accept=".json,application/json"
-          onChange={(event) => {
-            const selected = event.target.files?.[0];
-            event.target.value = "";
-            if (selected)
-              void run(
-                async () => commands.adsImport({ json: await selected.text() }),
-                "已导入指纹库",
-              );
-          }}
-        />
-      </SettingsRow>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(download)}
+          >
+            导出指纹库
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => file.current?.click()}
+          >
+            导入指纹库
+          </button>{" "}
+          <button
+            className="icon-action"
+            aria-label="显示更多"
+            title="显示更多"
+            type="button"
+            disabled={!signatures.length}
+            onClick={() => setShowSignatures(true)}
+          >
+            <Icon name="next" />
+          </button>
+          <input
+            hidden
+            ref={file}
+            aria-label="指纹库 JSON"
+            type="file"
+            accept=".json,application/json"
+            onChange={(event) => {
+              const selected = event.target.files?.[0];
+              event.target.value = "";
+              if (selected)
+                void run(
+                  async () =>
+                    commands.adsImport({ json: await selected.text() }),
+                  "已导入指纹库",
+                );
+            }}
+          />
+        </SettingsRow>
+      </SettingsSubgroup>
       {showSignatures && (
         <Modal
           title="广告页指纹库"
@@ -254,8 +269,14 @@ export function AdControls() {
         >
           <header>
             <h2>广告页指纹库</h2>
-            <button type="button" onClick={() => setShowSignatures(false)}>
-              关闭
+            <button
+              className="icon-action"
+              aria-label="关闭"
+              title="关闭"
+              type="button"
+              onClick={() => setShowSignatures(false)}
+            >
+              <Icon name="close" />
             </button>
           </header>
           {!signatures.length && <p>暂无指纹</p>}
@@ -283,6 +304,9 @@ export function AdControls() {
                   </p>
                 </div>
                 <button
+                  className="icon-action danger"
+                  aria-label="删除"
+                  title="删除"
                   type="button"
                   disabled={busy}
                   onClick={() =>
@@ -297,7 +321,7 @@ export function AdControls() {
                     })
                   }
                 >
-                  删除
+                  <Icon name="trash" />
                 </button>
               </li>
             ))}

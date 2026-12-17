@@ -224,17 +224,18 @@ export function DetailPage({
     <section className="content-page detail-page" aria-label="作品详情">
       <header className="page-heading">
         <button
-          className="detail-back"
+          className="icon-action detail-back"
           type="button"
           title="返回"
           aria-label="返回"
           onClick={close}
         >
-          <Icon name="arrowLeft" width="24" height="24" />
+          <Icon name="previous" width="24" height="24" />
         </button>
         <h2>作品详情</h2>
         <button
-          className="detail-more"
+          className="icon-action detail-more"
+          title="更多"
           type="button"
           aria-label="更多"
           aria-haspopup="menu"
@@ -244,7 +245,7 @@ export function DetailPage({
             setMenu({ x: left, y: bottom, trigger: currentTarget });
           }}
         >
-          更多
+          <Icon name="moreVertical" />
         </button>
         {menu && (
           <ContextMenu

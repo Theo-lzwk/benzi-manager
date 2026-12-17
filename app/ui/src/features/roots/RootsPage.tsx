@@ -238,12 +238,14 @@ export function RootsPage({
                 </button>
               ))}
               <button
+                className="icon-action danger"
+                aria-label="删除"
+                title="删除记录"
                 type="button"
-                className="text-danger"
                 disabled={pending !== undefined}
                 onClick={() => setConfirm(root)}
               >
-                删除
+                <Icon name="trash" />
               </button>
             </div>
           </article>
