@@ -173,6 +173,7 @@ fn invokes_every_command_through_the_registered_handler() {
                 json!({"args":{"editionId":1,"page":0,"dir":"synthetic"}})
             }
             Some(args) if args == "PageCopyResult" => json!({"args":{"path":"synthetic"}}),
+            Some(args) if args == "PruneMissingArgs" => json!({"args":{"rootId":null}}),
             Some(args) => {
                 json!({ "args": fixtures.get(&args).unwrap_or_else(|| panic!("缺少 {args} 的测试数据")) })
             }
