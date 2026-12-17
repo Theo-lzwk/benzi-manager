@@ -42,6 +42,7 @@ export function OnlineMappings({
       ? row.pref === "skip"
       : filter === "all" || (!row.target && row.pref !== "skip"),
   );
+  const showLookup = term && filter !== "skip";
   return (
     <section className="tag-settings-panel">
       <h3>在线标签对照</h3>
@@ -49,6 +50,7 @@ export function OnlineMappings({
         className="online-tools mapping-search"
         onSubmit={(e) => {
           e.preventDefault();
+          if (filter === "skip") setFilter("all");
           submit(query.trim());
         }}
       >
@@ -83,10 +85,10 @@ export function OnlineMappings({
           已屏蔽
         </label>
       </form>
-      {term && results.error && (
+      {showLookup && results.error && (
         <button onClick={results.reload}>搜索失败，重试搜索词表</button>
       )}
-      {term && !results.error && (
+      {showLookup && !results.error && (
         <div>
           <p className="tag-settings-hint">
             {!results.value
