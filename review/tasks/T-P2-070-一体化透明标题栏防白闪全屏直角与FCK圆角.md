@@ -9,6 +9,9 @@
     - `app/src-tauri/capabilities/main-events.json`
     - `app/src-tauri/src/window.rs`
     - `app/src-tauri/src/ipc.rs`
+    - `app/src-tauri/src/roots.rs`
+    - `app/src-tauri/src/ipc/tests.rs`
+    - `app/crates/core/src/query/library.rs`
     - `app/crates/platform/src/caption.rs`
     - `app/crates/platform/src/lib.rs`
     - `app/ui/src/ipc/runtime.ts`
@@ -100,17 +103,25 @@
 
 - 当一次零本增量静默探测（`probing`）尚未满 2000ms 就结束（`scans` 被 `scan:finished` 清空），而节流的 `jobs:summary` 仍短暂保留无失败的 `scanPhase` 时，保留短暂的尾部静默冷却（直到 `scanPhase` 消失或冷却满 1500ms；若期间出现新的发现/全量/失败则立刻解除静默），避免短探测刚结束又闪出一次「扫描：已发现 0 本」动画；补充对应回归单测。
 
+### 6. 收口 T-P2-071 自审 #1～#3（跨入口主版本一致、扫描并发保护与顶栏计数刷新）
+
+1. **`app/crates/core/src/query/library.rs`（约第 159 行）**：将 `candidates_sql!` 的主版本选取由 `ORDER BY id LIMIT 1` 统一为 `ORDER BY (status='ok') DESC,id LIMIT 1`（与 `editions.rs:445` 卡片查询完全一致），确保仍有正常版本的多版本作品不会被「隐藏失效文件」误排除；补充多版本查询回归测试。
+2. **`app/src-tauri/src/roots.rs`（`roots_prune_missing`）**：在同一写事务开头检查目标根目录（`root_id` 为 `None` 时为任意根目录）是否存在运行中的扫描/校验/恢复任务（`SELECT EXISTS(SELECT 1 FROM jobs WHERE state='running' AND kind IN ('scan_full','scan_incremental','verify','restore_index') AND (?1 IS NULL OR (target_type='root' AND target_id=?1)))`）；若存在则直接返回 `ErrorCode::Busy`（`扫描进行中，请稍后再清理失效记录`），彻底消除与运行中扫描并发删除旧失效行的竞态；在 `app/src-tauri/src/ipc/tests.rs` 补回归单测。
+3. **`app/ui/src/app/AppFrame.tsx`（`changeLibrary`）**：收到 `change.reset` 时同步调用 `roots.reload()`，保证设置页执行全库清理失效记录后，顶栏信号灯的已添加本数与缺失计数立刻刷新。
+
 ---
 
 ## 质量关卡（S001 D1.15：只跑受影响 crate 与相关测试）
 
 在 `app/` 目录执行：
 - `cargo fmt --all -- --check`
-- `cargo clippy -p benzi-platform -p benzi-manager --all-targets -- -D warnings`
+- `cargo clippy -p benzi-platform -p benzi-core -p benzi-manager --all-targets -- -D warnings`
 - `cargo test -q -p benzi-platform`
+- `cargo test -q -p benzi-core query`
 - `cargo test -q -p benzi-manager window`
+- `cargo test -q -p benzi-manager prune_missing`
 - `pnpm -C ui lint`
 - `pnpm -C ui typecheck`
-- `pnpm -C ui test src/ipc/runtime.test.ts src/state/uiPrefs.test.ts src/app/SettingsPage.test.tsx src/app/displayLayout.test.mjs src/App.test.tsx`
+- `pnpm -C ui test src/ipc/runtime.test.ts src/state/uiPrefs.test.ts src/app/StatusBar.test.tsx src/app/SettingsPage.test.tsx src/app/displayLayout.test.mjs src/App.test.tsx`
 
 按 S001 第 9 节写 `review/reviews/T-P2-070-r1-交付.md`，提交到 `task/T-P2-070` 分支。
