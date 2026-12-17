@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import { commands } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import { useUiPref } from "../../state/uiPrefs";
@@ -60,35 +60,53 @@ export function useReaderWindow(
         });
     };
   }, []);
-  return hidden === "true" && !fullscreen;
+  // 无系统标题栏，窗口化阅读器覆盖主顶栏后必须自行提供窗口控制。
+  return !fullscreen;
 }
 
 export function WindowButtons() {
   const { report } = useFeedback();
   const [maximized, setMaximized] = useState(false);
+  const current = useMemo(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    try {
+      return getCurrentWindow();
+    } catch {
+      // 仅模拟 IPC 时可能没有当前窗口元数据。
+      return;
+    }
+  }, []);
   useEffect(() => {
+    if (!current) return;
+    let revision = 0;
     let active = true;
-    const refresh = () => {
-      void getCurrentWindow()
-        .isMaximized()
-        .then((value) => {
-          if (active) setMaximized(value);
-        }, report);
+    const refresh = async () => {
+      if (!active) return;
+      const request = ++revision;
+      try {
+        const value = await current.isMaximized();
+        if (active && request === revision) setMaximized(value);
+      } catch (error) {
+        if (active && request === revision) report(error);
+      }
     };
-    refresh();
-    window.addEventListener("resize", refresh);
+    const listener = current.onResized(refresh).catch((error: unknown) => {
+      if (active) report(error);
+    });
+    void listener.then(refresh);
     return () => {
       active = false;
-      window.removeEventListener("resize", refresh);
+      void listener.then((unlisten) => unlisten?.()).catch(console.debug);
     };
-  }, [report]);
+  }, [current, report]);
+  if (!current) return null;
   const label = maximized ? "还原" : "最大化";
   return (
     <>
       <button
         type="button"
         aria-label="最小化"
-        onClick={() => void getCurrentWindow().minimize().catch(report)}
+        onClick={() => void current.minimize().catch(report)}
       >
         <Icon name="minimize" />
         <Hint text="最小化" />
@@ -96,7 +114,7 @@ export function WindowButtons() {
       <button
         type="button"
         aria-label={label}
-        onClick={() => void getCurrentWindow().toggleMaximize().catch(report)}
+        onClick={() => void current.toggleMaximize().catch(report)}
       >
         <Icon name={maximized ? "restore" : "maximize"} />
         <Hint text={label} />

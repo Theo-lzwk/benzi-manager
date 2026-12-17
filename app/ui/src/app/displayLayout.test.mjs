@@ -227,6 +227,7 @@ test.each(["dark", "light"])(
               const frame = style(".app-frame");
               const top = style(".top-bar");
               const dark = theme === "dark";
+              expect(style(".viewer").borderRadius).toMatch(/^0(px)?$/);
               expect(style(".viewer").background).toBe(
                 html.getPropertyValue("--reader-bg"),
               );
@@ -437,4 +438,24 @@ test("纯色和减少透明度都关闭状态浮层模糊", () => {
       "@media all",
     ),
   );
+});
+
+test("全局直角覆盖主题半径与单选框", () => {
+  const { document, getComputedStyle } = globalThis;
+  const root = document.documentElement;
+  root.dataset.sharpCorners = "true";
+  try {
+    checkStyles(
+      '<input type="radio" checked><header class="top-bar"></header>',
+      (style) => {
+        for (const token of ["--radius", "--radius-sm", "--radius-lg"])
+          expect(getComputedStyle(root).getPropertyValue(token)).toBe("0px");
+        expect(style("input").borderRadius).toMatch(/^0(px)?$/);
+        expect(style("input").boxShadow).toContain("inset");
+        expect(style(".top-bar").flexBasis).toBe("50px");
+      },
+    );
+  } finally {
+    delete root.dataset.sharpCorners;
+  }
 });

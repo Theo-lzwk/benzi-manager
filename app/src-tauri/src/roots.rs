@@ -204,13 +204,26 @@ impl Service {
         let (editions_removed, works_removed) = self
             .db
             .write(move |tx| {
+                let busy: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE state='running'
+                     AND kind IN ('scan_full','scan_incremental','verify','restore_index')
+                     AND (?1 IS NULL OR (target_kind='root' AND target_id=?1)))",
+                    [root.map(|id| id.0)],
+                    |row| row.get(0),
+                )?;
+                if busy {
+                    return Ok(None);
+                }
                 let counts = editions::prune_missing(tx, root)?;
                 if counts.0 > 0 {
                     repo_jobs::enqueue(tx, &jobs::gc_job(), now_ms())?;
                 }
-                Ok(counts)
+                Ok(Some(counts))
             })
-            .map_err(database)?;
+            .map_err(database)?
+            .ok_or_else(|| {
+                wire::IpcError::new(wire::ErrorCode::Busy, "扫描进行中，请稍后再清理失效记录")
+            })?;
         if editions_removed > 0 {
             self.events.reset();
             self.events.suggestions_changed(&self.db);

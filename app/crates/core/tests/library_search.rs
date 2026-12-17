@@ -38,8 +38,7 @@ fn seed() -> (TempDir, LibraryDb) {
              FROM works;
              INSERT INTO editions(work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
                                   page_count,status,added_at,updated_at,seen_scan_id)
-             VALUES (1,2,'other-a','Synthetic alt A','cbz',0,0,1,'missing',0,0,1),
-                    (5,1,'other-b','Synthetic alt B','folder',0,0,1,'ok',0,0,1);
+             VALUES (1,2,'other-a','Synthetic alt A','cbz',0,0,1,'missing',0,0,1);
              INSERT INTO tags(id,namespace,name,name_norm,created_at)
              VALUES (4,'author','Legacy Maker','legacy maker',0),(5,'personal','Unused','unused',0);
              INSERT INTO series(id,name,name_norm,source,created_at)
@@ -92,6 +91,36 @@ fn ids(db: &LibraryDb, q: LibraryQuery<'_>) -> Vec<i64> {
     .into_iter()
     .map(|id| id.0)
     .collect()
+}
+
+#[test]
+fn query_prefers_healthy_edition_over_older_missing_one() {
+    let (_dir, db) = seed();
+    let mut q = LibraryQuery {
+        text: Some("title:five"),
+        status: StatusFilter::Missing,
+        ..query()
+    };
+    assert_eq!(
+        db.read(|conn| library_query(conn, &q)).unwrap(),
+        [WorkId(5)]
+    );
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO editions(work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
+                                  page_count,status,added_at,updated_at,seen_scan_id)
+             VALUES (5,1,'other-b','Synthetic alt B','folder',0,0,1,'ok',0,0,1)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(db.read(|conn| library_query(conn, &q)).unwrap().is_empty());
+    q.status = StatusFilter::Ok;
+    q.formats = &[EditionFormat::Folder];
+    let facets = db.read(|conn| library_facets(conn, &q)).unwrap();
+    assert_eq!(ids(&db, q), [5]);
+    assert_eq!(facets.statuses, [(FacetStatus::Ok, 1)]);
 }
 
 #[test]

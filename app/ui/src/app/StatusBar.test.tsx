@@ -379,3 +379,44 @@ test("离线和启动失败均可查看详情，失败时隐藏控制按钮", ()
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
+
+test("短探测尾部静默最多 1500ms，摘要消失、失败或新进度立即解除", () => {
+  vi.useFakeTimers();
+  const view = (scans: ScanProgress[], failed = 0) => (
+    <StatusBar
+      scans={scans}
+      roots={[]}
+      jobs={{
+        ...idle,
+        running: 1,
+        phases: [{ phase: "scan", done: 0, running: 1, queued: 0, failed }],
+      }}
+    />
+  );
+  const { rerender, container } = render(view([probe]));
+  const finish = () => {
+    rerender(view([probe]));
+    act(() => vi.advanceTimersByTime(1999));
+    rerender(view([]));
+    expect(container.querySelector(".idle-dot")).toBeTruthy();
+  };
+  finish();
+  act(() => vi.advanceTimersByTime(1499));
+  rerender(view([]));
+  expect(screen.queryByText(/扫描/)).toBeNull();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.getByText(/扫描/)).toBeTruthy();
+  finish();
+  rerender(<StatusBar scans={[]} roots={[]} jobs={idle} />);
+  rerender(view([]));
+  expect(screen.getByText(/扫描/)).toBeTruthy();
+  finish();
+  rerender(view([], 1));
+  expect(screen.getByText(/失败 1/)).toBeTruthy();
+  finish();
+  rerender(view([{ ...probe, mode: "full" }]));
+  expect(screen.getByText(/扫描/)).toBeTruthy();
+  finish();
+  rerender(view([{ ...probe, editionsFound: 2 }]));
+  expect(screen.getByText(/已发现 2 本/)).toBeTruthy();
+});

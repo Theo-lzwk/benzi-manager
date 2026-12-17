@@ -62,13 +62,17 @@ export async function listenRaw<T>(
 export async function syncCaption(
   dark: boolean,
   surface: PrefValue<"surfaceStyle"> = "gradient",
+  sharpCorners = false,
 ): Promise<boolean> {
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
     return false;
   try {
     return (
-      (await call<boolean>("sync_caption", { dark, backdrop: surface })) ===
-      true
+      (await call<boolean>("sync_caption", {
+        dark,
+        backdrop: surface,
+        sharpCorners,
+      })) === true
     );
   } catch (error) {
     console.debug("无法同步窗口外观", error);

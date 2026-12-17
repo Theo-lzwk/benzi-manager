@@ -1,4 +1,5 @@
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { StrictMode } from "react";
 import {
   act,
@@ -82,29 +83,57 @@ test("外观随材质与主题同步，过期回复和卸载不留下透视状�
   const { dataset } = document.documentElement;
   await waitFor(() => expect(dataset.nativeBackdrop).toBe("true"));
   expect(dataset.surface).toBe("acrylic");
-  expect(caption).toHaveBeenCalledWith({ dark: true, backdrop: "acrylic" });
+  expect(caption).toHaveBeenCalledWith({
+    dark: true,
+    backdrop: "acrylic",
+    sharpCorners: false,
+  });
+  act(() => writeUiPref("sharpCorners", "true"));
+  expect(dataset.sharpCorners).toBe("true");
+  expect(caption).toHaveBeenLastCalledWith({
+    dark: true,
+    backdrop: "acrylic",
+    sharpCorners: true,
+  });
+  act(() => writeUiPref("sharpCorners", "false"));
   act(() => writeUiPref("theme", "light"));
   expect(caption).toHaveBeenLastCalledWith({
     dark: false,
     backdrop: "acrylic",
+    sharpCorners: false,
   });
   act(() => writeUiPref("surfaceStyle", "mica"));
   expect(dataset.surface).toBe("mica");
-  expect(caption).toHaveBeenLastCalledWith({ dark: false, backdrop: "mica" });
+  expect(dataset.nativeBackdrop).toBe("true");
+  expect(caption).toHaveBeenLastCalledWith({
+    dark: false,
+    backdrop: "mica",
+    sharpCorners: false,
+  });
   act(() => writeUiPref("surfaceStyle", "solid"));
-  expect(caption).toHaveBeenLastCalledWith({ dark: false, backdrop: "solid" });
+  expect(dataset.nativeBackdrop).toBe("false");
+  expect(caption).toHaveBeenLastCalledWith({
+    dark: false,
+    backdrop: "solid",
+    sharpCorners: false,
+  });
   await act(async () => {
     resolveBackdrop(true);
   });
   expect(dataset.surface).toBe("solid");
   expect(dataset.nativeBackdrop).toBe("false");
   act(() => writeUiPref("surfaceStyle", "mica"));
-  expect(caption).toHaveBeenLastCalledWith({ dark: false, backdrop: "mica" });
+  expect(caption).toHaveBeenLastCalledWith({
+    dark: false,
+    backdrop: "mica",
+    sharpCorners: false,
+  });
   unmount();
   await act(async () => {
     resolveBackdrop(true);
   });
   expect(dataset.surface).toBeUndefined();
+  expect(dataset.sharpCorners).toBeUndefined();
   expect(dataset.nativeBackdrop).toBeUndefined();
 });
 
@@ -1189,10 +1218,18 @@ test("减少透明度随系统切换标题栏，关闭时恢复用户材质", as
     expect(matchMedia).toHaveBeenCalledWith(
       "(prefers-reduced-transparency: reduce)",
     );
-    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(caption).toHaveBeenLastCalledWith({
+      dark: true,
+      backdrop: "solid",
+      sharpCorners: false,
+    });
     expect(dataset.surface).toBe("solid");
     act(() => writeUiPref("surfaceStyle", "mica"));
-    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(caption).toHaveBeenLastCalledWith({
+      dark: true,
+      backdrop: "solid",
+      sharpCorners: false,
+    });
     expect(dataset.surface).toBe("solid");
     async function change(matches: boolean) {
       media.matches = matches;
@@ -1201,10 +1238,18 @@ test("减少透明度随系统切换标题栏，关闭时恢复用户材质", as
       });
     }
     await change(false);
-    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "mica" });
+    expect(caption).toHaveBeenLastCalledWith({
+      dark: true,
+      backdrop: "mica",
+      sharpCorners: false,
+    });
     expect(dataset.surface).toBe("mica");
     await change(true);
-    expect(caption).toHaveBeenLastCalledWith({ dark: true, backdrop: "solid" });
+    expect(caption).toHaveBeenLastCalledWith({
+      dark: true,
+      backdrop: "solid",
+      sharpCorners: false,
+    });
     expect(dataset.surface).toBe("solid");
     await act(async () => resolveMica(true));
     expect(dataset.nativeBackdrop).toBe("false");
@@ -1215,4 +1260,73 @@ test("减少透明度随系统切换标题栏，关闭时恢复用户材质", as
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("顶栏拖动区和窗口按钮分离，尺寸变更同步还原按钮", async () => {
+  mockWindows("main");
+  const mock = createLibraryMock(0, lifetime.signal);
+  let maximized = false;
+  const actions: string[] = [];
+  mockIPC(
+    (command, payload) => {
+      if (command === "plugin:window|is_maximized") return maximized;
+      if (command.startsWith("plugin:window|")) {
+        actions.push(command);
+        return null;
+      }
+      return mock(command, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  const { container } = render(<App />);
+  expect(
+    container.querySelector(
+      '.top-bar[data-tauri-drag-region] .brand[data-tauri-drag-region="deep"] h1',
+    ),
+  ).toBeTruthy();
+  const controls = within(
+    container.querySelector<HTMLElement>(".window-controls")!,
+  );
+  expect(
+    controls.getByRole("button", { name: "最小化" }).dataset.tauriDragRegion,
+  ).toBeUndefined();
+  fireEvent.click(controls.getByRole("button", { name: "最小化" }));
+  fireEvent.click(controls.getByRole("button", { name: "最大化" }));
+  maximized = true;
+  await act(async () => {
+    await getCurrentWindow().emit("tauri://resize", {
+      width: 1200,
+      height: 800,
+    });
+  });
+  fireEvent.click(await controls.findByRole("button", { name: "还原" }));
+  fireEvent.click(controls.getByRole("button", { name: "关闭窗口" }));
+  expect(actions).toEqual([
+    "plugin:window|minimize",
+    "plugin:window|toggle_maximize",
+    "plugin:window|toggle_maximize",
+    "plugin:window|close",
+  ]);
+});
+
+test("资料库重置刷新顶栏根目录统计", async () => {
+  const mock = createLibraryMock(1, lifetime.signal);
+  const roots = vi.fn(() => mock("roots_list"));
+  mockIPC(
+    (command, payload) =>
+      command === "roots_list" ? roots() : mock(command, payload),
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  await waitFor(() => expect(roots).toHaveBeenCalled());
+  roots.mockClear();
+  await act(() =>
+    emitMockEvent(EVENTS.libraryChanged, {
+      added: [],
+      updated: [],
+      removed: [],
+      reset: true,
+    }),
+  );
+  await waitFor(() => expect(roots).toHaveBeenCalled());
 });
