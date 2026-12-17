@@ -76,6 +76,32 @@ afterEach(() => {
   clearMocks();
   localStorage.clear();
 });
+test("切换为减少动态效果时停止旋转，仍可刷新重复作品", async () => {
+  const preference = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => preference);
+  const invoke = await mount();
+  const refresh = screen.getByRole("button", { name: "刷新" });
+
+  fireEvent.click(refresh);
+  expect(refresh.dataset.spinning).toBe("true");
+  act(() => {
+    preference.matches = true;
+    preference.dispatchEvent(
+      Object.assign(new Event("change"), { matches: true }),
+    );
+  });
+  expect(refresh.dataset.spinning).toBe("false");
+
+  invoke.mockClear();
+  fireEvent.click(refresh);
+  expect(refresh.dataset.spinning).toBe("false");
+  await waitFor(() =>
+    expect(invoke.mock.calls.some(([name]) => name === "duplicates_list")).toBe(
+      true,
+    ),
+  );
+});
+
 test("刷新图标重新加载重复作品", async () => {
   const invoke = await mount();
   expect(screen.getByRole("button", { name: "刷新" }).title).toBe("刷新");
@@ -85,7 +111,15 @@ test("刷新图标重新加载重复作品", async () => {
   ).toBe("refresh");
 
   invoke.mockClear();
-  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  const refresh = screen.getByRole("button", { name: "刷新" });
+  fireEvent.click(refresh);
+  expect(refresh.dataset.spinning).toBe("true");
+  const firstIcon = refresh.querySelector("svg");
+  fireEvent.click(refresh);
+  expect(refresh.querySelector("svg")).not.toBe(firstIcon);
+  expect(refresh.dataset.spinning).toBe("true");
+  fireEvent.animationEnd(refresh.querySelector("svg")!);
+  expect(refresh.dataset.spinning).toBe("false");
   await waitFor(() =>
     expect(invoke.mock.calls.some(([name]) => name === "duplicates_list")).toBe(
       true,

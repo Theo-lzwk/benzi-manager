@@ -315,6 +315,9 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
     await screen.findByRole("heading", { name: "示例归档" })
   ).closest("article")!;
   expect(within(offline).getByText("磁盘未连接")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "后台状态" }).textContent).toMatch(
+    /离线 [1-9]/,
+  );
   expect(within(offline).getByText("Y:/示例归档")).toBeTruthy();
 
   const path = screen.getByRole("textbox", { name: "添加资料库文件夹" });
@@ -590,13 +593,13 @@ test.each(["starting", "failed", "ready"] as const)(
     );
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "资料库" }));
-    const footer = within(
-      screen.getByRole("contentinfo", { name: "后台状态" }),
+    const statusRegion = within(
+      screen.getByRole("region", { name: "后台状态" }),
     );
     await act(() =>
       emitMockEvent(EVENTS.appServices, { state: "failed", error }),
     );
-    expect(footer.queryByText(/后台服务启动失败/)).toBeNull();
+    expect(statusRegion.queryByText(/后台服务启动失败/)).toBeNull();
     await act(async () =>
       respond({
         ...info,
@@ -604,25 +607,24 @@ test.each(["starting", "failed", "ready"] as const)(
       }),
     );
 
-    expect(!!footer.queryByText("正在启动后台服务…")).toBe(
-      state === "starting",
-    );
-    expect(!!footer.queryByText("后台服务启动失败：" + error.message)).toBe(
+    expect(!!statusRegion.queryByText("正在启动…")).toBe(state === "starting");
+    expect(!!statusRegion.queryByText("后台服务启动失败")).toBe(
       state === "failed",
     );
     await act(() =>
       emitMockEvent(EVENTS.appServices, { state: "failed", error }),
     );
-    const summary = footer.getByText("后台服务启动失败：" + error.message);
+    const summary = statusRegion.getByText("后台服务启动失败");
     const details = summary.closest("details");
     expect(details?.open).toBe(false);
     fireEvent.click(summary);
     expect(details?.open).toBe(true);
+    expect(details?.textContent).toContain(error.message);
     expect(details?.querySelector("code")?.textContent).toBe("io");
     await act(() =>
       emitMockEvent(EVENTS.appServices, { state: "ready", error: null }),
     );
-    expect(footer.queryByText(/后台服务启动失败|正在启动后台服务/)).toBeNull();
+    expect(statusRegion.queryByText(/后台服务启动失败|正在启动/)).toBeNull();
   },
 );
 
@@ -700,12 +702,14 @@ test("评分写入失败时乐观值回滚，并恢复文件夹来源", async ()
   expect(screen.getByRole("alert").textContent).toBe("评分写入失败");
 });
 
-test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", async () => {
+test("扫描与任务事件更新顶栏，扫描结束后清除扫描状态", async () => {
   mockIPC(createLibraryMock(10, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
-  const footer = screen.getByRole("contentinfo", { name: "后台状态" });
+  const statusRegion = screen.getByRole("region", { name: "后台状态" });
+  expect(statusRegion.closest(".top-bar")).toBeTruthy();
+  expect(document.querySelector("footer")).toBeNull();
   await act(async () => {
     await emitMockEvent(EVENTS.scanProgress, {
       jobId: 5,
@@ -733,12 +737,17 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
     });
   });
   expect(
-    within(footer).getByRole("progressbar", { name: "扫描 1 / 4" }),
+    within(statusRegion).getByRole("progressbar", { name: "扫描 1 / 4" }),
   ).toHaveProperty("value", 1);
-  expect(within(footer).getByText("封面 2 / 7 · 失败 1")).toBeTruthy();
-  for (const name of ["指纹 3 / 6", "校验 0 / 1", "应用规则 1 / 2"])
-    expect(within(footer).getByRole("progressbar", { name })).toBeTruthy();
-  expect(within(footer).getAllByRole("progressbar")).toHaveLength(5);
+  expect(statusRegion.querySelector(".status-dots")).toBeTruthy();
+  for (const label of [
+    "封面 2 / 7 · 失败 1",
+    "指纹 3 / 6",
+    "校验 0 / 1",
+    "应用规则 1 / 2",
+  ])
+    expect(statusRegion.title).toContain(label);
+  expect(within(statusRegion).getAllByRole("progressbar")).toHaveLength(1);
 
   await act(() =>
     emitMockEvent(EVENTS.scanProgress, {
@@ -751,7 +760,7 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
       editionsFound: 9,
     }),
   );
-  const progress = within(footer).getByRole("progressbar", {
+  const progress = within(statusRegion).getByRole("progressbar", {
     name: "扫描：已发现 9 本",
   });
   expect(progress.getAttribute("value")).toBeNull();
@@ -778,10 +787,12 @@ test("扫描与任务事件更新底栏，扫描结束后清除扫描状态", as
     phases: [],
   };
   await act(() => emitMockEvent(EVENTS.jobsSummary, idle));
-  expect(within(footer).getByText("后台空闲")).toBeTruthy();
-  expect(within(footer).queryByRole("progressbar")).toBeNull();
+  expect(statusRegion.dataset.state).toBe("idle");
+  expect(statusRegion.textContent).not.toMatch(/后台空闲|在线根目录/);
+  expect(statusRegion.title).toContain("后台空闲 · 在线根目录");
+  expect(within(statusRegion).queryByRole("progressbar")).toBeNull();
   await act(() => emitMockEvent(EVENTS.jobsSummary, { ...idle, paused: true }));
-  expect(within(footer).getByText("后台已暂停")).toBeTruthy();
+  expect(within(statusRegion).getByText("已暂停")).toBeTruthy();
 });
 
 test("根目录在初始校验结束后重新启用扫描按钮", async () => {
@@ -1079,4 +1090,23 @@ test("展开时才读取子目录，全部采用会检查尚未展开的分支",
       },
     ]),
   );
+});
+test("侧栏拉手独立切换，底部只有主题和设置", async () => {
+  mockIPC(createLibraryMock(10, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  await screen.findByRole("listbox", { name: "封面墙" });
+  const toggle = screen.getByRole("button", { name: "收起侧栏" });
+  const sidebar = toggle.parentElement!;
+  expect(sidebar.matches(".sidebar")).toBe(true);
+  expect(toggle.matches(".sidebar-edge-toggle")).toBe(true);
+  expect(
+    Array.from(sidebar.querySelectorAll(".sidebar-actions button"), (b) =>
+      b.getAttribute("aria-label"),
+    ),
+  ).toEqual([expect.stringMatching(/^切换到[深浅]色$/), "设置"]);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(sidebar.dataset.collapsed).toBe("true"));
+  fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
+  await waitFor(() => expect(sidebar.dataset.collapsed).toBe("false"));
 });

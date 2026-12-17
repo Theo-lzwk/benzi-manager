@@ -379,7 +379,11 @@ test("设置页调用重新识别，后台状态随 jobs:summary 变化", async 
   expect(invoke).toHaveBeenCalledWith("suggestions_rebuild", {});
   await screen.findByText("已开始重新识别");
   await screen.findByText("后台任务 1 项");
-  await screen.findByText("后台空闲");
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "后台状态" }).dataset.state).toBe(
+      "idle",
+    ),
+  );
 });
 
 test.each([

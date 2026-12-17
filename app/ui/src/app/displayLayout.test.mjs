@@ -178,3 +178,44 @@ test("设置标题靠左，主页标题两端对齐", () => {
     },
   );
 });
+
+test("深浅主题使用玻璃材质，虚拟化卡片和文字行不单独模糊", () => {
+  for (const theme of ["light", "dark"]) {
+    const block = styles
+      .split(`:root[data-theme="${theme}"] {`)[1]
+      .split("}")[0];
+    for (const token of [
+      "bg",
+      "bg-strong",
+      "surface",
+      "border",
+      "highlight",
+      "shadow",
+      "blur",
+    ])
+      expect(block).toContain("--glass-" + token + ":");
+  }
+  expect(styles).toMatch(/--glass-bg:\s*rgb/);
+  expect(styles).toContain(
+    "backdrop-filter: blur(var(--glass-blur)) saturate(140%)",
+  );
+  expect(styles).toContain("prefers-reduced-transparency: reduce");
+  expect(styles).toContain("prefers-reduced-motion: reduce");
+  expect(styles).not.toMatch(
+    /\.(?:cover-tile|work-row|tile)\b[^{}]*\{[^}]*backdrop-filter:/,
+  );
+});
+
+test("设置搜索框与标题居中，框高略小于标题字号", () => {
+  checkStyles(
+    '<div class="settings-page"><div class="page-heading"><h2>设置</h2><input type="search"></div></div>',
+    (style) => {
+      expect(style(".page-heading").alignItems).toBe("center");
+      expect(style("input").height).toBe("28px");
+      expect(style("input").minHeight).toBe("28px");
+      expect(style("input").width).toBe("200px");
+      expect(style("input").fontSize).toBe("13px");
+      expect(style("h2").fontSize).toBe("29px");
+    },
+  );
+});

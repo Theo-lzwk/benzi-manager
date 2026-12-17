@@ -1,3 +1,4 @@
+import { RefreshButton } from "../../components/RefreshButton";
 import { Icon } from "../../components/Icon";
 import { Comparison } from "./Comparison";
 import { useUiPref } from "../../state/uiPrefs";
@@ -321,15 +322,7 @@ export function DuplicatesPage({
       >
         <div className="page-heading">
           <h2>重复作品</h2>
-          <button
-            className="icon-action"
-            aria-label="刷新"
-            title="刷新"
-            type="button"
-            onClick={reload}
-          >
-            <Icon name="refresh" />
-          </button>
+          <RefreshButton onClick={reload} />
         </div>
         <div className="duplicate-actions" role="tablist" aria-label="重复类别">
           {kinds.map((kind) => (
