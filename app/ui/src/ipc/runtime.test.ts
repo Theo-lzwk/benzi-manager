@@ -14,14 +14,16 @@ afterEach(clearMocks);
 test("同步标题栏传递主题及材质，省略时使用渐变", async () => {
   const invoke = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
   mockIPC(invoke);
-  await expect(syncCaption(true, "mica")).resolves.toBe(true);
+  await expect(syncCaption(true, "mica", true)).resolves.toBe(true);
   expect(invoke).toHaveBeenCalledWith("sync_caption", {
     dark: true,
+    sharpCorners: true,
     backdrop: "mica",
   });
   await expect(syncCaption(false)).resolves.toBe(false);
   expect(invoke).toHaveBeenCalledWith("sync_caption", {
     dark: false,
+    sharpCorners: false,
     backdrop: "gradient",
   });
 });

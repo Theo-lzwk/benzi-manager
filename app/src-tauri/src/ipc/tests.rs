@@ -4290,6 +4290,34 @@ fn prune_missing_collects_only_orphan_thumbnails() {
             )
         })
         .unwrap();
+    service.db.write(|tx| {
+        tx.execute("INSERT INTO jobs(kind,priority,state,resource,target_kind,target_id,created_at,updated_at)
+            VALUES('scan_incremental',1,'running','cpu','root',1,1,1)", [])?;
+        Ok(())
+    }).unwrap();
+    for root in [None, Some(1)] {
+        assert_eq!(
+            fail(
+                &window,
+                "roots_prune_missing",
+                json!({"args":{"rootId":root}})
+            ),
+            benzi_ipc::ErrorCode::Busy
+        );
+    }
+    let other: benzi_ipc::PruneMissingResult =
+        call(&window, "roots_prune_missing", json!({"args":{"rootId":2}}));
+    assert_eq!(other.editions_removed, 0);
+    service
+        .db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE jobs SET state='done' WHERE kind='scan_incremental' AND target_id=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     let result: benzi_ipc::PruneMissingResult = call(
         &window,
         "roots_prune_missing",

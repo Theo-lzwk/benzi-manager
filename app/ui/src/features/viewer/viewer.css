@@ -6,6 +6,7 @@ dialog.viewer:not(.detail-drawer) {
   max-width: none;
   max-height: none;
   margin: 0;
+  border-radius: 0;
   border: 0;
   overflow: hidden;
   overscroll-behavior: none;
