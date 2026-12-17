@@ -18,7 +18,7 @@
 body {
   margin: 0;
   color: var(--text);
-  background: var(--bg);
+  background: var(--ambient);
 }
 h1,
 h2,
@@ -239,4 +239,16 @@ button.icon-action:hover:enabled:where(:not([aria-pressed="true"])) {
 }
 button.icon-action.danger {
   color: var(--warn);
+}
+
+:where(.library-toolbar, .suggestions-toolbar, .page-heading, .sort-tools)
+  button,
+:where(.app-frame)
+  input:not(:where([type="checkbox"], [type="radio"], [type="range"])),
+.search-box {
+  background: var(--glass-surface);
+  border-color: var(--glass-border);
+  box-shadow:
+    inset 0 1px var(--glass-highlight),
+    0 2px 5px rgb(0 0 0 / 5%);
 }

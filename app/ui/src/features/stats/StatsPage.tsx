@@ -1,4 +1,4 @@
-import { Icon } from "../../components/Icon";
+import { RefreshButton } from "../../components/RefreshButton";
 import { displaySize, formatLabels } from "../../components/displays";
 import { EmptyState, errorMessage } from "../../components/Feedback";
 import {
@@ -162,15 +162,7 @@ export function StatsPage({
     <section className="content-page stats-page">
       <div className="page-heading">
         <h2>数据统计</h2>
-        <button
-          className="icon-action"
-          aria-label="刷新"
-          title="刷新"
-          type="button"
-          onClick={resource.reload}
-        >
-          <Icon name="refresh" />
-        </button>
+        <RefreshButton onClick={resource.reload} />
       </div>
       {resource.error && <p role="alert">{errorMessage(resource.error)}</p>}
       {!resource.error && !data && <p role="status">正在读取数据统计…</p>}
