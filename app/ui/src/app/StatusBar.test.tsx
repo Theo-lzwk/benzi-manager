@@ -150,6 +150,7 @@ test("绿灯汇总全部根目录，支持再次点击、外部按下和 Escape 
   expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
   fireEvent.click(trigger);
   const panel = screen.getByRole("dialog", { name: "后台状态详情" });
+  expect(document.activeElement).toBe(panel);
   for (const label of [
     "后台静默空闲",
     "2804 本",
@@ -216,6 +217,8 @@ test("扫描和多项任务实时切换，暂停后保留进度并支持恢复",
   );
   rerender(<StatusBar jobs={jobs} scans={[{ ...scan, phase: "listing" }]} />);
   expect(view.getAllByText("进行中")).toHaveLength(2);
+  rerender(<StatusBar jobs={jobs} scans={[{ ...scan, dirsDone: 41 }]} />);
+  expect(view.getByText("100%")).toBeTruthy();
   rerender(<StatusBar jobs={jobs} scans={[]} />);
   expect(view.getByText("后台处理中")).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "暂停" }));
@@ -256,15 +259,22 @@ test("离线和启动失败均可查看详情，失败时隐藏控制按钮", ()
         error: {
           message: "读取失败",
           code: "io",
-          detail: null,
+          detail: "无法打开索引数据库",
           retryable: true,
         },
       }}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: /后台服务启动失败/ }));
-  const failure = within(screen.getByRole("dialog"));
+  const trigger = screen.getByRole("button", { name: /后台服务启动失败/ });
+  fireEvent.click(trigger);
+  const panel = screen.getByRole("dialog");
+  const failure = within(panel);
+  expect(document.activeElement).toBe(panel);
   expect(failure.getByText("读取失败")).toBeTruthy();
+  expect(failure.getByText("无法打开索引数据库")).toBeTruthy();
   expect(failure.getByText("io")).toBeTruthy();
   expect(failure.queryByRole("button")).toBeNull();
+  fireEvent.keyDown(panel, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
 });

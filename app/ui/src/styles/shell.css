@@ -368,6 +368,10 @@
   line-height: 1.5;
   opacity: 0.8;
 }
+.status-error-detail {
+  white-space: pre-wrap;
+  user-select: text;
+}
 .status-popover code {
   color: var(--lamp);
 }

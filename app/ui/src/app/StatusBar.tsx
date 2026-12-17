@@ -174,8 +174,10 @@ export function StatusBar({
   const open = visible && expanded;
   const region = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!open) return;
+    dialog.current?.focus({ preventScroll: true });
     function outside(event: PointerEvent) {
       // 返回侧键由 AppFrame 的 mousedown 统一处理，避免同时后退一页。
       if (
@@ -300,15 +302,22 @@ export function StatusBar({
       )}
       {open && (
         <section
+          ref={dialog}
           className="status-popover"
           role="dialog"
           aria-label="后台状态详情"
+          tabIndex={-1}
         >
           <header className="status-popover-header">
             <span className="status-beacon" aria-hidden="true" />
             <div>
               <strong>{heading}</strong>
               <small>{description}</small>
+              {failed && services?.error?.detail && (
+                <small className="status-error-detail">
+                  {services.error.detail}
+                </small>
+              )}
               {failed && services?.error && <code>{services.error.code}</code>}
             </div>
             {jobs && !failed && (
