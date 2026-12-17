@@ -107,7 +107,17 @@ dialog.gallery-lookup.single-lookup {
 .gallery-lookup .metadata-tag small {
   display: block;
 }
-.gallery-lookup .metadata-tag:has(:disabled) {
+.gallery-lookup .metadata-tag {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.gallery-lookup .metadata-tag > button {
+  padding: 3px 8px;
+  font-size: 13px;
+}
+.gallery-lookup .metadata-tag label:has(:disabled) {
   cursor: default;
 }
 .gallery-lookup .metadata-query {

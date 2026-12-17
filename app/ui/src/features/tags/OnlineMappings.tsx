@@ -13,24 +13,13 @@ export function OnlineMappings({
   changed: () => void;
 }) {
   const settings = useResource(commands.onlineSettingsGet);
-  return settings.value?.enabled ? (
-    <Panel revision={revision} changed={changed} />
-  ) : null;
-}
-
-function Panel({
-  revision,
-  changed,
-}: {
-  revision: number;
-  changed: () => void;
-}) {
-  const [unmapped, filter] = useState(false);
+  const packs = useResource(commands.offlinePacksList, revision);
+  const [filter, setFilter] = useState<"all" | "unmapped" | "skip">("all");
   const [query, search] = useState("");
   const [term, submit] = useState("");
   const load = useCallback(
-    () => commands.onlineTagsMapList({ search: null, unmapped }),
-    [unmapped],
+    () => commands.onlineTagsMapList({ search: null, unmapped: false }),
+    [],
   );
   const lookup = useCallback(
     () =>
@@ -41,6 +30,19 @@ function Panel({
   );
   const rows = useResource(load, revision);
   const results = useResource(lookup, revision);
+  if (
+    !settings.value?.enabled &&
+    !packs.value?.some((p) => p.installed) &&
+    !rows.value?.length &&
+    !rows.error
+  )
+    return null;
+  const visible = rows.value?.filter((row) =>
+    filter === "skip"
+      ? row.pref === "skip"
+      : filter === "all" || (!row.target && row.pref !== "skip"),
+  );
+  const showLookup = term && filter !== "skip";
   return (
     <section className="tag-settings-panel">
       <h3>在线标签对照</h3>
@@ -48,6 +50,7 @@ function Panel({
         className="online-tools mapping-search"
         onSubmit={(e) => {
           e.preventDefault();
+          if (filter === "skip") setFilter("all");
           submit(query.trim());
         }}
       >
@@ -68,16 +71,24 @@ function Panel({
         <label>
           <input
             type="checkbox"
-            checked={unmapped}
-            onChange={(e) => filter(e.target.checked)}
+            checked={filter === "unmapped"}
+            onChange={(e) => setFilter(e.target.checked ? "unmapped" : "all")}
           />{" "}
           未对照
         </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={filter === "skip"}
+            onChange={(e) => setFilter(e.target.checked ? "skip" : "all")}
+          />{" "}
+          已屏蔽
+        </label>
       </form>
-      {term && results.error && (
+      {showLookup && results.error && (
         <button onClick={results.reload}>搜索失败，重试搜索词表</button>
       )}
-      {term && !results.error && (
+      {showLookup && !results.error && (
         <div>
           <p className="tag-settings-hint">
             {!results.value
@@ -98,12 +109,16 @@ function Panel({
       )}
       {rows.error ? (
         <button onClick={rows.reload}>重试读取对照</button>
-      ) : rows.value?.length === 0 ? (
+      ) : visible?.length === 0 ? (
         <p className="tag-settings-hint">
-          {unmapped ? "没有未对照的标签" : "暂无标签，可先从词表添加。"}
+          {filter === "skip"
+            ? "没有已屏蔽的标签"
+            : filter === "unmapped"
+              ? "没有未对照的标签"
+              : "暂无标签，可先从词表添加。"}
         </p>
       ) : (
-        rows.value?.map((row) => (
+        visible?.map((row) => (
           <Row
             key={row.namespace + ":" + row.raw}
             row={row}

@@ -103,10 +103,13 @@ test("广告设置管理指纹、检查队列、原样传递 JSON", async () => 
   expect(click).toHaveBeenCalled();
   expect(await (blob.mock.calls[0][0] as Blob).text()).toBe(json);
   const more = screen.getByRole("button", { name: "显示更多" });
-  expect(more.previousElementSibling).toBe(
+  const slot = more.closest(".settings-field-trailing");
+  expect(slot).toBeTruthy();
+  const controls = slot?.previousElementSibling;
+  expect(controls?.classList.contains("settings-field-control")).toBe(true);
+  expect(controls?.querySelector("button:last-of-type")).toBe(
     screen.getByRole("button", { name: "导入指纹库" }),
   );
-  expect(more.parentElement?.querySelector("button:last-of-type")).toBe(more);
   expect(more.title).toBe("显示更多");
   expect(more.querySelector("svg")?.dataset.icon).toBe("next");
   await run("显示更多");
