@@ -132,7 +132,7 @@ pub trait Plugin: Sync {
     fn search_candidates(
         &self,
         query: &str,
-        fetch: &mut dyn FnMut(PluginRequest) -> ResultOf<Vec<u8>>,
+        fetch: &(dyn Fn(PluginRequest) -> ResultOf<Vec<u8>> + Sync),
     ) -> ResultOf<Vec<PluginCandidate>> {
         let bytes = fetch(self.search(query)?)?;
         self.candidates(std::str::from_utf8(&bytes).map_err(|_| ParseFailed)?)
