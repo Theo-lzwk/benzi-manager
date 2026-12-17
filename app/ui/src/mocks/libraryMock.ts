@@ -1135,15 +1135,12 @@ export function createLibraryMock(
         });
       case "roots_prune_missing":
       case "roots_remove": {
-        const { rootId } = args as PruneMissingArgs;
         const prune = name === "roots_prune_missing";
+        const { rootId } = args as PruneMissingArgs | RemoveRootArgs;
         let removed = 0;
-        if (rootId !== null) {
-          required(roots.get(rootId), "找不到示例根目录");
-          if (!prune) {
-            roots.delete(rootId);
-            scans.get(rootId)?.();
-          }
+        if (!prune) {
+          const root = rootId === null ? undefined : roots.get(rootId);
+          roots.delete(required(root, "找不到示例根目录").id);
         }
         const previousSuggestionWorks = suggestions.size;
         for (const [id, root] of rootOf) {
@@ -1165,7 +1162,9 @@ export function createLibraryMock(
           suggestions.delete(id);
         }
         if (prune && !removed) return { editionsRemoved: 0, worksRemoved: 0 };
-        if (suggestions.size !== previousSuggestionWorks) suggestionsChanged();
+        if (!prune && rootId !== null) scans.get(rootId)?.();
+        if (prune || suggestions.size !== previousSuggestionWorks)
+          suggestionsChanged();
         void emitMockEvent(EVENTS.libraryChanged, {
           added: [],
           updated: [],
