@@ -37,7 +37,8 @@ body {
 }
 @media (prefers-reduced-transparency: reduce) {
   :root[data-theme],
-  :root[data-theme][data-surface] :where(body, .app-frame) {
+  :root[data-theme] body,
+  :root[data-theme] .app-frame {
     background: var(--bg);
   }
 }

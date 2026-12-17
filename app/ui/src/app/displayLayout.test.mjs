@@ -254,11 +254,14 @@ test.each(["dark", "light"])(
                   expect(bar.getPropertyValue("backdrop-filter")).toBe("none");
                   expect(bar.boxShadow).toBe("none");
                 }
-                expect(
-                  style(".sidebar-edge-toggle").getPropertyValue(
-                    "--test-background",
-                  ),
-                ).toBe(html.getPropertyValue("--glass-surface"));
+                const edgeToggle = style(".sidebar-edge-toggle");
+                expect(edgeToggle.getPropertyValue("--test-background")).toBe(
+                  html.getPropertyValue("--glass-surface"),
+                );
+                expect(edgeToggle.getPropertyValue("backdrop-filter")).toBe(
+                  "blur(12px)",
+                );
+                expect(edgeToggle.boxShadow).toBe("none");
               } else {
                 expect(body.background).toContain("radial-gradient(");
                 expect(
@@ -270,7 +273,9 @@ test.each(["dark", "light"])(
                     ? "linear-gradient( 180deg, #1f242e 0%, rgb(31 36 46 / 74%) 100%"
                     : "linear-gradient( 180deg, #f2f5fa 0%, rgb(242 245 250 / 72%) 100%",
                 );
-                expect(top.boxShadow).not.toContain("inset");
+                expect(top.boxShadow).toBe(
+                  html.getPropertyValue("--glass-shadow"),
+                );
               }
             },
             // happy-dom 无法解析含百分比透明度的现代 rgb 背景，镜像声明以验证层叠与变量解析。
@@ -296,11 +301,18 @@ test.each(["dark", "light"])(
     const root = document.documentElement;
     try {
       root.dataset.theme = theme;
-      for (const surface of ["acrylic", "mica", "gradient"]) {
-        root.dataset.surface = surface;
-        root.dataset.nativeBackdrop = String(surface !== "gradient");
+      for (const [surface, applied] of [
+        [undefined, undefined],
+        ["acrylic", "true"],
+        ["mica", "true"],
+        ["gradient", "false"],
+        ["acrylic", "false"],
+        ["mica", "false"],
+      ]) {
+        if (surface !== undefined) root.dataset.surface = surface;
+        if (applied !== undefined) root.dataset.nativeBackdrop = applied;
         checkStyles(
-          '<div class="app-frame"></div>',
+          '<div class="app-frame"><header class="top-bar"></header><aside class="sidebar"></aside></div>',
           (style) => {
             const html = getComputedStyle(root);
             const token = (name) => html.getPropertyValue("--" + name);
@@ -310,6 +322,9 @@ test.each(["dark", "light"])(
               style(".app-frame"),
             ])
               expect(layer.background).toBe(token("bg"));
+            expect(style(".sidebar").background).toBe(token("panel"));
+            if (applied === "true")
+              expect(style(".top-bar").background).toBe(token("panel"));
             expect(token("backdrop-veil")).toBe(token("bg"));
             for (const name of [
               "glass-bg",
