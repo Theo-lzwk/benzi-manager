@@ -167,6 +167,29 @@ test("短暂增量探测保持绿灯，连续更新满两秒才显示扫描动�
   expectIdle();
 });
 
+test("交叠的增量探测各自计时，前一个任务结束后不把计时留给后一个", () => {
+  vi.useFakeTimers();
+  const view = (scans: ScanProgress[]) => (
+    <StatusBar jobs={idle} roots={[]} scans={scans} />
+  );
+  const nextProbe = { ...probe, jobId: 2, rootId: 2 };
+  const { container, rerender, unmount } = render(view([probe]));
+  act(() => vi.advanceTimersByTime(1000));
+  rerender(view([probe, nextProbe]));
+  act(() => vi.advanceTimersByTime(1000));
+  expect(container.querySelector(".status-dots")).toBeTruthy();
+  rerender(view([nextProbe]));
+  expect(container.querySelector(".idle-dot")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(999));
+  expect(container.querySelector(".idle-dot")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(container.querySelector(".status-dots")).toBeTruthy();
+  rerender(view([{ ...nextProbe, jobId: 3 }]));
+  expect(container.querySelector(".idle-dot")).toBeTruthy();
+  unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test("探测期间其他任务、发现作品、明确进度、失败和全量扫描立即显示", () => {
   vi.useFakeTimers();
   const view = (scans: ScanProgress[], jobs = idle) => (
