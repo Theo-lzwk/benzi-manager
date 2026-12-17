@@ -1552,36 +1552,41 @@ export function createLibraryMock(
             : [];
         return mappings
           .filter((m) => !unmapped || (!m.target && m.pref !== "skip"))
-          .map((m) => ({ ...m }));
+          .map((m) => ({ ...m, target: m.pref === "skip" ? null : m.target }));
       }
       case "online_tags_map_set": {
         const a = args as OnlineMapArgs;
-        const row = mappings.find(
-          (m) => m.raw === a.raw && m.namespace === a.namespace,
+        const namespace = a.namespace.trim();
+        const raw = a.raw.trim();
+        let row = mappings.find(
+          (m) => m.raw === raw && m.namespace === namespace,
         );
-        if (!row)
-          mappings.push({
-            namespace: a.namespace,
-            raw: a.raw,
+        if (!row) {
+          row = {
+            namespace,
+            raw,
             zh: "合成译名",
             encounters: 0,
             target: null,
-            pref: a.action === "skip" ? "skip" : null,
-          });
-        else if (a.action === "map" && a.target) {
+            pref: null,
+          };
+          mappings.push(row);
+        }
+        if (a.action === "map" && a.target) {
           row.target = findOrCreateTag({
             namespace: a.namespaceOverride ?? "author",
             name: a.target,
           });
-          const id = aliasFor(a.raw)?.id ?? ++nextAliasId;
+          const id = aliasFor(raw)?.id ?? ++nextAliasId;
           aliases.set(id, {
             id,
-            pattern: a.raw,
+            pattern: raw,
             namespace: row.target.namespace,
             name: row.target.name,
           });
           if (row.pref === "skip") row.pref = null;
-        } else row.pref = a.action === "clear" ? null : a.action;
+        } else if (a.action !== "add")
+          row.pref = a.action === "clear" ? null : a.action;
         return;
       }
       case "tag_aliases_list":

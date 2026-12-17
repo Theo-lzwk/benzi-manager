@@ -92,16 +92,17 @@ function MappingTest() {
 }
 test("联网关闭仍可筛选已屏蔽记录并取消屏蔽", async () => {
   const mock = createLibraryMock(1);
-  for (const [raw, action] of [
-    ["alpha", "skip"],
-    ["beta", "add"],
+  for (const [raw, action, target] of [
+    ["alpha", "map", "合成对应"],
+    [" alpha ", "skip", null],
+    ["beta", "add", null],
   ])
     await mock("online_tags_map_set", {
       args: {
         namespace: "artist",
         raw,
         action,
-        target: null,
+        target,
         namespaceOverride: null,
       },
     });
@@ -111,11 +112,13 @@ test("联网关闭仍可筛选已屏蔽记录并取消屏蔽", async () => {
   fireEvent.click(screen.getByLabelText("已屏蔽"));
   expect(screen.queryByText("artist:beta")).toBeNull();
   screen.getByText("artist:alpha");
+  expect(screen.queryByText(/作者 · 合成对应/)).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: "不导入", pressed: true }),
   );
   await screen.findByText("没有已屏蔽的标签");
   fireEvent.click(screen.getByLabelText("已屏蔽"));
+  screen.getByText(/作者 · 合成对应/);
   expect(
     screen.getAllByRole("button", { name: "不导入", pressed: false }),
   ).toHaveLength(2);
@@ -168,6 +171,10 @@ test("从词表添加、常用、不导入、改对应与未对照筛选", async
   fireEvent.change(await screen.findByRole("searchbox"), {
     target: { value: "blue" },
   });
+  fireEvent.click(screen.getByText("搜索词表"));
+  await screen.findByText("添加");
+  fireEvent.click(screen.getByLabelText("已屏蔽"));
+  expect(screen.queryByText("添加")).toBeNull();
   fireEvent.click(screen.getByText("搜索词表"));
   fireEvent.click(await screen.findByText("添加"));
   fireEvent.click(await screen.findByText("☆ 常用"));
