@@ -64,6 +64,9 @@ fn proxy_url(db: &LibraryDb) -> Option<String> {
             .to_ascii_lowercase()
             .starts_with(&format!("{}://", url.scheme()))
         && !raw.contains(['\\', ' ', '\t', '\n', '\r'])
+        && raw
+            .split_once("://")
+            .is_some_and(|(_, s)| !s.starts_with('/'))
         && url.host_str().is_some()
         && url.username().is_empty()
         && url.password().is_none()
@@ -104,21 +107,22 @@ impl Transport for Web<'_> {
             .read_to_string(&mut body)
             .map_err(|_| ErrorCode::Network)?;
         if body.len() > 1_048_576 {
-            return Err(ErrorCode::ParseFailed);
+            return Err(ErrorCode::Network);
         }
         Ok(body)
     }
 }
 
 fn parse(body: &str, words: &[String]) -> Result<Vec<Option<String>>, ErrorCode> {
-    let data: serde_json::Value = serde_json::from_str(body).map_err(|_| ErrorCode::ParseFailed)?;
+    // 仅行数错位可以通过拆批恢复，响应格式异常时走网络失败退避。
+    let data: serde_json::Value = serde_json::from_str(body).map_err(|_| ErrorCode::Network)?;
     let parts = data[0]
         .as_array()
         .filter(|v| !v.is_empty())
-        .ok_or(ErrorCode::ParseFailed)?;
+        .ok_or(ErrorCode::Network)?;
     let mut translated = String::new();
     for part in parts {
-        translated.push_str(part[0].as_str().ok_or(ErrorCode::ParseFailed)?);
+        translated.push_str(part[0].as_str().ok_or(ErrorCode::Network)?);
     }
     // Google 可能把同一行拆成多个片段。只按换行对齐，错位时由队列拆批重试。
     let mut lines: Vec<_> = translated.split('\n').collect();
