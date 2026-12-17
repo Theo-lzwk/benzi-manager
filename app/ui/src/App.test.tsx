@@ -64,16 +64,15 @@ afterEach(() => {
 test("外观随材质与主题同步，过期回复和卸载不留下透视状态", async () => {
   const mock = createLibraryMock(0, lifetime.signal);
   let resolveBackdrop!: (value: boolean) => void;
-  const pending = new Promise<boolean>((resolve) => {
-    resolveBackdrop = resolve;
-  });
   const caption = vi.fn();
   mockIPC(
     (command, payload) => {
       if (command === "sync_caption") {
         caption(payload);
         if (payload && "backdrop" in payload && payload.backdrop === "mica")
-          return pending;
+          return new Promise<boolean>((resolve) => {
+            resolveBackdrop = resolve;
+          });
       }
       return mock(command, payload);
     },
@@ -99,7 +98,12 @@ test("外观随材质与主题同步，过期回复和卸载不留下透视状�
   });
   expect(dataset.surface).toBe("solid");
   expect(dataset.nativeBackdrop).toBe("false");
+  act(() => writeUiPref("surfaceStyle", "mica"));
+  expect(caption).toHaveBeenLastCalledWith({ dark: false, backdrop: "mica" });
   unmount();
+  await act(async () => {
+    resolveBackdrop(true);
+  });
   expect(dataset.surface).toBeUndefined();
   expect(dataset.nativeBackdrop).toBeUndefined();
 });

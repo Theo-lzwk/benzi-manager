@@ -67,24 +67,30 @@ pub fn set_window_appearance(window: HWND, dark: bool, backdrop: WindowBackdrop)
         )
     };
 
-    let supported = set_backdrop(window, backdrop).is_ok();
-    if backdrop != WindowBackdrop::None && supported {
+    if backdrop != WindowBackdrop::None && set_backdrop(window, backdrop).is_ok() {
         let defaults = [COLORREF(DWMWA_COLOR_DEFAULT); 2];
         if let Err(error) = extend_frame(window, -1).and_then(|()| apply_colors(window, defaults)) {
-            let _ = set_window_appearance(window, dark, WindowBackdrop::None);
+            let _ = restore_window_appearance(window, dark);
             return Err(error);
         }
         return Ok(true);
     }
 
-    // 旧系统也可能不支持标题栏颜色，此时沿用系统默认配色。
+    restore_window_appearance(window, dark)?;
+    Ok(false)
+}
+
+fn restore_window_appearance(window: HWND, dark: bool) -> Result<()> {
+    // 切换原生材质失败时，也要尝试关闭窗口上先前启用的材质。
+    let supported = set_backdrop(window, WindowBackdrop::None).is_ok();
     let frame = extend_frame(window, 0);
     let caption = set_caption_colors(window, dark);
+    // 旧系统也可能不支持标题栏颜色，此时沿用系统默认配色。
     if supported {
         frame?;
         caption?;
     }
-    Ok(false)
+    Ok(())
 }
 
 #[test]
