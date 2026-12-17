@@ -8,9 +8,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { OnlineLookup, rank } from "./OnlineLookup";
+import { clearLookupCacheForTests, OnlineLookup, rank } from "./OnlineLookup";
 import type { GalleryFetchArgs } from "../../ipc";
 afterEach(() => {
+  clearLookupCacheForTests();
   cleanup();
   clearMocks();
 });
@@ -97,6 +98,7 @@ function single(
   localPages = 12,
   localTitle = "(C101) [社团] 合成甲【版】 (原作)（附注）",
   failBlock = false,
+  disabled: string[] = [],
 ) {
   const requests: { name: string; args: unknown }[] = [];
   mockIPC((name, payload) => {
@@ -124,7 +126,7 @@ function single(
             id,
             name: ["E-Hentai", "Chaika", "Hitomi", "离线数据包 (E-Hentai)"][i],
             offline: i === 3,
-            enabled: true,
+            enabled: !disabled.includes(id),
             supportsSearch: true,
             supportsDirectLookup: true,
             allowedHosts: [id + ".example"],
@@ -520,3 +522,55 @@ test.each([true, "451"] as const)(
     expect(calls[1].link).toBe(link);
   },
 );
+
+test("预览 cancel 恢复列表和滚动位置，再次 cancel 关闭", async () => {
+  const calls = single();
+  await click("在线查找");
+  await click("搜索");
+  await screen.findByText("合成候选");
+  const dialog = screen.getByRole("dialog");
+  dialog.scrollTop = 75;
+  await click("合成候选");
+  await screen.findByText("标签差异预览");
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(await screen.findByText("合成候选")).toBeTruthy();
+  expect(dialog.scrollTop).toBe(75);
+  expect(calls.map((c) => c.name)).toEqual([
+    "metadata_search",
+    "metadata_preview",
+  ]);
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("重开复用搜索词和候选，手动搜索刷新", async () => {
+  const calls = single();
+  await click("在线查找");
+  fireEvent.change(await screen.findByDisplayValue("合成甲"), {
+    target: { value: "合成乙" },
+  });
+  await click("搜索");
+  await screen.findByText("合成候选");
+  await click("取消");
+  await click("在线查找");
+  await screen.findByText("合成候选");
+  expect(screen.getByDisplayValue("合成乙")).toBeTruthy();
+  expect(calls).toHaveLength(1);
+  await click("搜索");
+  await waitFor(() => expect(calls).toHaveLength(2));
+});
+
+test("重开过滤停用来源的候选和错误", async () => {
+  const disabled: string[] = [];
+  const calls = single(undefined, false, 12, "合成甲", false, disabled);
+  await click("在线查找");
+  await click("搜索");
+  await screen.findByText("合成候选");
+  await click("取消");
+  disabled.push("eh", "chaika");
+  await click("在线查找");
+  await screen.findByText(/没有候选/);
+  expect(screen.queryByText("合成候选")).toBeNull();
+  expect(screen.queryByText(/451/)).toBeNull();
+  expect(calls).toHaveLength(1);
+});

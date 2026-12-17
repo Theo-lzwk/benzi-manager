@@ -3,7 +3,7 @@ use super::LIMIT;
 use benzi_core::plugins::{self, Config, Method, Plugin, PluginError as E, PluginRequest};
 use reqwest::{blocking::Client, header, Url};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Read,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -41,8 +41,16 @@ pub(super) fn validate(config: &Config) -> Result<(), E> {
     Ok(())
 }
 
+type ClientPool = HashMap<(Option<String>, String), Client>;
+static CLIENTS: LazyLock<Mutex<ClientPool>> = LazyLock::new(Mutex::default);
+
 pub(super) fn client(config: &Config, agent: &str) -> Result<Client, E> {
     validate(config)?;
+    let key = (config.proxy_url.clone(), agent.to_owned());
+    let mut pool = CLIENTS.lock().map_err(|_| E::Network)?;
+    if let Some(client) = pool.get(&key) {
+        return Ok(client.clone());
+    }
     let mut builder = Client::builder()
         .https_only(true)
         .no_proxy()
@@ -52,7 +60,12 @@ pub(super) fn client(config: &Config, agent: &str) -> Result<Client, E> {
     if let Some(url) = &config.proxy_url {
         builder = builder.proxy(reqwest::Proxy::all(url).map_err(|_| E::InvalidInput)?)
     }
-    builder.build().map_err(network)
+    let client = builder.build().map_err(network)?;
+    if pool.len() >= 8 {
+        pool.clear();
+    }
+    pool.insert(key, client.clone());
+    Ok(client)
 }
 fn network(e: reqwest::Error) -> E {
     if e.is_timeout() {
@@ -186,7 +199,7 @@ impl Throttle {
         let interval = match id {
             "eh" if self.sent < 4 => Duration::ZERO,
             "eh" => Duration::from_secs(5),
-            "hitomi" => Duration::from_millis(50),
+            "hitomi" => Duration::ZERO,
             _ => Duration::from_millis(500),
         };
         self.last.map_or(Duration::ZERO, |last| {
@@ -194,15 +207,64 @@ impl Throttle {
         })
     }
 }
-pub(super) struct Limits(HashMap<&'static str, Mutex<Throttle>>);
+type ResponseKey = (Option<String>, String, Option<String>);
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 1024;
+const CACHE_TTL: Duration = Duration::from_secs(600);
+
+#[derive(Default)]
+struct ResponseCache {
+    entries: VecDeque<(Instant, ResponseKey, Vec<u8>)>,
+    bytes: usize,
+}
+
+impl ResponseCache {
+    fn get(&self, key: &ResponseKey) -> Option<Vec<u8>> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(at, k, _)| k == key && at.elapsed() < CACHE_TTL)
+            .map(|(_, _, body)| body.clone())
+    }
+
+    fn insert(&mut self, key: ResponseKey, body: &[u8]) {
+        if body.len() > CACHE_BYTES {
+            return;
+        }
+        // 并发请求可能同时未命中同一分片，保留最后一次成功结果。
+        if let Some(pos) = self.entries.iter().position(|(_, k, _)| k == &key) {
+            if let Some((_, _, old)) = self.entries.remove(pos) {
+                self.bytes -= old.len();
+            }
+        }
+        let now = Instant::now();
+        while self.entries.front().is_some_and(|(at, _, _)| {
+            now.duration_since(*at) >= CACHE_TTL
+                || self.entries.len() >= CACHE_ENTRIES
+                || self.bytes + body.len() > CACHE_BYTES
+        }) {
+            if let Some((_, _, old)) = self.entries.pop_front() {
+                self.bytes -= old.len();
+            }
+        }
+        self.bytes += body.len();
+        self.entries.push_back((now, key, body.to_vec()));
+    }
+}
+
+pub(super) struct Limits {
+    throttles: HashMap<&'static str, Mutex<Throttle>>,
+    cache: Mutex<ResponseCache>,
+}
 impl Limits {
     pub(super) fn new() -> Self {
-        Self(
-            plugins::REGISTRY
+        Self {
+            cache: Mutex::default(),
+            throttles: plugins::REGISTRY
                 .iter()
                 .map(|p| (p.info().id, Mutex::default()))
                 .collect(),
-        )
+        }
     }
 }
 pub(super) static LIMITS: LazyLock<Limits> = LazyLock::new(Limits::new);
@@ -263,7 +325,7 @@ impl NetGuard<'_> {
         {
             return Err(E::HostNotAllowed);
         }
-        let limiter = self.limits.0.get(id).ok_or(E::SourceDisabled)?;
+        let limiter = self.limits.throttles.get(id).ok_or(E::SourceDisabled)?;
         loop {
             let mut state = limiter.lock().map_err(|_| E::Network)?;
             let now = Instant::now();
@@ -281,6 +343,20 @@ impl NetGuard<'_> {
         }
         let config = authorize()?;
         check_cancel(cancel)?;
+        let key = (id == "hitomi" && request.method == Method::Get).then(|| {
+            let range = request
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+                .map(|(_, value)| value.clone());
+            (config.proxy_url.clone(), request.url.clone(), range)
+        });
+        if let Some(key) = &key {
+            if let Some(body) = self.limits.cache.lock().map_err(|_| E::Network)?.get(key) {
+                check_cancel(cancel)?;
+                return Ok(body);
+            }
+        }
         let result = self.http.send_bytes(&request, &config);
         check_cancel(cancel)?;
         let (status, body) = result?;
@@ -291,6 +367,13 @@ impl NetGuard<'_> {
             return Err(E::ParseFailed);
         }
         registered.check_response(status, std::str::from_utf8(&body).unwrap_or_default())?;
+        if let Some(key) = key {
+            self.limits
+                .cache
+                .lock()
+                .map_err(|_| E::Network)?
+                .insert(key, &body);
+        }
         Ok(body)
     }
 }
@@ -461,6 +544,72 @@ mod tests {
         }
     }
     #[test]
+    fn hitomi_cache_checks_permissions_proxy_and_range() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let enabled = Cell::new(true);
+        let source = Cell::new(true);
+        let proxy = Cell::new(false);
+        let http = Fake(&|_, _| {
+            calls.set(calls.get() + 1);
+            Ok((200, "data".into()))
+        });
+        let guard = NetGuard {
+            http: &http,
+            limits: &Limits::new(),
+            settings: &|| {
+                let mut config = Config::default();
+                if !source.get() {
+                    config.sources.retain(|s| s.id != "hitomi");
+                }
+                if proxy.get() {
+                    config.proxy_url = Some("http://127.0.0.1:8080".into());
+                }
+                Ok((enabled.get(), config))
+            },
+        };
+        let p = plugin("hitomi");
+        let req = || p.lookup("42").unwrap();
+        let cancel = AtomicBool::new(false);
+        guard.execute_bytes(p, req(), &cancel).unwrap();
+        guard.execute(p, req(), &cancel).unwrap();
+        assert_eq!(calls.get(), 1);
+        enabled.set(false);
+        assert_eq!(guard.execute(p, req(), &cancel), Err(E::Disabled));
+        enabled.set(true);
+        source.set(false);
+        assert_eq!(guard.execute(p, req(), &cancel), Err(E::SourceDisabled));
+        source.set(true);
+        proxy.set(true);
+        guard.execute(p, req(), &cancel).unwrap();
+        assert_eq!(calls.get(), 2);
+        for start in [0, 0, 4] {
+            guard
+                .execute_bytes(p, req().with_range(start, start + 3), &cancel)
+                .unwrap();
+        }
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn cache_expires_and_evicts_oldest_by_count_and_bytes() {
+        let mut cache = ResponseCache::default();
+        let key = |i: usize| (None, i.to_string(), None);
+        for i in 0..=CACHE_ENTRIES {
+            cache.insert(key(i), &[1]);
+        }
+        assert_eq!(cache.get(&key(0)), None);
+        assert_eq!(cache.get(&key(1)), Some(vec![1]));
+        cache.entries[0].0 -= CACHE_TTL;
+        assert_eq!(cache.get(&key(1)), None);
+        cache.insert(key(2), &vec![0; CACHE_BYTES]);
+        assert_eq!(cache.entries.len(), 1);
+        cache.insert(key(3), &[2]);
+        assert_eq!(cache.bytes, 1);
+        assert_eq!(cache.get(&key(2)), None);
+    }
+
+    #[test]
     fn enabled_hitomi_uses_the_guard() {
         let limits = Limits::new();
         let http = Fake(&|r, _| {
@@ -600,7 +749,7 @@ mod tests {
             limits: &limits,
             settings: &|| Ok((enabled.swap(false, Ordering::Relaxed), Config::default())),
         };
-        limits.0["chaika"].lock().unwrap().last = Some(Instant::now());
+        limits.throttles["chaika"].lock().unwrap().last = Some(Instant::now());
         assert_eq!(
             guard.execute(p, p.lookup("1").unwrap(), &cancel),
             Err(E::Disabled)

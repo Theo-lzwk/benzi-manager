@@ -83,7 +83,7 @@ impl Service {
     fn search_with(
         &self,
         args: MetadataSearchArgs,
-        send: impl Fn(&dyn Plugin, PluginRequest) -> Result<Vec<u8>, PluginError>,
+        send: impl Fn(&dyn Plugin, PluginRequest) -> Result<Vec<u8>, PluginError> + Sync,
     ) -> Result<MetadataSearchResult, IpcError> {
         if args.providers.is_empty() || args.query.trim().is_empty() {
             return Err(invalid());
@@ -115,7 +115,7 @@ impl Service {
                         .map_err(ipc_error)
                 })
             } else {
-                p.search_candidates(&args.query, &mut |r| send(p, r))
+                p.search_candidates(&args.query, &|r| send(p, r))
                     .map_err(ipc_error)
             };
             match result {
@@ -273,11 +273,11 @@ mod tests {
     use super::*;
     use benzi_ipc::{MetadataApplyTag, WorkId as Id};
     use plugins::Config;
-    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     struct Fake {
         eh: Result<u16, PluginError>,
-        calls: Cell<usize>,
+        calls: AtomicUsize,
     }
     impl HostTransport for Fake {
         fn send_bytes(
@@ -286,7 +286,7 @@ mod tests {
             config: &Config,
         ) -> Result<(u16, Vec<u8>), PluginError> {
             if req.url.contains("/galleriesindex/") {
-                self.calls.set(self.calls.get() + 1);
+                self.calls.fetch_add(1, Relaxed);
                 if req.url.ends_with("/version") {
                     return Ok((200, b"123".to_vec()));
                 }
@@ -304,7 +304,7 @@ mod tests {
                 .map(|(status, text)| (status, text.into_bytes()))
         }
         fn send(&self, req: &PluginRequest, _: &Config) -> Result<(u16, String), PluginError> {
-            self.calls.set(self.calls.get() + 1);
+            self.calls.fetch_add(1, Relaxed);
             let row = r#"{"id":2,"title":"合成","tags":["artist:chaika author"]}"#;
             if req.url.contains("chaika.moe/jsearch/") {
                 return Ok((200, format!(r#"{{"galleries":[{row}]}}"#)));
@@ -354,7 +354,7 @@ mod tests {
         };
         let fake = Fake {
             eh: Ok(451),
-            calls: Cell::new(0),
+            calls: AtomicUsize::new(0),
         };
         assert_eq!(
             svc.search_with(args.clone(), |p, r| mock_send(&fake, p, r))
@@ -362,7 +362,7 @@ mod tests {
                 .code,
             benzi_ipc::ErrorCode::OnlineDisabled
         );
-        assert_eq!(fake.calls.get(), 0);
+        assert_eq!(fake.calls.load(Relaxed), 0);
         svc.db
             .write(|tx| {
                 tx.execute_batch(
@@ -386,7 +386,7 @@ mod tests {
         ] {
             let transport = Fake {
                 eh,
-                calls: Cell::new(0),
+                calls: AtomicUsize::new(0),
             };
             let result = svc
                 .search_with(args.clone(), |p, r| mock_send(&transport, p, r))
@@ -395,7 +395,7 @@ mod tests {
             assert_eq!(result.errors.len(), 1);
             assert_eq!(result.errors[0].provider, "eh");
             assert_eq!(serde_json::json!(result.errors[0].code), expected);
-            assert_eq!(transport.calls.get(), 6);
+            assert_eq!(transport.calls.load(Relaxed), 6);
             let hit = result
                 .candidates
                 .iter()
@@ -414,7 +414,7 @@ mod tests {
                 )
                 .is_err());
         }
-        assert_eq!(fake.calls.get(), 0);
+        assert_eq!(fake.calls.load(Relaxed), 0);
         let result = svc
             .search_with(
                 MetadataSearchArgs {
@@ -425,7 +425,7 @@ mod tests {
             )
             .unwrap();
         assert!(result.errors.is_empty());
-        assert_eq!(fake.calls.get(), 1);
+        assert_eq!(fake.calls.load(Relaxed), 1);
         let missing = svc.preview_with(
             MetadataPreviewArgs {
                 work_id: Id(2),
@@ -440,7 +440,7 @@ mod tests {
             },
         );
         assert_eq!(missing.unwrap_err().code, benzi_ipc::ErrorCode::NotFound);
-        assert_eq!(fake.calls.get(), 1);
+        assert_eq!(fake.calls.load(Relaxed), 1);
         for (provider, id) in [("eh", "1"), ("chaika", "2"), ("hitomi", "3")] {
             let preview = svc
                 .preview_with(

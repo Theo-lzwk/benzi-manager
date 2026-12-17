@@ -1,5 +1,6 @@
 use benzi_core::plugins::{find, PluginError::*, WorkKind, REGISTRY};
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 #[test]
 fn official_comic_sources() {
     assert_eq!(REGISTRY.len(), 4);
@@ -205,9 +206,10 @@ fn hitomi_tree_intersection_fallback_and_root_cache() {
         ("alpha beta gamma", vec![5, 3, 11, 9, 7]),
         ("missing", vec![]),
     ] {
-        let mut roots = 0;
+        let workers = std::sync::Mutex::new(std::collections::HashSet::new());
+        let roots = AtomicUsize::new(0);
         let result = plugin
-            .search_candidates(q, &mut |req| {
+            .search_candidates(q, &|req| {
                 let path = req
                     .url
                     .strip_prefix("https://ltn.gold-usergeneratedcontent.net/")
@@ -226,9 +228,12 @@ fn hitomi_tree_intersection_fallback_and_root_cache() {
                 }
                 assert_eq!(req.headers[0].0, "Range");
                 let range = req.headers[0].1.as_str();
+                if path.ends_with(".data") {
+                    workers.lock().unwrap().insert(std::thread::current().id());
+                }
                 let ids: &[i32] = match (path, range) {
                     ("galleriesindex/galleries.23.index", "bytes=0-463") => {
-                        roots += 1;
+                        roots.fetch_add(1, Relaxed);
                         return Ok(node("gamma", 0, 8, 464, 928));
                     }
                     ("galleriesindex/galleries.23.index", "bytes=464-927") => {
@@ -245,7 +250,10 @@ fn hitomi_tree_intersection_fallback_and_root_cache() {
                 Ok(ids.iter().flat_map(|id| id.to_be_bytes()).collect())
             })
             .unwrap();
-        assert_eq!(roots, 1);
+        if q == "alpha beta gamma" {
+            assert_eq!(workers.lock().unwrap().len(), 3);
+        }
+        assert_eq!(roots.load(Relaxed), 1);
         assert_eq!(
             result
                 .iter()
@@ -276,17 +284,17 @@ fn hitomi_rejects_private_queries_and_malformed_index() {
         "0123456789abcdef0123456789abcdef",
     ] {
         assert_eq!(
-            plugin.search_candidates(q, &mut |_| panic!()),
+            plugin.search_candidates(q, &|_| panic!()),
             Err(InvalidInput)
         );
     }
     assert!(plugin
-        .search_candidates("a !", &mut |_| panic!())
+        .search_candidates("a !", &|_| panic!())
         .unwrap()
         .is_empty());
     for version in ["", "../123", "123456789012345678901234567890123", "１２"] {
         assert_eq!(
-            plugin.search_candidates("alpha", &mut |_| Ok(version.as_bytes().to_vec())),
+            plugin.search_candidates("alpha", &|_| Ok(version.as_bytes().to_vec())),
             Err(ParseFailed)
         );
     }
@@ -295,7 +303,7 @@ fn hitomi_rejects_private_queries_and_malformed_index() {
         let mut broken = root.clone();
         broken[index] = value;
         assert_eq!(
-            plugin.search_candidates("alpha", &mut |r| Ok(if r.url.ends_with("version") {
+            plugin.search_candidates("alpha", &|r| Ok(if r.url.ends_with("version") {
                 vec![b'1']
             } else {
                 broken.clone()
@@ -310,7 +318,7 @@ fn hitomi_rejects_private_queries_and_malformed_index() {
         node("alpha", 0, 8, 0, u64::MAX),
     ] {
         assert_eq!(
-            plugin.search_candidates("alpha", &mut |r| Ok(if r.url.ends_with("version") {
+            plugin.search_candidates("alpha", &|r| Ok(if r.url.ends_with("version") {
                 vec![b'1']
             } else {
                 broken.clone()
@@ -324,8 +332,8 @@ fn hitomi_rejects_private_queries_and_malformed_index() {
 fn hitomi_caps_reads_skips_bad_galleries_and_propagates_cancel() {
     let p = find("hitomi").unwrap();
     for cancel in [false, true] {
-        let mut details = 0;
-        let result = p.search_candidates("alpha", &mut |r| {
+        let details = std::sync::Mutex::new(std::collections::HashSet::new());
+        let result = p.search_candidates("alpha", &|r| {
             if r.url.ends_with("version") {
                 return Ok(vec![b'1']);
             }
@@ -339,22 +347,27 @@ fn hitomi_caps_reads_skips_bad_galleries_and_propagates_cancel() {
                     .flat_map(i32::to_be_bytes)
                     .collect());
             }
-            details += 1;
-            match details {
-                1 => Err(NotFound),
-                2 => Ok(vec![255]),
-                3 if cancel => Err(Cancelled),
+            details.lock().unwrap().insert(std::thread::current().id());
+            match r.url.rsplit('/').next() {
+                Some("10000.js") => Err(NotFound),
+                Some("9999.js") => Ok(vec![255]),
+                Some("9998.js") if cancel => Err(Cancelled),
                 _ => Ok(br#"var galleryinfo = {"title":"synthetic"};"#.to_vec()),
             }
         });
         if cancel {
             assert_eq!(result, Err(Cancelled));
-            assert_eq!(details, 3);
+            assert_eq!(details.lock().unwrap().len(), 8);
         } else {
             let rows = result.unwrap();
-            assert_eq!(details, 8);
+            assert_eq!(details.lock().unwrap().len(), 8);
             assert_eq!(rows.len(), 6);
-            assert_eq!(rows[0].external_id, "9998");
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r.external_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["9998", "9997", "9996", "9995", "9994", "9993"]
+            );
         }
     }
 }
@@ -363,7 +376,7 @@ fn text_search_rejects_invalid_utf8() {
     assert_eq!(
         find("chaika")
             .unwrap()
-            .search_candidates("test", &mut |_| Ok(vec![255])),
+            .search_candidates("test", &|_| Ok(vec![255])),
         Err(ParseFailed)
     );
 }
