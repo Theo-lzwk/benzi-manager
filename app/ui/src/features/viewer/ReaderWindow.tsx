@@ -78,17 +78,25 @@ export function WindowButtons() {
   }, []);
   useEffect(() => {
     if (!current) return;
+    let revision = 0;
     let active = true;
-    const refresh = () => {
-      void current.isMaximized().then((value) => {
-        if (active) setMaximized(value);
-      }, report);
+    const refresh = async () => {
+      if (!active) return;
+      const request = ++revision;
+      try {
+        const value = await current.isMaximized();
+        if (active && request === revision) setMaximized(value);
+      } catch (error) {
+        if (active && request === revision) report(error);
+      }
     };
-    refresh();
-    window.addEventListener("resize", refresh);
+    const listener = current.onResized(refresh).catch((error: unknown) => {
+      if (active) report(error);
+    });
+    void listener.then(refresh);
     return () => {
       active = false;
-      window.removeEventListener("resize", refresh);
+      void listener.then((unlisten) => unlisten?.()).catch(console.debug);
     };
   }, [current, report]);
   if (!current) return null;
