@@ -90,6 +90,76 @@ function MappingTest() {
     <OnlineMappings revision={revision} changed={() => set((v) => v + 1)} />
   );
 }
+test("联网关闭仍可筛选已屏蔽记录并取消屏蔽", async () => {
+  const mock = createLibraryMock(1);
+  for (const [raw, action, target] of [
+    ["alpha", "map", "合成对应"],
+    [" alpha ", "skip", null],
+    ["beta", "add", null],
+  ])
+    await mock("online_tags_map_set", {
+      args: {
+        namespace: "artist",
+        raw,
+        action,
+        target,
+        namespaceOverride: null,
+      },
+    });
+  mockIPC(mock);
+  render(<MappingTest />);
+  await screen.findByText("artist:beta");
+  fireEvent.click(screen.getByLabelText("已屏蔽"));
+  expect(screen.queryByText("artist:beta")).toBeNull();
+  screen.getByText("artist:alpha");
+  expect(screen.queryByText(/作者 · 合成对应/)).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "不导入", pressed: true }),
+  );
+  await screen.findByText("没有已屏蔽的标签");
+  fireEvent.click(screen.getByLabelText("已屏蔽"));
+  screen.getByText(/作者 · 合成对应/);
+  expect(
+    screen.getAllByRole("button", { name: "不导入", pressed: false }),
+  ).toHaveLength(2);
+});
+
+test("离线包预览跨作品遵守屏蔽偏好，清除后恢复", async () => {
+  const mock = createLibraryMock(2);
+  await mock("offline_packs_import");
+  const preview = (workId: number) =>
+    mock("metadata_preview", {
+      args: { workId, provider: "offline_eh", externalId: "123" },
+    });
+  const change = (action: string) =>
+    mock("online_tags_map_set", {
+      args: {
+        namespace: "artist",
+        raw: "合成作者",
+        action,
+        target: null,
+        namespaceOverride: null,
+      },
+    });
+  expect(await preview(1)).toMatchObject({ tags: [{ status: "new" }] });
+  await change("skip");
+  expect(await preview(2)).toMatchObject({
+    tags: [{ status: "skipped", reason: "不导入", defaultSelected: false }],
+  });
+  await change("clear");
+  expect(await preview(2)).toMatchObject({
+    tags: [{ status: "new", defaultSelected: true }],
+  });
+});
+
+test("离线包已安装时空对照表也可用", async () => {
+  const mock = createLibraryMock(1);
+  await mock("offline_packs_import");
+  mockIPC(mock);
+  render(<MappingTest />);
+  await screen.findByText("在线标签对照");
+});
+
 test("从词表添加、常用、不导入、改对应与未对照筛选", async () => {
   const mock = createLibraryMock(1);
   await mock("online_settings_set", {
@@ -101,6 +171,10 @@ test("从词表添加、常用、不导入、改对应与未对照筛选", async
   fireEvent.change(await screen.findByRole("searchbox"), {
     target: { value: "blue" },
   });
+  fireEvent.click(screen.getByText("搜索词表"));
+  await screen.findByText("添加");
+  fireEvent.click(screen.getByLabelText("已屏蔽"));
+  expect(screen.queryByText("添加")).toBeNull();
   fireEvent.click(screen.getByText("搜索词表"));
   fireEvent.click(await screen.findByText("添加"));
   fireEvent.click(await screen.findByText("☆ 常用"));
@@ -119,7 +193,7 @@ test("从词表添加、常用、不导入、改对应与未对照筛选", async
   });
   fireEvent.click(screen.getByText("保存对应"));
   await screen.findByText(/作者 · 合成作者/);
-  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "未对照" }));
   await screen.findByText("没有未对照的标签");
   expect(screen.queryByText(/作者 · 合成作者/)).toBeNull();
 });

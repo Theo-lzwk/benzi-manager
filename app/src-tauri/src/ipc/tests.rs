@@ -4041,7 +4041,7 @@ fn offline_pack_round_trip_preserves_tags_and_history() {
                  INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
                  VALUES (1,1,'synthetic','合成',0);
                  INSERT INTO works(id,title,title_norm,created_at,updated_at)
-                 VALUES (1,'合成','合成',0,0);
+                 VALUES (1,'合成','合成',0,0),(2,'合成二','合成二',0,0);
                  INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
                                       page_count,added_at,updated_at,seen_scan_id)
                  VALUES (1,1,1,'synthetic-edition','合成','zip',100,20,4,0,0,1);",
@@ -4091,7 +4091,56 @@ fn offline_pack_round_trip_preserves_tags_and_history() {
     }
     let result = call::<Value>(&window, "metadata_search", query("offline_eh"));
     assert_eq!(result["candidates"][0]["externalId"], "123");
+    let change = |action: &str| {
+        call::<()>(
+            &window,
+            "online_tags_map_set",
+            json!({"args":{"namespace":"artist","raw":"synthetic","action":action,
+                           "target":null,"namespaceOverride":null}}),
+        );
+        let rows = call::<Vec<OnlineTag>>(
+            &window,
+            "online_tags_map_list",
+            json!({"args":{"search":null,"unmapped":false}}),
+        );
+        rows.into_iter()
+            .find(|row| row.namespace == "artist" && row.raw == "synthetic")
+            .unwrap()
+            .pref
+    };
+    assert_eq!(change("skip").as_deref(), Some("skip"));
+    let blocked = call::<Value>(&window, "metadata_preview", preview.clone());
+    let artist = |diff: &Value| {
+        diff["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tag| tag["rawTag"] == "artist:synthetic")
+            .unwrap()
+            .clone()
+    };
+    let tag = artist(&blocked);
+    assert_eq!(tag["status"], "skipped");
+    assert_eq!(tag["reason"], "不导入");
+    assert_eq!(tag["defaultSelected"], false);
+    let mut other = preview.clone();
+    other["args"]["workId"] = json!(2);
+    let other_diff = call::<Value>(&window, "metadata_preview", other);
+    assert_eq!(artist(&other_diff)["status"], "skipped");
+    let stale_apply = call::<MetadataApplyResult>(
+        &window,
+        "metadata_apply",
+        json!({"args":{"workId":2,"provider":"offline_eh","externalId":"123","extraJson":other_diff["extraJson"],"tags":[{"rawTag":"artist:synthetic"}]}}),
+    );
+    assert_eq!(stale_apply.skipped, 1);
+    assert_eq!(
+        (stale_apply.auto_accepted, stale_apply.added_suggestions),
+        (0, 0)
+    );
+    assert_eq!(change("clear"), None);
     let diff = call::<Value>(&window, "metadata_preview", preview);
+    assert_eq!(artist(&diff)["status"], "new");
+    assert_eq!(artist(&diff)["defaultSelected"], true);
     assert_eq!(diff["tags"].as_array().unwrap().len(), 2);
     let selected: Vec<_> = diff["tags"]
         .as_array()

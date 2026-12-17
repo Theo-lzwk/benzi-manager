@@ -285,6 +285,11 @@ export function createLibraryMock(
   const refs = new Map<WorkId, WorkOnlineRefDto[]>();
   const galleries = new Set<WorkId>();
   const mappings: OnlineTag[] = [];
+  const artistBlocked = () =>
+    mappings.some(
+      (m) =>
+        m.namespace === "artist" && m.raw === "合成作者" && m.pref === "skip",
+    );
   let settings: Settings = {
     scanThreads: 4,
     watchQuietSecs: 3,
@@ -1348,6 +1353,7 @@ export function createLibraryMock(
           args as MetadataPreviewArgs;
         if (!online.enabled && provider !== pack.id)
           return fail("online_disabled", "在线标签已关闭");
+        const blocked = artistBlocked();
         const pending = suggestions
           .get(workId)
           ?.some((t) => t.name === "合成作者");
@@ -1365,9 +1371,9 @@ export function createLibraryMock(
               rawTag: "artist:合成作者",
               namespace: "author",
               name: "合成作者",
-              status: pending ? "pending" : "new",
-              reason: "",
-              defaultSelected: !pending,
+              status: blocked ? "skipped" : pending ? "pending" : "new",
+              reason: blocked ? "不导入" : "",
+              defaultSelected: !blocked && !pending,
               onlineAlias: null,
             },
           ],
@@ -1378,6 +1384,7 @@ export function createLibraryMock(
           args as MetadataApplyArgs;
         const items = suggestions.get(workId) ?? [];
         const added =
+          !artistBlocked() &&
           tags.some((t) => t.rawTag === "artist:合成作者") &&
           !items.some((t) => t.name === "合成作者");
         if (added)
@@ -1545,36 +1552,41 @@ export function createLibraryMock(
             : [];
         return mappings
           .filter((m) => !unmapped || (!m.target && m.pref !== "skip"))
-          .map((m) => ({ ...m }));
+          .map((m) => ({ ...m, target: m.pref === "skip" ? null : m.target }));
       }
       case "online_tags_map_set": {
         const a = args as OnlineMapArgs;
-        const row = mappings.find(
-          (m) => m.raw === a.raw && m.namespace === a.namespace,
+        const namespace = a.namespace.trim();
+        const raw = a.raw.trim();
+        let row = mappings.find(
+          (m) => m.raw === raw && m.namespace === namespace,
         );
-        if (!row)
-          mappings.push({
-            namespace: a.namespace,
-            raw: a.raw,
+        if (!row) {
+          row = {
+            namespace,
+            raw,
             zh: "合成译名",
             encounters: 0,
             target: null,
             pref: null,
-          });
-        else if (a.action === "map" && a.target) {
+          };
+          mappings.push(row);
+        }
+        if (a.action === "map" && a.target) {
           row.target = findOrCreateTag({
             namespace: a.namespaceOverride ?? "author",
             name: a.target,
           });
-          const id = aliasFor(a.raw)?.id ?? ++nextAliasId;
+          const id = aliasFor(raw)?.id ?? ++nextAliasId;
           aliases.set(id, {
             id,
-            pattern: a.raw,
+            pattern: raw,
             namespace: row.target.namespace,
             name: row.target.name,
           });
           if (row.pref === "skip") row.pref = null;
-        } else row.pref = a.action === "clear" ? null : a.action;
+        } else if (a.action !== "add")
+          row.pref = a.action === "clear" ? null : a.action;
         return;
       }
       case "tag_aliases_list":

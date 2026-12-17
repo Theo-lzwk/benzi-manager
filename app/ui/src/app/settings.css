@@ -26,6 +26,10 @@
 
 /* 让绝对定位的辅助文字随设置页滚动，避免撑高文档。 */
 .settings-page {
+  --settings-slot: 32px;
+  --settings-gap: 8px;
+  --settings-inset: 12px;
+  --settings-reserve: calc(var(--settings-slot) + var(--settings-gap));
   position: relative;
 }
 .settings-page .page-heading {
@@ -38,6 +42,7 @@
 }
 .settings-page .page-heading input {
   width: 240px;
+  min-width: 0;
 }
 .settings-page:has(input[type="search"]:not(:placeholder-shown)) > button,
 :where(.settings-page) .settings-results [hidden] {
@@ -78,10 +83,10 @@
 }
 :where(.settings-page) .settings-group-toggle {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) var(--settings-slot);
   gap: var(--space-12);
   width: 100%;
-  padding: 14px 16px;
+  padding: 14px var(--settings-inset) 14px 16px;
   border: 0;
   border-radius: var(--radius-lg);
   text-align: start;
@@ -95,6 +100,7 @@
   height: 36px;
 }
 :where(.settings-page) .settings-group-chevron {
+  justify-self: center;
   transform: rotate(-90deg);
   color: var(--text-dim);
 }
@@ -116,7 +122,7 @@
   font-weight: 400;
 }
 :where(.settings-page) .settings-group-body {
-  padding: 0 12px 12px;
+  padding: 0 var(--settings-inset) 12px;
 }
 :where(.settings-page) .settings-field {
   display: flex;
@@ -124,7 +130,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 20px;
-  padding: 10px 12px;
+  position: relative;
+  padding: 10px var(--settings-reserve) 10px 12px;
   border-radius: var(--radius-lg);
 }
 :where(.settings-page) .settings-field + .settings-field {
@@ -213,6 +220,13 @@
   padding: var(--space-12);
   margin: 0;
 }
+.settings-page .plugin-editor {
+  padding-right: 0;
+}
+.settings-page .plugin-save {
+  padding-right: var(--settings-reserve);
+  flex-wrap: wrap;
+}
 .plugin-editor legend {
   font-weight: 600;
 }
@@ -240,9 +254,29 @@
 }
 .settings-parent {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) var(--settings-slot);
+  gap: var(--settings-gap);
   align-items: center;
-  padding-right: 8px;
+}
+.settings-parent > .settings-field {
+  padding-right: 0;
+}
+.settings-field-trailing {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--settings-slot);
+  display: grid;
+  place-items: center;
+}
+.settings-page .settings-field-control {
+  min-width: 0;
+}
+.settings-page .settings-field-control > :is(button, label, .pref-options) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .settings-sublist {
   margin: 8px 0 0 16px;
@@ -254,6 +288,9 @@
 
 /* 每行只画到自身折点。有后续可见行时才继续向下连接。 */
 .settings-page[data-tree-style="true"] {
+  --settings-guide: color-mix(in srgb, var(--text-dim) 45%, var(--border));
+  --guide-width: 2px;
+  --guide-left: -20px;
   .settings-group-body {
     padding-left: 54px;
   }
@@ -267,12 +304,13 @@
     &::before {
       content: "";
       position: absolute;
-      left: -20px;
+      left: var(--guide-left);
       top: -12px;
+      box-sizing: border-box;
       height: 40px;
       width: 16px;
-      border: solid var(--border);
-      border-width: 0 0 1px 1px;
+      border: solid var(--settings-guide);
+      border-width: 0 0 var(--guide-width) var(--guide-width);
       border-bottom-left-radius: 9px;
       pointer-events: none;
     }
@@ -281,10 +319,10 @@
       )::after {
       content: "";
       position: absolute;
-      left: -20px;
+      left: var(--guide-left);
       top: 18px;
       bottom: 0;
-      border-left: 1px solid var(--border);
+      border-left: var(--guide-width) solid var(--settings-guide);
       pointer-events: none;
     }
   }
