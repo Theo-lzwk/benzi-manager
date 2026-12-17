@@ -204,9 +204,9 @@
 }
 [data-native-backdrop="true"][data-surface="acrylic"] .sidebar-edge-toggle,
 [data-native-backdrop="true"][data-surface="mica"] .sidebar-edge-toggle {
-  background: var(--glass-surface);
+  background: var(--glass-bg);
   box-shadow: none;
-  backdrop-filter: blur(12px);
+  backdrop-filter: none;
 }
 :root[data-surface="solid"] :is(.top-bar, .sidebar, .sidebar-edge-toggle) {
   backdrop-filter: none;
@@ -252,6 +252,11 @@
 }
 .top-status button {
   min-height: 26px;
+}
+.top-status button:where(:not(.status-trigger, .icon-button, .icon-action)) {
+  padding-inline: 12px;
+}
+.top-status .status-trigger {
   padding-inline: 8px;
 }
 

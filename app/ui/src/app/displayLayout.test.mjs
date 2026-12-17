@@ -256,10 +256,10 @@ test.each(["dark", "light"])(
                 }
                 const edgeToggle = style(".sidebar-edge-toggle");
                 expect(edgeToggle.getPropertyValue("--test-background")).toBe(
-                  html.getPropertyValue("--glass-surface"),
+                  html.getPropertyValue("--glass-bg"),
                 );
                 expect(edgeToggle.getPropertyValue("backdrop-filter")).toBe(
-                  "blur(12px)",
+                  "none",
                 );
                 expect(edgeToggle.boxShadow).toBe("none");
               } else {
@@ -348,11 +348,37 @@ test.each(["dark", "light"])(
   },
 );
 
+test("设置各区居中，文字按钮留白且状态入口保持原间距", () => {
+  checkStyles(
+    '<div class="settings-page"><div class="page-heading"></div><div class="settings-results"><div class="settings-group"><div class="pref-options"><label>选项</label></div></div></div><p class="settings-empty"></p><button>恢复</button></div><div class="home-page"><button class="history-link">查看全部</button></div><div class="top-status"><button>继续</button><button class="status-trigger"></button></div><form class="root-form"></form>',
+    (style) => {
+      for (const selector of [
+        ".page-heading",
+        ".settings-results",
+        ".settings-group",
+        ".settings-empty",
+        ".settings-page > button",
+      ]) {
+        expect(style(selector).maxWidth).toBe("920px");
+        expect(style(selector).marginInline).toBe("auto");
+      }
+      expect(style(".settings-page > button").paddingLeft).toBe("14px");
+      expect(style(".history-link").paddingRight).toBe("14px");
+      expect(style(".history-link").minHeight).toBe("32px");
+      expect(style(".top-status button").paddingInline).toBe("12px");
+      expect(style(".status-trigger").paddingInline).toBe("8px");
+      expect(style(".pref-options label").paddingLeft).toBe("12px");
+      expect(style(".root-form").borderRadius).toBe("10px");
+    },
+  );
+});
+
 test("设置搜索框与标题底对齐，框高略小于标题字号", () => {
   checkStyles(
     '<div class="settings-page"><div class="page-heading"><h2>设置</h2><input type="search"></div></div>',
     (style) => {
       expect(style(".page-heading").alignItems).toBe("flex-end");
+      expect(style("input").borderRadius).toBe("4px");
       expect(style("input").marginBottom).toBe("3px");
       expect(style("input").height).toBe("28px");
       expect(style("input").minHeight).toBe("28px");
