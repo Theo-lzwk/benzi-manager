@@ -248,12 +248,14 @@ function Timeline({
                           {reason && <> · {unavailableLabels[reason]}</>}
                         </span>
                         <button
-                          className="history-delete"
+                          className="icon-action danger"
+                          aria-label="删除"
+                          title="删除"
                           type="button"
                           disabled={editing}
                           onClick={() => void remove(entry.sessionId)}
                         >
-                          删除
+                          <Icon name="trash" />
                         </button>
                       </div>
                     </div>

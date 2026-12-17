@@ -257,6 +257,11 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
   expect(invoke).toHaveBeenCalledWith("history_delete", {
     args: { sessionIds: [3] },
   });
+  expect(row.getByRole("button", { name: "删除" }).title).toBe("删除");
+  expect(
+    row.getByRole("button", { name: "删除" }).querySelector("svg")?.dataset
+      .icon,
+  ).toBe("trash");
   await act(async () =>
     fireEvent.click(row.getByRole("button", { name: "删除" })),
   );

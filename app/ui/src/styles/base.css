@@ -223,3 +223,20 @@ input[type="radio"]:checked {
   background-color: var(--scroll-thumb);
   border-width: 2px;
 }
+
+button.icon-action {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-sm);
+}
+button.icon-action:hover:enabled {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+button.icon-action.danger {
+  color: var(--warn);
+}
