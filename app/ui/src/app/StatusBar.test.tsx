@@ -21,7 +21,10 @@ test("广告检查不影响空闲状态、其他进度和恢复按钮", () => {
     phases: [{ phase: "ad_check", queued: 3, running: 1, done: 6, failed: 0 }],
   };
   const { rerender } = render(<StatusBar scans={[]} jobs={jobs} />);
-  expect(screen.getByText("后台空闲")).toBeTruthy();
+  const region = screen.getByRole("region", { name: "后台状态" });
+  expect(region.dataset.state).toBe("idle");
+  expect(region.textContent).toBe("");
+  expect(region.querySelector(".status-dots")).toBeNull();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
   rerender(
@@ -39,6 +42,7 @@ test("广告检查不影响空闲状态、其他进度和恢复按钮", () => {
   );
   expect(screen.getAllByRole("progressbar")).toHaveLength(1);
   expect(screen.getByText("封面 2 / 3")).toBeTruthy();
+  expect(region.querySelectorAll(".status-dots circle")).toHaveLength(8);
   expect(screen.queryByText(/后台任务|检查广告页/)).toBeNull();
   rerender(<StatusBar scans={[]} jobs={{ ...jobs, paused: true }} />);
   fireEvent.click(screen.getByRole("button", { name: "继续后台任务" }));
@@ -83,5 +87,8 @@ test("恢复阶段排队或运行时显示正在恢复索引，扫描阶段不�
   active = false;
   rerender(<StatusBar scans={[]} jobs={await commands.jobsSummary()} />);
   expect(screen.queryByText("正在恢复索引")).toBeNull();
-  expect(screen.getByText("后台空闲")).toBeTruthy();
+  const region = screen.getByRole("region", { name: "后台状态" });
+  expect(region.dataset.state).toBe("idle");
+  expect(region.textContent).toBe("");
+  expect(region.querySelector(".status-dots")).toBeNull();
 });

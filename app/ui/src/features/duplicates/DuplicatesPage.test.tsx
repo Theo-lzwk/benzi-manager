@@ -85,7 +85,15 @@ test("刷新图标重新加载重复作品", async () => {
   ).toBe("refresh");
 
   invoke.mockClear();
-  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  const refresh = screen.getByRole("button", { name: "刷新" });
+  fireEvent.click(refresh);
+  expect(refresh.dataset.spinning).toBe("true");
+  const firstIcon = refresh.querySelector("svg");
+  fireEvent.click(refresh);
+  expect(refresh.querySelector("svg")).not.toBe(firstIcon);
+  expect(refresh.dataset.spinning).toBe("true");
+  fireEvent.animationEnd(refresh.querySelector("svg")!);
+  expect(refresh.dataset.spinning).toBe("false");
   await waitFor(() =>
     expect(invoke.mock.calls.some(([name]) => name === "duplicates_list")).toBe(
       true,

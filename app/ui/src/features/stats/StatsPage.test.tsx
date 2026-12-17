@@ -123,7 +123,11 @@ test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最�
     screen.getByRole("button", { name: "刷新" }).querySelector("svg")?.dataset
       .icon,
   ).toBe("refresh");
-  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  const refresh = screen.getByRole("button", { name: "刷新" });
+  fireEvent.click(refresh);
+  expect(refresh.dataset.spinning).toBe("true");
+  fireEvent.animationEnd(refresh.querySelector("svg")!);
+  expect(refresh.dataset.spinning).toBe("false");
   await waitFor(() =>
     expect(
       invoke.mock.calls.filter(([name]) => name === "stats_overview"),

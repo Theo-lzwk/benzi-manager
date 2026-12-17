@@ -18,28 +18,6 @@ const phaseLabels: Record<
   folder_rules: "应用规则",
 };
 
-function PhaseBar({
-  label,
-  total,
-  done,
-  failed = 0,
-}: {
-  label: string;
-  total?: number;
-  done?: number;
-  failed?: number;
-}) {
-  return (
-    <div className="status-phase">
-      <span>
-        {label}
-        {failed > 0 && " · 失败 " + failed}
-      </span>
-      <progress aria-label={label} max={total || 1} value={done} />
-    </div>
-  );
-}
-
 export function StatusBar({
   scans,
   jobs,
@@ -79,82 +57,139 @@ export function StatusBar({
     { total: 0, done: 0, found: 0 },
   );
 
+  const activities: { label: string; total?: number; done?: number }[] = [];
+  if (services?.state === "starting") activities.push({ label: "正在启动…" });
+  if (active) {
+    const label = unknown
+      ? "扫描：已发现 " + progress.found + " 本"
+      : "扫描 " + progress.done + " / " + progress.total;
+    activities.push({
+      label: label + (scanPhase?.failed ? " · 失败 " + scanPhase.failed : ""),
+      total: unknown ? 0 : progress.total,
+      done: unknown ? undefined : progress.done,
+    });
+  }
+  for (const { phase, queued, running, done, failed } of phases) {
+    if (phase === "scan" || phase === "ad_check" || !(queued + running))
+      continue;
+    if (phase === "restore_index" || phase === "thumbs_gc") {
+      activities.push({
+        label: phase === "restore_index" ? "正在恢复索引" : "清理缩略图",
+      });
+      continue;
+    }
+    const total = done + failed + queued + running;
+    activities.push({
+      label:
+        phaseLabels[phase] +
+        " " +
+        done +
+        " / " +
+        total +
+        (failed ? " · 失败 " + failed : ""),
+      total,
+      done: done + failed,
+    });
+  }
+  if (
+    scans.some((scan) => scan.mode === "verify") &&
+    !phases.some((p) => p.phase === "verify")
+  )
+    activities.push({ label: "正在校验" });
+  if (
+    jobs?.applyingFolderRules &&
+    !phases.some((p) => p.phase === "folder_rules")
+  )
+    activities.push({ label: "正在应用文件夹规则" });
+  if (otherJobs > 0)
+    activities.push({ label: "后台任务 " + otherJobs + " 项" });
+
+  const current = activities[0];
+  const failed = services?.state === "failed";
+  const state = jobs?.paused
+    ? "paused"
+    : failed
+      ? "failed"
+      : current
+        ? "busy"
+        : "idle";
+  const offlineCount = roots?.filter((root) => !root.online).length ?? 0;
+  const title = [
+    jobs?.paused && "已暂停",
+    failed && "后台服务启动失败：" + (services.error?.message ?? "未知错误"),
+    state === "idle" && "后台空闲",
+    ...activities.map((activity) => activity.label),
+    roots &&
+      "在线根目录 " + (roots.length - offlineCount) + " / " + roots.length,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
-    <footer className="status-bar" aria-label="后台状态">
-      {jobs?.paused && (
-        <button
-          type="button"
-          onClick={() =>
-            void commands.jobsSetPaused({ paused: false }).catch(report)
-          }
-        >
-          继续后台任务
-        </button>
-      )}
-      {jobs?.paused ? (
-        <span role="status">后台已暂停</span>
-      ) : (
-        !active &&
-        phases.every(({ phase }) => phase === "ad_check") &&
-        otherJobs <= 0 &&
-        jobs && <span>后台空闲</span>
-      )}
-      {!jobs?.paused && otherJobs > 0 && (
-        <span role="status">后台任务 {otherJobs} 项</span>
-      )}
-      {active && (
-        <PhaseBar
-          label={
-            unknown
-              ? "扫描：已发现 " + progress.found + " 本"
-              : "扫描 " + progress.done + " / " + progress.total
-          }
-          total={unknown ? undefined : progress.total}
-          done={unknown ? undefined : progress.done}
-          failed={scanPhase?.failed}
-        />
-      )}
-      {phases.map(({ phase, queued, running, done, failed }) => {
-        if (phase === "scan" || phase === "thumbs_gc" || phase === "ad_check")
-          return null;
-        if (phase === "restore_index") {
-          return queued + running > 0 ? (
-            <span key={phase} role="status">
-              正在恢复索引
-            </span>
-          ) : null;
-        }
-        const total = done + failed + queued + running;
-        return (
-          <PhaseBar
-            key={phase}
-            label={phaseLabels[phase] + " " + done + " / " + total}
-            total={total}
-            done={done + failed}
-            failed={failed}
-          />
-        );
-      })}
-      {jobs?.applyingFolderRules && (
-        <span role="status">正在应用文件夹规则</span>
-      )}
-      {services?.state === "starting" && (
-        <span role="status">正在启动后台服务…</span>
-      )}
-      {services?.state === "failed" && (
+    <div
+      className="top-status"
+      role="region"
+      aria-label="后台状态"
+      data-state={state}
+      title={title}
+    >
+      {failed && (
         <details className="service-failure">
-          <summary>
-            后台服务启动失败：{services.error?.message ?? "未知错误"}
-          </summary>
-          {services.error && <code>{services.error.code}</code>}
+          <summary>后台服务启动失败</summary>
+          <div>
+            {services.error?.message ?? "未知错误"}{" "}
+            {services.error && <code>{services.error.code}</code>}
+          </div>
         </details>
       )}
-      {roots && (
-        <span className="status-roots">
-          在线根目录 {roots.filter((root) => root.online).length} /{" "}
-          {roots.length}
-        </span>
+      {jobs?.paused ? (
+        <>
+          <span role="status">已暂停</span>
+          <button
+            type="button"
+            aria-label="继续后台任务"
+            onClick={() =>
+              void commands.jobsSetPaused({ paused: false }).catch(report)
+            }
+          >
+            继续
+          </button>
+        </>
+      ) : state === "busy" ? (
+        <>
+          <svg className="status-dots" viewBox="0 0 20 20" aria-hidden="true">
+            {Array.from({ length: 8 }, (_, i) => (
+              <circle
+                key={i}
+                cx="10"
+                cy="3"
+                r="1.6"
+                fill="currentColor"
+                transform={"rotate(" + i * 45 + " 10 10)"}
+                opacity={(i + 1) / 8}
+              />
+            ))}
+          </svg>
+          <div className="status-phase" role="status">
+            <span>{current.label}</span>
+            {current.total !== undefined && (
+              <progress
+                aria-label={current.label}
+                max={current.total || 1}
+                value={current.done}
+              />
+            )}
+          </div>
+        </>
+      ) : (
+        state === "idle" &&
+        !offlineCount && (
+          <span className="idle-dot" role="img" aria-label={title} />
+        )
       )}
-    </footer>
+      {offlineCount > 0 && (
+        <span className="status-roots">离线 {offlineCount}</span>
+      )}
+    </div>
   );
 }

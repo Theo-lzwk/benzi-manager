@@ -6,6 +6,8 @@
   font-size: 14px;
 }
 .top-bar {
+  position: relative;
+  z-index: 4;
   flex: 0 0 62px;
   display: flex;
   align-items: center;
@@ -13,7 +15,6 @@
   gap: var(--space-16);
   padding: 0 24px;
   border-bottom: 1px solid var(--border);
-  background: var(--panel);
 }
 .brand {
   display: flex;
@@ -53,10 +54,12 @@
   min-height: 0;
 }
 .sidebar {
+  position: relative;
+  z-index: 3;
+  overflow: visible;
   width: 176px;
   flex: 0 0 176px;
   border-right: 1px solid var(--border);
-  background: var(--surface);
   padding: 12px 8px 8px;
   display: flex;
   flex-direction: column;
@@ -112,7 +115,8 @@
   padding-top: 8px;
   flex: none;
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 4px;
   margin-top: auto;
 }
 .sidebar-actions button {
@@ -175,37 +179,94 @@
   font-weight: 700;
   letter-spacing: 0.02em;
 }
-.status-bar {
-  font-variant-numeric: tabular-nums;
-  flex: 0 0 33px;
+.top-bar,
+.sidebar,
+.sidebar .sidebar-edge-toggle {
+  background: var(--glass-bg);
+  border-color: var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur)) saturate(140%);
+  box-shadow:
+    inset 0 1px var(--glass-highlight),
+    var(--glass-shadow);
+}
+.sidebar .sidebar-edge-toggle {
+  position: absolute;
+  top: 50%;
+  right: -14px;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 48px;
+  padding: 0;
+  justify-content: center;
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+  transition:
+    width 160ms,
+    right 160ms,
+    background-color 160ms;
+}
+.sidebar .sidebar-edge-toggle svg {
+  width: 13px;
+  height: 13px;
+}
+.sidebar .sidebar-edge-toggle:is(:hover, :focus-visible) {
+  width: 16px;
+  right: -16px;
+  background: var(--glass-bg-strong);
+  color: var(--accent-ink);
+  border-color: currentColor;
+}
+.top-status {
+  margin-left: auto;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 18px;
-  overflow-x: auto;
-  border-top: 1px solid var(--border);
-  padding: 0 22px;
-  background: var(--panel);
-  color: var(--text-dim);
-  font: 11px var(--font-mono);
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.top-status button {
+  min-height: 26px;
+  padding-inline: 8px;
+}
+.idle-dot {
+  width: 7px;
+  height: 7px;
+  margin: 7px;
+  border-radius: 50%;
+  background: var(--good);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--good) 10%, transparent);
+}
+.status-dots {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--accent-ink);
+  animation: turn 950ms linear infinite;
 }
 .status-phase {
   display: grid;
   gap: 3px;
+  min-width: 0;
+}
+.status-phase span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .status-phase progress {
   width: 100%;
-  min-width: 58px;
+  min-width: 0;
   height: 4px;
   accent-color: var(--accent);
 }
 .status-roots {
-  margin-inline-start: auto;
+  color: var(--warn);
+  font-weight: 600;
 }
 .service-failure {
-  order: -1;
+  position: relative;
   color: #b42318;
-  white-space: normal;
 }
 [data-theme="dark"] .service-failure {
   color: #ff8b8b;
@@ -213,10 +274,28 @@
 .service-failure summary {
   cursor: pointer;
 }
-.status-bar:has(.service-failure) {
-  flex-basis: auto;
-  min-height: 33px;
-  padding-block: 5px;
+.service-failure div {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(300px, 50vw);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  box-shadow: var(--glass-shadow);
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-dots {
+    animation: none;
+  }
+  .sidebar .sidebar-edge-toggle {
+    transition: none;
+  }
 }
 
 .database-banner {
@@ -268,11 +347,6 @@
   .top-bar {
     padding-inline: 10px;
   }
-  .status-bar {
-    gap: 10px;
-    padding-inline: 10px;
-  }
-  .status-roots,
   .version {
     display: none;
   }
