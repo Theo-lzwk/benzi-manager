@@ -8,8 +8,8 @@ fn official_comic_sources() {
         assert!(i.supported_kinds.contains(&WorkKind::Comic));
         assert_eq!(i.offline, i.id == "offline_eh");
         assert_eq!(i.allowed_hosts.is_empty(), i.offline);
-        assert_eq!(i.default_enabled, i.id != "hitomi");
-        assert_eq!(i.supports_search, i.id != "hitomi");
+        assert!(i.default_enabled);
+        assert!(i.supports_search);
         assert!(i.supports_direct_lookup);
     }
     assert_eq!(
@@ -111,6 +111,10 @@ fn chaika_search_and_matched_details() {
 #[test]
 fn hitomi_js_normalizes_tags_and_ids() {
     let p = find("hitomi").unwrap();
+    assert_eq!(
+        p.info().allowed_hosts,
+        ["ltn.gold-usergeneratedcontent.net"]
+    );
     let js = r#"var galleryinfo = {"id":"42","title":"Test","artists":[{"artist":"a"}],"groups":[{"group":"g"}],"parodys":[{"parody":"p"}],"characters":[{"character":"c"}],"language":"english","tags":[{"tag":"x","female":"1"},{"tag":"y","male":1},{"tag":"z"}],"files":[{},{}]};"#;
     for input in [
         "42",
@@ -142,4 +146,213 @@ fn hitomi_js_normalizes_tags_and_ids() {
     assert_eq!(p.check_response(404, ""), Err(NotFound));
     assert_eq!(p.metadata("42", "var galleryinfo = {;"), Err(ParseFailed));
     assert!(p.lookup("https://invalid.test/galleries/42.html").is_err());
+}
+
+#[test]
+fn sha256_vectors() {
+    for (text, expected) in [
+        (
+            "",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+        (
+            "中文",
+            "72726d8818f693066ceb69afa364218b692e62ea92b385782363780f47529c21",
+        ),
+        (
+            "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        ),
+    ] {
+        let digest = benzi_core::plugins::sha256(text.as_bytes());
+        assert_eq!(
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            expected
+        );
+    }
+}
+
+fn node(word: &str, offset: u64, length: i32, left: u64, right: u64) -> Vec<u8> {
+    let mut bytes = vec![0, 0, 0, 1, 0, 0, 0, 4];
+    bytes.extend_from_slice(&benzi_core::plugins::sha256(word.as_bytes())[..4]);
+    bytes.extend(1i32.to_be_bytes());
+    bytes.extend(offset.to_be_bytes());
+    bytes.extend(length.to_be_bytes());
+    bytes.extend(left.to_be_bytes());
+    bytes.extend(right.to_be_bytes());
+    bytes.resize(464, 0);
+    bytes
+}
+
+#[test]
+fn hitomi_tree_intersection_fallback_and_root_cache() {
+    let plugin = find("hitomi").unwrap();
+    for (q, expected) in [
+        ("ＡＬＰＨＡ！alpha x", vec![9, 5, 3]),
+        ("alpha beta missing", vec![5, 3]),
+        ("alpha beta gamma", vec![5, 3, 11, 9, 7]),
+        ("missing", vec![]),
+    ] {
+        let mut roots = 0;
+        let result = plugin
+            .search_candidates(q, &mut |req| {
+                let path = req
+                    .url
+                    .strip_prefix("https://ltn.gold-usergeneratedcontent.net/")
+                    .unwrap();
+                if path == "galleriesindex/version" {
+                    return Ok(b"23\n".to_vec());
+                }
+                if let Some(id) = path
+                    .strip_prefix("galleries/")
+                    .and_then(|p| p.strip_suffix(".js"))
+                {
+                    return Ok(format!(
+                        r#"var galleryinfo = {{"id":{id},"title":"test","language":"english"}};"#
+                    )
+                    .into_bytes());
+                }
+                assert_eq!(req.headers[0].0, "Range");
+                let range = req.headers[0].1.as_str();
+                let ids: &[i32] = match (path, range) {
+                    ("galleriesindex/galleries.23.index", "bytes=0-463") => {
+                        roots += 1;
+                        return Ok(node("gamma", 0, 8, 464, 928));
+                    }
+                    ("galleriesindex/galleries.23.index", "bytes=464-927") => {
+                        return Ok(node("alpha", 8, 24, 0, 0))
+                    }
+                    ("galleriesindex/galleries.23.index", "bytes=928-1391") => {
+                        return Ok(node("beta", 32, 16, 0, 0))
+                    }
+                    ("galleriesindex/galleries.23.data", "bytes=0-7") => &[1, 11],
+                    ("galleriesindex/galleries.23.data", "bytes=8-31") => &[5, 3, 9, 5, 9, -1],
+                    ("galleriesindex/galleries.23.data", "bytes=32-47") => &[3, 3, 7, 5],
+                    _ => panic!("意外分片 {path} {range}"),
+                };
+                Ok(ids.iter().flat_map(|id| id.to_be_bytes()).collect())
+            })
+            .unwrap();
+        assert_eq!(roots, 1);
+        assert_eq!(
+            result
+                .iter()
+                .map(|c| c.external_id.parse::<i32>().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for item in result {
+            assert_eq!(item.language.as_deref(), Some("english"));
+            assert_eq!(item.tags_preview, ["language:english"]);
+        }
+    }
+}
+
+#[test]
+fn hitomi_rejects_private_queries_and_malformed_index() {
+    let plugin = find("hitomi").unwrap();
+    for q in [
+        "C:/private/test",
+        "test.cbz",
+        "https://example.invalid",
+        "abc\n",
+        "0123456789abcdef0123456789abcdef",
+    ] {
+        assert_eq!(
+            plugin.search_candidates(q, &mut |_| panic!()),
+            Err(InvalidInput)
+        );
+    }
+    assert!(plugin
+        .search_candidates("a !", &mut |_| panic!())
+        .unwrap()
+        .is_empty());
+    for version in ["", "../123", "123456789012345678901234567890123", "１２"] {
+        assert_eq!(
+            plugin.search_candidates("alpha", &mut |_| Ok(version.as_bytes().to_vec())),
+            Err(ParseFailed)
+        );
+    }
+    let root = node("alpha", 0, 8, 0, 0);
+    for (index, value) in [(3, 17), (7, 33), (15, 2), (24, 255), (27, 3)] {
+        let mut broken = root.clone();
+        broken[index] = value;
+        assert_eq!(
+            plugin.search_candidates("alpha", &mut |r| Ok(if r.url.ends_with("version") {
+                vec![b'1']
+            } else {
+                broken.clone()
+            })),
+            Err(ParseFailed)
+        );
+    }
+    for broken in [
+        vec![0; 463],
+        node("alpha", u64::MAX, 8, 0, 0),
+        node("gamma", 0, 8, u64::MAX, 0),
+    ] {
+        assert_eq!(
+            plugin.search_candidates("alpha", &mut |r| Ok(if r.url.ends_with("version") {
+                vec![b'1']
+            } else {
+                broken.clone()
+            })),
+            Err(ParseFailed)
+        );
+    }
+}
+
+#[test]
+fn hitomi_caps_reads_skips_bad_galleries_and_propagates_cancel() {
+    let p = find("hitomi").unwrap();
+    for cancel in [false, true] {
+        let mut details = 0;
+        let result = p.search_candidates("alpha", &mut |r| {
+            if r.url.ends_with("version") {
+                return Ok(vec![b'1']);
+            }
+            if r.url.ends_with("index") {
+                return Ok(node("alpha", 100, 40008, 0, 0));
+            }
+            if r.url.ends_with("data") {
+                assert_eq!(r.headers, [("Range".into(), "bytes=100-40103".into())]);
+                return Ok(std::iter::once(10001i32)
+                    .chain(1..=10000)
+                    .flat_map(i32::to_be_bytes)
+                    .collect());
+            }
+            details += 1;
+            match details {
+                1 => Err(NotFound),
+                2 => Ok(vec![255]),
+                3 if cancel => Err(Cancelled),
+                _ => Ok(br#"var galleryinfo = {"title":"synthetic"};"#.to_vec()),
+            }
+        });
+        if cancel {
+            assert_eq!(result, Err(Cancelled));
+            assert_eq!(details, 3);
+        } else {
+            let rows = result.unwrap();
+            assert_eq!(details, 8);
+            assert_eq!(rows.len(), 6);
+            assert_eq!(rows[0].external_id, "9998");
+        }
+    }
+}
+#[test]
+fn text_search_rejects_invalid_utf8() {
+    assert_eq!(
+        find("chaika")
+            .unwrap()
+            .search_candidates("test", &mut |_| Ok(vec![255])),
+        Err(ParseFailed)
+    );
 }
