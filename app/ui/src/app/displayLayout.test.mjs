@@ -94,10 +94,10 @@ test("仅注音词占上方空间，阅读器的标题、页名和页码基线�
   );
 });
 
-function checkStyles(html, check) {
+function checkStyles(html, check, stylesheet = styles) {
   const { document, getComputedStyle } = globalThis;
   const sheet = document.createElement("style");
-  sheet.textContent = styles;
+  sheet.textContent = stylesheet;
   const fixture = document.createElement("div");
   fixture.innerHTML = html;
   document.head.append(sheet);
@@ -217,23 +217,30 @@ test.each(["dark", "light"])(
         root.dataset.surface = surface;
         for (const applied of ["true", "false"]) {
           root.dataset.nativeBackdrop = applied;
-          checkStyles('<div class="app-frame"></div>', (style) => {
-            const html = getComputedStyle(root);
-            const body = getComputedStyle(document.body);
-            const frame = style(".app-frame");
-            if (surface === "solid") {
-              for (const layer of [html, body, frame])
-                expect(layer.background).toBe(html.getPropertyValue("--bg"));
-            } else if (surface !== "gradient" && applied === "true") {
-              expect(html.getPropertyValue("--glass-bg")).toContain(
-                theme === "dark" ? "46%" : "40%",
+          checkStyles(
+            '<div class="app-frame"><dialog class="viewer" open></dialog></div>',
+            (style) => {
+              const html = getComputedStyle(root);
+              const body = getComputedStyle(document.body);
+              const frame = style(".app-frame");
+              expect(style(".viewer").background).toBe(
+                html.getPropertyValue("--reader-bg"),
               );
-              for (const layer of [html, body, frame])
-                expect(layer.background).toBe("transparent");
-            } else {
-              expect(body.background).not.toBe("transparent");
-            }
-          });
+              if (surface === "solid") {
+                for (const layer of [html, body, frame])
+                  expect(layer.background).toBe(html.getPropertyValue("--bg"));
+              } else if (surface !== "gradient" && applied === "true") {
+                expect(html.getPropertyValue("--glass-bg")).toContain(
+                  theme === "dark" ? "46%" : "40%",
+                );
+                for (const layer of [html, body, frame])
+                  expect(layer.background).toBe("transparent");
+              } else {
+                expect(body.background).toContain("radial-gradient(");
+              }
+            },
+            styles + viewerStyles,
+          );
         }
       }
     } finally {
