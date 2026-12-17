@@ -3,6 +3,7 @@
 # 用法：review/tools/codex-dispatch.sh -t T-P2-050 -m gpt-6.3-astra [-e medium] [-r 1] [-w 工作目录] [-x 附加说明]
 #        [-k impl|review]        impl（默认）= 实现；review = Codex 自审（S001 §8/§10，D1.12 起统一用 gpt-6.2-sol/high）
 #        [-s 型号[/档位]]         实现提交成功后，自动用这个型号接着跑一轮自审（档位默认 high，推荐 -s gpt-6.2-sol/high）
+#        [-S all|ui|rust]        改动范围（默认 all）；ui 跳过 cargo 镜像与预取，rust 跳过 pnpm 预取
 #        [-R 会话id]              续接被额度上限打断的那次运行（codex exec resume），工作区保留半截改动，不要求干净
 #                                 （codex-retry.sh 自动使用；会话 id 记在上一次日志的 meta.txt 的 thread= 行）
 # 日志：$BENZI_DATA_DIR/codex-runs/<任务>-r<轮次>[-review]-<时间戳>/{prompt.md,events.jsonl,stderr.log,last-message.md,commit-msg.txt,meta.txt}
@@ -14,17 +15,18 @@
 #   运行后：本脚本执行 git add -A，检查暂存区没有禁止的路径，再以 Codex 的提交信息提交（不推送）。
 set -euo pipefail
 
-usage() { echo "用法: $0 -t <任务编号> -m <型号> [-e 推理档位] [-r 轮次] [-w 工作目录] [-x 附加说明] [-k impl|review] [-s 自审型号[/档位]]" >&2; exit 2; }
+usage() { echo "用法: $0 -t <任务编号> -m <型号> [-e 推理档位] [-r 轮次] [-w 工作目录] [-x 附加说明] [-k impl|review] [-s 自审型号[/档位]] [-S all|ui|rust]" >&2; exit 2; }
 die() { echo "$*" >&2; exit 1; }
 
-TASK="" MODEL="" EFFORT="medium" ROUND="1" WORKDIR="" EXTRA="" KIND="impl" SELFREVIEW="" RESUME=""
-while getopts "t:m:e:r:w:x:k:s:R:" o; do
+TASK="" MODEL="" EFFORT="medium" ROUND="1" WORKDIR="" EXTRA="" KIND="impl" SELFREVIEW="" RESUME="" SCOPE="all"
+while getopts "t:m:e:r:w:x:k:s:R:S:" o; do
   case "$o" in
     t) TASK="$OPTARG" ;; m) MODEL="$OPTARG" ;; e) EFFORT="$OPTARG" ;;
     r) ROUND="$OPTARG" ;; w) WORKDIR="$OPTARG" ;; x) EXTRA="$OPTARG" ;;
-    k) KIND="$OPTARG" ;; s) SELFREVIEW="$OPTARG" ;; R) RESUME="$OPTARG" ;; *) usage ;;
+    k) KIND="$OPTARG" ;; s) SELFREVIEW="$OPTARG" ;; R) RESUME="$OPTARG" ;; S) SCOPE="$OPTARG" ;; *) usage ;;
   esac
 done
+case "$SCOPE" in all|ui|rust) ;; *) die "不允许的 -S: $SCOPE（all、ui 或 rust）" ;; esac
 [[ -z "$RESUME" || "$RESUME" =~ ^[0-9a-f-]{36}$ ]] || die "-R 需要会话 id（UUID）: $RESUME"
 [[ -n "$TASK" && -n "$MODEL" ]] || usage
 case "$KIND" in impl|review) ;; *) die "不允许的 -k: $KIND（impl 或 review）" ;; esac
@@ -89,22 +91,26 @@ export COREPACK_HOME="$WDATA\\cache\\corepack"
 mkdir -p "$DATA/cache/pnpm-store" "$DATA/cache/corepack"
 
 # 沙箱账户无法建立 Schannel TLS 连接，cargo 改走本机的 crates.io 镜像（crates-mirror.py，在沙箱外运行）。
-# 每个任务独立的端口和 CARGO_HOME，并行任务互不干扰。
-MIRROR_PORT=$((18700 + $(printf '%s' "$TASK" | cksum | cut -d' ' -f1) % 200))
-CH="$DATA/cache/cargo-home/$TASK"
-mkdir -p "$CH" "$DATA/cache/crates-mirror"
-printf '[source.crates-io]\nreplace-with = "benzi-mirror"\n\n[source.benzi-mirror]\nregistry = "sparse+http://127.0.0.1:%s/"\n' "$MIRROR_PORT" > "$CH/config.toml"
-export CARGO_HOME="$(cygpath -w "$CH")"
-python "$(cygpath -w "$ROOT/review/tools/crates-mirror.py")" "$MIRROR_PORT" "$WDATA\\cache\\crates-mirror" > "$LOG/crates-mirror.log" 2>&1 &
-MIRROR_PID=$!
-trap 'kill "$MIRROR_PID" 2>/dev/null || true' EXIT
-for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$MIRROR_PORT/config.json" && break; sleep 0.5; done
+# 每个任务独立的端口和 CARGO_HOME，并行任务互不干扰。纯前端任务（-S ui）跳过镜像与 cargo 预取。
+MIRROR_PID=""
+MIRROR_PORT=""
+if [[ "$SCOPE" != "ui" ]]; then
+  MIRROR_PORT=$((18700 + $(printf '%s' "$TASK" | cksum | cut -d' ' -f1) % 200))
+  CH="$DATA/cache/cargo-home/$TASK"
+  mkdir -p "$CH" "$DATA/cache/crates-mirror"
+  printf '[source.crates-io]\nreplace-with = "benzi-mirror"\n\n[source.benzi-mirror]\nregistry = "sparse+http://127.0.0.1:%s/"\n' "$MIRROR_PORT" > "$CH/config.toml"
+  export CARGO_HOME="$(cygpath -w "$CH")"
+  python "$(cygpath -w "$ROOT/review/tools/crates-mirror.py")" "$MIRROR_PORT" "$WDATA\\cache\\crates-mirror" > "$LOG/crates-mirror.log" 2>&1 &
+  MIRROR_PID=$!
+  trap '[[ -n "$MIRROR_PID" ]] && kill "$MIRROR_PID" 2>/dev/null || true' EXIT
+  for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$MIRROR_PORT/config.json" && break; sleep 0.5; done
 
-# 在沙箱外预取依赖：沙箱里经镜像拉索引很慢、pnpm 无法安装，先在这里准备好（失败不阻塞，写进日志）
-if [[ -f "$WORKDIR/app/Cargo.lock" ]]; then
-  ( cd "$WORKDIR/app" && cargo fetch --locked ) > "$LOG/prefetch-cargo.log" 2>&1 || echo "cargo fetch 失败，见 prefetch-cargo.log" >&2
+  # 在沙箱外预取依赖：沙箱里经镜像拉索引很慢，先在这里准备好（失败不阻塞，写进日志）
+  if [[ -f "$WORKDIR/app/Cargo.lock" ]]; then
+    ( cd "$WORKDIR/app" && cargo fetch --locked ) > "$LOG/prefetch-cargo.log" 2>&1 || echo "cargo fetch 失败，见 prefetch-cargo.log" >&2
+  fi
 fi
-if [[ -f "$WORKDIR/app/ui/package.json" ]]; then
+if [[ "$SCOPE" != "rust" && -f "$WORKDIR/app/ui/package.json" ]]; then
   ( cd "$WORKDIR/app" && pnpm -C ui install --frozen-lockfile ) > "$LOG/prefetch-pnpm.log" 2>&1 || echo "pnpm install 失败，见 prefetch-pnpm.log" >&2
 fi
 
@@ -120,8 +126,9 @@ COMMON_ENV="$(cat <<EOF
 - **.git 目录在沙箱里是只读的**：可以用 git status / diff / log / ls-files / check-ignore 等只读命令，
   但不要执行 git init / remote / fetch / add / commit / checkout / switch / branch / reset 等写操作（会因权限失败）。
 - 分支已由总工程师准备好，当前分支：${BRANCH}。
-- CARGO_HOME（${CARGO_HOME}）和 pnpm 存储目录已指向数据目录下（可写），依赖已在沙箱外预取。不要安装新的 Rust 工具链。
-- cargo 的 crates.io 已替换为本机镜像（http://127.0.0.1:${MIRROR_PORT}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，
+- 改动范围（S001 D1.15）：本次 `-S ${SCOPE}`。**只跑与本任务改动直接相关的检查与测试**（纯前端跳过全部 cargo；局部后端只跑受影响 crate 与测试过滤词，跳过无关的 pnpm 或全工作区测试）；全量回归由总工程师发版前在 main 统一运行。
+- CARGO_HOME（${CARGO_HOME:-未启用}）和 pnpm 存储目录已指向数据目录下（可写），相关依赖已在沙箱外预取。不要安装新的 Rust 工具链。
+- 若启用了 Rust 镜像，cargo 的 crates.io 已替换为本机镜像（http://127.0.0.1:${MIRROR_PORT:-0}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，
   **不要**修改 CARGO_HOME/config.toml，也不要自己写下载脚本绕过；Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。
 - 不要同时运行多个 cargo 命令（会互相等待包缓存锁），依次执行。
 
@@ -278,9 +285,9 @@ fi
 # 实现提交成功后自动接一轮自审（exec 不会触发 EXIT trap，先手动停掉镜像，自审那次会重新启动）
 # 续接时 Codex 可能发现上次其实已经做完并提交（额度只卡在最后一条消息），这时没有新改动，也照样接自审
 if [[ "$KIND" == "impl" && -n "$SELFREVIEW" && $RC -eq 0 && ( "$COMMIT" == 已提交* || ( -n "$RESUME" && "$COMMIT" == "没有可提交的改动" ) ) ]]; then
-  kill "$MIRROR_PID" 2>/dev/null || true; trap - EXIT; sleep 1
+  [[ -n "$MIRROR_PID" ]] && kill "$MIRROR_PID" 2>/dev/null || true; trap - EXIT; sleep 1
   SR_MODEL="${SELFREVIEW%%/*}"; SR_EFFORT="high"; [[ "$SELFREVIEW" == */* ]] && SR_EFFORT="${SELFREVIEW#*/}"
   echo; echo "===== 接着自审：$SR_MODEL / $SR_EFFORT ====="
-  exec "$BASH" "$ROOT/review/tools/codex-dispatch.sh" -t "$TASK" -m "$SR_MODEL" -e "$SR_EFFORT" -r "$ROUND" -w "$WORKDIR" -k review
+  exec "$BASH" "$ROOT/review/tools/codex-dispatch.sh" -t "$TASK" -m "$SR_MODEL" -e "$SR_EFFORT" -r "$ROUND" -w "$WORKDIR" -k review -S "$SCOPE"
 fi
 exit "$RC"
