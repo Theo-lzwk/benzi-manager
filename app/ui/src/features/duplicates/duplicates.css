@@ -76,7 +76,11 @@
   padding: 16px;
   gap: 12px;
 }
-.comparison [aria-pressed="true"] {
+.comparison [role="group"] {
+  display: flex;
+  gap: 2px;
+}
+.comparison button.icon-action[aria-pressed="true"] {
   background: var(--accent);
   color: var(--on-accent);
 }

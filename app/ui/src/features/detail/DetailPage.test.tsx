@@ -134,6 +134,13 @@ test("详情翻看默认三行，展开和切换版本，变化通知移除版�
   fireEvent.change(select, { target: { value: "3" } });
   await page.findByRole("button", { name: "打开第 20 页" });
   const menu = page.getByRole("button", { name: "更多" });
+  expect(menu.title).toBe("更多");
+  expect(menu.querySelector("svg")?.dataset.icon).toBe("moreVertical");
+  expect(page.getByRole("button", { name: "返回" }).title).toBe("返回");
+  expect(
+    page.getByRole("button", { name: "返回" }).querySelector("svg")?.dataset
+      .icon,
+  ).toBe("previous");
   fireEvent.click(menu);
   const reveal = screen.getByRole("menuitem", { name: "在资源管理器中显示" });
   fireEvent.keyDown(reveal, { key: "Escape" });

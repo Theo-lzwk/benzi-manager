@@ -26,6 +26,16 @@ const paths = {
   offline:
     "M3 3l18 18 M8 8l-3 3a4 4 0 0 0 6 6l2-2 M11 7l2-2a4 4 0 0 1 6 6l-3 3",
   alert: "M12 3l10 17H2z M12 9v4 M12 16v1",
+  moreVertical:
+    "M11.4 5a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0 M11.4 12a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0 M11.4 19a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0",
+  refresh:
+    "M20 9a8.5 8.5 0 0 0-15-2L3 10m0-6v6h6 M4 15a8.5 8.5 0 0 0 15 2l2-3m0 6v-6h-6",
+  trash: "M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7",
+  arrowUp: "M12 20V4 M5 11l7-7 7 7",
+  arrowDown: "M12 4v16 M5 13l7 7 7-7",
+  gridSmall: "M3 3h18v18H3z M9 3v18 M15 3v18 M3 9h18 M3 15h18",
+  gridMedium: "M3 3h18v18H3z M12 3v18 M3 12h18",
+  gridLarge: "M3 3h18v18H3z",
   close: "M5 5l14 14 M19 5L5 19",
   minus: "M5 12h14",
   rotate: "M20 10A8 8 0 1 0 20 15 M20 4v6h-6",
@@ -57,6 +67,7 @@ export function Icon({
   return (
     <svg
       aria-hidden="true"
+      data-icon={name}
       width="18"
       height="18"
       viewBox="0 0 24 24"

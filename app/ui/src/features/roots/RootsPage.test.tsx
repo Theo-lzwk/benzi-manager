@@ -14,14 +14,32 @@ import { RootsPage } from "./RootsPage";
 const path = "Z:\\" + "合成路径\\".repeat(60) + "合成根目录";
 const root = { id: 1, displayName: "合成根目录" };
 
-function renderRoots(report = vi.fn()) {
+function renderRoots(report = vi.fn(), withRoot = false) {
   const reload = vi.fn();
   render(
     <FeedbackContext.Provider
       value={{ report, notify: () => {}, mountToasts: () => () => {} }}
     >
       <RootsPage
-        roots={[]}
+        roots={
+          withRoot
+            ? [
+                {
+                  ...root,
+                  volumeId: 1,
+                  path,
+                  lastKnownPath: path,
+                  online: true,
+                  enabled: true,
+                  editionCount: 0,
+                  missingCount: 0,
+                  lastFullScanAt: null,
+                  lastCheckAt: null,
+                  scanning: false,
+                },
+              ]
+            : []
+        }
         scanning={new Set()}
         reload={reload}
         removed={() => {}}
@@ -62,6 +80,20 @@ test.each(["添加你的第一个资料库文件夹", "浏览…"])(
   },
 );
 
+test("根目录垃圾桶打开删除记录确认框", async () => {
+  const invoke = vi.fn();
+  mockIPC(invoke);
+  renderRoots(vi.fn(), true);
+  const button = screen.getByRole("button", { name: "删除" });
+  expect(button.title).toBe("删除记录");
+  expect(button.querySelector("svg")?.dataset.icon).toBe("trash");
+  fireEvent.click(button);
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "删除记录" })),
+  );
+  expect(invoke).toHaveBeenCalledWith("roots_remove", { args: { rootId: 1 } });
+});
 test("取消选择不添加文件夹，也保留原先输入的路径", async () => {
   const invoke = vi.fn(() => null);
   mockIPC(invoke);

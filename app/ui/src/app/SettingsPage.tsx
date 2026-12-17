@@ -1,10 +1,11 @@
 import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
 import { SettingsSearch } from "./SettingsSearch";
-import { useCallback, useId, useState } from "react";
+import { useId, useState } from "react";
 import { displayPath } from "../components/displays";
 import { ConfirmDialog, errorMessage } from "../components/Feedback";
 import {
   SettingsGroup,
+  SettingsSubgroup,
   SettingsRow,
   SettingsSwitch,
 } from "../components/SettingsCards";
@@ -24,7 +25,8 @@ import {
 } from "../state/uiPrefs";
 import { useResource } from "../state/useResource";
 import { BackupSettingsGroup } from "./BackupSettingsGroup";
-import { createPortal } from "react-dom";
+import { Icon } from "../components/Icon";
+
 import type { PluginsStateDto } from "../ipc";
 import { OfflinePacksGroup } from "./OfflinePacksGroup";
 import { OnlineSettingsGroup } from "./OnlineSettingsGroup";
@@ -83,6 +85,7 @@ function PrefSwitch({
 }: {
   name:
     | "diag.perfEnabled"
+    | "settings.treeStyle"
     | "ads.confirmDelete"
     | "duplicates.confirmDelete"
     | "display.fullTitles"
@@ -118,8 +121,9 @@ export function SettingsPage({
   const gloss = useResource(commands.glossSettingsGet);
   const [seconds, setSeconds] = usePreloadSeconds();
   const [enabled, setEnabled] = useUiPref("display.katakanaGloss");
+  const [treeStyle] = useUiPref("settings.treeStyle");
   const [busy, setBusy] = useState(false);
-  const source = gloss.value?.source ?? "dictionary";
+  const source = gloss.value?.source ?? "google";
   async function saveGloss(on: boolean, next: GlossSource) {
     setBusy(true);
     try {
@@ -166,28 +170,35 @@ export function SettingsPage({
   }
   const logs = (
     <>
-      <PrefSwitch
-        name="diag.perfEnabled"
-        label="本地性能诊断"
-        description="仅在本地内存统计耗时与缓存命中，不含标题、路径或文件名，默认关闭。"
-      />
-      <SettingsRow
-        title="性能统计"
-        description="摘要仅包含匿名统计和运行环境信息。"
+      <SettingsSubgroup
+        id="perf"
+        summary="本地性能诊断"
+        parent={
+          <PrefSwitch
+            name="diag.perfEnabled"
+            label="本地性能诊断"
+            description="仅在本地内存统计耗时与缓存命中，不含标题、路径或文件名，默认关闭。"
+          />
+        }
       >
-        <button type="button" onClick={copySummary}>
-          复制匿名性能摘要
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            resetPerfStats();
-            notify("已重置性能统计");
-          }}
+        <SettingsRow
+          title="性能统计"
+          description="摘要仅包含匿名统计和运行环境信息。"
         >
-          重置统计
-        </button>
-      </SettingsRow>
+          <button type="button" onClick={copySummary}>
+            复制匿名性能摘要
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetPerfStats();
+              notify("已重置性能统计");
+            }}
+          >
+            重置统计
+          </button>
+        </SettingsRow>
+      </SettingsSubgroup>
       <SettingsRow
         title="日志文件夹"
         description={
@@ -209,7 +220,7 @@ export function SettingsPage({
   );
 
   return (
-    <section className="content-page settings-page">
+    <section data-tree-style={treeStyle} className="content-page settings-page">
       <SettingsSearch>
         <SettingsGroup
           id="general"
@@ -229,6 +240,11 @@ export function SettingsPage({
             description="选择关闭主窗口后的操作"
             labels={closeActionLabels}
           />
+          <PrefSwitch
+            name="settings.treeStyle"
+            label="分组引导线缩进"
+            description="子设置项缩进并显示左侧细引导线，关闭则使用紧凑平铺布局"
+          />{" "}
         </SettingsGroup>
         <SettingsGroup
           id="library"
@@ -291,61 +307,68 @@ export function SettingsPage({
             label="搜索包括关联原作"
             description="例如搜『明日方舟』也会找到 Arknights、アークナイツ、Arknights: Endfield，以及你给标签加的其他名字。"
           />
-          <SettingsRow
-            keywords="注音 Google"
-            pref="display.katakanaGloss"
-            title="片假名终结者"
-            description="在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。"
-          >
-            {gloss.error ? (
-              <button type="button" onClick={gloss.reload}>
-                重试读取注音设置
-              </button>
-            ) : (
-              <SettingsSwitch
-                label="片假名终结者"
-                checked={enabled === "true"}
-                disabled={!gloss.value || busy}
-                onChange={(on) => void saveGloss(on, source)}
-              />
-            )}
-          </SettingsRow>
-          <SettingsRow
-            keywords="片假名"
-            title="注音来源"
-            description={
-              source === "google"
-                ? "只把标题里的片假名词发给 Google 翻译，查过的词保存在本机，不会重复发送。没有网络时改用本地词典。"
-                : "使用本机的 JMdict 词典。"
+          <SettingsSubgroup
+            id="gloss"
+            summary="片假名终结者"
+            parent={
+              <SettingsRow
+                keywords="注音 Google"
+                pref="display.katakanaGloss"
+                title="片假名终结者"
+                description="在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。"
+              >
+                {gloss.error ? (
+                  <button type="button" onClick={gloss.reload}>
+                    重试读取注音设置
+                  </button>
+                ) : (
+                  <SettingsSwitch
+                    label="片假名终结者"
+                    checked={enabled === "true"}
+                    disabled={!gloss.value || busy}
+                    onChange={(on) => void saveGloss(on, source)}
+                  />
+                )}
+              </SettingsRow>
             }
           >
-            <select
-              aria-label="注音来源"
-              disabled={!gloss.value || busy || enabled !== "true"}
-              value={source}
-              onChange={(e) =>
-                void saveGloss(
-                  true,
-                  e.target.value === "google" ? "google" : "dictionary",
-                )
+            <SettingsRow
+              keywords="片假名"
+              title="注音来源"
+              description={
+                source === "google"
+                  ? "只把标题里的片假名词发给 Google 翻译，查过的词保存在本机，不会重复发送。没有网络时改用本地词典。"
+                  : "使用本机的 JMdict 词典。"
               }
             >
-              <option value="dictionary">本地词典（离线）</option>
-              <option value="google">Google 翻译（联网）</option>
-            </select>
-          </SettingsRow>
-          <SettingsRow
-            title="注音缓存"
-            description="清除后，再次使用 Google 翻译时会重新查询。"
-          >
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void clearGloss()}
+              <select
+                aria-label="注音来源"
+                disabled={!gloss.value || busy || enabled !== "true"}
+                value={source}
+                onChange={(e) =>
+                  void saveGloss(
+                    true,
+                    e.target.value === "google" ? "google" : "dictionary",
+                  )
+                }
+              >
+                <option value="dictionary">本地词典（离线）</option>
+                <option value="google">Google 翻译（联网）</option>
+              </select>
+            </SettingsRow>
+            <SettingsRow
+              title="注音缓存"
+              description="清除后，再次使用 Google 翻译时会重新查询。"
             >
-              清除注音缓存
-            </button>
-          </SettingsRow>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void clearGloss()}
+              >
+                清除注音缓存
+              </button>
+            </SettingsRow>
+          </SettingsSubgroup>
           <SettingsRow
             title="列表列"
             description="恢复资料库列表的默认列和顺序"
@@ -511,29 +534,22 @@ export function SettingsPage({
   );
 }
 
-// 将来源控件挂到原有在线标签折叠面板，沿用它的搜索、展开状态和总开关。
 function OnlinePermissions() {
   const resource = useResource(commands.pluginsList);
-  const [panel, setPanel] = useState<Element | null>(null);
-  const attach = useCallback((node: HTMLDivElement | null) => {
-    setPanel(node?.querySelector(".settings-group-body") ?? null);
-  }, []);
   return (
-    <div className="online-permissions" ref={attach}>
-      <OnlineSettingsGroup />
-      {panel &&
-        createPortal(
-          resource.value ? (
-            <PluginEditor
-              initial={resource.value}
-              onSave={(saved) => resource.update(() => saved)}
-            />
-          ) : resource.error ? (
-            <button onClick={resource.reload}>重试读取来源</button>
-          ) : null,
-          panel,
-        )}
-    </div>
+    <OnlineSettingsGroup>
+      {(onlineEnabled) =>
+        resource.value ? (
+          <PluginEditor
+            initial={resource.value}
+            onlineEnabled={onlineEnabled}
+            onSave={(saved) => resource.update(() => saved)}
+          />
+        ) : resource.error ? (
+          <button onClick={resource.reload}>重试读取来源</button>
+        ) : null
+      }
+    </OnlineSettingsGroup>
   );
 }
 
@@ -556,9 +572,11 @@ function validProxy(value: string) {
 }
 function PluginEditor({
   initial,
+  onlineEnabled,
   onSave,
 }: {
   initial: PluginsStateDto;
+  onlineEnabled: boolean | undefined;
   onSave: (state: PluginsStateDto) => void;
 }) {
   const [sources, setSources] = useState(initial.plugins);
@@ -605,7 +623,7 @@ function PluginEditor({
   return (
     <fieldset className="plugin-editor" disabled={busy}>
       <legend>来源权限与优先级</legend>
-      <p className="plugin-offline">已关闭联网，不会向任何来源发请求</p>
+      {onlineEnabled === false && <p>已关闭联网，不会向任何来源发请求</p>}
       {sources.map((p, i) => (
         <SettingsRow
           key={p.id}
@@ -636,19 +654,23 @@ function PluginEditor({
           />
           <button
             type="button"
+            className="icon-action"
             aria-label={"上移 " + p.name}
+            title={"上移 " + p.name}
             disabled={i === 0}
             onClick={() => move(i, -1)}
           >
-            上移
+            <Icon name="arrowUp" />
           </button>
           <button
             type="button"
+            className="icon-action"
             aria-label={"下移 " + p.name}
+            title={"下移 " + p.name}
             disabled={i === sources.length - 1}
             onClick={() => move(i, 1)}
           >
-            下移
+            <Icon name="arrowDown" />
           </button>
         </SettingsRow>
       ))}

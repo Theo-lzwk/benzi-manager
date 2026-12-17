@@ -73,6 +73,7 @@ afterEach(() => {
 });
 
 const fields = [
+  ["settings.treeStyle", "分组引导线缩进", null, "false"],
   ["diag.perfEnabled", "本地性能诊断", null, "true"],
   ["theme", "主题", "浅色", "light"],
   ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
@@ -184,14 +185,19 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   ]);
 });
 
-test("注音来源默认离线，开启后可选 Google，显示说明并清缓存", async () => {
-  const { invoke } = mount();
-  await screen.findByRole("heading", { name: "日志" });
+test("注音来源兜底为 Google，保留已保存的离线来源并支持切换和清缓存", async () => {
+  let resolve!: (value: GlossSettings) => void;
+  const pending = new Promise<GlossSettings>((done) => {
+    resolve = done;
+  });
+  const { invoke } = mount(undefined, undefined, () => pending);
   const select = screen.getByRole<HTMLSelectElement>("combobox", {
     name: "注音来源",
   });
-  expect(select.value).toBe("dictionary");
+  expect(select.value).toBe("google");
   expect(select.disabled).toBe(true);
+  resolve({ enabled: false, source: "dictionary" });
+  await waitFor(() => expect(select.value).toBe("dictionary"));
   const toggle = screen.getByRole("switch", { name: "片假名终结者" });
   fireEvent.click(toggle);
   await waitFor(() => expect(select.disabled).toBe(false));
@@ -478,6 +484,11 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   localStorage.setItem("unrelated", "preserved");
   const { invoke, onReset } = mount();
   await screen.findByRole("heading", { name: "日志" });
+  const page = document.querySelector(".settings-page")!;
+  expect(page.getAttribute("data-tree-style")).toBe("true");
+  fireEvent.click(screen.getByRole("switch", { name: "分组引导线缩进" }));
+  expect(page.getAttribute("data-tree-style")).toBe("false");
+  expect(localStorage.getItem("benzi.ui.settings.treeStyle")).toBe("false");
   click("恢复默认列");
   expect(
     JSON.parse(localStorage.getItem("benzi.ui.listColumns") ?? "null"),
@@ -489,6 +500,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   click("恢复界面偏好默认值");
   click("恢复默认值");
   expect(onReset).toHaveBeenCalledOnce();
+  expect(page.getAttribute("data-tree-style")).toBe("true");
   expect(Object.keys(localStorage).sort()).toEqual(["benzi.ui", "unrelated"]);
   expect(
     within(
@@ -527,6 +539,64 @@ test("数字编辑仅提交合法值，回车后失焦不重复提交", async ()
   enter("1 颗心对应分数");
   expect(screen.getByRole("alert").textContent).toContain("0.5");
   expect(set).toHaveBeenCalledTimes(1);
+});
+
+test("四个子设置独立折叠，搜索临时展开并保留匹配行和父项", async () => {
+  const { unmount } = mount();
+  await screen.findByRole("switch", { name: "自动识别广告页" });
+  const parents = [
+    "片假名终结者",
+    "自动识别广告页",
+    "允许在线查找标签",
+    "本地性能诊断",
+  ];
+  const toggles = parents.map((name) =>
+    screen.getByRole("button", { name: "展开或收起" + name + "子设置" }),
+  );
+  for (const button of toggles) {
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(button);
+    expect(
+      document.getElementById(button.getAttribute("aria-controls")!)?.hidden,
+    ).toBe(true);
+  }
+  for (const button of toggles) {
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(button);
+  }
+  click("资料库显示");
+  const search = (value: string) =>
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  search("注音缓存");
+  expect(toggles[0].getAttribute("aria-expanded")).toBe("true");
+  screen.getByRole("switch", { name: "片假名终结者" });
+  screen.getByRole("button", { name: "清除注音缓存" });
+  expect(screen.queryByRole("combobox", { name: "注音来源" })).toBeNull();
+  search("片假名终结者");
+  screen.getByRole("combobox", { name: "注音来源" });
+  search("显示更多");
+  expect(toggles[1].getAttribute("aria-expanded")).toBe("true");
+  screen.getByRole("switch", { name: "自动识别广告页" });
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "显示更多" })
+      .disabled,
+  ).toBe(true);
+  expect(screen.queryByRole("button", { name: "检查全部作品" })).toBeNull();
+  search("");
+  expect(toggles[0].getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("switch", { name: "片假名终结者" })).toBeNull();
+  unmount();
+  mount();
+  await screen.findByRole("switch", { name: "自动识别广告页" });
+  click("资料库显示");
+  for (const name of parents) {
+    const button = screen.getByRole("button", {
+      name: "展开或收起" + name + "子设置",
+    });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  }
 });
 
 test("设置搜索聚焦、匹配名称说明和选项、全半角关键词、空状态与清空", async () => {
@@ -662,12 +732,38 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
       ),
     ).toBeTruthy();
   }
+  const search = (value: string) =>
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  click("展开或收起允许在线查找标签子设置");
+  expect(screen.queryByRole("group", { name: "来源权限与优先级" })).toBeNull();
+  search("上移 Hitomi");
+  screen.getByRole("group", { name: "来源权限与优先级" });
+  expect(screen.queryByRole("combobox", { name: "内容标签上限" })).toBeNull();
+  search("来源权限");
+  screen.getByRole("group", { name: "来源权限与优先级" });
+  screen.getByRole("switch", { name: "允许在线查找标签" });
+  search("内容标签上限");
+  expect(screen.queryByRole("group", { name: "来源权限与优先级" })).toBeNull();
+  expect(
+    screen.getByRole<HTMLSelectElement>("combobox", { name: "内容标签上限" })
+      .disabled,
+  ).toBe(true);
+  search("");
+  click("展开或收起允许在线查找标签子设置");
   const group = within(screen.getByRole("group", { name: "来源权限与优先级" }));
   expect(
     group.getAllByRole("switch").map((s) => s.getAttribute("aria-checked")),
   ).toEqual(["true", "true", "false", "true"]);
   expect(group.getByText(/仅本地查询/)).toBeTruthy();
   fireEvent.click(group.getByRole("switch", { name: "Hitomi" }));
+  for (const [name, icon] of [
+    ["上移 Hitomi", "arrowUp"],
+    ["下移 E-Hentai", "arrowDown"],
+  ]) {
+    expect(
+      screen.getByRole("button", { name }).querySelector("svg")?.dataset.icon,
+    ).toBe(icon);
+  }
   click("上移 Hitomi");
   click("下移 E-Hentai");
   change("请求超时（秒）", "61");
@@ -697,4 +793,13 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
       proxyUrl: "http://localhost:8123",
     },
   });
+  fireEvent.click(screen.getByRole("switch", { name: "允许在线查找标签" }));
+  await waitFor(() =>
+    expect(screen.queryByText("已关闭联网，不会向任何来源发请求")).toBeNull(),
+  );
+  search("已关闭联网");
+  expect(screen.queryByRole("group", { name: "来源权限与优先级" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe(
+    "没有找到「已关闭联网」相关的设置",
+  );
 });

@@ -45,7 +45,7 @@
 }
 :where(.settings-page)
   .settings-results
-  .settings-field[data-matched-options]::after {
+  .settings-field-control[data-matched-options]::after {
   content: attr(data-matched-options);
   font-size: 13px;
   padding: 3px 6px;
@@ -206,9 +206,6 @@
   margin-top: 4px;
 }
 
-.online-permissions {
-  display: contents;
-}
 .plugin-editor {
   min-width: 0;
   border: 0;
@@ -241,9 +238,54 @@
   gap: var(--space-12);
   padding-top: var(--space-12);
 }
-.settings-group-body:has(
-    > .settings-field:first-child [role="switch"][aria-checked="true"]
-  )
-  .plugin-offline {
-  display: none;
+.settings-parent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-right: 8px;
+}
+.settings-sublist {
+  margin: 8px 0 0 16px;
+}
+.settings-group-body > .settings-subgroup:not(:first-child),
+.settings-group-body > .settings-subgroup + .settings-field {
+  margin-top: 12px;
+}
+
+/* 每行只画到自身折点。有后续可见行时才继续向下连接。 */
+.settings-page[data-tree-style="true"] {
+  .settings-group-body {
+    padding-left: 54px;
+  }
+  .settings-sublist {
+    margin-left: 32px;
+    margin-top: 12px;
+  }
+  :is(.settings-group-body, .settings-sublist)
+    > :is(.settings-field, .settings-subgroup, .plugin-editor) {
+    position: relative;
+    &::before {
+      content: "";
+      position: absolute;
+      left: -20px;
+      top: -12px;
+      height: 40px;
+      width: 16px;
+      border: solid var(--border);
+      border-width: 0 0 1px 1px;
+      border-bottom-left-radius: 9px;
+      pointer-events: none;
+    }
+    &:has(
+        ~ :is(.settings-field, .settings-subgroup, .plugin-editor):not([hidden])
+      )::after {
+      content: "";
+      position: absolute;
+      left: -20px;
+      top: 18px;
+      bottom: 0;
+      border-left: 1px solid var(--border);
+      pointer-events: none;
+    }
+  }
 }

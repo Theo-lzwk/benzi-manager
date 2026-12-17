@@ -118,6 +118,11 @@ test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最�
   expect(invoke).toHaveBeenCalledWith("stats_overview", {
     args: { utcOffsetMinutes: 570 },
   });
+  expect(screen.getByRole("button", { name: "刷新" }).title).toBe("刷新");
+  expect(
+    screen.getByRole("button", { name: "刷新" }).querySelector("svg")?.dataset
+      .icon,
+  ).toBe("refresh");
   fireEvent.click(screen.getByRole("button", { name: "刷新" }));
   await waitFor(() =>
     expect(

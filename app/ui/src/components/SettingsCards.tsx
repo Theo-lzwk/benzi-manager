@@ -63,6 +63,46 @@ export function SettingsGroup({
   );
 }
 
+export function SettingsSubgroup({
+  id,
+  parent,
+  summary,
+  children,
+}: {
+  id: string;
+  parent: ReactNode;
+  summary: string;
+  children: ReactNode;
+}) {
+  const [saved, toggle] = useSettingsGroup("sub:" + id);
+  const searching = useContext(SearchingSettings);
+  const expanded = searching || saved;
+  const panel = useId();
+  const label = "展开或收起" + summary + "子设置";
+  return (
+    <div className="settings-subgroup">
+      <div className="settings-parent">
+        {parent}
+        <button
+          type="button"
+          className="icon-action"
+          aria-label={label}
+          title={label}
+          aria-controls={panel}
+          aria-expanded={expanded}
+          disabled={searching}
+          onClick={toggle}
+        >
+          <Icon name={expanded ? "chevron" : "next"} />
+        </button>
+      </div>
+      <div className="settings-sublist" id={panel} hidden={!expanded}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function SettingsRow({
   title,
   description,
