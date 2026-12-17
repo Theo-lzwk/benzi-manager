@@ -149,14 +149,14 @@ export function LibraryPage({
     }),
     [view],
   );
-  const { query, ready } = filters;
+  const { query, ready, request } = filters;
   const { expandAliases } = query;
   const [search, setSearch] = useState(query.text ?? "");
   const assist = useSearchAssist(ready ? search : "", refresh);
   const [filterOpen, setFilterOpen] = useUiPref("filterBarOpen");
   const filterId = useId();
   const counts = useLibraryFacets(
-    query,
+    request,
     ready && filterOpen === "true",
     refresh,
   );
@@ -208,8 +208,11 @@ export function LibraryPage({
   }
 
   const queryLibrary = useCallback(
-    async () => ({ query, data: await commands.libraryQuery(query) }),
-    [query],
+    async () => ({
+      query: request,
+      data: await commands.libraryQuery(request),
+    }),
+    [request],
   );
   const result = useResource(
     queryLibrary,
@@ -217,7 +220,7 @@ export function LibraryPage({
     ready ? store.scheduleQuery : skipQuery,
   );
   const ids = result.value?.data.ids ?? emptyIds;
-  const currentResults = result.value?.query === query;
+  const currentResults = result.value?.query === request;
   const [selection, setSelection] = useState({
     resultIds: ids,
     selected: noSelection,
@@ -383,7 +386,7 @@ export function LibraryPage({
       !current ||
       old === current ||
       old.query !== current.query ||
-      current.query !== query
+      current.query !== request
     )
       return;
 
@@ -391,7 +394,7 @@ export function LibraryPage({
     const first = old.data.ids[firstIndex];
     const index = current.data.ids.indexOf(first);
     if (index >= 0) setTop(rowTop(Math.floor(index / columns)) + offset);
-  }, [columns, query, result.value, rowTop, setTop, top, visibleStart]);
+  }, [columns, request, result.value, rowTop, setTop, top, visibleStart]);
   const cardVersion = useSyncExternalStore(store.subscribe, store.getVersion);
 
   function resetNavigation() {

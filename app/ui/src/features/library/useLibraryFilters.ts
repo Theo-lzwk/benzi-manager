@@ -128,6 +128,7 @@ export function useLibraryFilters() {
     };
   });
   const { query, tags, seriesName, ready } = state;
+  const [hideMissing] = useUiPref("hideMissing");
   const [expand] = useUiPref("search.expandIp");
   const expandAliases = state.aliasOverride ?? expand === "true";
   const effective = useMemo(
@@ -215,8 +216,17 @@ export function useLibraryFilters() {
     return initial;
   }
 
+  const request = useMemo<LibraryQuery>(
+    () =>
+      hideMissing === "true" && effective.status === "all"
+        ? { ...effective, status: "ok" }
+        : effective,
+    [hideMissing, effective],
+  );
+
   return {
     snapshot: state,
+    request,
     restoreSnapshot(snapshot: State) {
       // 默认对象是重置偏好的哨兵，历史恢复也需要持久化空筛选。
       setState({ ...snapshot, query: { ...snapshot.query } });

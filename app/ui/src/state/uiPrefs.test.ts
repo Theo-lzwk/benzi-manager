@@ -11,6 +11,7 @@ afterEach(() => {
 });
 
 test("界面偏好缺失或值非法时都使用默认值", () => {
+  expect(readUiPref("hideMissing")).toBe("false");
   const defaults = [
     ["theme", "dark"],
     ["surfaceStyle", "acrylic"],

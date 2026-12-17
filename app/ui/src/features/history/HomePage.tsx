@@ -1,3 +1,4 @@
+import { useUiPref } from "../../state/uiPrefs";
 import { useTitleLayout } from "../library/useTitleLayout";
 import {
   useCallback,
@@ -122,7 +123,16 @@ function RecentWorks({
     pending.current = new AbortController();
     return recentWorks(columns * 2, pending.current.signal);
   }, [columns]);
-  const { value, error, reload } = useResource(load, refresh, queueMicrotask);
+  const {
+    value: recent,
+    error,
+    reload,
+  } = useResource(load, refresh, queueMicrotask);
+  const [hideMissing] = useUiPref("hideMissing");
+  const value =
+    hideMissing === "true"
+      ? recent?.filter(({ card }) => card.status !== "missing")
+      : recent;
   const clicks = useWorkClicks({
     open,
     dismiss: () => open(undefined),

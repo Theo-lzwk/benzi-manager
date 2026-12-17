@@ -10,7 +10,9 @@ import {
   SettingsSwitch,
 } from "../components/SettingsCards";
 import { refreshGloss } from "../components/GlossTitle";
-import { commands, type GlossSource, type AppInfo } from "../ipc";
+import { PruneMissingButton } from "../features/roots/RootsPage";
+import { useIpcEvent } from "../state/useIpcEvent";
+import { commands, EVENTS, type GlossSource, type AppInfo } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import {
   closeActionLabels,
@@ -84,6 +86,7 @@ function PrefSwitch({
   description,
 }: {
   name:
+    | "hideMissing"
     | "diag.perfEnabled"
     | "settings.treeStyle"
     | "ads.confirmDelete"
@@ -118,6 +121,12 @@ export function SettingsPage({
   onReset: () => void;
 }) {
   const settings = useResource(readSettings);
+  const roots = useResource(commands.rootsList);
+  useIpcEvent(EVENTS.libraryChanged, roots.reload);
+  const missingCount = roots.value?.reduce(
+    (sum, root) => sum + root.missingCount,
+    0,
+  );
   const gloss = useResource(commands.glossSettingsGet);
   const [seconds, setSeconds] = usePreloadSeconds();
   const [enabled, setEnabled] = useUiPref("display.katakanaGloss");
@@ -263,6 +272,29 @@ export function SettingsPage({
           title="资料库显示"
           description="封面墙和列表的显示选项"
         >
+          <PrefSwitch
+            name="hideMissing"
+            label="隐藏失效文件"
+            description="开启后资料库默认不显示已丢失的文件，清除筛选时仍保持隐藏；可在筛选栏主动切换到「失效」查看。"
+          />
+          <SettingsRow
+            title="清理失效记录及缩略图"
+            description="从索引中移除已丢失的文件记录并清理其缩略图缓存，不会修改硬盘上的任何文件。"
+          >
+            {missingCount !== undefined ? (
+              <PruneMissingButton
+                rootId={null}
+                count={missingCount}
+                reload={roots.reload}
+              />
+            ) : roots.error ? (
+              <button type="button" onClick={roots.reload}>
+                重试读取失效记录
+              </button>
+            ) : (
+              "正在读取…"
+            )}
+          </SettingsRow>
           <PrefSwitch
             name="ads.confirmDelete"
             label="删除广告页前确认"
