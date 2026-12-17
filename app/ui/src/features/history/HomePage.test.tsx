@@ -25,15 +25,15 @@ const title = "サンプル作品 00001";
 function mount(
   count = 20,
   ads: () => Promise<number[]> = async () => [1],
-  withMissing = false,
+  missingIds: readonly number[] = [],
 ) {
   const mock = createLibraryMock(count);
   const invoke = vi.fn(
     async (name: string, payload: Parameters<typeof mock>[1]) => {
       const result = await mock(name, payload);
-      if (withMissing && name === "library_cards" && Array.isArray(result))
+      if (name === "library_cards" && Array.isArray(result))
         return result.map((card) =>
-          card.id === 2 ? { ...card, status: "missing" } : card,
+          missingIds.includes(card.id) ? { ...card, status: "missing" } : card,
         );
       if (name === "ads_pages" || name === "ads_check") return [1];
       if (name === "ads_reasons")
@@ -100,7 +100,7 @@ test("启动在主页，最近看过去重后倒序且限两行，查看全部�
 });
 test("最近看过按偏好隐藏失效卡片", async () => {
   writeUiPref("hideMissing", "true");
-  mount(20, undefined, true);
+  mount(20, undefined, [2]);
   await screen.findByRole("button", { name: title });
   expect(screen.getAllByRole("button", { name: /サンプル作品/ })).toHaveLength(
     7,
@@ -109,6 +109,13 @@ test("最近看过按偏好隐藏失效卡片", async () => {
   expect(screen.getAllByRole("button", { name: /サンプル作品/ })).toHaveLength(
     8,
   );
+});
+test("最近卡片全部隐藏时仍保留查看历史的入口", async () => {
+  writeUiPref("hideMissing", "true");
+  mount(20, undefined, [1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(await screen.findByText("最近作品已按设置隐藏")).toBeTruthy();
+  fireEvent.click(screen.getByText("查看全部 ›"));
+  expect(await screen.findByRole("heading", { name: "阅读历史" })).toBeTruthy();
 });
 test("主页空状态前往资料库", async () => {
   mount(0);

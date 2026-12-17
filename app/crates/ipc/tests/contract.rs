@@ -192,6 +192,19 @@ fn nullable_command_fields_must_be_present() {
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3})).is_err());
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3, "rating": null})).is_ok());
     assert!(serde_json::from_value::<WorksRatingArgs>(json!({"workIds": [3]})).is_err());
+    assert!(serde_json::from_value::<PruneMissingArgs>(json!({})).is_err());
+    assert_eq!(
+        serde_json::from_value::<PruneMissingArgs>(json!({"rootId": null}))
+            .unwrap()
+            .root_id,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<PruneMissingArgs>(json!({"rootId": 3}))
+            .unwrap()
+            .root_id,
+        Some(RootId(3))
+    );
     assert!(serde_json::from_value::<HistoryArgs>(json!({"limit": 50})).is_err());
     assert!(serde_json::from_value::<HistoryArgs>(json!({"limit": 50, "before": null})).is_ok());
     assert!(serde_json::from_value::<SuggestionsListArgs>(json!({

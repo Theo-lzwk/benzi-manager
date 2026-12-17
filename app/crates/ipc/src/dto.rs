@@ -623,7 +623,10 @@ wire_structs! {
     RestoreIndexArgs { root_id: RootId, #[ts(optional)] restore: Option<bool> }
     AddRootArgs { path: String }
     RemoveRootArgs { root_id: RootId }
-    PruneMissingArgs { root_id: Option<RootId> }
+    PruneMissingArgs {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        root_id: Option<RootId>,
+    }
     RescanArgs { root_id: RootId, mode: ScanMode }
     GlossSettings { enabled: bool, source: GlossSource }
     GlossUpdated { texts: Vec<String> }

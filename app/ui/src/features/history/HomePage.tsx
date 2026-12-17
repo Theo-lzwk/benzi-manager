@@ -166,7 +166,9 @@ function RecentWorks({
       ) : !value ? (
         <p role="status">正在加载阅读历史…</p>
       ) : !value.length ? (
-        <EmptyState title="还没有看过的作品">
+        <EmptyState
+          title={recent?.length ? "最近作品已按设置隐藏" : "还没有看过的作品"}
+        >
           <button className="primary" onClick={showLibrary}>
             去资料库
           </button>

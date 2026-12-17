@@ -11,7 +11,12 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { GlossSettings, IpcError, Settings } from "../ipc";
+import {
+  commands,
+  type GlossSettings,
+  type IpcError,
+  type Settings,
+} from "../ipc";
 import {
   defaultListColumns,
   uiPrefValues,
@@ -82,9 +87,14 @@ afterEach(() => {
 test("确认后清理全部根目录并刷新失效数", async () => {
   const { invoke } = mount();
   fireEvent.click(await screen.findByText("清理（3）"));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText(/从索引中移除 3 条/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(
     invoke.mock.calls.some(([name]) => name === "roots_prune_missing"),
   ).toBe(false);
+  fireEvent.click(screen.getByText("清理（3）"));
   fireEvent.click(screen.getByText("确认清理"));
   expect(
     (await screen.findByText("没有失效记录")).hasAttribute("disabled"),
@@ -92,6 +102,40 @@ test("确认后清理全部根目录并刷新失效数", async () => {
   expect(invoke).toHaveBeenCalledWith("roots_prune_missing", {
     args: { rootId: null },
   });
+  expect(notify).toHaveBeenCalledWith(
+    "已清理 3 条失效记录，后台正在清理对应缩略图",
+  );
+});
+
+test("预览清理未登记根目录为无操作，只删除失效记录", async () => {
+  mockIPC(createLibraryMock(20), { shouldMockEvents: true });
+  const before = await commands.rootsList();
+  const affected = before.find((root) => root.missingCount > 0)!;
+  const unchanged = before.find((root) => root.id !== affected.id)!;
+  const none = { editionsRemoved: 0, worksRemoved: 0 };
+  expect(await commands.rootsPruneMissing({ rootId: -1 })).toEqual(none);
+  expect(await commands.rootsPruneMissing({ rootId: unchanged.id })).toEqual(
+    none,
+  );
+  expect(await commands.rootsList()).toEqual(before);
+  expect(await commands.rootsPruneMissing({ rootId: affected.id })).toEqual({
+    editionsRemoved: affected.missingCount,
+    worksRemoved: affected.missingCount,
+  });
+  expect(await commands.rootsList()).toEqual(
+    before.map((root) =>
+      root.id === affected.id
+        ? {
+            ...root,
+            missingCount: 0,
+            editionCount: root.editionCount - root.missingCount,
+          }
+        : root,
+    ),
+  );
+  expect(
+    (await commands.libraryCards({ ids: [1, 19] })).map(({ id }) => id),
+  ).toEqual([1]);
 });
 const fields = [
   ["hideMissing", "隐藏失效文件", null, "true"],
