@@ -30,6 +30,8 @@
     - `app/ui/src/styles/base.css`
     - `app/ui/src/styles/shell.css`
     - `app/ui/src/features/viewer/viewer.css`
+    - `app/ui/src/features/viewer/ReaderWindow.tsx`
+    - `app/ui/src/features/viewer/Viewer.test.tsx`
   - 不修改 `review/specs/`、`review/tasks/`、`review/tools/`，不碰 `BENZI_LIBRARY` 与 `本子管理器/`。
 
 ---
