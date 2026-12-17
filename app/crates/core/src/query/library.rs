@@ -156,7 +156,7 @@ macro_rules! candidates_sql {
                      SELECT 1 FROM work_series WHERE work_id=w.id AND series_id=?10
                  )) AS series_match
          FROM works w JOIN editions e ON e.id=(
-             SELECT id FROM editions WHERE work_id=w.id ORDER BY id LIMIT 1)
+             SELECT id FROM editions WHERE work_id=w.id ORDER BY (status='ok') DESC,id LIMIT 1)
          WHERE (?4='[]' OR w.id IN (
              SELECT work_id FROM work_tags
              WHERE tag_id IN (SELECT value FROM json_each(?4))
@@ -210,7 +210,7 @@ pub fn library_count(
     Ok(statement.query_row(filters.params(&0), |row| row.get(0))?)
 }
 
-/// 返回排序后的作品 ID，主版本为 ID 最小的版本。
+/// 返回排序后的作品 ID，主版本优先选择正常版本，同优先级取最小 ID。
 pub fn library_query(conn: &Connection, query: &LibraryQuery<'_>) -> Result<Vec<WorkId>, DbError> {
     library_query_with_aliases(conn, query, true)
 }

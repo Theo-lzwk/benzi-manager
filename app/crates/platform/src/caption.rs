@@ -6,7 +6,8 @@ use windows::{
             DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
             DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
             DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-            DWM_SYSTEMBACKDROP_TYPE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
+            DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
         },
         UI::Controls::MARGINS,
     },
@@ -32,14 +33,17 @@ impl WindowBackdrop {
 }
 
 fn set_backdrop(window: HWND, backdrop: WindowBackdrop) -> Result<()> {
-    let kind = backdrop.kind();
-    // SAFETY: DWM 同步读取栈上的 kind，长度为一个 DWM_SYSTEMBACKDROP_TYPE。
+    set_dwm_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop.kind())
+}
+
+fn set_dwm_attribute<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> Result<()> {
+    // SAFETY: 调用点为每个属性传入对应的已初始化 Win32 类型。DWM 同步读取参数。
     unsafe {
         DwmSetWindowAttribute(
             window,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            std::ptr::from_ref(&kind).cast(),
-            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            attribute,
+            std::ptr::from_ref(value).cast(),
+            std::mem::size_of_val(value) as u32,
         )
     }
 }
@@ -55,49 +59,48 @@ fn extend_frame(window: HWND, width: i32) -> Result<()> {
     unsafe { DwmExtendFrameIntoClientArea(window, &margins) }
 }
 
-/// 同步标题栏与客户区材质，仅在原生背景启用成功时返回 true。
-pub fn set_window_appearance(window: HWND, dark: bool, backdrop: WindowBackdrop) -> Result<bool> {
-    let dark_flag = BOOL::from(dark);
-    // SAFETY: DWM 同步读取栈上的 dark_flag，长度为一个 BOOL。旧系统可忽略此属性。
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            window,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            std::ptr::from_ref(&dark_flag).cast(),
-            std::mem::size_of::<BOOL>() as u32,
-        )
-    };
+fn corner_preference(sharp: bool) -> DWM_WINDOW_CORNER_PREFERENCE {
+    if sharp {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    }
+}
 
-    let fallback = match backdrop {
-        WindowBackdrop::None | WindowBackdrop::Gradient => backdrop,
-        WindowBackdrop::Acrylic | WindowBackdrop::Mica => {
-            if set_backdrop(window, backdrop).is_ok() {
-                let result = extend_frame(window, -1)
-                    .and_then(|()| apply_colors(window, colors(backdrop, dark)));
-                if let Err(error) = result {
-                    let _ = restore_window_appearance(window, dark, WindowBackdrop::Gradient);
-                    return Err(error);
-                }
-                return Ok(true);
-            }
-            WindowBackdrop::Gradient
-        }
-    };
-    restore_window_appearance(window, dark, fallback)?;
+/// 指定窗口四角，旧系统不支持时沿用默认值。
+pub fn set_window_corners(window: HWND, sharp: bool) {
+    let _ = set_dwm_attribute(
+        window,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner_preference(sharp),
+    );
+}
+
+/// 同步标题栏与客户区材质，仅在原生背景启用成功时返回 true。
+pub fn set_window_appearance(
+    window: HWND,
+    dark: bool,
+    backdrop: WindowBackdrop,
+    sharp_corners: bool,
+) -> Result<bool> {
+    let _ = set_dwm_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
+
+    set_window_corners(window, sharp_corners);
+    if matches!(backdrop, WindowBackdrop::Acrylic | WindowBackdrop::Mica)
+        && extend_frame(window, -1).is_ok()
+        && set_backdrop(window, backdrop).is_ok()
+    {
+        return Ok(true);
+    }
+    // 仅清除材质，撤销扩展帧会让透明窗口短暂露出白色底刷。
+    let _ = set_backdrop(window, WindowBackdrop::None);
     Ok(false)
 }
 
-fn restore_window_appearance(window: HWND, dark: bool, fallback: WindowBackdrop) -> Result<()> {
-    // 切换原生材质失败时，也要尝试关闭窗口上先前启用的材质。
-    let supported = set_backdrop(window, WindowBackdrop::None).is_ok();
-    let frame = extend_frame(window, 0);
-    let caption = apply_colors(window, colors(fallback, dark));
-    // 旧系统也可能不支持标题栏颜色，此时沿用系统默认配色。
-    if supported {
-        frame?;
-        caption?;
-    }
-    Ok(())
+#[test]
+fn corners_map_to_dwm_preference() {
+    assert_eq!(corner_preference(true), DWMWCP_DONOTROUND);
+    assert_eq!(corner_preference(false), DWMWCP_ROUND);
 }
 
 #[test]
@@ -133,15 +136,7 @@ fn apply_colors(window: HWND, palette: [COLORREF; 2]) -> Result<()> {
         .into_iter()
         .zip(palette)
     {
-        // SAFETY: DWM 同步读取一个 COLORREF，指针在调用期间有效，长度与属性类型一致。
-        unsafe {
-            DwmSetWindowAttribute(
-                window,
-                attribute,
-                std::ptr::from_ref(&color).cast(),
-                std::mem::size_of::<COLORREF>() as u32,
-            )?;
-        }
+        set_dwm_attribute(window, attribute, &color)?;
     }
     Ok(())
 }

@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   useCallback,
   useEffect,
@@ -62,6 +63,69 @@ const resetLibrary: LibraryChanged = {
   removed: [],
   reset: true,
 };
+
+function WindowControls() {
+  const { report } = useFeedback();
+  const [maximized, setMaximized] = useState(false);
+  const current = useMemo(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    try {
+      return getCurrentWindow();
+    } catch {
+      // 仅模拟 IPC 的环境没有窗口元数据。
+      return undefined;
+    }
+  }, []);
+  useEffect(() => {
+    if (!current) return;
+    let revision = 0;
+    let disposed = false;
+    const refresh = async () => {
+      const request = ++revision;
+      try {
+        const value = await current.isMaximized();
+        if (!disposed && request === revision) setMaximized(value);
+      } catch (error) {
+        console.debug("无法读取窗口状态", error);
+      }
+    };
+    const listener = current.onResized(refresh).catch((failure: unknown) => {
+      if (!disposed) report(failure);
+    });
+    void listener.then(() => {
+      if (!disposed) void refresh();
+    });
+    return () => {
+      disposed = true;
+      void listener.then((unlisten) => unlisten?.()).catch(console.debug);
+    };
+  }, [current, report]);
+  return (
+    <div className="window-controls">
+      <button
+        type="button"
+        aria-label="最小化"
+        onClick={() => void current?.minimize().catch(report)}
+      >
+        <Icon name="minimize" />
+      </button>
+      <button
+        type="button"
+        aria-label={maximized ? "还原" : "最大化"}
+        onClick={() => void current?.toggleMaximize().catch(report)}
+      >
+        <Icon name={maximized ? "restore" : "maximize"} />
+      </button>
+      <button
+        type="button"
+        aria-label="关闭窗口"
+        onClick={() => void current?.close().catch(report)}
+      >
+        <Icon name="close" />
+      </button>
+    </div>
+  );
+}
 
 export function AppFrame({ preview }: { preview?: PreviewCover }) {
   useEffect(() => {
@@ -164,6 +228,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [store] = useState(() => new LibraryStore(report));
   const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
+  const [sharpCorners] = useUiPref("sharpCorners");
   const [surface] = useUiPref("surfaceStyle");
   const [sidebar, setSidebar] = useUiPref("sidebar.collapsed");
   const collapsed = sidebar === "true";
@@ -220,6 +285,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   useLayoutEffect(() => {
     const { dataset } = document.documentElement;
     dataset.theme = theme;
+    dataset.sharpCorners = sharpCorners;
     const preference = window.matchMedia?.(
       "(prefers-reduced-transparency: reduce)",
     );
@@ -228,8 +294,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       const request = ++revision;
       const effectiveSurface = preference?.matches ? "solid" : surface;
       dataset.surface = effectiveSurface;
-      dataset.nativeBackdrop = "false";
-      void syncCaption(theme === "dark", effectiveSurface).then((applied) => {
+      if (effectiveSurface === "solid" || effectiveSurface === "gradient")
+        dataset.nativeBackdrop = "false";
+      void syncCaption(
+        theme === "dark",
+        effectiveSurface,
+        sharpCorners === "true",
+      ).then((applied) => {
         if (request === revision) dataset.nativeBackdrop = String(applied);
       });
     }
@@ -238,12 +309,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     return () => {
       revision++;
       preference?.removeEventListener?.("change", synchronize);
+    };
+  }, [theme, surface, sharpCorners]);
+
+  useLayoutEffect(() => {
+    const { dataset } = document.documentElement;
+    return () => {
+      delete dataset.sharpCorners;
       delete dataset.surface;
       delete dataset.nativeBackdrop;
     };
-  }, [theme, surface]);
+  }, []);
 
   function changeLibrary(change: LibraryChanged) {
+    if (change.reset) roots.reload();
     store.invalidate(change);
     setLibraryRefresh((revision) => revision + 1);
     if (change.reset || change.removed.length > 0) refreshSuggestions();
@@ -314,7 +393,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     setFoldersRevision((revision) => revision + 1);
   });
   useIpcEvent(EVENTS.volumeChanged, () => {
-    roots.reload();
     setFoldersRevision((revision) => revision + 1);
     changeLibrary(resetLibrary);
     setHistoryRefresh((revision) => revision + 1);
@@ -459,8 +537,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
 
   return (
     <div className="app-frame">
-      <header className="top-bar">
-        <div className="brand">
+      {/* Tauri 在拖动区处理单击拖动和双击最大化，自动跳过按钮。 */}
+      <header className="top-bar" data-tauri-drag-region="">
+        <div className="brand" data-tauri-drag-region="deep">
           <span className="brand-icon">
             <Icon name="library" />
           </span>
@@ -477,6 +556,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           roots={roots.value}
           services={startup}
         />
+        <WindowControls />
       </header>
       {databaseError && (
         <div className="database-banner" role="alert">

@@ -138,6 +138,7 @@ test("预览清理未登记根目录为无操作，只删除失效记录", async
   ).toEqual([1]);
 });
 const fields = [
+  ["sharpCorners", "FCK 圆角", null, "true"],
   ["hideMissing", "隐藏失效文件", null, "true"],
   ["settings.treeStyle", "分组引导线缩进", null, "false"],
   ["diag.perfEnabled", "本地性能诊断", null, "true"],

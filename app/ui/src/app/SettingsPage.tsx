@@ -86,6 +86,7 @@ function PrefSwitch({
   description,
 }: {
   name:
+    | "sharpCorners"
     | "hideMissing"
     | "diag.perfEnabled"
     | "settings.treeStyle"
@@ -253,6 +254,11 @@ export function SettingsPage({
               gradient: "柔光渐变",
               solid: "纯色",
             }}
+          />
+          <PrefSwitch
+            name="sharpCorners"
+            label="FCK 圆角"
+            description="将软件内所有圆角（含窗口四角）统一改为直角"
           />
           <PrefControl
             name="closeAction"

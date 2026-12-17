@@ -149,7 +149,18 @@ export function StatusBar({
       );
     }
   }, [activeProbes]);
-  const active = scanning && (!probing || stillVisible.length > 0);
+  // 短探测结束后，节流的任务摘要可能仍滞留一轮。只为静默探测保留冷却。
+  const silent = probing && stillVisible.length === 0;
+  const [cooling, setCooling] = useState(false);
+  const lingering = scans.length === 0 && !!scanPhase && !scanPhase.failed;
+  if (silent && !cooling) setCooling(true);
+  if (!silent && !lingering && cooling) setCooling(false);
+  useEffect(() => {
+    if (!cooling || !lingering) return;
+    const timer = setTimeout(() => setCooling(false), 1500);
+    return () => clearTimeout(timer);
+  }, [cooling, lingering]);
+  const active = scanning && !silent && !(cooling && lingering);
 
   const activities: Activity[] = [];
   if (services?.state === "starting")
