@@ -189,6 +189,9 @@
     inset 0 1px var(--glass-highlight),
     var(--glass-shadow);
 }
+:root[data-surface="solid"] :is(.top-bar, .sidebar, .sidebar-edge-toggle) {
+  backdrop-filter: none;
+}
 .sidebar .sidebar-edge-toggle {
   position: absolute;
   top: 50%;

@@ -34,7 +34,7 @@
 }
 .settings-page .page-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: var(--space-12);
   max-width: 920px;
   justify-content: flex-start;
@@ -43,6 +43,7 @@
 .settings-page .page-heading input {
   width: 200px;
   height: 28px;
+  margin-bottom: 3px;
   min-height: 28px;
   font-size: 13px;
   padding: 0 10px;

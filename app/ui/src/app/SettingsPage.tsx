@@ -226,13 +226,24 @@ export function SettingsPage({
           id="general"
           icon="settings"
           title="常规"
-          description="主题和窗口关闭行为"
+          description="主题、外观材质和窗口关闭行为"
         >
           <PrefControl
             name="theme"
             label="主题"
             description="选择应用的配色"
             labels={{ dark: "深色", light: "浅色" }}
+          />
+          <PrefControl
+            name="surfaceStyle"
+            label="外观材质"
+            description="亚克力与云母会透出并跟随桌面背景变化；柔光渐变保留内置渐变玻璃效果"
+            labels={{
+              acrylic: "亚克力玻璃",
+              mica: "云母玻璃",
+              gradient: "柔光渐变",
+              solid: "纯色",
+            }}
           />
           <PrefControl
             name="closeAction"
