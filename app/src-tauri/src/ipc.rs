@@ -210,10 +210,12 @@ fn sync_caption<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     dark: bool,
     backdrop: Option<String>,
+    sharp_corners: Option<bool>,
 ) -> bool {
     #[cfg(windows)]
     {
         use benzi_platform::WindowBackdrop;
+        use tauri::Manager;
         let kind = match backdrop.as_deref() {
             Some("acrylic") => WindowBackdrop::Acrylic,
             Some("mica") => WindowBackdrop::Mica,
@@ -221,7 +223,11 @@ fn sync_caption<R: Runtime>(
             _ => WindowBackdrop::None,
         };
         match window.hwnd() {
-            Ok(hwnd) => match benzi_platform::set_window_appearance(hwnd, dark, kind) {
+            Ok(hwnd) => match window
+                .state::<crate::window::WindowMode>()
+                .sync_corners(sharp_corners.unwrap_or_default(), |sharp| {
+                    benzi_platform::set_window_appearance(hwnd, dark, kind, sharp)
+                }) {
                 Ok(applied) => return applied,
                 Err(error) => log::debug!("无法同步窗口外观: {error}"),
             },
@@ -229,7 +235,7 @@ fn sync_caption<R: Runtime>(
         }
     }
     #[cfg(not(windows))]
-    let _ = (window, dark, backdrop);
+    let _ = (window, dark, backdrop, sharp_corners);
     false
 }
 

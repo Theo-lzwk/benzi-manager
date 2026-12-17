@@ -274,3 +274,21 @@ button.icon-action.danger {
     inset 0 1px var(--glass-highlight),
     0 2px 5px rgb(0 0 0 / 5%);
 }
+
+:root[data-sharp-corners="true"],
+:root[data-sharp-corners="true"] *,
+:root[data-sharp-corners="true"] *::before,
+:root[data-sharp-corners="true"] *::after {
+  border-radius: 0 !important;
+}
+
+:root[data-sharp-corners="true"] ::-webkit-scrollbar-thumb,
+:root[data-sharp-corners="true"] ::-webkit-slider-thumb,
+:root[data-sharp-corners="true"] ::-webkit-slider-runnable-track {
+  border-radius: 0 !important;
+}
+
+:root[data-sharp-corners="true"] input[type="radio"]:checked {
+  box-shadow: inset 0 0 0 3px var(--panel);
+  background: var(--accent);
+}

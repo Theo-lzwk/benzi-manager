@@ -6,7 +6,8 @@ use windows::{
             DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
             DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
             DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-            DWM_SYSTEMBACKDROP_TYPE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+            DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
         },
         UI::Controls::MARGINS,
     },
@@ -55,8 +56,35 @@ fn extend_frame(window: HWND, width: i32) -> Result<()> {
     unsafe { DwmExtendFrameIntoClientArea(window, &margins) }
 }
 
+fn corner_preference(sharp: bool) -> DWM_WINDOW_CORNER_PREFERENCE {
+    if sharp {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    }
+}
+
+/// 指定窗口四角，旧系统不支持时沿用默认值。
+pub fn set_window_corners(window: HWND, sharp: bool) {
+    let preference = corner_preference(sharp);
+    // SAFETY: DWM 在调用期间同步读取栈上枚举，长度与枚举大小一致。
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&preference).cast(),
+            std::mem::size_of_val(&preference) as u32,
+        )
+    };
+}
+
 /// 同步标题栏与客户区材质，仅在原生背景启用成功时返回 true。
-pub fn set_window_appearance(window: HWND, dark: bool, backdrop: WindowBackdrop) -> Result<bool> {
+pub fn set_window_appearance(
+    window: HWND,
+    dark: bool,
+    backdrop: WindowBackdrop,
+    sharp_corners: bool,
+) -> Result<bool> {
     let dark_flag = BOOL::from(dark);
     // SAFETY: DWM 同步读取栈上的 dark_flag，长度为一个 BOOL。旧系统可忽略此属性。
     let _ = unsafe {
@@ -68,36 +96,22 @@ pub fn set_window_appearance(window: HWND, dark: bool, backdrop: WindowBackdrop)
         )
     };
 
-    let fallback = match backdrop {
-        WindowBackdrop::None | WindowBackdrop::Gradient => backdrop,
-        WindowBackdrop::Acrylic | WindowBackdrop::Mica => {
-            if set_backdrop(window, backdrop).is_ok() {
-                let result = extend_frame(window, -1)
-                    .and_then(|()| apply_colors(window, colors(backdrop, dark)));
-                if let Err(error) = result {
-                    let _ = restore_window_appearance(window, dark, WindowBackdrop::Gradient);
-                    return Err(error);
-                }
-                return Ok(true);
-            }
-            WindowBackdrop::Gradient
-        }
-    };
-    restore_window_appearance(window, dark, fallback)?;
+    set_window_corners(window, sharp_corners);
+    if matches!(backdrop, WindowBackdrop::Acrylic | WindowBackdrop::Mica)
+        && extend_frame(window, -1).is_ok()
+        && set_backdrop(window, backdrop).is_ok()
+    {
+        return Ok(true);
+    }
+    // 仅清除材质，撤销扩展帧会让透明窗口短暂露出白色底刷。
+    let _ = set_backdrop(window, WindowBackdrop::None);
     Ok(false)
 }
 
-fn restore_window_appearance(window: HWND, dark: bool, fallback: WindowBackdrop) -> Result<()> {
-    // 切换原生材质失败时，也要尝试关闭窗口上先前启用的材质。
-    let supported = set_backdrop(window, WindowBackdrop::None).is_ok();
-    let frame = extend_frame(window, 0);
-    let caption = apply_colors(window, colors(fallback, dark));
-    // 旧系统也可能不支持标题栏颜色，此时沿用系统默认配色。
-    if supported {
-        frame?;
-        caption?;
-    }
-    Ok(())
+#[test]
+fn corners_map_to_dwm_preference() {
+    assert_eq!(corner_preference(true), DWMWCP_DONOTROUND);
+    assert_eq!(corner_preference(false), DWMWCP_ROUND);
 }
 
 #[test]

@@ -131,3 +131,9 @@
     --glass-shadow: 0 0 transparent;
   }
 }
+
+:root[data-sharp-corners="true"] {
+  --radius-sm: 0px;
+  --radius: 0px;
+  --radius-lg: 0px;
+}
