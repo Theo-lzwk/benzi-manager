@@ -112,7 +112,9 @@ export function StatusBar({
       ? "failed"
       : current
         ? "busy"
-        : "idle";
+        : jobs
+          ? "idle"
+          : "unknown";
   const offlineCount = roots?.filter((root) => !root.online).length ?? 0;
   const title = [
     jobs?.paused && "已暂停",
@@ -183,6 +185,7 @@ export function StatusBar({
         </>
       ) : (
         state === "idle" &&
+        roots &&
         !offlineCount && (
           <span className="idle-dot" role="img" aria-label={title} />
         )

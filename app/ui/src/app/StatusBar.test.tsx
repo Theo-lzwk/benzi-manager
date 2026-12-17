@@ -20,9 +20,15 @@ test("广告检查不影响空闲状态、其他进度和恢复按钮", () => {
     applyingFolderRules: false,
     phases: [{ phase: "ad_check", queued: 3, running: 1, done: 6, failed: 0 }],
   };
-  const { rerender } = render(<StatusBar scans={[]} jobs={jobs} />);
+  const { rerender } = render(<StatusBar scans={[]} />);
   const region = screen.getByRole("region", { name: "后台状态" });
+  expect(region.dataset.state).toBe("unknown");
+  expect(region.querySelector(".idle-dot")).toBeNull();
+  rerender(<StatusBar scans={[]} jobs={jobs} />);
   expect(region.dataset.state).toBe("idle");
+  expect(region.querySelector(".idle-dot")).toBeNull();
+  rerender(<StatusBar scans={[]} jobs={jobs} roots={[]} />);
+  expect(region.querySelector(".idle-dot")).toBeTruthy();
   expect(region.textContent).toBe("");
   expect(region.querySelector(".status-dots")).toBeNull();
   expect(screen.queryByRole("progressbar")).toBeNull();
