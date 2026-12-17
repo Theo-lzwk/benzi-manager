@@ -23,9 +23,13 @@ body {
 
 [data-native-backdrop="true"][data-surface="acrylic"],
 [data-native-backdrop="true"][data-surface="mica"],
-[data-native-backdrop="true"][data-surface="acrylic"] :where(body, .app-frame),
-[data-native-backdrop="true"][data-surface="mica"] :where(body, .app-frame) {
+[data-native-backdrop="true"][data-surface="acrylic"] body,
+[data-native-backdrop="true"][data-surface="mica"] body {
   background: transparent;
+}
+[data-native-backdrop="true"][data-surface="acrylic"] .app-frame,
+[data-native-backdrop="true"][data-surface="mica"] .app-frame {
+  background: var(--backdrop-veil);
 }
 :root[data-surface="solid"],
 :root[data-surface="solid"] :where(body, .app-frame) {
@@ -33,7 +37,8 @@ body {
 }
 @media (prefers-reduced-transparency: reduce) {
   :root[data-theme],
-  :root[data-theme] :where(body, .app-frame) {
+  :root[data-theme] body,
+  :root[data-theme] .app-frame {
     background: var(--bg);
   }
 }
