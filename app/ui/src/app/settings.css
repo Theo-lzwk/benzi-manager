@@ -32,11 +32,21 @@
   --settings-reserve: calc(var(--settings-slot) + var(--settings-gap));
   position: relative;
 }
+.settings-page .page-heading,
+.settings-page .settings-results,
+.settings-page .settings-group,
+.settings-page .settings-empty,
+.settings-page > button {
+  max-width: 920px;
+  margin-inline: auto;
+}
+.settings-page > button {
+  display: flex;
+}
 .settings-page .page-heading {
   display: flex;
   align-items: flex-end;
   gap: var(--space-12);
-  max-width: 920px;
   justify-content: flex-start;
   flex-wrap: nowrap;
 }
@@ -47,7 +57,7 @@
   min-height: 28px;
   font-size: 13px;
   padding: 0 10px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-sm);
   min-width: 0;
 }
 .settings-page:has(input[type="search"]:not(:placeholder-shown)) > button,
@@ -73,7 +83,6 @@
   cursor: default;
 }
 :where(.settings-page) .settings-group {
-  max-width: 920px;
   margin-bottom: 14px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--glass-border);
@@ -177,7 +186,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  padding: 4px 8px;
+  padding: 5px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   cursor: pointer;

@@ -81,7 +81,7 @@ export function StatusBar({
     phases.reduce((count, phase) => count + phase.running + phase.queued, 0);
   const scanPhase = phases.find((phase) => phase.phase === "scan");
   const directoryScans = scans.filter((scan) => scan.mode !== "verify");
-  const active =
+  const scanning =
     scanPhase ||
     directoryScans.length > 0 ||
     (scans.length === 0 &&
@@ -100,6 +100,22 @@ export function StatusBar({
     }),
     { total: 0, done: 0, found: 0 },
   );
+
+  // 仅延迟明确的增量探测，只有任务阶段或根目录状态时仍立即显示。
+  const probing =
+    directoryScans.length > 0 &&
+    directoryScans.every((scan) => scan.mode === "incremental") &&
+    progress.found === 0 &&
+    (unknown || progress.total === 0) &&
+    !scanPhase?.failed;
+  const [probeVisible, setProbeVisible] = useState(false);
+  useEffect(() => {
+    if (!probing) return;
+    const timer = setTimeout(() => setProbeVisible(true), 2000);
+    return () => clearTimeout(timer);
+  }, [probing]);
+  if (!probing && probeVisible) setProbeVisible(false);
+  const active = scanning && (!probing || probeVisible);
 
   const activities: Activity[] = [];
   if (services?.state === "starting")

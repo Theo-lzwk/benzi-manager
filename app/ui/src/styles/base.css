@@ -76,7 +76,7 @@ button {
   align-items: center;
   justify-content: center;
   gap: var(--space-8);
-  padding: 0 12px;
+  padding: 0 14px;
   white-space: nowrap;
 }
 button:hover:enabled {
