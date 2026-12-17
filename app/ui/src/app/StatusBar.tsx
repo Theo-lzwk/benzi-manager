@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { commands } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import type {
+  JobId,
   JobPhase,
   JobsSummary,
   RootDto,
@@ -81,7 +82,7 @@ export function StatusBar({
     phases.reduce((count, phase) => count + phase.running + phase.queued, 0);
   const scanPhase = phases.find((phase) => phase.phase === "scan");
   const directoryScans = scans.filter((scan) => scan.mode !== "verify");
-  const active =
+  const scanning =
     scanPhase ||
     directoryScans.length > 0 ||
     (scans.length === 0 &&
@@ -100,6 +101,55 @@ export function StatusBar({
     }),
     { total: 0, done: 0, found: 0 },
   );
+
+  // 仅延迟明确的增量探测，只有任务阶段或根目录状态时仍立即显示。
+  const probing =
+    directoryScans.length > 0 &&
+    directoryScans.every((scan) => scan.mode === "incremental") &&
+    progress.found === 0 &&
+    (unknown || progress.total === 0) &&
+    !scanPhase?.failed;
+  // 交叠的探测按任务 ID 计时，后到的任务保留自己的静默期。
+  const activeProbes = useMemo(
+    () =>
+      new Set(
+        probing
+          ? scans
+              .filter((scan) => scan.mode === "incremental")
+              .map((scan) => scan.jobId)
+          : [],
+      ),
+    [probing, scans],
+  );
+  const [visibleProbes, setVisibleProbes] = useState<JobId[]>([]);
+  const stillVisible = visibleProbes.filter((id) => activeProbes.has(id));
+  if (stillVisible.length !== visibleProbes.length)
+    setVisibleProbes(stillVisible);
+
+  const probeTimers = useRef(new Map<JobId, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = probeTimers.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+  useEffect(() => {
+    const timers = probeTimers.current;
+    for (const [id, timer] of timers) {
+      if (activeProbes.has(id)) continue;
+      clearTimeout(timer);
+      timers.delete(id);
+    }
+    for (const id of activeProbes) {
+      if (timers.has(id)) continue;
+      timers.set(
+        id,
+        setTimeout(() => setVisibleProbes((current) => [...current, id]), 2000),
+      );
+    }
+  }, [activeProbes]);
+  const active = scanning && (!probing || stillVisible.length > 0);
 
   const activities: Activity[] = [];
   if (services?.state === "starting")

@@ -1,5 +1,6 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -18,6 +19,7 @@ import { StatusBar } from "./StatusBar";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   clearMocks();
 });
 
@@ -123,6 +125,105 @@ const idle: JobsSummary = {
   applyingFolderRules: false,
   phases: [],
 };
+
+const probe: ScanProgress = {
+  jobId: 1,
+  rootId: 1,
+  mode: "incremental",
+  phase: "listing",
+  dirsDone: 0,
+  dirsTotal: null,
+  editionsFound: 0,
+};
+
+test("短暂增量探测保持绿灯，连续更新满两秒才显示扫描动画", () => {
+  vi.useFakeTimers();
+  const view = (scans: ScanProgress[]) => (
+    <StatusBar jobs={idle} roots={[]} scans={scans} />
+  );
+  const { container, rerender } = render(view([probe]));
+  function expectIdle() {
+    expect(container.querySelector(".idle-dot")).toBeTruthy();
+    expect(container.querySelector(".status-dots")).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  }
+  expectIdle();
+  act(() => vi.advanceTimersByTime(1999));
+  expectIdle();
+  rerender(view([]));
+  act(() => vi.advanceTimersByTime(2000));
+  expectIdle();
+  rerender(view([probe]));
+  act(() => vi.advanceTimersByTime(1000));
+  rerender(view([{ ...probe }]));
+  act(() => vi.advanceTimersByTime(999));
+  expectIdle();
+  act(() => vi.advanceTimersByTime(1));
+  expect(container.querySelector(".status-dots")).toBeTruthy();
+  expect(screen.getByText("扫描：已发现 0 本")).toBeTruthy();
+  rerender(view([]));
+  expectIdle();
+  rerender(view([probe]));
+  expectIdle();
+});
+
+test("交叠的增量探测各自计时，前一个任务结束后不把计时留给后一个", () => {
+  vi.useFakeTimers();
+  const view = (scans: ScanProgress[]) => (
+    <StatusBar jobs={idle} roots={[]} scans={scans} />
+  );
+  const nextProbe = { ...probe, jobId: 2, rootId: 2 };
+  const { container, rerender, unmount } = render(view([probe]));
+  act(() => vi.advanceTimersByTime(1000));
+  rerender(view([probe, nextProbe]));
+  act(() => vi.advanceTimersByTime(1000));
+  expect(container.querySelector(".status-dots")).toBeTruthy();
+  rerender(view([nextProbe]));
+  expect(container.querySelector(".idle-dot")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(999));
+  expect(container.querySelector(".idle-dot")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(container.querySelector(".status-dots")).toBeTruthy();
+  rerender(view([{ ...nextProbe, jobId: 3 }]));
+  expect(container.querySelector(".idle-dot")).toBeTruthy();
+  unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("探测期间其他任务、发现作品、明确进度、失败和全量扫描立即显示", () => {
+  vi.useFakeTimers();
+  const view = (scans: ScanProgress[], jobs = idle) => (
+    <StatusBar jobs={jobs} roots={[]} scans={scans} />
+  );
+  const { container, rerender } = render(view([probe]));
+  const phase = { done: 0, queued: 0, running: 1, failed: 0 };
+  rerender(
+    view([probe], {
+      ...idle,
+      running: 1,
+      phases: [{ ...phase, phase: "cover" }],
+    }),
+  );
+  expect(screen.getByText("封面 0 / 1")).toBeTruthy();
+  expect(screen.queryByText(/扫描/)).toBeNull();
+  rerender(view([{ ...probe, editionsFound: 1 }]));
+  expect(screen.getByText("扫描：已发现 1 本")).toBeTruthy();
+  expect(container.querySelector(".status-dots")).toBeTruthy();
+  rerender(view([{ ...probe, phase: "ingesting", dirsTotal: 3 }]));
+  expect(screen.getByText("扫描 0 / 3")).toBeTruthy();
+  rerender(
+    view([probe], {
+      ...idle,
+      running: 1,
+      phases: [{ ...phase, phase: "scan", failed: 1 }],
+    }),
+  );
+  expect(screen.getByText(/失败 1/)).toBeTruthy();
+  rerender(view([probe, { ...probe, jobId: 2, mode: "full" }]));
+  expect(screen.getByText("扫描：已发现 0 本")).toBeTruthy();
+  expect(container.querySelector(".status-dots")).toBeTruthy();
+});
+
 function root(id: number, editionCount: number): RootDto {
   return {
     id,
