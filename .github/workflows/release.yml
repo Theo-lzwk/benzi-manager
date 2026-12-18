@@ -62,7 +62,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             throw "请在 GitHub Actions Secrets 配置 TAURI_SIGNING_PRIVATE_KEY"
           }
-          pnpm.cmd -C ui exec tauri build --bundles nsis
+          pnpm.cmd -C ui tauri build --bundles nsis
       - name: 整理安装包、便携包和签名更新清单
         run: |
           $packages = @(Get-ChildItem target/release/bundle/nsis -File -Filter '*-setup.exe')
