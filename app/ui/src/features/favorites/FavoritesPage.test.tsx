@@ -72,6 +72,87 @@ test("旧请求晚到不会把已刷新的第二页重置到第一页", async ()
   expect(invoke).toHaveBeenCalledTimes(3);
 });
 
+test("交错收藏按作品首次出现顺序归并，长标题打开详情，单页可阅读和取消", async () => {
+  const { styles, loadCss } = await vi.importActual<{
+    styles: string;
+    loadCss: (url: URL) => string;
+  }>("../../styles/loadCss.mjs");
+  const { URL: FileURL } = await vi.importActual<{ URL: typeof URL }>(
+    "node:url",
+  );
+  const favorites = loadCss(new FileURL("./favorites.css", import.meta.url));
+  const title = "合成长标题".repeat(30) + "abc".repeat(60);
+  const first: FavoriteDto = {
+    id: 8,
+    workId: 3,
+    editionId: 1,
+    workTitle: title,
+    page: 6,
+    pageName: "7.jpg",
+    createdAt: 3,
+    available: true,
+  };
+  let items = [
+    first,
+    { ...first, id: 9, workId: 1, workTitle: "另一部", editionId: 2 },
+    { ...first, id: 10, editionId: 3, page: 1, pageName: "2.jpg" },
+    { ...first, id: 11, workId: 2, editionId: 4 },
+  ];
+  mockIPC((name, payload) => {
+    if (name === "favorites_list") return { total: items.length, items };
+    const { id } = (payload as { args: { id: number } }).args;
+    if (name === "favorites_open") return items.find((item) => item.id === id);
+    if (name === "favorites_remove")
+      items = items.filter((item) => item.id !== id);
+    return null;
+  });
+  const openViewer = vi.fn();
+  const openDetail = vi.fn();
+  const { container } = render(
+    <>
+      <style>{styles + favorites}</style>
+      <FavoritesPage
+        revision={0}
+        openViewer={openViewer}
+        openDetail={openDetail}
+      />
+    </>,
+  );
+  await screen.findByText("共 2 页");
+  const groups = container.querySelectorAll<HTMLElement>(".favorite-group");
+  expect(groups).toHaveLength(3);
+  expect(within(groups[1]).getByText("另一部")).toBeTruthy();
+  expect(within(groups[2]).getByText(title)).toBeTruthy();
+  fireEvent.click(within(groups[2]).getByText(title));
+  expect(openDetail).toHaveBeenCalledWith(2);
+  const group = within(groups[0]);
+  const heading = group.getByText(title);
+  expect(getComputedStyle(heading).whiteSpace).toBe("normal");
+  expect(getComputedStyle(heading).overflowWrap).toBe("anywhere");
+  expect(getComputedStyle(heading).textOverflow).not.toBe("ellipsis");
+  expect(getComputedStyle(heading).fontSize).toBe("13px");
+  fireEvent.click(heading);
+  expect(openDetail).toHaveBeenCalledWith(3);
+  const cards = group.getAllByRole("article");
+  expect(cards.map((card) => card.textContent)).toEqual(["第 7 页", "第 2 页"]);
+  expect(getComputedStyle(group.getByText("第 2 页")).fontSize).toBe("11px");
+  fireEvent.click(group.getByRole("button", { name: title + " 第 2 页" }));
+  await waitFor(() => expect(openViewer).toHaveBeenCalledWith(3, title, 1));
+  const name = "收藏操作 第 2 页 · " + title;
+  const action = group.getByRole("button", { name });
+  expect(getComputedStyle(action).minHeight).toBe("24px");
+  expect(getComputedStyle(action).minWidth).toBe("24px");
+  expect(getComputedStyle(action).height).toBe("24px");
+  expect(getComputedStyle(action).width).toBe("24px");
+  expect(action.querySelector("svg")?.getAttribute("width")).toBe("14");
+  expect(action.querySelector("svg")?.getAttribute("height")).toBe("14");
+  fireEvent.contextMenu(cards[1]);
+  const menu = within(screen.getByRole("menu", { name }));
+  fireEvent.click(menu.getByRole("menuitem", { name: "取消收藏" }));
+  await group.findByText("共 1 页");
+  expect(group.getByRole("article").textContent).toBe("第 7 页");
+});
+
 test("仅在接近视口时取图，不可用可打开详情、取消收藏并显示空状态", async () => {
   let notify: ((visible: boolean) => void) | undefined;
   vi.stubGlobal(
@@ -96,7 +177,7 @@ test("仅在接近视口时取图，不可用可打开详情、取消收藏并�
   };
   let items = [
     item,
-    { ...item, id: 9, available: false, workTitle: "合成离线" },
+    { ...item, id: 9, workId: 4, available: false, workTitle: "合成离线" },
   ];
   const invoke = vi.fn((name, payload) => {
     if (name === "favorites_list") return { total: items.length, items };
@@ -120,6 +201,9 @@ test("仅在接近视口时取图，不可用可打开详情、取消收藏并�
   await screen.findByText("找不到这一页");
   expect(container.querySelector("img")).toBeNull();
   await waitFor(() => expect(notify).toBeDefined());
+  expect(invoke.mock.calls.some(([name]) => name === "favorites_open")).toBe(
+    false,
+  );
   await act(async () => notify?.(true));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("favorites_open", { args: { id: 8 } }),
@@ -130,17 +214,18 @@ test("仅在接近视口时取图，不可用可打开详情、取消收藏并�
     screen.getByRole("button", { name: /合成收藏.*第 1 页/ }),
   ).toBeTruthy();
   invoke.mockReturnValueOnce(null);
-  fireEvent.click(screen.getByText("合成收藏"));
+  fireEvent.click(screen.getByRole("button", { name: "合成收藏 第 1 页" }));
   expect(await screen.findByText("该收藏页已不存在或已被删除")).toBeTruthy();
   expect(openViewer).not.toHaveBeenCalled();
   expect(container.querySelector("img")).toBeNull();
   await act(async () => notify?.(false));
   expect(container.querySelector("img")).toBeNull();
-  fireEvent.contextMenu(screen.getByText("合成离线"));
+  fireEvent.contextMenu(screen.getByText("第 3 页"));
   fireEvent.click(screen.getByRole("menuitem", { name: "打开作品详情" }));
-  expect(openDetail).toHaveBeenCalledWith(3);
+  expect(openDetail).toHaveBeenCalledWith(4);
   for (const title of ["合成离线", "合成收藏"]) {
-    fireEvent.click(screen.getByRole("button", { name: "收藏操作 " + title }));
+    const group = within(screen.getByText(title).closest("section")!);
+    fireEvent.click(group.getByRole("button", { name: /^收藏操作/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "取消收藏" }));
     await waitFor(() => expect(screen.queryByText(title)).toBeNull());
   }

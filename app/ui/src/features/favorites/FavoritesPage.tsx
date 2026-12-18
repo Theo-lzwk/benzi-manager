@@ -19,6 +19,16 @@ type Actions = {
 };
 const limit = 60;
 
+function groupByWork(items: FavoriteDto[]) {
+  const groups = new Map<WorkId, FavoriteDto[]>();
+  for (const item of items) {
+    const group = groups.get(item.workId);
+    if (group) group.push(item);
+    else groups.set(item.workId, [item]);
+  }
+  return Array.from(groups);
+}
+
 export function FavoritesPage({
   revision,
   openViewer,
@@ -55,18 +65,28 @@ export function FavoritesPage({
         <EmptyState title="还没有收藏。阅读时按 B 收藏当前页。" />
       ) : (
         <>
-          <div className="favorites-grid">
-            {value.items.map((item) => (
-              <Card
-                key={item.id}
-                item={item}
-                revision={revision}
-                openViewer={openViewer}
-                openDetail={openDetail}
-                reload={reload}
-              />
-            ))}
-          </div>
+          {groupByWork(value.items).map(([workId, items]) => (
+            <section className="favorite-group" key={workId}>
+              <header className="favorite-group-header">
+                <button type="button" onClick={() => openDetail(workId)}>
+                  {items[0].workTitle}
+                </button>
+                <span>共 {items.length} 页</span>
+              </header>
+              <div className="favorites-grid">
+                {items.map((item) => (
+                  <Card
+                    key={item.id}
+                    item={item}
+                    revision={revision}
+                    openViewer={openViewer}
+                    openDetail={openDetail}
+                    reload={reload}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
           {value.total > limit && (
             <div className="favorites-pagination">
               <button
@@ -159,6 +179,9 @@ function Card({
     }
   }
   const missing = !available || failed || deleted;
+  const missingLabel = deleted ? "该收藏页已不存在或已被删除" : "找不到这一页";
+  const pageLabel = `第 ${(preview?.page ?? page) + 1} 页`;
+  const actionsLabel = `收藏操作 ${pageLabel} · ${workTitle}`;
   return (
     <article
       ref={ref}
@@ -174,6 +197,8 @@ function Card({
     >
       <button
         className="favorite-read"
+        aria-label={`${workTitle} ${pageLabel}`}
+        aria-description={missing ? missingLabel : undefined}
         type="button"
         disabled={missing}
         onClick={() => void open()}
@@ -182,19 +207,18 @@ function Card({
           {missing ? (
             <>
               <Icon name="star" fill="var(--accent)" />
-              {deleted ? "该收藏页已不存在或已被删除" : "找不到这一页"}
+              {missingLabel}
             </>
           ) : near && preview ? (
             <img alt="" src={preview.src} onError={() => setFailed(true)} />
           ) : null}
         </span>
-        <strong title={workTitle}>{workTitle}</strong>第{" "}
-        {(preview?.page ?? page) + 1} 页
+        <span className="favorite-page-label">{pageLabel}</span>
       </button>
       <button
         type="button"
         className="favorite-actions"
-        aria-label={`收藏操作 ${workTitle}`}
+        aria-label={actionsLabel}
         aria-haspopup="menu"
         onClick={(e) => {
           const trigger = e.currentTarget;
@@ -202,11 +226,11 @@ function Card({
           setAnchor({ x: rect.left, y: rect.bottom, trigger });
         }}
       >
-        •••
+        <Icon name="moreVertical" width={14} height={14} />
       </button>
       {anchor && (
         <ContextMenu
-          label="收藏操作"
+          label={actionsLabel}
           anchor={anchor}
           onClose={() => setAnchor(undefined)}
           items={[
