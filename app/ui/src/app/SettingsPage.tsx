@@ -96,7 +96,6 @@ function PrefSwitch({
     | "search.expandIp"
     | "reader.coverAlone"
     | "reader.animation"
-    | "reader.hideTitleBar"
     | "reader.showAds"
     | "reader.pinned";
   label: string;
@@ -516,11 +515,6 @@ export function SettingsPage({
             label="鼠标侧键"
             description="返回时后退键关闭当前层，翻页时两个侧键跟随阅读方向"
             labels={{ back: "返回", page: "翻页" }}
-          />
-          <PrefSwitch
-            name="reader.hideTitleBar"
-            label="阅读时隐藏窗口标题栏"
-            description="非全屏阅读时使用阅读器顶栏控制窗口"
           />
         </SettingsGroup>
         <OnlinePermissions />

@@ -1603,32 +1603,26 @@ test.each(["ltr", "rtl"] as const)(
     expect(onClose).not.toHaveBeenCalled();
   },
 );
-test.each(["true", "false"] as const)(
-  "阅读时隐藏窗口标题栏 %s 时，窗口化阅读器均可拖动和控制窗口",
-  async (hidden) => {
-    writeUiPref("reader.hideTitleBar", hidden);
+test.each([null, "true", "false", "invalid"])(
+  "无边框窗口下，历史标题栏偏好 %s 不影响窗口化阅读器拖动和窗口控制",
+  async (legacyValue) => {
+    if (legacyValue !== null)
+      localStorage.setItem("benzi.ui.reader.hideTitleBar", legacyValue);
     const { invoke, unmount, container } = await open();
     expect(
       container.querySelector("header[data-tauri-drag-region]"),
     ).toBeTruthy();
     fireEvent.click(button("最小化"));
     fireEvent.click(button("最大化"));
-    expect(invoke.mock.calls.map(([name]) => name)).toEqual(
+    unmount();
+    const calls = invoke.mock.calls.map(([name]) => name);
+    expect(calls).toEqual(
       expect.arrayContaining([
         "plugin:window|minimize",
         "plugin:window|toggle_maximize",
       ]),
     );
-    unmount();
-    expect(
-      invoke.mock.calls
-        .filter(([name]) => name === "app_window_decorations")
-        .map(([, payload]) => payload),
-    ).toEqual(
-      hidden === "true"
-        ? [{ args: { decorated: false } }, { args: { decorated: true } }]
-        : [],
-    );
+    expect(calls).not.toContain("app_window_decorations");
   },
 );
 

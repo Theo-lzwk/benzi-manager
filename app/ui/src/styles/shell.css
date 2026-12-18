@@ -49,8 +49,8 @@
   gap: var(--space-12);
 }
 .brand-icon {
-  width: 28px;
-  height: 28px;
+  width: 38px;
+  height: 38px;
   background: transparent;
   border-radius: var(--radius-sm);
   overflow: hidden;

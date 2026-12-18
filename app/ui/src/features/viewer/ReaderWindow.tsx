@@ -1,6 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
-import { commands } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import { useUiPref } from "../../state/uiPrefs";
 import { Icon } from "../../components/Icon";
@@ -11,16 +10,7 @@ export function useReaderWindow(
   back: () => void,
   turn: (offset: -1 | 1) => void,
 ) {
-  const [hidden] = useUiPref("reader.hideTitleBar");
   const [side] = useUiPref("reader.sideButtons");
-  const { report } = useFeedback();
-  useEffect(() => {
-    if (hidden !== "true") return;
-    void commands.appWindowDecorations({ decorated: false }).catch(report);
-    return () => {
-      void commands.appWindowDecorations({ decorated: true }).catch(report);
-    };
-  }, [hidden, report]);
   const handle = useEffectEvent((button: number) => {
     if (side === "page") turn(button === 3 ? -1 : 1);
     else if (button === 3) back();
