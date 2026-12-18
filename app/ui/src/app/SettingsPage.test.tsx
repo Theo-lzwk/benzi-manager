@@ -84,6 +84,50 @@ afterEach(() => {
   localStorage.clear();
 });
 
+test("预加载只列五项，旧秒数回显为自定义，有效输入即时保存", async () => {
+  const key = "benzi.ui.detail.preloadSeconds";
+  localStorage.setItem(key, "10");
+  mount();
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "详情页预加载缩略图",
+  });
+  expect(Array.from(select.options, (option) => option.text)).toEqual([
+    "立刻加载",
+    "永不加载",
+    "3 秒",
+    "5 秒",
+    "自定义",
+  ]);
+  const label = "自定义预加载秒数";
+  expect(select.value).toBe("custom");
+  expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe("10");
+  for (const value of ["-1", "0", "3", "5"]) {
+    fireEvent.change(select, { target: { value } });
+    expect(localStorage.getItem(key)).toBe(value);
+    expect(screen.queryByLabelText(label)).toBeNull();
+  }
+  fireEvent.change(select, { target: { value: "custom" } });
+  for (const [value, saved] of [
+    ["", "10"],
+    ["3", "3"],
+    ["30", "30"],
+    ["300", "300"],
+    ["301", "300"],
+    ["0", "300"],
+    ["1.5", "300"],
+  ]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    expect(localStorage.getItem(key)).toBe(saved);
+  }
+  expect(localStorage.getItem(key)).toBe("300");
+  fireEvent.blur(screen.getByLabelText(label));
+  expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe("300");
+  fireEvent.change(screen.getByLabelText(label), { target: { value: "5" } });
+  fireEvent.blur(screen.getByLabelText(label));
+  expect(select.value).toBe("5");
+  expect(screen.queryByLabelText(label)).toBeNull();
+});
+
 test("确认后清理全部根目录并刷新失效数", async () => {
   const { invoke } = mount();
   fireEvent.click(await screen.findByText("清理（3）"));

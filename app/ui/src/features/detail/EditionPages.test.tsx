@@ -157,6 +157,31 @@ test("关闭时不预加载", async () => {
   expect(requests).toHaveLength(0);
 });
 
+test("立刻加载在版本信息返回后启动并在离开时取消", async () => {
+  localStorage.setItem("benzi.ui.detail.preloadSeconds", "-1");
+  const { requests, unmount } = await mount(2000);
+  expect(requests).toHaveLength(0);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+  vi.advanceTimersByTime(1);
+  expect(requests).toHaveLength(2);
+  unmount();
+  expect(requests.every((request) => request.signal.aborted)).toBe(true);
+  for (const request of requests) request.finish();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(requests).toHaveLength(2);
+});
+
+test.each([5, 300])("预加载等待 %i 秒再开始", async (seconds) => {
+  localStorage.setItem("benzi.ui.detail.preloadSeconds", String(seconds));
+  const { requests } = await mount();
+  vi.advanceTimersByTime(seconds * 1000 - 1);
+  expect(requests).toHaveLength(0);
+  vi.advanceTimersByTime(1);
+  expect(requests).toHaveLength(2);
+});
+
 test("切换版本取消在途请求并重新计时，加载至末页", async () => {
   localStorage.setItem("benzi.ui.detail.preloadSeconds", "1");
   const { requests, rerender } = await mount();

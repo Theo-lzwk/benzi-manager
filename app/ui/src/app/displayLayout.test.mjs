@@ -9,6 +9,24 @@ const viewerStyles = loadCss(
   new FileURL("../features/viewer/viewer.css", import.meta.url),
 );
 
+test("开关仅移动滑块，减少动态效果时关闭过渡", () => {
+  expect(styles).toMatch(
+    /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*transform: translateX\(16px\)/,
+  );
+  expect(styles).toMatch(
+    /\.settings-switch-track \{[^}]*width: 40px;[^}]*padding: 2px 3px/,
+  );
+  expect(styles).toMatch(
+    /\.settings-switch:hover:enabled \{\s*background: transparent/,
+  );
+  expect(styles).toMatch(
+    /\.settings-field:hover:not\(:has\(\.settings-switch:hover:enabled\)\)/,
+  );
+  expect(styles).toMatch(
+    /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*settings-switch-track::before\s*\{\s*transition: none/,
+  );
+});
+
 test("深浅主题的单选、复选与开关共用强调色，开启时圆钮为白色", () => {
   const { document, getComputedStyle } = globalThis;
   const sheet = document.createElement("style");
@@ -154,6 +172,7 @@ test("摘要和详情的标签列表可换行，标签操作尺寸一致", () =>
         expect(style(list + " .tag").maxWidth).toBe("100%");
       }
       for (const page of [".detail-page", ".detail-drawer"]) {
+        expect(style(page).getPropertyValue("scrollbar-gutter")).toBe("stable");
         const action = style(page + " .suggestion-tags button");
         expect(action.minHeight).toBe("18px");
         expect(action.width).toBe("auto");
@@ -368,9 +387,22 @@ test("设置各区居中，文字按钮留白且状态入口保持原间距", ()
       expect(style(".history-link").minHeight).toBe("32px");
       expect(style(".top-status button").paddingInline).toBe("12px");
       expect(style(".status-trigger").paddingInline).toBe("8px");
-      expect(style(".pref-options label").paddingLeft).toBe("12px");
+      expect(style(".pref-options label").paddingLeft).toBe("6px");
+      expect(style(".history-link").boxShadow).toBe("none");
       expect(style(".root-form").borderRadius).toBe("10px");
     },
+  );
+  expect(styles).toMatch(
+    /\.pref-options label \{[^}]*border: 0;[^}]*background: transparent/,
+  );
+  expect(styles).toMatch(
+    /\.pref-options label:has\(:checked\) \{\s*color: var\(--text\);\s*font-weight: 500;\s*\}/,
+  );
+  expect(styles).toMatch(
+    /--raised: color-mix\(in srgb, var\(--panel\) 94%, var\(--text\)\)/,
+  );
+  expect(styles).toMatch(
+    /\.home-page \.history-link:hover:enabled \{\s*background: var\(--raised\);\s*color: var\(--text\);\s*\}/,
   );
 });
 
