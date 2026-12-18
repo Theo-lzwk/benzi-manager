@@ -189,6 +189,7 @@ async function open(
         modifiedAt: null,
       };
     if (name === "pages_reveal") return null;
+    if (name === "edition_trash") return null;
     if (name === "plugin:dialog|open") return "synthetic";
     if (name === "pages_open_copy_dir") return null;
     if (name === "pages_copy_to" && allowCopy)
@@ -793,6 +794,8 @@ test("页名、双页首图、菜单键盘选择、信息、复制拒绝", async
   fireEvent.click(button("文件"));
   press("End");
   press("ArrowUp");
+  expect(document.activeElement?.textContent).toBe("移到回收站");
+  press("ArrowUp");
   expect(document.activeElement?.textContent).toBe("复制到…");
   await act(async () => fireEvent.click(document.activeElement!));
   expect(invoke).toHaveBeenCalledWith("pages_copy_to", {
@@ -1276,6 +1279,25 @@ test("工具栏立即保存作品评分，摘要同步显示，Esc 逐层关闭"
   press("Escape");
   expect(onClose).toHaveBeenCalledOnce();
 });
+test("版本信息不可用时两个菜单都拒绝移到回收站", async () => {
+  const { invoke, onClose } = await open(3, null, 8, false, false, true);
+  const item = context().getByRole("menuitem", {
+    name: "移到回收站",
+    description: "版本不可用",
+  });
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.keyDown(item, { key: "Escape" });
+  fireEvent.click(button("文件"));
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "移到回收站（版本不可用）" }),
+  );
+  expect(screen.queryByRole("dialog", { name: "移到回收站" })).toBeNull();
+  expect(invoke.mock.calls.some(([name]) => name === "edition_trash")).toBe(
+    false,
+  );
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 test("作品读取失败后可以在浮层重试并评分", async () => {
   const { invoke } = await open(3, null, 8, false, false, true);
   fireEvent.click(button("评分"));
@@ -1410,6 +1432,26 @@ function context() {
   fireEvent.contextMenu(viewport(), { clientX: 900, clientY: 600 });
   return within(screen.getByRole("menu", { name: "阅读器菜单" }));
 }
+test.each(["右键", "文件"])(
+  "%s菜单确认移到回收站后关闭阅读器",
+  async (source) => {
+    const { invoke, onClose } = await open();
+    if (source === "右键") context();
+    else fireEvent.click(button("文件"));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "移到回收站" }),
+    );
+    const dialog = within(screen.getByRole("dialog", { name: "移到回收站" }));
+    expect(dialog.getByText(/合成作品.*Windows 回收站/)).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "移到回收站" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(invoke).toHaveBeenCalledWith("edition_trash", {
+      args: { editionId },
+    });
+  },
+);
+
 test("右键菜单完整、组合键分开显示、键盘选择与执行", async () => {
   const { onClose, invoke } = await open();
   const menu = context();
@@ -1435,6 +1477,7 @@ test("右键菜单完整、组合键分开显示、键盘选择与执行", async
     "作品详情",
     "全屏",
     "固定控件",
+    "移到回收站",
     "关闭阅读器",
   ]);
   const view = menu.getByRole("menuitem", { name: "视图" });

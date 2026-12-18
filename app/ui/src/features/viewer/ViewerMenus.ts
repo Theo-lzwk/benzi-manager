@@ -17,6 +17,7 @@ export function viewerMenus(
     showAds,
     setShowAds,
   }: Pick<ReturnType<typeof useReaderAds>, "showAds" | "setShowAds">,
+  trash: MenuAction,
 ) {
   const {
     count,
@@ -62,7 +63,7 @@ export function viewerMenus(
     removeAds,
     canOpenDetail,
   } = actions;
-  const fileItems: MenuAction[] = [
+  const pageFiles: MenuAction[] = [
     {
       label: "打开所在位置",
       run: () => runFile("reveal"),
@@ -189,7 +190,7 @@ export function viewerMenus(
     {
       label: "文件",
       children: [
-        ...fileItems,
+        ...pageFiles,
         {
           label: "删除这个版本的广告页",
           disabled: !canRemove,
@@ -210,6 +211,7 @@ export function viewerMenus(
       run: () => void setWindowFullscreen(!fullscreen),
     },
     { label: "固定控件", checked: pinned === "true", run: togglePin },
+    { ...trash, separator: true },
     {
       separator: true,
       label: "关闭阅读器",
@@ -218,5 +220,12 @@ export function viewerMenus(
     },
   ];
 
+  // 顶栏只渲染 label，禁用原因需一并显示，执行时也检查版本状态。
+  const fileItems = [
+    ...pageFiles,
+    trash.disabledReason
+      ? { ...trash, label: `${trash.label}（${trash.disabledReason}）` }
+      : trash,
+  ];
   return { contextItems, fileItems, favoriteLabel, previousKey, nextKey };
 }

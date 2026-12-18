@@ -234,6 +234,21 @@ test("广告列表未就绪时不能误开隐藏页，失败后可重试翻看",
   );
 });
 
+test("最近看过确认移到回收站后刷新卡片", async () => {
+  const invoke = mount();
+  fireEvent.contextMenu(await screen.findByRole("button", { name: title }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移到回收站" }));
+  const dialog = within(screen.getByRole("dialog", { name: "移到回收站" }));
+  fireEvent.click(dialog.getByRole("button", { name: "移到回收站" }));
+  await screen.findByText("已移到回收站");
+  expect(invoke).toHaveBeenCalledWith("edition_trash", {
+    args: { editionId: 1 },
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: title })).toBeNull(),
+  );
+});
+
 test("最近看过右键使用作品菜单并能打开详情页", async () => {
   mount();
   fireEvent.contextMenu(await screen.findByRole("button", { name: title }));

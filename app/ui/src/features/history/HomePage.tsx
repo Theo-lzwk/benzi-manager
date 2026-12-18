@@ -15,7 +15,7 @@ import {
   type WorkCard,
   type EditionId,
 } from "../../ipc";
-import { WorkMenu } from "../library/WorkMenu";
+import { useEditionTrash, WorkMenu } from "../library/WorkMenu";
 import type { MenuAnchor } from "../../components/ContextMenu";
 import { Tile } from "../library/LibraryPage";
 import { TILE_WIDTH, TILE_GAP } from "../../components/VirtualGrid";
@@ -128,6 +128,7 @@ function RecentWorks({
     error,
     reload,
   } = useResource(load, refresh, queueMicrotask);
+  const trash = useEditionTrash(reload);
   const [hideMissing] = useUiPref("hideMissing");
   const value =
     hideMissing === "true"
@@ -144,8 +145,10 @@ function RecentWorks({
   });
   return (
     <section ref={section}>
+      {trash.dialog}
       {menu && (
         <WorkMenu
+          trash={trash.request}
           card={menu.card}
           anchor={menu.anchor}
           close={closeMenu}
