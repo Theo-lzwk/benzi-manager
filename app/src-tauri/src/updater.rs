@@ -177,7 +177,7 @@ pub(crate) async fn app_update_install<R: Runtime>(
         let _ = app.emit("update:progress", event);
     };
     // 先下载并完成 Ed25519 签名校验，通过后再优雅停止后台任务并拉起安装程序。
-    let bytes = update
+    let bytes = match update
         .download(
             |size, total| {
                 let mut event = progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -200,11 +200,14 @@ pub(crate) async fn app_update_install<R: Runtime>(
             },
         )
         .await
-        .map_err(|error| {
+    {
+        Ok(bytes) => bytes,
+        Err(error) => {
             // 下载或验签失败不关闭服务，保留已确认版本供重试。
             *manager.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
-            update_error(error)
-        })?;
+            return Err(update_error(error));
+        }
+    };
     state.shutdown();
     if let Err(error) = update.install(&bytes) {
         crate::window::show_main(app);
