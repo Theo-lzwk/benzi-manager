@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=installer/.installed");
     println!("cargo:rerun-if-changed=tauri.conf.json");
     println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-changed=icons/icon.ico");

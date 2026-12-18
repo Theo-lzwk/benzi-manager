@@ -65,6 +65,7 @@ impl AppState {
                 logging::startup_error("解析运行目录", &error);
                 return Self::fault(
                     AppInfo {
+                        install_mode: benzi_core::config::InstallMode::Portable,
                         version: env!("CARGO_PKG_VERSION"),
                         data_dir: PathBuf::new(),
                         library: None,

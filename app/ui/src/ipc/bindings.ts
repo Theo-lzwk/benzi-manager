@@ -21,7 +21,7 @@ export type AddRootArgs = { path: string, };
 
 export type AddTagArgs = { workId: WorkId, namespace: TagNamespace, name: string, };
 
-export type AppInfo = { version: string, dataDir: string, library: string | null, libraryReadable: boolean, schemaVersion: number, services: ServicesStatus, };
+export type AppInfo = { installMode?: InstallMode, version: string, dataDir: string, library: string | null, libraryReadable: boolean, schemaVersion: number, services: ServicesStatus, };
 
 export type AppLogArgs = { level: AppLogLevel, message: string, };
 
@@ -132,6 +132,8 @@ export type HistoryPage = { entries: Array<HistoryEntry>, next: HistoryCursor | 
 export type HistoryUnavailable = "volume_offline" | "root_missing" | "missing";
 
 export type IndexCopyInfo = { writtenAt: number, works: number, editions: number, };
+
+export type InstallMode = "installed" | "portable";
 
 export type IpNames = { en: string, zh: string, ja: string, };
 
@@ -359,6 +361,14 @@ export type ThumbReadyItem = { editionId: EditionId, rev: string, };
 
 export type UiPreferences = { entries: Array<[string, string]>, };
 
+export type UpdateCheckResult = { status: UpdateStatus, currentVersion: string, version: string | null, date: string | null, body: string | null, installMode: InstallMode, };
+
+export type UpdatePhase = "downloading" | "installing";
+
+export type UpdateProgressEvent = { downloaded: number, total: number | null, phase: UpdatePhase, };
+
+export type UpdateStatus = "up_to_date" | "available";
+
 export type ViewportArgs = { editionIds: Array<EditionId>, };
 
 export type VolumeDto = { id: VolumeId, serialHex: string, label: string | null, mountPath: string | null, online: boolean, busType: BusType, seekPenalty: boolean | null, };
@@ -399,6 +409,8 @@ export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found"
 
 export const commands = {
   appInfo: (): Promise<AppInfo> => call("app_info"),
+  appUpdateCheck: (): Promise<UpdateCheckResult> => call("app_update_check"),
+  appUpdateInstall: (): Promise<null> => call("app_update_install"),
   appLog: (args: AppLogArgs): Promise<null> => call("app_log", { args }),
   appOpenLogs: (): Promise<null> => call("app_open_logs"),
   appOpenDataDir: (): Promise<null> => call("app_open_data_dir"),
@@ -519,6 +531,7 @@ export const commands = {
 };
 
 export const EVENTS = {
+  updateProgress: "update:progress",
   scanProgress: "scan:progress",
   scanFinished: "scan:finished",
   glossUpdated: "gloss:updated",
@@ -533,6 +546,7 @@ export const EVENTS = {
 } as const;
 
 export type EventPayloads = {
+  [EVENTS.updateProgress]: UpdateProgressEvent;
   [EVENTS.scanProgress]: ScanProgress;
   [EVENTS.scanFinished]: ScanSummary;
   [EVENTS.glossUpdated]: GlossUpdated;

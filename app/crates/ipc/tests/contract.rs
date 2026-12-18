@@ -289,8 +289,8 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 118);
-    assert_eq!(EVENTS.len(), 11);
+    assert_eq!(COMMANDS.len(), 120);
+    assert_eq!(EVENTS.len(), 12);
     let mut names = HashSet::new();
     for command in COMMANDS {
         assert!(names.insert(command.name), "命令重名：{}", command.name);
@@ -360,11 +360,13 @@ fn command_and_event_names_are_unique() {
     assert!(names.contains("edition_trash"));
     assert!(names.contains("ads_removal_preview") && names.contains("ads_remove_pages"));
     assert!(names.contains("edition_reveal"));
+    assert!(names.contains("app_update_check") && names.contains("app_update_install"));
     names.clear();
     for event in EVENTS {
         assert!(names.insert(event.name), "事件重名：{}", event.name);
     }
     assert!(names.contains("app:close-requested"));
     assert!(names.contains("gloss:updated"));
+    assert!(names.contains("update:progress"));
     assert!(names.contains("suggestions:changed"));
 }

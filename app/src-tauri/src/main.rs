@@ -24,6 +24,7 @@ mod reveal;
 mod roots;
 mod state;
 mod suggestions;
+mod updater;
 mod watch;
 mod window;
 
@@ -43,6 +44,8 @@ fn main() -> anyhow::Result<()> {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::show_main(app)
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdateManager::default())
         .plugin(tauri_plugin_dialog::init());
     let app = ipc::register(protocol::register(builder))
         .setup(move |app| {

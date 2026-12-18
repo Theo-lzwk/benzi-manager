@@ -1084,9 +1084,21 @@ export function createLibraryMock(
     const args: unknown =
       payload && "args" in payload ? payload.args : undefined;
     switch (name) {
+      case "app_update_check":
+        return {
+          status: "up_to_date",
+          currentVersion: __APP_VERSION__,
+          installMode: "portable",
+          version: null,
+          date: null,
+          body: null,
+        };
+      case "app_update_install":
+        return null;
       case "app_info":
         return {
           version: __APP_VERSION__,
+          installMode: "portable",
           dataDir: mockDataDir,
           library: null,
           libraryReadable: false,

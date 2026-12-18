@@ -613,3 +613,17 @@
     display: none;
   }
 }
+
+.nav-settings {
+  position: relative;
+}
+.nav-update-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}

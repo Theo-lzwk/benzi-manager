@@ -9,6 +9,15 @@ use std::sync::Arc;
 use tauri::{Builder, Runtime, State};
 
 macro_rules! tauri_command {
+    (updater_command $name:ident() -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name<R: Runtime>(
+            app: tauri::AppHandle<R>,
+            state: State<'_, AppState>,
+        ) -> Result<$returns, IpcError> {
+            crate::updater::$name(&app, &state).await
+        }
+    };
     (async suggestions_list($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn suggestions_list(
@@ -182,6 +191,7 @@ macro_rules! tauri_command {
         fn $name(state: State<'_, AppState>) -> Result<$returns, IpcError> {
             let info = &state.info;
             Ok(AppInfo {
+                install_mode: Some(crate::updater::mode(info.install_mode)),
                 version: info.version.into(),
                 data_dir: path_string(&info.data_dir)?,
                 library: info.library.as_deref().map(path_string).transpose()?,

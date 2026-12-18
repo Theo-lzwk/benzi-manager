@@ -45,6 +45,7 @@ fn request(command: &str, body: Value) -> InvokeRequest {
 
 fn app_config(data_dir: &Path) -> config::AppInfo {
     config::AppInfo {
+        install_mode: benzi_core::config::InstallMode::Portable,
         version: "0.1.6-test",
         data_dir: data_dir.to_owned(),
         library: None,
@@ -184,6 +185,7 @@ fn invokes_every_command_through_the_registered_handler() {
             let info = call::<AppInfo>(&window, command.name, body);
             assert_eq!(info.schema_version, 99);
             assert_eq!(info.version, "0.1.6-test");
+            assert_eq!(info.install_mode, Some(InstallMode::Portable));
         } else if matches!(
             command.name,
             "app_log"
@@ -207,7 +209,9 @@ fn invokes_every_command_through_the_registered_handler() {
                 benzi_ipc::ErrorCode::NotImplemented
             };
             assert_eq!(fail(&window, command.name, body), expected);
-        } else if matches!(command.name, "edition_reveal" | "pages_reveal") && !cfg!(windows) {
+        } else if matches!(command.name, "app_update_check" | "app_update_install")
+            || (matches!(command.name, "edition_reveal" | "pages_reveal") && !cfg!(windows))
+        {
             assert_eq!(
                 fail(&window, command.name, body),
                 benzi_ipc::ErrorCode::NotImplemented

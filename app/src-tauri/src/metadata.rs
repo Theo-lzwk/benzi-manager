@@ -338,6 +338,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::AppState::open(
             benzi_core::config::AppInfo {
+                install_mode: benzi_core::config::InstallMode::Portable,
                 version: "test",
                 data_dir: dir.path().into(),
                 library: None,
