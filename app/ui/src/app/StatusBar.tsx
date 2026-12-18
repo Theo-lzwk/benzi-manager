@@ -80,14 +80,14 @@ export function StatusBar({
     (jobs?.queued.reduce((count, n) => count + n, 0) ?? 0) +
     (jobs?.running ?? 0) -
     phases.reduce((count, phase) => count + phase.running + phase.queued, 0);
-  const scanPhase = phases.find((phase) => phase.phase === "scan");
+  const scanPhase = phases.find(
+    (phase) => phase.phase === "scan" && phase.running + phase.queued > 0,
+  );
   const directoryScans = scans.filter((scan) => scan.mode !== "verify");
   const scanning =
     scanPhase ||
     directoryScans.length > 0 ||
-    (scans.length === 0 &&
-      !phases.some((phase) => phase.phase === "verify") &&
-      roots?.some((root) => root.scanning));
+    (!jobs && scans.length === 0 && roots?.some((root) => root.scanning));
   const unknown =
     directoryScans.length === 0 ||
     directoryScans.some(

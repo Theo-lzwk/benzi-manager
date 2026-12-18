@@ -146,6 +146,14 @@ function WindowControls() {
   );
 }
 
+function activeScanJobs(summary: JobsSummary) {
+  return summary.phases.reduce(
+    (count, { phase, running, queued }) =>
+      phase === "scan" || phase === "verify" ? count + running + queued : count,
+    0,
+  );
+}
+
 export function AppFrame({ preview }: { preview?: PreviewCover }) {
   useEffect(() => {
     document.addEventListener("contextmenu", suppressBrowserMenu);
@@ -243,7 +251,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const filters = useLibraryFilters();
   const initialJobs = useResource(commands.jobsSummary);
   const [jobs, setJobs] = useState<JobsSummary>();
-  const [scans, setScans] = useState<Map<JobId, ScanProgress>>(() => new Map());
+  const [{ scans, idleClears }, setScanState] = useState(() => ({
+    scans: new Map<JobId, ScanProgress>(),
+    // 同一批次收到进度和空闲摘要时，也记录本次清理以刷新根目录。
+    idleClears: 0,
+  }));
   const [store] = useState(() => new LibraryStore(report));
   const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
@@ -405,30 +417,67 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     },
   );
   const currentJobs = jobs ?? initialJobs.value;
-  function runningScans(summary?: JobsSummary) {
-    return (
-      summary?.phases.reduce(
-        (count, { phase, running }) =>
-          phase === "scan" || phase === "verify" ? count + running : count,
-        0,
-      ) ?? 0
-    );
-  }
-
-  useIpcEvent(EVENTS.jobsSummary, (summary) => {
-    if (runningScans(currentJobs) !== runningScans(summary)) roots.reload();
+  function applySummary(summary: JobsSummary) {
+    if (activeScanJobs(summary) === 0)
+      setScanState((current) =>
+        current.scans.size
+          ? { scans: new Map(), idleClears: current.idleClears + 1 }
+          : current,
+      );
     setJobs(summary);
-  });
+  }
+  useIpcEvent(EVENTS.jobsSummary, applySummary);
+  // 初始请求可能晚于事件返回，只在尚未收到摘要时采纳一次。
+  if (!jobs && initialJobs.value) applySummary(initialJobs.value);
+
+  const active = currentJobs ? activeScanJobs(currentJobs) : undefined;
+  const running = currentJobs?.phases.reduce(
+    (count, phase) =>
+      phase.phase === "scan" || phase.phase === "verify"
+        ? count + phase.running
+        : count,
+    0,
+  );
+  const hasScanningRoot = roots.value?.some((root) => root.scanning) ?? false;
+  const previousScanState = useRef<{
+    active: number;
+    running: number;
+    hasScanningRoot: boolean;
+    idleClears: number;
+  }>(undefined);
+  const reloadRoots = roots.reload;
+  useEffect(() => {
+    if (active === undefined || running === undefined) return;
+    const previous = previousScanState.current;
+    const changed =
+      previous !== undefined &&
+      (previous.active !== active || previous.running !== running);
+    const staleRoot =
+      active === 0 &&
+      hasScanningRoot &&
+      (!previous?.hasScanningRoot || previous.idleClears !== idleClears);
+    previousScanState.current = {
+      active,
+      running,
+      hasScanningRoot,
+      idleClears,
+    };
+    // 根目录标志对应运行中的任务；其他任务摘要变化不重复刷新陈旧标志。
+    if (changed || staleRoot) reloadRoots();
+  }, [active, running, hasScanningRoot, idleClears, reloadRoots]);
   useIpcEvent(EVENTS.thumbReady, (payload) => store.ready(payload));
   useIpcEvent(EVENTS.scanProgress, (scan) => {
-    setScans((current) => new Map(current).set(scan.jobId, scan));
+    setScanState((current) => ({
+      ...current,
+      scans: new Map(current.scans).set(scan.jobId, scan),
+    }));
   });
   useIpcEvent(EVENTS.scanFinished, (scan) => {
     duplicates.reload();
-    setScans((current) => {
-      const next = new Map(current);
+    setScanState((current) => {
+      const next = new Map(current.scans);
       next.delete(scan.jobId);
-      return next;
+      return { ...current, scans: next };
     });
     roots.reload();
     setFoldersRevision((revision) => revision + 1);
@@ -443,7 +492,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const directoryScans = scanProgress.filter((scan) => scan.mode !== "verify");
   const scanningLibrary =
     directoryScans.length > 0 ||
-    currentJobs?.phases.some(({ phase }) => phase === "scan");
+    currentJobs?.phases.some(
+      ({ phase, running, queued }) => phase === "scan" && running + queued > 0,
+    );
   const scanningFound =
     scanningLibrary && roots.value?.every((root) => root.editionCount === 0)
       ? directoryScans.reduce((count, scan) => count + scan.editionsFound, 0)

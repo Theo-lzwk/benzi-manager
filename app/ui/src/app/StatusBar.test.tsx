@@ -240,6 +240,36 @@ function root(id: number, editionCount: number): RootDto {
     scanning: false,
   };
 }
+test("空闲摘要覆盖陈旧的根目录扫描标志和已完成的扫描阶段", () => {
+  const roots = [{ ...root(1, 0), scanning: true }];
+  const view = (jobs?: JobsSummary) => (
+    <StatusBar jobs={jobs} roots={roots} scans={[]} />
+  );
+  const { rerender } = render(view());
+  const status = screen.getByRole("region", { name: "后台状态" });
+  expect(status.title).toContain("扫描：已发现 0 本");
+  const completed = {
+    phase: "scan",
+    running: 0,
+    queued: 0,
+    done: 1,
+    failed: 0,
+  } as const;
+  for (const phases of [[], [completed]]) {
+    rerender(view({ ...idle, phases }));
+    expect(status.dataset.state).toBe("idle");
+    expect(status.title).not.toContain("扫描：已发现 0 本");
+  }
+  rerender(
+    view({
+      ...idle,
+      queued: [1, 0, 0, 0],
+      phases: [{ ...completed, queued: 1 }],
+    }),
+  );
+  expect(status.title).toContain("扫描：已发现 0 本");
+});
+
 test("绿灯汇总全部根目录，支持再次点击、外部按下和 Escape 关闭", () => {
   render(
     <StatusBar jobs={idle} roots={[root(1, 2000), root(2, 804)]} scans={[]} />,

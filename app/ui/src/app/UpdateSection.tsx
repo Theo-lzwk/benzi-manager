@@ -88,20 +88,43 @@ export function UpdateView({
   return (
     <div className="software-update" aria-live="polite">
       {action === "install" ? (
-        progress?.phase === "installing" ? (
-          <span>正在校验签名并安装，完成后将自动重启…</span>
-        ) : (
-          <>
-            <progress aria-label="下载进度" max={100} value={percent} />
-            <span>
-              正在下载… {percent !== undefined && percent + "% "}
-              {size(progress?.downloaded ?? 0)}
-              {progress?.total ? " / " + size(progress.total) : ""}
-            </span>
-          </>
-        )
+        <div className="update-progress">
+          {progress?.phase === "installing" ? (
+            <span>正在校验签名并安装，完成后将自动重启…</span>
+          ) : (
+            <>
+              <progress aria-label="下载进度" max={100} value={percent} />
+              <span>
+                正在下载… {percent !== undefined && percent + "% "}
+                {size(progress?.downloaded ?? 0)}
+                {progress?.total ? " / " + size(progress.total) : ""}
+              </span>
+            </>
+          )}
+        </div>
+      ) : available && !action && !failure ? (
+        <div className="update-card">
+          <strong>发现新版本 v{result.version}</strong>
+          {result.date && <span>发布日期 {result.date.slice(0, 10)}</span>}
+          {result.body && <p>{result.body}</p>}
+          {result.installMode === "portable" && (
+            <span>当前为便携版，点击更新将启动正式安装程序</span>
+          )}
+          <div className="update-row">
+            <button type="button" onClick={() => void check()}>
+              重新检查
+            </button>
+            <button
+              className="primary"
+              type="button"
+              onClick={() => void install()}
+            >
+              下载并安装
+            </button>
+          </div>
+        </div>
       ) : (
-        <>
+        <div className="update-row">
           {action === "check" ? (
             <span>正在检查…</span>
           ) : failure ? (
@@ -114,18 +137,6 @@ export function UpdateView({
                 重试
               </button>
             </>
-          ) : available ? (
-            <div className="update-card">
-              <strong>发现新版本 v{result.version}</strong>
-              {result.date && <span>发布日期 {result.date.slice(0, 10)}</span>}
-              {result.body && <p>{result.body}</p>}
-              {result.installMode === "portable" && (
-                <span>当前为便携版，点击更新将启动正式安装程序</span>
-              )}
-              <button type="button" onClick={() => void install()}>
-                下载并安装
-              </button>
-            </div>
           ) : (
             <span>
               {result
@@ -142,7 +153,7 @@ export function UpdateView({
               检查更新
             </button>
           )}
-        </>
+        </div>
       )}
     </div>
   );
