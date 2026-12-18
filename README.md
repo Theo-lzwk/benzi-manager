@@ -1,6 +1,15 @@
-# 本子管理器
+<p align="center">
+  <img src="app/src-tauri/icons/icon.png" alt="本子管理器应用图标" width="96" height="96" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="app/ui/src/assets/app-icon.png" alt="本子管理器界面图标" width="96" height="96" />
+</p>
 
-一款专为 **Windows** 打造的本地漫画 / 图集资料库管理与阅读器。采用 **Rust + Tauri + React** 构建，安装包仅约 7 MB，主打**本地优先、资料库默认只读安全、流畅大库浏览与精致的 Windows 11 原生玻璃外观**。
+<h1 align="center">本子管理器</h1>
+
+<p align="center">
+  一款专为 <strong>Windows</strong> 打造的本地漫画 / 图集资料库管理与阅读器。<br />
+  采用 <strong>Rust + Tauri + React</strong> 构建，安装包仅约 7 MB，主打<strong>本地优先、资料库默认只读安全、流畅大库浏览与 Windows 11 原生玻璃外观</strong>。
+</p>
 
 ---
 
