@@ -1,3 +1,24 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallMode {
+    Installed,
+    Portable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStatus {
+    UpToDate,
+    Available,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    Downloading,
+    Installing,
+}
+
 use crate::IpcError;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -117,7 +138,20 @@ fn default_expand() -> bool {
 }
 
 wire_structs! {
+    UpdateCheckResult {
+        status: UpdateStatus, current_version: String, version: Option<String>, date: Option<String>, body: Option<String>, install_mode: InstallMode,
+    }
+    UpdateProgressEvent {
+        #[ts(type = "number")]
+        downloaded: u64,
+        #[ts(type = "number | null")]
+        total: Option<u64>,
+        phase: UpdatePhase,
+    }
     AppInfo {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        install_mode: Option<InstallMode>,
         version: String,
         data_dir: String,
         library: Option<String>,

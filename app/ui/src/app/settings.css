@@ -351,3 +351,28 @@
     }
   }
 }
+
+.software-update,
+.update-card {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  max-width: min(440px, 100%);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.update-card {
+  padding: 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.update-card p {
+  margin: 0;
+  white-space: pre-wrap;
+  max-height: 12em;
+  overflow: auto;
+}
+.software-update progress {
+  width: 100%;
+  accent-color: var(--accent);
+}

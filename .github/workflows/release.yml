@@ -1,0 +1,99 @@
+name: Windows Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "24"
+      - name: 核对版本并准备工具链
+        id: version
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "标签与应用版本不一致，应为 $tag"
+          }
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            $existing = (git ls-remote --tags origin "refs/tags/$tag" | Select-Object -First 1)
+            if ($existing) {
+              $existingSha = ($existing -split '\s+')[0]
+              if ($existingSha -ne $env:GITHUB_SHA) {
+                throw "远端已存在标签 $tag 且指向其他提交 ($existingSha)，请先升级版本号后再手动发版"
+              }
+            }
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "TAG=$tag" >> $env:GITHUB_ENV
+          $channel = [regex]::Match((Get-Content rust-toolchain.toml -Raw), '(?m)^channel\s*=\s*"([^"]+)"').Groups[1].Value
+          rustup toolchain install $channel --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          corepack enable
+          corepack install -g (Get-Content ui/package.json -Raw | ConvertFrom-Json).packageManager
+          $store = pnpm.cmd -C ui store path
+          "store=$store" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ${{ steps.version.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('app/ui/pnpm-lock.yaml') }}
+      - run: pnpm.cmd -C ui install --frozen-lockfile
+      - name: 构建并签名安装包
+        env:
+          TAURI_APP_PATH: ${{ github.workspace }}/app/src-tauri
+          TAURI_FRONTEND_PATH: ${{ github.workspace }}/app/ui
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "请在 GitHub Actions Secrets 配置 TAURI_SIGNING_PRIVATE_KEY"
+          }
+          pnpm.cmd -C ui exec tauri build --bundles nsis
+      - name: 整理安装包、便携包和签名更新清单
+        run: |
+          $packages = @(Get-ChildItem target/release/bundle/nsis -File -Filter '*-setup.exe')
+          if ($packages.Count -ne 1) { throw '应当只生成一个 NSIS 安装包' }
+          $source = $packages[0].FullName
+          $name = "benzi-manager-$env:VERSION-x64-setup.exe"
+          New-Item -ItemType Directory -Path dist
+          Copy-Item -LiteralPath $source -Destination "dist/$name"
+          Copy-Item -LiteralPath "$source.sig" -Destination "dist/$name.sig"
+          $signature = (Get-Content "dist/$name.sig" -Raw).Trim()
+          if (!$signature) { throw '更新签名为空' }
+          Compress-Archive -LiteralPath target/release/benzi-manager.exe -DestinationPath "dist/benzi-manager-$env:VERSION-portable-x64.zip"
+          @{
+            version = $env:VERSION
+            notes = "本子管理器 $env:TAG 发布说明 https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG"
+            pub_date = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = @{
+              'windows-x86_64' = @{
+                signature = $signature
+                url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name"
+              }
+            }
+          } | ConvertTo-Json -Depth 5 | Set-Content dist/latest.json -Encoding utf8NoBOM
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            app/dist/*-setup.exe
+            app/dist/*-setup.exe.sig
+            app/dist/*-portable-x64.zip
+            app/dist/latest.json

@@ -20,6 +20,7 @@ fn consent_cache_events_and_cancellation() {
     let (tx, rx) = mpsc::channel();
     let state = AppState::open(
         benzi_core::config::AppInfo {
+            install_mode: benzi_core::config::InstallMode::Portable,
             version: "test",
             data_dir: data.path().to_owned(),
             library: None,

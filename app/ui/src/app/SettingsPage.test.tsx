@@ -182,6 +182,7 @@ test("预览清理未登记根目录为无操作，只删除失效记录", async
   ).toEqual([1]);
 });
 const fields = [
+  ["app.autoCheckUpdate", "启动时自动检查更新", null, "false"],
   ["sharpCorners", "FCK 圆角", null, "true"],
   ["hideMissing", "隐藏失效文件", null, "true"],
   ["settings.treeStyle", "分组引导线缩进", null, "false"],
@@ -281,7 +282,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "文件夹评分",
     "扫描与封面",
     "日志",
-    "关于",
+    "关于与更新",
   ];
   expect(screen.getAllByRole("heading", { level: 3 })).toEqual(
     groups.map((name) => screen.getByRole("heading", { name, level: 3 })),
@@ -944,5 +945,27 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
   expect(screen.queryByRole("group", { name: "来源权限与优先级" })).toBeNull();
   expect(screen.getByRole("status").textContent).toBe(
     "没有找到「已关闭联网」相关的设置",
+  );
+});
+
+test("关于与更新显示运行模式、默认自动检查并打开数据目录", async () => {
+  const invoke = vi.fn(createLibraryMock(1));
+  mockIPC(invoke, { shouldMockEvents: true });
+  const info = await commands.appInfo();
+  render(
+    <SettingsPage
+      info={{ ...info, installMode: "installed" }}
+      onReset={() => {}}
+    />,
+  );
+  await screen.findByText("安装版");
+  expect(
+    screen
+      .getByRole("switch", { name: "启动时自动检查更新" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "打开目录" }));
+  expect(invoke.mock.calls.some(([name]) => name === "app_open_data_dir")).toBe(
+    true,
   );
 });

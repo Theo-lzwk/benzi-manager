@@ -1,3 +1,4 @@
+import { UpdateView, useUpdates } from "./UpdateSection";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   useCallback,
@@ -451,6 +452,10 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     info.error &&
     ["database", "db_too_new", "migration_failed"].includes(info.error.code);
   const startup = services ?? info.value?.services;
+  const [automatic] = useUiPref("app.autoCheckUpdate");
+  const updates = useUpdates(
+    startup?.state === "ready" && automatic === "true",
+  );
   const [tagsOpen, toggleTags] = useSidebarGroup("tags");
   const [foldersOpen, toggleFolders] = useSidebarGroup("folders");
   const [jump, setJump] = useState(0);
@@ -678,12 +683,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             </button>
             <button
               type="button"
+              className="nav-settings"
               aria-label="设置"
               title="设置"
               aria-current={page === "settings" ? "page" : undefined}
               onClick={() => setPage("settings")}
             >
               <Icon name="settings" />
+              {updates.result?.status === "available" && (
+                <span className="nav-update-dot" title="发现新版本" />
+              )}
             </button>
           </div>
         </aside>
@@ -845,7 +854,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 />
               )}
               {page === "settings" && (
-                <SettingsPage info={info.value} onReset={resetFilters} />
+                <SettingsPage
+                  updates={<UpdateView {...updates} />}
+                  info={info.value}
+                  onReset={resetFilters}
+                />
               )}
             </>
           )}

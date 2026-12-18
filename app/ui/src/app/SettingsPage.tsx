@@ -1,3 +1,4 @@
+import { UpdateSection } from "./UpdateSection";
 import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
 import { SettingsSearch } from "./SettingsSearch";
 import { useId, useState } from "react";
@@ -86,6 +87,7 @@ function PrefSwitch({
   description,
 }: {
   name:
+    | "app.autoCheckUpdate"
     | "sharpCorners"
     | "hideMissing"
     | "diag.perfEnabled"
@@ -157,10 +159,12 @@ function PreloadControl() {
 }
 
 export function SettingsPage({
+  updates,
   info,
   onReset,
 }: {
   info?: AppInfo;
+  updates?: React.ReactNode;
   onReset: () => void;
 }) {
   const settings = useResource(readSettings);
@@ -547,7 +551,7 @@ export function SettingsPage({
         <SettingsGroup
           id="about"
           icon="alert"
-          title="关于"
+          title="关于与更新"
           description="应用版本、数据目录和数据库版本"
         >
           <SettingsRow
@@ -563,6 +567,27 @@ export function SettingsPage({
             <span className="path">
               {info ? displayPath(info.dataDir) : "—"}
             </span>
+            <button
+              type="button"
+              onClick={() => void commands.appOpenDataDir().catch(report)}
+            >
+              打开目录
+            </button>
+          </SettingsRow>
+          <SettingsRow title="运行模式" description="当前应用的部署方式">
+            {info?.installMode === "installed"
+              ? "安装版"
+              : info?.installMode === "portable"
+                ? "便携版"
+                : "—"}
+          </SettingsRow>
+          <PrefSwitch
+            name="app.autoCheckUpdate"
+            label="启动时自动检查更新"
+            description="启动后访问 GitHub 检查新版本，手动确认后才会下载。"
+          />
+          <SettingsRow title="软件更新" description="检查并安装正式版本">
+            {updates ?? <UpdateSection />}
           </SettingsRow>
           <SettingsRow title="数据库版本" description="当前数据库结构版本">
             {info?.schemaVersion ?? "—"}

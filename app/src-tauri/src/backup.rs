@@ -529,6 +529,7 @@ mod tests {
     fn open(data: &Path) -> AppState {
         AppState::open(
             AppInfo {
+                install_mode: benzi_core::config::InstallMode::Portable,
                 data_dir: data.into(),
                 library: Some(data.parent().unwrap().join("synthetic-root")),
                 library_readable: true,
