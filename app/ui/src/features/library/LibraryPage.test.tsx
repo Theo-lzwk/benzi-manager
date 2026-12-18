@@ -246,6 +246,177 @@ test("显示浮层设为完整显示后，封面墙和详情都应用偏好", as
   expect(cover.closest(".cover-fit-contain")).toBeTruthy();
 });
 
+test("空白菜单刷新结果、切换标题和筛选栏、清除生效条件", async () => {
+  const invoke = vi.fn(createLibraryMock(20, lifetime.signal));
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  await screen.findByText("サンプル作品 00001");
+  function choose(name: string) {
+    fireEvent.contextMenu(screen.getByRole("listbox", { name: "封面墙" }));
+    fireEvent.click(screen.getByRole("menuitem", { name }));
+  }
+  invoke.mockClear();
+  choose("刷新资料库");
+  await waitFor(() =>
+    expect(invoke.mock.calls.some(([name]) => name === "library_query")).toBe(
+      true,
+    ),
+  );
+  choose("显示完整标题");
+  expect(localStorage.getItem("benzi.ui.display.fullTitles")).toBe("true");
+  choose("精简标题");
+  choose("展开筛选栏");
+  fireEvent.click(await screen.findByRole("button", { name: /^失效/ }));
+  await waitFor(() =>
+    expect(screen.queryByText("サンプル作品 00001")).toBeNull(),
+  );
+  choose("收起筛选栏");
+  choose("清除全部筛选");
+  await screen.findByText("サンプル作品 00001");
+  expect(screen.queryByText("全部清除")).toBeNull();
+});
+
+test("空白右键切换失效文件和视图，行菜单确认后才移到回收站", async () => {
+  const invoke = vi.fn(createLibraryMock(20, lifetime.signal));
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  const missing = await screen.findByText("サンプル作品 00019");
+  function blank() {
+    fireEvent.contextMenu(
+      document.querySelector(".library-page .virtual-space")!,
+    );
+    return within(screen.getByRole("menu", { name: "资料库快捷操作" }));
+  }
+  const menu = blank();
+  expect(
+    menu
+      .getByRole("menuitem", {
+        name: "清除全部筛选",
+        description: "当前没有筛选条件",
+      })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  fireEvent.click(menu.getByRole("menuitem", { name: "隐藏失效文件" }));
+  await waitFor(() => expect(missing.isConnected).toBe(false));
+  expect(localStorage.getItem("benzi.ui.hideMissing")).toBe("true");
+  fireEvent.click(blank().getByRole("menuitem", { name: "显示失效文件" }));
+  await screen.findByText("サンプル作品 00019");
+  const title = "サンプル作品 00002";
+  async function request() {
+    fireEvent.contextMenu(await screen.findByText(title));
+    expect(screen.queryByRole("menu", { name: "资料库快捷操作" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "移到回收站" }));
+    return within(screen.getByRole("dialog", { name: "移到回收站" }));
+  }
+  fireEvent.click((await request()).getByRole("button", { name: "取消" }));
+  expect(invoke.mock.calls.some(([name]) => name === "edition_trash")).toBe(
+    false,
+  );
+  fireEvent.click(blank().getByRole("menuitem", { name: "切换到文字列表" }));
+  expect(blank().getByRole("menuitem", { name: "切换到封面墙" })).toBeTruthy();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  fireEvent.click(
+    (await request()).getByRole("button", { name: "移到回收站" }),
+  );
+  await screen.findByText("已移到回收站");
+  expect(invoke).toHaveBeenCalledWith("edition_trash", {
+    args: { editionId: 2 },
+  });
+  await waitFor(() => expect(screen.queryByText(title)).toBeNull());
+});
+
+test("回收站请求进行中禁止重复提交和取消，失败后仍能重试", async () => {
+  const mock = createLibraryMock(2, lifetime.signal);
+  let rejectTrash: (error: IpcError) => void = () => {};
+  const pending = new Promise<never>((_, reject) => {
+    rejectTrash = reject;
+  });
+  let first = true;
+  const invoke = vi.fn((name: string, payload: Parameters<typeof mock>[1]) => {
+    if (name === "edition_trash" && first) {
+      first = false;
+      return pending;
+    }
+    return mock(name, payload);
+  });
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  const title = "サンプル作品 00001";
+  async function request() {
+    fireEvent.contextMenu(await screen.findByText(title));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移到回收站" }));
+    return screen.getByRole("dialog", { name: "移到回收站" });
+  }
+  const dialog = await request();
+  const confirm = within(dialog).getByRole("button", { name: "移到回收站" });
+  const cancel = within(dialog).getByRole("button", { name: "取消" });
+  fireEvent.click(confirm);
+  expect(confirm).toHaveProperty("disabled", true);
+  expect(cancel).toHaveProperty("disabled", true);
+  fireEvent.click(confirm);
+  fireEvent.click(cancel);
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  expect(dialog.isConnected).toBe(true);
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "edition_trash"),
+  ).toHaveLength(1);
+  await act(() => {
+    rejectTrash({
+      code: "busy",
+      message: "示例回收失败",
+      detail: null,
+      retryable: true,
+    });
+  });
+  await screen.findByText("示例回收失败", { selector: ".toast span" });
+  expect(dialog.isConnected).toBe(false);
+  expect(screen.queryByText("已移到回收站")).toBeNull();
+  fireEvent.click(
+    within(await request()).getByRole("button", { name: "移到回收站" }),
+  );
+  await screen.findByText("已移到回收站");
+  await waitFor(() => expect(screen.queryByText(title)).toBeNull());
+});
+
+test("无法读取的版本禁用回收但仍可定位文件", async () => {
+  const mock = createLibraryMock(2, lifetime.signal);
+  const invoke = vi.fn(
+    async (name: string, payload: Parameters<typeof mock>[1]) => {
+      const result = await mock(name, payload);
+      if (name === "library_cards") {
+        return (result as WorkCard[]).map((card) => ({
+          ...card,
+          status: "unreadable",
+        }));
+      }
+      return result;
+    },
+  );
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  fireEvent.contextMenu(await screen.findByText("サンプル作品 00001"));
+  const item = screen.getByRole("menuitem", {
+    name: "移到回收站",
+    description: "版本无法读取",
+  });
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(item);
+  expect(screen.queryByRole("dialog", { name: "移到回收站" })).toBeNull();
+  expect(invoke.mock.calls.some(([name]) => name === "edition_trash")).toBe(
+    false,
+  );
+  fireEvent.click(screen.getByRole("menuitem", { name: "文件" }));
+  expect(
+    screen
+      .getByRole("menuitem", { name: "在资源管理器中显示" })
+      .getAttribute("aria-disabled"),
+  ).toBeNull();
+});
+
 test("隐藏失效只影响实际查询，可主动查看失效，清除后恢复隐藏", async () => {
   writeUiPref("hideMissing", "true");
   const mock = createLibraryMock(20, lifetime.signal);
@@ -679,6 +850,8 @@ test.each(["封面墙", "文字列表"] as const)(
     expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
     expect(document.activeElement).toBe(action("打开详情"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(action("移到回收站"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(action("文件"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
     expect(document.activeElement).toBe(
@@ -747,6 +920,11 @@ test("离线和失效的主版本禁用定位并显示原因", async () => {
   ]) {
     const tile = (await screen.findByText(title)).closest('[role="option"]')!;
     fireEvent.contextMenu(tile);
+    expect(
+      screen
+        .getByRole("menuitem", { name: "移到回收站", description: reason })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     fireEvent.click(screen.getByRole("menuitem", { name: "文件" }));
     const menu = within(screen.getByRole("menu", { name: "文件" }));
     const reveal = menu.getByRole("menuitem", {

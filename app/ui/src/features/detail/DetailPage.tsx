@@ -1,4 +1,5 @@
 import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
+import { useEditionTrash } from "../library/WorkMenu";
 import { TagChip } from "../../components/TagChip";
 import { usePreloadSeconds, writeUiPref } from "../../state/uiPrefs";
 import { EditionPages } from "../../components/EditionPages";
@@ -93,6 +94,16 @@ export function DetailPage({
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const [selected, select] = useState<EditionId>();
   const current = detail?.editions.find((e) => e.id === selected) ?? primary;
+  const trash = useEditionTrash((id) => {
+    const remaining = detail?.editions.find((edition) => edition.id !== id);
+    if (!remaining) {
+      close();
+      return;
+    }
+    select(remaining.id);
+    resource.reload();
+    onChanged(workId);
+  });
   const [ads, setAds] = useState(
     new Map<EditionId, Set<number> | (() => void)>(),
   );
@@ -222,6 +233,7 @@ export function DetailPage({
 
   return (
     <section className="content-page detail-page" aria-label="作品详情">
+      {trash.dialog}
       <header className="page-heading">
         <button
           className="icon-action detail-back"
@@ -261,6 +273,22 @@ export function DetailPage({
                     void commands
                       .editionReveal({ editionId: current.id })
                       .catch(report);
+                },
+              },
+              {
+                label: "移到回收站",
+                separator: true,
+                disabledReason: !current
+                  ? "版本不可用"
+                  : current.status !== "ok"
+                    ? statusLabels[current.status]
+                    : undefined,
+                run: () => {
+                  if (current?.status === "ok" && card)
+                    trash.request(
+                      current.id,
+                      `${card.title}（${current.relPath}）`,
+                    );
                 },
               },
             ]}

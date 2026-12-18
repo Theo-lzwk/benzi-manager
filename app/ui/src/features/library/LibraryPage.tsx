@@ -15,8 +15,8 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import { WorkMenu } from "./WorkMenu";
-import type { MenuAnchor } from "../../components/ContextMenu";
+import { useEditionTrash, WorkMenu } from "./WorkMenu";
+import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
 import { Cover, type PreviewCover } from "../../components/Cover";
 import {
   displayDate,
@@ -45,7 +45,11 @@ import {
 import { useFeedback } from "../../state/feedback";
 import type { LibraryStore } from "../../state/libraryStore";
 import { useResource } from "../../state/useResource";
-import { useListColumns, useUiPref } from "../../state/uiPrefs";
+import {
+  defaultLibraryQuery,
+  useListColumns,
+  useUiPref,
+} from "../../state/uiPrefs";
 import { BatchActions } from "./BatchActions";
 import {
   ActiveFilters,
@@ -137,9 +141,16 @@ export function LibraryPage({
   preview?: PreviewCover;
 }) {
   const { report } = useFeedback();
-  const [view, setView] = useState<LibraryView>(
-    restorePosition?.view ?? "grid",
-  );
+  const [view, setView] = useState<LibraryView>(() => {
+    if (restorePosition) return restorePosition.view;
+    try {
+      return localStorage.getItem("benzi.ui.libraryView") === "list"
+        ? "list"
+        : "grid";
+    } catch {
+      return "grid";
+    }
+  });
   const section = useRef<HTMLElement>(null);
   useImperativeHandle(
     readPosition,
@@ -154,6 +165,8 @@ export function LibraryPage({
   const [search, setSearch] = useState(query.text ?? "");
   const assist = useSearchAssist(ready ? search : "", refresh);
   const [filterOpen, setFilterOpen] = useUiPref("filterBarOpen");
+  const [hideMissing, setHideMissing] = useUiPref("hideMissing");
+  const [, setFullTitles] = useUiPref("display.fullTitles");
   const filterId = useId();
   const counts = useLibraryFacets(
     request,
@@ -164,7 +177,11 @@ export function LibraryPage({
   const hasRoots = roots && roots.length > 0;
   const [active, setActive] = useState(0);
   const [menu, setMenu] = useState<{ id: WorkId; anchor: MenuAnchor }>();
-  const closeMenu = useCallback(() => setMenu(undefined), []);
+  const [blankMenu, setBlankMenu] = useState<MenuAnchor>();
+  const closeMenu = useCallback(() => {
+    setMenu(undefined);
+    setBlankMenu(undefined);
+  }, []);
   const pendingOpen = useRef<ReturnType<typeof commands.workGet>>(undefined);
   useLayoutEffect(
     () => () => {
@@ -204,6 +221,7 @@ export function LibraryPage({
 
   function openMenu(id: WorkId, anchor: MenuAnchor) {
     pendingOpen.current = undefined;
+    setBlankMenu(undefined);
     setMenu({ id, anchor });
   }
 
@@ -220,6 +238,7 @@ export function LibraryPage({
     ready ? store.scheduleQuery : skipQuery,
   );
   const ids = result.value?.data.ids ?? emptyIds;
+  const trash = useEditionTrash(result.reload);
   const currentResults = result.value?.query === request;
   const [selection, setSelection] = useState({
     resultIds: ids,
@@ -408,6 +427,22 @@ export function LibraryPage({
     filters.update(fields);
   }
 
+  function changeView(next: LibraryView) {
+    if (next === view) return;
+    resetNavigation();
+    window.reset();
+    setView(next);
+    try {
+      localStorage.setItem("benzi.ui.libraryView", next);
+    } catch {
+      // 存储不可用时，仍保留本页的视图选择。
+    }
+  }
+
+  function toggleFilters() {
+    setFilterOpen(filterOpen === "true" ? "false" : "true");
+  }
+
   const applySearch = useEffectEvent((text: string | null) => {
     update({ text });
   });
@@ -477,6 +512,30 @@ export function LibraryPage({
       className="library-page"
       {...titleProps}
       onKeyDown={selectionKeys}
+      onContextMenu={(event) => {
+        const target = event.target;
+        if (
+          event.defaultPrevented ||
+          !(target instanceof Element) ||
+          !event.currentTarget.contains(target) ||
+          target.closest(
+            '[role="option"], [role="row"], .cover-tile, .work-row, input, textarea, select, button, a, [contenteditable]',
+          ) ||
+          (target !== event.currentTarget &&
+            !target.closest(
+              ".virtual-scroll, .virtual-table, .empty-state, .loading",
+            ))
+        )
+          return;
+        event.preventDefault();
+        pendingOpen.current = undefined;
+        setMenu(undefined);
+        setBlankMenu({
+          x: event.clientX,
+          y: event.clientY,
+          trigger: target.closest<HTMLElement>(".virtual-scroll"),
+        });
+      }}
     >
       <div className="page-heading">
         <h2>资料库</h2>
@@ -497,18 +556,8 @@ export function LibraryPage({
           filterId={filterId}
           filterOpen={filterOpen === "true"}
           filterCount={conditions.length}
-          toggleFilters={() =>
-            setFilterOpen(filterOpen === "true" ? "false" : "true")
-          }
-          setView={(nextView) => {
-            if (nextView !== view) {
-              pendingOpen.current = undefined;
-              closeMenu();
-              window.reset();
-              setActive(0);
-              setView(nextView);
-            }
-          }}
+          toggleFilters={toggleFilters}
+          setView={changeView}
         />
       )}
       {ready && expandAliases && !!assist?.related.length && (
@@ -643,8 +692,52 @@ export function LibraryPage({
           window.focus();
         }}
       />
+      {trash.dialog}
+      {blankMenu && (
+        <ContextMenu
+          label="资料库快捷操作"
+          anchor={blankMenu}
+          onClose={closeMenu}
+          items={[
+            {
+              label: hideMissing === "true" ? "显示失效文件" : "隐藏失效文件",
+              run: () =>
+                setHideMissing(hideMissing === "true" ? "false" : "true"),
+            },
+            { label: "刷新资料库", run: result.reload },
+            {
+              label: grid ? "切换到文字列表" : "切换到封面墙",
+              run: () => changeView(grid ? "list" : "grid"),
+            },
+            {
+              label: filterOpen === "true" ? "收起筛选栏" : "展开筛选栏",
+              run: toggleFilters,
+            },
+            {
+              label: full ? "精简标题" : "显示完整标题",
+              run: () => setFullTitles(full ? "false" : "true"),
+            },
+            {
+              label: "清除全部筛选",
+              disabledReason: conditions.length
+                ? undefined
+                : "当前没有筛选条件",
+              run: () =>
+                update({
+                  ...defaultLibraryQuery,
+                  text: query.text,
+                  expandAliases,
+                  sort: query.sort,
+                  descending: query.descending,
+                  randomSeed: query.randomSeed,
+                }),
+            },
+          ]}
+        />
+      )}
       {menu && (
         <WorkMenu
+          trash={trash.request}
           anchor={menu.anchor}
           card={store.getCard(menu.id)}
           close={closeMenu}

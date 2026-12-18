@@ -107,7 +107,10 @@ export function ViewerHeader({
                     key={item.label}
                     type="button"
                     role="menuitem"
+                    disabled={Boolean(item.disabledReason)}
+                    title={item.disabledReason}
                     onClick={() => {
+                      if (item.disabledReason) return;
                       dismiss();
                       item.run();
                     }}

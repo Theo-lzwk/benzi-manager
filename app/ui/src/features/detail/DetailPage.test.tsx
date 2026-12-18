@@ -21,17 +21,20 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function summary(save?: () => Promise<void>) {
+async function summary(save?: () => Promise<void>, versions = 3) {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
     function (this: HTMLElement) {
       return this.classList.contains("summary-grid") ? 462 : 840;
     },
   );
   const mock = createLibraryMock(30);
-  let versions = 3;
   const invoke = vi.fn(
     async (name: string, payload: Parameters<typeof mock>[1]) => {
       if (name === "progress_set" && save) return save();
+      if (name === "edition_trash" && versions > 1) {
+        versions -= 1;
+        return null;
+      }
       const result = await mock(name, payload);
       if (name === "work_get") {
         const detail = result as WorkDetail;
@@ -110,6 +113,35 @@ test("摘要只显示信息、可筛选的只读标签、前三行和阅读与�
     await screen.findByRole("button", { name: "移除条件 包含 作者：示例作者" }),
   ).toBeTruthy();
 });
+test.each([1, 3])("详情更多菜单移走所选版本（共 %i 版）", async (versions) => {
+  const { drawer, invoke } = await summary(undefined, versions);
+  fireEvent.click(drawer.getByRole("button", { name: "进入详情页" }));
+  const region = await screen.findByRole("region", { name: "作品详情" });
+  const page = within(region);
+  await page.findByRole("button", { name: "打开第 1 页" });
+  if (versions > 1)
+    fireEvent.change(page.getByRole("combobox", { name: "翻看版本" }), {
+      target: { value: "3" },
+    });
+  fireEvent.click(page.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移到回收站" }));
+  const dialog = within(screen.getByRole("dialog", { name: "移到回收站" }));
+  expect(dialog.getByText(new RegExp("合成版本" + versions))).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "移到回收站" }));
+  await screen.findByText("已移到回收站");
+  expect(invoke).toHaveBeenCalledWith("edition_trash", {
+    args: { editionId: versions },
+  });
+  if (versions === 1) expect(region.isConnected).toBe(false);
+  else {
+    const select = page.getByRole("combobox", {
+      name: "翻看版本",
+    }) as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(2));
+    expect(select.value).toBe("1");
+  }
+});
+
 test("详情翻看默认三行，展开和切换版本，变化通知移除版本，返回与侧键共用历史", async () => {
   const { drawer, invoke, refresh } = await summary();
   fireEvent.click(drawer.getByRole("button", { name: "进入详情页" }));

@@ -17,6 +17,7 @@ import { useReaderPages } from "./useReaderPages";
 import { useReaderActions } from "./useReaderActions";
 import { useViewerWindow } from "./useViewerWindow";
 import { viewerMenus } from "./ViewerMenus";
+import { useEditionTrash } from "../library/WorkMenu";
 import { ViewerHeader, ViewerFooter } from "./ViewerToolbar";
 import { DetailDrawer } from "../detail/DetailDrawer";
 import { hasEditingMenu } from "../../components/editable";
@@ -124,7 +125,31 @@ export function Viewer({
   );
   const { workId, result, toggleAd, toggleBookmark } = actions;
   const tools = { view, pages, actions };
-  const menus = viewerMenus(tools, session);
+  const trash = useEditionTrash(() => {
+    // 已移走的版本不再写入阅读进度。
+    if (fullscreen) void setWindowFullscreen(false).finally(() => onClose());
+    else onClose();
+  });
+  const current = actions.work.value?.editions.find(
+    (item) => item.id === editionId,
+  );
+  const menus = viewerMenus(tools, session, {
+    label: "移到回收站",
+    disabledReason:
+      !edition || !current
+        ? "版本不可用"
+        : current.status === "offline"
+          ? "资料库离线"
+          : current.status === "missing"
+            ? "文件已失效"
+            : current.status !== "ok"
+              ? "版本无法读取"
+              : undefined,
+    run: () => {
+      if (edition && current?.status === "ok")
+        trash.request(editionId, actions.work.value?.card.title ?? title);
+    },
+  });
   useEffect(() => {
     stage.current?.focus({ preventScroll: true });
   }, []);
@@ -432,6 +457,7 @@ export function Viewer({
         </div>
       </Modal>
       {removal.dialog}
+      {trash.dialog}
       {(panel === "detail" || panel === "contextDetail") &&
         drawer &&
         workId !== undefined && (
