@@ -203,7 +203,6 @@ const fields = [
   ["reader.coverAlone", "封面单独", null, "false"],
   ["reader.animation", "翻页动画", null, "false"],
   ["reader.sideButtons", "鼠标侧键", "翻页", "page"],
-  ["reader.hideTitleBar", "阅读时隐藏窗口标题栏", null, "true"],
   ["reader.showAds", "显示广告页", null, "true"],
   ["reader.pinned", "固定工具栏", null, "true"],
 ] as const;
@@ -222,12 +221,14 @@ function SharedControl({ name }: { name: PrefName }) {
 }
 
 test("遍历界面偏好键，设置控件立即写入并与其他使用同一偏好的控件双向同步", async () => {
+  localStorage.setItem("benzi.ui.reader.hideTitleBar", "true");
   const { container, invoke } = mount();
   screen.getByText("片假名释义来自 JMdict（EDRDG），CC BY-SA 4.0");
   screen.getByText(
     "在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。",
   );
   await screen.findByRole("heading", { name: "日志" });
+  expect(screen.queryByText("阅读时隐藏窗口标题栏")).toBeNull();
   const keys = Object.keys(uiPrefValues).filter(
     (key) => key !== "filterBarOpen" && key !== "sidebar.collapsed",
   );
