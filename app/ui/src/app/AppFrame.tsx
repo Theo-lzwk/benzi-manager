@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import appIcon from "../assets/app-icon.png";
 import type { PreviewCover } from "../components/Cover";
 import { suppressBrowserMenu } from "../components/editable";
 import { reportFailure, Toasts, type Notice } from "../components/Feedback";
@@ -63,6 +64,23 @@ const resetLibrary: LibraryChanged = {
   removed: [],
   reset: true,
 };
+
+function nextFrames(count: number, callback: () => void) {
+  let cancelled = false;
+  let frame: number | undefined;
+  function advance() {
+    if (cancelled) return;
+    if (count-- === 0) callback();
+    else if (typeof requestAnimationFrame === "function")
+      frame = requestAnimationFrame(advance);
+    else queueMicrotask(advance);
+  }
+  advance();
+  return () => {
+    cancelled = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+}
 
 function WindowControls() {
   const { report } = useFeedback();
@@ -282,6 +300,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     setReading({ editionId, title, startPage });
   }
 
+  // 原生请求发出后即可能生效，连续切换时不能只看已更新的 DOM。
+  const nativeRequested = useRef(false);
   useLayoutEffect(() => {
     const { dataset } = document.documentElement;
     dataset.theme = theme;
@@ -290,24 +310,44 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       "(prefers-reduced-transparency: reduce)",
     );
     let revision = 0;
+    let cancelFrames: (() => void) | undefined;
     function synchronize() {
+      cancelFrames?.();
       const request = ++revision;
       const effectiveSurface = preference?.matches ? "solid" : surface;
+      const dark = theme === "dark";
+      const sharp = sharpCorners === "true";
       dataset.surface = effectiveSurface;
-      if (effectiveSurface === "solid" || effectiveSurface === "gradient")
+      if (effectiveSurface === "solid" || effectiveSurface === "gradient") {
+        const wait =
+          nativeRequested.current || dataset.nativeBackdrop === "true";
         dataset.nativeBackdrop = "false";
-      void syncCaption(
-        theme === "dark",
-        effectiveSurface,
-        sharpCorners === "true",
-      ).then((applied) => {
-        if (request === revision) dataset.nativeBackdrop = String(applied);
+        // 先让 WebView 提交不透明底色，再撤掉窗口材质。
+        const disable = () => {
+          nativeRequested.current = false;
+          void syncCaption(dark, effectiveSurface, sharp);
+        };
+        if (wait) cancelFrames = nextFrames(2, disable);
+        else disable();
+        return;
+      }
+      nativeRequested.current = true;
+      void syncCaption(dark, effectiveSurface, sharp).then((applied) => {
+        if (request !== revision) return;
+        if (!applied) {
+          dataset.nativeBackdrop = "false";
+          return;
+        }
+        cancelFrames = nextFrames(1, () => {
+          if (request === revision) dataset.nativeBackdrop = "true";
+        });
       });
     }
     synchronize();
     preference?.addEventListener?.("change", synchronize);
     return () => {
       revision++;
+      cancelFrames?.();
       preference?.removeEventListener?.("change", synchronize);
     };
   }, [theme, surface, sharpCorners]);
@@ -541,7 +581,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       <header className="top-bar" data-tauri-drag-region="">
         <div className="brand" data-tauri-drag-region="deep">
           <span className="brand-icon">
-            <Icon name="library" />
+            <img src={appIcon} alt="" />
           </span>
           <h1>
             本子管理器{" "}

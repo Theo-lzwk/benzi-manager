@@ -289,7 +289,7 @@ function PreviewGrid({
   );
 
   useEffect(() => {
-    if (mode !== "detail" || !preloadSeconds) return;
+    if (mode !== "detail" || preloadSeconds === 0) return;
     let next = 0;
     let stopped = false;
     const pending = new Set<ReturnType<typeof acquireThumb>>();
@@ -311,7 +311,7 @@ function PreviewGrid({
         loadNext();
         loadNext();
       },
-      Math.max(0, preloadSeconds * 1000 - elapsed),
+      preloadSeconds === -1 ? 0 : Math.max(0, preloadSeconds * 1000 - elapsed),
     );
     return watchPreload(edition.workId, () => {
       window.clearTimeout(timer);

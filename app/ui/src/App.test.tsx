@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { writeUiPref } from "./state/uiPrefs";
+import appIcon from "./assets/app-icon.png";
 import { App } from "./App";
 import { reportFailure } from "./components/Feedback";
 import {
@@ -58,12 +59,82 @@ test("普通区域屏蔽系统右键菜单，编辑框放行，卡片仍有程�
 afterEach(() => {
   lifetime.abort();
   cleanup();
+  vi.unstubAllGlobals();
   clearMocks();
   localStorage.clear();
 });
 
+test("跨组切换先绘制两帧再关闭材质，开启成功后一帧才透明，切换和卸载取消旧帧", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (key: number) => frames.delete(key));
+  function advance() {
+    const pending = [...frames.values()];
+    frames.clear();
+    act(() => pending.forEach((callback) => callback(performance.now())));
+  }
+  const mock = createLibraryMock(0, lifetime.signal);
+  const captions: unknown[] = [];
+  let nativeApplied = true;
+  mockIPC(
+    (command, payload) => {
+      if (command === "sync_caption" && payload && "backdrop" in payload) {
+        captions.push(payload.backdrop);
+        return (
+          nativeApplied &&
+          (payload.backdrop === "acrylic" || payload.backdrop === "mica")
+        );
+      }
+      return mock(command, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  const { unmount } = render(<App />);
+  const { dataset } = document.documentElement;
+  await act(async () => {});
+  expect(dataset.nativeBackdrop).not.toBe("true");
+  advance();
+  expect(dataset.nativeBackdrop).toBe("true");
+  act(() => writeUiPref("surfaceStyle", "gradient"));
+  expect(dataset.surface).toBe("gradient");
+  expect(dataset.nativeBackdrop).toBe("false");
+  advance();
+  expect(captions).toEqual(["acrylic"]);
+  advance();
+  expect(captions).toEqual(["acrylic", "gradient"]);
+  await act(async () => writeUiPref("surfaceStyle", "mica"));
+  expect(captions.at(-1)).toBe("mica");
+  expect(dataset.nativeBackdrop).toBe("false");
+  act(() => writeUiPref("surfaceStyle", "solid"));
+  advance();
+  expect(dataset.nativeBackdrop).toBe("false");
+  await act(async () => writeUiPref("surfaceStyle", "acrylic"));
+  advance();
+  expect(dataset.nativeBackdrop).toBe("true");
+  expect(captions).not.toContain("solid");
+  nativeApplied = false;
+  await act(async () => writeUiPref("surfaceStyle", "mica"));
+  expect(dataset.nativeBackdrop).toBe("false");
+  nativeApplied = true;
+  await act(async () => writeUiPref("surfaceStyle", "acrylic"));
+  expect(dataset.nativeBackdrop).toBe("false");
+  advance();
+  expect(dataset.nativeBackdrop).toBe("true");
+  act(() => writeUiPref("surfaceStyle", "solid"));
+  advance();
+  unmount();
+  advance();
+  expect(captions).not.toContain("solid");
+  expect(dataset.nativeBackdrop).toBeUndefined();
+});
+
 test("外观随材质与主题同步，过期回复和卸载不留下透视状态", async () => {
   const mock = createLibraryMock(0, lifetime.signal);
+  vi.stubGlobal("requestAnimationFrame", undefined);
   let resolveBackdrop!: (value: boolean) => void;
   const caption = vi.fn();
   mockIPC(
@@ -110,7 +181,7 @@ test("外观随材质与主题同步，过期回复和卸载不留下透视状�
     backdrop: "mica",
     sharpCorners: false,
   });
-  act(() => writeUiPref("surfaceStyle", "solid"));
+  await act(async () => writeUiPref("surfaceStyle", "solid"));
   expect(dataset.nativeBackdrop).toBe("false");
   expect(caption).toHaveBeenLastCalledWith({
     dark: false,
@@ -1245,6 +1316,9 @@ test("减少透明度随系统切换标题栏，关闭时恢复用户材质", as
     });
     expect(dataset.surface).toBe("mica");
     await change(true);
+    await waitFor(() =>
+      expect(caption.mock.calls.at(-1)?.[0].backdrop).toBe("solid"),
+    );
     expect(caption).toHaveBeenLastCalledWith({
       dark: true,
       backdrop: "solid",
@@ -1287,6 +1361,15 @@ test("顶栏拖动区和窗口按钮分离，尺寸变更同步还原按钮", as
   const controls = within(
     container.querySelector<HTMLElement>(".window-controls")!,
   );
+  const brand = container.querySelector(".top-bar .brand-icon img");
+  expect(brand?.getAttribute("src")).toBe(appIcon);
+  expect(brand?.getAttribute("alt")).toBe("");
+  expect(
+    controls
+      .getByRole("button", { name: "最小化" })
+      .querySelector("path")
+      ?.getAttribute("d"),
+  ).toBe("M4 12h16");
   expect(
     controls.getByRole("button", { name: "最小化" }).dataset.tauriDragRegion,
   ).toBeUndefined();

@@ -583,6 +583,7 @@
 }
 
 .home-page .history-link {
+  box-shadow: none;
   padding: 0 14px;
   min-height: 32px;
   gap: 4px;
@@ -590,5 +591,5 @@
 }
 .home-page .history-link:hover:enabled {
   background: var(--raised);
-  color: var(--accent);
+  color: var(--text);
 }

@@ -1,6 +1,11 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { readUiPref, useUiPref, writeUiPref } from "./uiPrefs";
+import {
+  readUiPref,
+  usePreloadSeconds,
+  useUiPref,
+  writeUiPref,
+} from "./uiPrefs";
 
 afterEach(() => {
   cleanup();
@@ -8,6 +13,26 @@ afterEach(() => {
   // 恢复一次成功写入，清除异常测试留下的内存值。
   writeUiPref("theme", "dark");
   localStorage.clear();
+});
+
+test("预加载兼容旧值，保存即时、关闭、预设与自定义，拒绝越界和小数", () => {
+  const key = "benzi.ui.detail.preloadSeconds";
+  for (const saved of ["-2", "301", "1.5", ""]) {
+    localStorage.setItem(key, saved);
+    const hook = renderHook(usePreloadSeconds);
+    expect(hook.result.current[0]).toBe(3);
+    hook.unmount();
+  }
+  localStorage.setItem(key, "0");
+  const { result } = renderHook(usePreloadSeconds);
+  expect(result.current[0]).toBe(0);
+  for (const value of [-1, 0, 3, 5, 1, 10, 300]) {
+    act(() => result.current[1](value));
+    expect(result.current[0]).toBe(value);
+    expect(localStorage.getItem(key)).toBe(String(value));
+  }
+  for (const value of [-2, 1.5, 301]) act(() => result.current[1](value));
+  expect(localStorage.getItem(key)).toBe("300");
 });
 
 test("界面偏好缺失或值非法时都使用默认值", () => {

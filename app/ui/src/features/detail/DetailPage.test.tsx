@@ -242,7 +242,7 @@ test.each([
     ).toBeTruthy();
 });
 
-test("详情页预加载设置默认三秒，可关闭或选到三十秒，重新打开保留", async () => {
+test("详情页预加载设置默认三秒，可关闭或自定义三十秒，重新打开保留", async () => {
   mockIPC(createLibraryMock(30), { shouldMockEvents: true });
   render(<App preview={previewCover} />);
   const settings = () =>
@@ -254,13 +254,17 @@ test("详情页预加载设置默认三秒，可关闭或选到三十秒，重�
   settings();
   const field = await select();
   expect(field.value).toBe("3");
-  expect(Array.from(field.options, (o) => Number(o.value))).toEqual(
-    Array.from({ length: 31 }, (_, i) => i),
-  );
+  expect(field.options).toHaveLength(5);
   fireEvent.change(field, { target: { value: "0" } });
   expect(localStorage.getItem("benzi.ui.detail.preloadSeconds")).toBe("0");
-  fireEvent.change(field, { target: { value: "30" } });
+  fireEvent.change(field, { target: { value: "custom" } });
+  fireEvent.change(screen.getByLabelText("自定义预加载秒数"), {
+    target: { value: "30" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   settings();
-  expect((await select()).value).toBe("30");
+  expect((await select()).value).toBe("custom");
+  expect(
+    screen.getByLabelText<HTMLInputElement>("自定义预加载秒数").value,
+  ).toBe("30");
 });

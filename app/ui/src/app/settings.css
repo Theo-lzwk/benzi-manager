@@ -94,7 +94,7 @@
 .settings-page .settings-group-toggle {
   background: transparent;
 }
-.settings-page .settings-field:hover,
+.settings-page .settings-field:hover:not(:has(.settings-switch:hover:enabled)),
 .settings-page .settings-group-toggle:hover {
   background: color-mix(in srgb, var(--text) 4%, transparent);
 }
@@ -186,8 +186,9 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  padding: 5px 12px;
-  border: 1px solid var(--border);
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
   border-radius: var(--radius);
   cursor: pointer;
 }
@@ -196,28 +197,14 @@
   margin: 0;
 }
 :where(.settings-page) .pref-options label:has(:checked) {
-  border-color: var(--accent-ink);
-  background: var(--surface);
+  color: var(--text);
+  font-weight: 500;
 }
-[data-native-backdrop="true"][data-surface="acrylic"]
-  .settings-page
-  .pref-options
-  label,
-[data-native-backdrop="true"][data-surface="mica"]
-  .settings-page
-  .pref-options
-  label {
-  border-color: var(--glass-border);
+:where(.settings-page) .pref-options label:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
 }
-[data-native-backdrop="true"][data-surface="acrylic"]
-  .settings-page
-  .pref-options
-  label:has(:checked),
-[data-native-backdrop="true"][data-surface="mica"]
-  .settings-page
-  .pref-options
-  label:has(:checked) {
-  background: var(--glass-active);
+.settings-page .settings-field-control .preload-custom[type="number"] {
+  width: 5rem;
 }
 :where(.settings-page) .setting-saved {
   position: absolute;

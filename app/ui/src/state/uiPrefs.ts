@@ -314,11 +314,16 @@ export function copyDirectory(dir?: string) {
 const preloadKey = prefix + "detail.preloadSeconds";
 let unsavedSeconds: number | undefined;
 
+function validSeconds(value: number) {
+  return Number.isInteger(value) && value >= -1 && value <= 300;
+}
+
 function readSeconds() {
   if (unsavedSeconds !== undefined) return unsavedSeconds;
   try {
     const saved = localStorage.getItem(preloadKey);
-    if (saved && /^(?:[0-9]|[12][0-9]|30)$/u.test(saved)) return Number(saved);
+    const value = Number(saved);
+    if (saved === String(value) && validSeconds(value)) return value;
   } catch {
     // 存储不可用时沿用默认值。
   }
@@ -328,7 +333,7 @@ function readSeconds() {
 export function usePreloadSeconds() {
   const seconds = useSyncExternalStore(subscribe, readSeconds);
   function save(value: number) {
-    if (!Number.isInteger(value) || value < 0 || value > 30) return;
+    if (!validSeconds(value)) return;
     try {
       localStorage.setItem(preloadKey, String(value));
       unsavedSeconds = undefined;

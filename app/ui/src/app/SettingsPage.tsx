@@ -114,6 +114,49 @@ function PrefSwitch({
   );
 }
 
+function PreloadControl() {
+  const [seconds, setSeconds] = usePreloadSeconds();
+  // 编辑 30、50 等数值时，首位命中预设也要保留输入框。
+  const [draft, setDraft] = useState<string>();
+  const custom = draft !== undefined || ![-1, 0, 3, 5].includes(seconds);
+  return (
+    <>
+      <select
+        id="preload-seconds"
+        value={custom ? "custom" : seconds}
+        onChange={({ currentTarget }) => {
+          setDraft(undefined);
+          setSeconds(
+            currentTarget.value === "custom" ? 10 : Number(currentTarget.value),
+          );
+        }}
+      >
+        <option value="-1">立刻加载</option>
+        <option value="0">永不加载</option>
+        <option value="3">3 秒</option>
+        <option value="5">5 秒</option>
+        <option value="custom">自定义</option>
+      </select>
+      {custom && (
+        <input
+          className="preload-custom"
+          type="number"
+          aria-label="自定义预加载秒数"
+          min={1}
+          max={300}
+          value={draft ?? seconds}
+          onChange={({ currentTarget }) => {
+            setDraft(currentTarget.value);
+            if (currentTarget.validity.valid && currentTarget.valueAsNumber > 0)
+              setSeconds(currentTarget.valueAsNumber);
+          }}
+          onBlur={() => setDraft(undefined)}
+        />
+      )}
+    </>
+  );
+}
+
 export function SettingsPage({
   info,
   onReset,
@@ -129,7 +172,6 @@ export function SettingsPage({
     0,
   );
   const gloss = useResource(commands.glossSettingsGet);
-  const [seconds, setSeconds] = usePreloadSeconds();
   const [enabled, setEnabled] = useUiPref("display.katakanaGloss");
   const [treeStyle] = useUiPref("settings.treeStyle");
   const [busy, setBusy] = useState(false);
@@ -334,17 +376,7 @@ export function SettingsPage({
             htmlFor="preload-seconds"
             description="在详情页停留指定秒数后，后台加载当前版本的全部缩略图。"
           >
-            <select
-              id="preload-seconds"
-              value={seconds}
-              onChange={(event) => setSeconds(Number(event.target.value))}
-            >
-              {Array.from({ length: 31 }, (_, n) => (
-                <option key={n} value={n}>
-                  {n === 0 ? "关闭" : n + " 秒"}
-                </option>
-              ))}
-            </select>
+            <PreloadControl />
           </SettingsRow>
           <PrefSwitch
             name="display.fullTitles"
