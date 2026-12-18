@@ -163,6 +163,7 @@ fn invokes_every_command_through_the_registered_handler() {
     for command in COMMANDS {
         let body = match command.args_type() {
             Some(args) if args == "WindowDecorationsArgs" => json!({"args":{"decorated":false}}),
+            Some(args) if args == "SetNotesArgs" => json!({"args":{"workId":1,"notes":null}}),
             Some(args) if args == "FavoriteArgs" => json!({"args":{"id":1}}),
             Some(args) if args == "FavoritesListArgs" => json!({"args":{"offset":0,"limit":10}}),
             Some(args) if args == "TextGlossArgs" => json!({"args":{"texts":["メイド"]}}),
@@ -236,7 +237,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        15
+        16
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -314,7 +315,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        15
+        16
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1580,7 +1581,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        15
+        16
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -1686,9 +1687,23 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         0
     );
 
+    let save_notes = |notes: Value| {
+        call::<WorkNotesDto>(
+            &window,
+            "work_set_notes",
+            json!({"args":{"workId":work,"notes":notes}}),
+        )
+    };
+    let saved = save_notes(json!("第一行\r\n第二行"));
+    assert_eq!(saved.notes.as_deref(), Some("第一行\n第二行"));
+    assert!(saved.notes_updated_at.is_some());
     let detail_body = json!({"args": {"workId": work}});
     let detail: WorkDetail = call(&window, "work_get", detail_body.clone());
     assert_eq!(detail.card.rating, Some(8.5));
+    assert_eq!(detail.notes, saved.notes);
+    assert_eq!(detail.notes_updated_at, saved.notes_updated_at);
+    let cleared = save_notes(Value::Null);
+    assert_eq!((cleared.notes, cleared.notes_updated_at), (None, None));
     assert_eq!(detail.rating_source, Some(RatingSource::Manual));
     assert_eq!(detail.tags, std::slice::from_ref(&tag));
     call::<()>(

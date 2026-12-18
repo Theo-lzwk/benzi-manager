@@ -28,6 +28,30 @@ impl WorkSelection {
     }
 }
 
+/// 保存作品感想，统一换行并在清空时一并移除笔记时间。
+pub fn set_notes(
+    tx: &Transaction<'_>,
+    id: WorkId,
+    notes: Option<&str>,
+    now: i64,
+) -> Result<(Option<String>, Option<i64>), DbError> {
+    let notes = notes
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"));
+    if notes.as_ref().is_some_and(|s| s.chars().count() > 20_000) {
+        return Err(DbError::InvalidArgument("感想笔记最多 20,000 字"));
+    }
+    let updated = notes.as_ref().map(|_| now);
+    if tx.execute(
+        "UPDATE works SET notes=?2, notes_updated_at=?3, updated_at=?4 WHERE id=?1",
+        params![id, notes, updated, now],
+    )? == 0
+    {
+        return Err(DbError::NotFound);
+    }
+    Ok((notes, updated))
+}
+
 /// 在同一写事务中更新手动评分，忽略不存在的作品并返回已更新的 ID。
 pub fn set_rating(
     tx: &Transaction<'_>,
@@ -95,4 +119,60 @@ pub fn tag_counts(
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_round_trip_and_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::LibraryDb::open(dir.path()).unwrap();
+        db.write(check_notes).unwrap();
+    }
+
+    fn check_notes(tx: &Transaction<'_>) -> Result<(), DbError> {
+        tx.execute_batch(
+                "INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,1,1);
+                 INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES(1,1,'a','a',1);
+                 INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'a','a',1,1);
+                 INSERT INTO editions(id,work_id,root_id,rel_path,name,format,
+                    size_bytes,mtime_ns,page_count,status,added_at,updated_at,seen_scan_id)
+                 VALUES(1,1,1,'a','a','folder',1,1,1,'ok',1,1,1);",
+            )?;
+        let id = WorkId(1);
+        let saved = set_notes(tx, id, Some(" 甲\r\n乙\r丙 "), 2)?;
+        assert_eq!(saved, (Some(" 甲\n乙\n丙 ".into()), Some(2)));
+        let detail = crate::query::work_detail(tx, id)?;
+        assert_eq!((detail.notes, detail.notes_updated_at), saved);
+        let full = "🌱".repeat(20_000);
+        assert_eq!(
+            set_notes(tx, id, Some(&full), 3)?,
+            (Some(full.clone()), Some(3))
+        );
+        assert!(matches!(
+            set_notes(tx, id, Some(&(full.clone() + "字")), 4),
+            Err(DbError::InvalidArgument("感想笔记最多 20,000 字"))
+        ));
+        let detail = crate::query::work_detail(tx, id)?;
+        assert_eq!(
+            (detail.notes, detail.notes_updated_at),
+            (Some(full), Some(3))
+        );
+        assert_eq!(set_notes(tx, id, Some(" \r\n　"), 5)?, (None, None));
+        let detail = crate::query::work_detail(tx, id)?;
+        assert_eq!((detail.notes, detail.notes_updated_at), (None, None));
+        assert_eq!(set_notes(tx, id, None, 6)?, (None, None));
+        assert_eq!(
+            tx.query_row("SELECT updated_at FROM works WHERE id=1", [], |r| r
+                .get::<_, i64>(0))?,
+            6
+        );
+        assert!(matches!(
+            set_notes(tx, WorkId(99), None, 7),
+            Err(DbError::NotFound)
+        ));
+        Ok(())
+    }
 }

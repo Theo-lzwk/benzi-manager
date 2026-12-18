@@ -323,6 +323,12 @@ wire_structs! {
         #[ts(type = "number | null")]
         acquired_at: Option<i64>,
         rating_source: Option<RatingSource>,
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        notes: Option<String>,
+        #[serde(default)]
+        #[ts(optional = nullable, type = "number | null")]
+        notes_updated_at: Option<i64>,
     }
     TagDto {
         id: TagId,
@@ -634,6 +640,16 @@ wire_structs! {
     Segment { text: String, gloss: Option<String> }
     CardsArgs { ids: Vec<WorkId> }
     WorkArgs { work_id: WorkId }
+    SetNotesArgs {
+        work_id: WorkId,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        notes: Option<String>,
+    }
+    WorkNotesDto {
+        notes: Option<String>,
+        #[ts(type = "number | null")]
+        notes_updated_at: Option<i64>,
+    }
     SetRatingArgs {
         work_id: WorkId,
         #[serde(deserialize_with = "Deserialize::deserialize")]

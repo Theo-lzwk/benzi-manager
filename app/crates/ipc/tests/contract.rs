@@ -36,6 +36,15 @@ fn dto_json_round_trips_match_wire_fixtures() {
     let legacy: LibraryQuery = serde_json::from_value(fixtures["LibraryQuery"].clone()).unwrap();
     assert!(legacy.expand_aliases);
     fixtures["LibraryQuery"]["expandAliases"] = json!(false);
+    let old_detail: WorkDetail = serde_json::from_value(fixtures["WorkDetail"].clone()).unwrap();
+    assert_eq!(
+        (old_detail.notes, old_detail.notes_updated_at),
+        (None, None)
+    );
+    fixtures["WorkDetail"]["notes"] = Value::Null;
+    fixtures["WorkDetail"]["notesUpdatedAt"] = Value::Null;
+    round_trip::<SetNotesArgs>("SetNotesArgs", &json!({"workId":1,"notes":null}));
+    round_trip::<WorkNotesDto>("WorkNotesDto", &json!({"notes":"感想","notesUpdatedAt":42}));
     fixtures["TagUsageDto"]["ipNames"] = Value::Null;
     fixtures["TagUsageDto"]["aliases"] = json!([]);
     fixtures["TagUsageDto"]["otherNames"] = json!(["合成别名"]);
@@ -280,7 +289,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 117);
+    assert_eq!(COMMANDS.len(), 118);
     assert_eq!(EVENTS.len(), 11);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -304,6 +313,7 @@ fn command_and_event_names_are_unique() {
         "library_facets",
         "works_add_tag",
         "works_remove_tag",
+        "work_set_notes",
         "works_set_rating",
         "works_tag_counts",
         "tags_usage",

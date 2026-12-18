@@ -137,6 +137,7 @@ pub fn restore(
         let primary = *ids.keys().next().ok_or(DbError::NotFound)?;
         for (&work, &n) in ids.iter().skip(1) {
             let disposable=tx.prepare_cached("SELECT (SELECT count(*) FROM editions WHERE work_id=?1)=?2 AND rating_source IS NOT 'manual'
+                AND notes IS NULL
                 AND NOT EXISTS(SELECT 1 FROM work_tags WHERE work_id=?1 AND (confirmed=1 OR source='manual'))
                 AND acquired_at IS NULL AND EXISTS(SELECT 1 FROM editions WHERE work_id=?1 AND name=works.title)
                 AND NOT EXISTS(SELECT 1 FROM page_favorites WHERE work_id=?1)

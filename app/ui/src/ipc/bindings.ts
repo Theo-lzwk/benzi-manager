@@ -269,6 +269,8 @@ export type ServicesStatus = { state: ServicesState, error: IpcError | null, };
 
 export type SetFullscreenArgs = { fullscreen: boolean, };
 
+export type SetNotesArgs = { workId: WorkId, notes: string | null, };
+
 export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
 export type Settings = { libraryIndexCopy?: boolean, scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
@@ -371,9 +373,11 @@ export type WorkArgs = { workId: WorkId, };
 
 export type WorkCard = { id: WorkId, title: string, rating: number | null, primaryEditionId: EditionId, format: EditionFormat, pageCount: number, status: EditionStatus, coverRev: string, tags: Array<TagChip>, addedAt: number, lastReadAt: number | null, progressPage: number | null, };
 
-export type WorkDetail = { card: WorkCard, editions: Array<EditionDto>, tags: Array<WorkTagDto>, series: Array<WorkSeriesDto>, folderPath: Array<string>, acquiredAt: number | null, ratingSource: RatingSource | null, };
+export type WorkDetail = { card: WorkCard, editions: Array<EditionDto>, tags: Array<WorkTagDto>, series: Array<WorkSeriesDto>, folderPath: Array<string>, acquiredAt: number | null, ratingSource: RatingSource | null, notes?: string | null, notesUpdatedAt?: number | null, };
 
 export type WorkId = number;
+
+export type WorkNotesDto = { notes: string | null, notesUpdatedAt: number | null, };
 
 export type WorkOnlineRefDto = { provider: string, externalId: string, extraJson: string | null, fetchedAt: number, };
 
@@ -422,6 +426,7 @@ export const commands = {
   textGloss: (args: TextGlossArgs): Promise<Array<Array<Segment>>> => call("text_gloss", { args }),
   libraryCards: (args: CardsArgs): Promise<Array<WorkCard>> => call("library_cards", { args }),
   workGet: (args: WorkArgs): Promise<WorkDetail> => call("work_get", { args }),
+  workSetNotes: (args: SetNotesArgs): Promise<WorkNotesDto> => call("work_set_notes", { args }),
   workSetRating: (args: SetRatingArgs): Promise<null> => call("work_set_rating", { args }),
   workAddTag: (args: AddTagArgs): Promise<WorkTagDto> => call("work_add_tag", { args }),
   workRemoveTag: (args: RemoveTagArgs): Promise<null> => call("work_remove_tag", { args }),
