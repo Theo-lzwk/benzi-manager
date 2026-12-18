@@ -257,14 +257,27 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
   expect(invoke).toHaveBeenCalledWith("history_delete", {
     args: { sessionIds: [3] },
   });
-  expect(row.getByRole("button", { name: "删除" }).title).toBe("删除");
-  expect(
-    row.getByRole("button", { name: "删除" }).querySelector("svg")?.dataset
-      .icon,
-  ).toBe("trash");
-  await act(async () =>
-    fireEvent.click(row.getByRole("button", { name: "删除" })),
+  const { styles } = await vi.importActual<{ styles: string }>(
+    "../../styles/loadCss.mjs",
   );
+  render(<style>{styles}</style>);
+  const remove = row.getByRole("button", { name: "删除" });
+  expect(remove.title).toBe("删除");
+  const meta = row.getByText("阅读 25 分钟").closest(".history-meta")!;
+  expect(remove.parentElement).toBe(meta);
+  expect(getComputedStyle(meta).alignItems).toBe("center");
+  expect(getComputedStyle(meta).flexWrap).toBe("nowrap");
+  expect(getComputedStyle(meta).gap).toBe("2px 12px");
+  const size = getComputedStyle(remove);
+  expect(size.width).toBe("22px");
+  expect(size.height).toBe("22px");
+  expect(size.minWidth).toBe("22px");
+  expect(size.minHeight).toBe("22px");
+  const icon = remove.querySelector("svg");
+  expect(icon?.dataset.icon).toBe("trash");
+  expect(icon?.getAttribute("width")).toBe("14");
+  expect(icon?.getAttribute("height")).toBe("14");
+  await act(async () => fireEvent.click(remove));
   expect(invoke).toHaveBeenCalledWith("history_delete", {
     args: { sessionIds: [first.sessionId] },
   });

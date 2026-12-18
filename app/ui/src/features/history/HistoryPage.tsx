@@ -255,7 +255,7 @@ function Timeline({
                           disabled={editing}
                           onClick={() => void remove(entry.sessionId)}
                         >
-                          <Icon name="trash" />
+                          <Icon name="trash" width={14} height={14} />
                         </button>
                       </div>
                     </div>
