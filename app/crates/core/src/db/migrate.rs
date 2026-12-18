@@ -85,6 +85,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "multi_source_refs",
         sql: include_str!("../../migrations/library/0015_multi_source_refs.sql"),
     },
+    Migration {
+        version: 16,
+        name: "work_notes",
+        sql: include_str!("../../migrations/library/0016_work_notes.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[

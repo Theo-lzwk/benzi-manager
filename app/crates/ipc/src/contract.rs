@@ -34,6 +34,7 @@ macro_rules! ipc_commands {
             async text_gloss(TextGlossArgs) -> Vec<Vec<Segment>>;
             async library_cards(CardsArgs) -> Vec<WorkCard>;
             async work_get(WorkArgs) -> WorkDetail;
+            async work_set_notes(SetNotesArgs) -> WorkNotesDto;
             async work_set_rating(SetRatingArgs) -> ();
             async work_add_tag(AddTagArgs) -> WorkTagDto;
             async work_remove_tag(RemoveTagArgs) -> ();

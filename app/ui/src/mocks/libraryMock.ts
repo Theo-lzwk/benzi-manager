@@ -46,6 +46,8 @@ import {
   type DuplicatesUnignoreArgs,
   type StatsArgs,
   type StatsOverview,
+  type SetNotesArgs,
+  type WorkNotesDto,
   type SetRatingArgs,
   type SuggestionDto,
   type SuggestionIdsArgs,
@@ -745,6 +747,8 @@ export function createLibraryMock(
     };
   }
 
+  const workNotes = new Map<WorkId, WorkNotesDto>();
+
   function detail(id: WorkId): WorkDetail {
     const card = cardFor(id);
     const folderPath = ["示例分类", "样本分组 " + ((id % 12) + 1)];
@@ -774,6 +778,7 @@ export function createLibraryMock(
       folderPath,
       acquiredAt: null,
       ratingSource: sources.get(id) ?? null,
+      ...workNotes.get(id),
     };
   }
 
@@ -1272,6 +1277,21 @@ export function createLibraryMock(
       }
       case "work_get":
         return detail((args as WorkArgs).workId);
+      case "work_set_notes": {
+        const { workId, notes } = args as SetNotesArgs;
+        required(cards.get(workId), "找不到示例作品");
+        // Rust 的 trim 使用 Unicode White_Space，和 JavaScript 的 trim 不完全相同。
+        const text =
+          notes !== null && !/^\p{White_Space}*$/u.test(notes)
+            ? notes.replace(/\r\n?/g, "\n")
+            : null;
+        if (text && Array.from(text).length > 20_000)
+          fail("invalid_argument", "感想笔记最多 20,000 字");
+        const saved = { notes: text, notesUpdatedAt: text ? Date.now() : null };
+        workNotes.set(workId, saved);
+        update([workId]);
+        return saved;
+      }
       case "work_set_rating": {
         const { workId, rating } = args as SetRatingArgs;
         rate([workId], rating);

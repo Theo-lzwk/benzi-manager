@@ -479,11 +479,30 @@ impl Service {
                 .collect::<Result<_, IpcError>>()?,
             folder_path,
             acquired_at: row.acquired_at,
+            notes: row.notes,
+            notes_updated_at: row.notes_updated_at,
             rating_source: row
                 .rating_source
                 .as_deref()
                 .map(dto::enum_value)
                 .transpose()?,
+        })
+    }
+
+    pub(crate) fn work_set_notes(
+        &self,
+        args: wire::SetNotesArgs,
+    ) -> Result<wire::WorkNotesDto, IpcError> {
+        let (notes, notes_updated_at) = self
+            .db
+            .write(move |tx| {
+                works::set_notes(tx, WorkId(args.work_id.0), args.notes.as_deref(), now_ms())
+            })
+            .map_err(database)?;
+        self.events.updated(args.work_id);
+        Ok(wire::WorkNotesDto {
+            notes,
+            notes_updated_at,
         })
     }
 

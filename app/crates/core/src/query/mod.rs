@@ -67,6 +67,8 @@ pub struct WorkDetail {
     pub series: Vec<WorkSeries>,
     pub acquired_at: Option<i64>,
     pub rating_source: Option<String>,
+    pub notes: Option<String>,
+    pub notes_updated_at: Option<i64>,
 }
 
 /// 读取作品详情。调用方使用同一个只读事务获取一致的卡片和详情。
@@ -74,10 +76,10 @@ pub fn work_detail(conn: &Connection, id: WorkId) -> Result<WorkDetail, DbError>
     let card = editions::cards_by_work_ids(conn, &[id])?
         .pop()
         .ok_or(DbError::NotFound)?;
-    let (acquired_at, rating_source) = conn.query_row(
-        "SELECT acquired_at,rating_source FROM works WHERE id=?1",
+    let (acquired_at, rating_source, notes, notes_updated_at) = conn.query_row(
+        "SELECT acquired_at,rating_source,notes,notes_updated_at FROM works WHERE id=?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let mut statement = conn.prepare_cached(
         "SELECT s.id,s.name,ws.ordinal,ws.source FROM work_series ws
@@ -100,6 +102,8 @@ pub fn work_detail(conn: &Connection, id: WorkId) -> Result<WorkDetail, DbError>
         series,
         acquired_at,
         rating_source,
+        notes,
+        notes_updated_at,
     })
 }
 

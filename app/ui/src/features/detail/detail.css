@@ -60,6 +60,30 @@
 :where(.detail-drawer, .detail-page) .metadata dd {
   font-family: var(--font-mono);
 }
+.detail-notes header,
+.detail-notes-actions {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.detail-notes-actions {
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.detail-notes textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.5;
+}
 :where(.detail-page) .detail-section {
   border-top: 1px solid var(--border);
   padding-top: 9px;

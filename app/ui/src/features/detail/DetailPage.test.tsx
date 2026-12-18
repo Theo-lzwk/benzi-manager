@@ -10,7 +10,13 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
-import { EVENTS, type WorkDetail, type OpenEditionResult } from "../../ipc";
+import { displayDate } from "../../components/displays";
+import {
+  commands,
+  EVENTS,
+  type WorkDetail,
+  type OpenEditionResult,
+} from "../../ipc";
 import { emitMockEvent } from "../../ipc/mockEvents";
 import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
 
@@ -299,4 +305,204 @@ test("详情页预加载设置默认三秒，可关闭或自定义三十秒，�
   expect(
     screen.getByLabelText<HTMLInputElement>("自定义预加载秒数").value,
   ).toBe("30");
+});
+
+async function openNotes(initial?: string) {
+  const { drawer, invoke, refresh } = await summary();
+  if (initial) {
+    await act(async () => {
+      await commands.workSetNotes({ workId: 1, notes: initial });
+    });
+  }
+  fireEvent.click(drawer.getByRole("button", { name: "进入详情页" }));
+  const input =
+    await screen.findByLabelText<HTMLTextAreaElement>("作品感想与笔记");
+  const page = within(screen.getByRole("region", { name: "作品详情" }));
+  return {
+    input,
+    page,
+    refresh,
+    writes: () =>
+      invoke.mock.calls.filter(([name]) => name === "work_set_notes"),
+  };
+}
+
+test("显示已有感想与更新时间，清空提交空值", async () => {
+  const { input, page, writes } = await openNotes("原文");
+  expect(input.value).toBe("原文");
+  const detail = await commands.workGet({ workId: 1 });
+  expect(
+    page.getByText("更新于 " + displayDate(detail.notesUpdatedAt ?? null)),
+  ).toBeTruthy();
+  fireEvent.change(input, { target: { value: "草稿" } });
+  fireEvent.click(page.getByRole("button", { name: "清空" }));
+  await waitFor(() =>
+    expect(page.queryByRole("button", { name: "清空" })).toBeNull(),
+  );
+  expect(input.value).toBe("");
+  expect(writes().at(-1)?.[1]).toEqual({ args: { workId: 1, notes: null } });
+});
+
+test.each(["保存", "失焦", "Ctrl", "Cmd"])(
+  "%s 保存感想，输入期间不写库",
+  async (mode) => {
+    const { input, page, writes } = await openNotes();
+    fireEvent.change(input, { target: { value: "第一行\n第二行" } });
+    expect(page.getByText("未保存")).toBeTruthy();
+    expect(writes()).toHaveLength(0);
+    if (mode === "保存")
+      fireEvent.click(page.getByRole("button", { name: "保存" }));
+    else if (mode === "失焦") fireEvent.blur(input);
+    else
+      fireEvent.keyDown(input, {
+        key: "Enter",
+        ctrlKey: mode === "Ctrl",
+        metaKey: mode === "Cmd",
+      });
+    await page.findByText(/^更新于 /);
+    expect(writes()).toEqual([
+      ["work_set_notes", { args: { workId: 1, notes: "第一行\n第二行" } }],
+    ]);
+  },
+);
+
+test("感想保存失败报告错误并保留草稿，刷新后仍能重试", async () => {
+  const { input, page, refresh } = await openNotes();
+  vi.spyOn(commands, "workSetNotes").mockRejectedValueOnce({
+    code: "invalid_argument",
+    message: "感想保存失败",
+    retryable: true,
+    detail: null,
+  });
+  fireEvent.change(input, { target: { value: "待重试" } });
+  fireEvent.blur(input);
+  await screen.findByText("感想保存失败");
+  await refresh(1);
+  await page.findByRole("heading", { name: /版本 1/ });
+  expect(input.value).toBe("待重试");
+  fireEvent.click(page.getByRole("button", { name: "保存" }));
+  await page.findByText(/^更新于 /);
+});
+
+test("保存期间继续输入并失焦时，串行保存最新草稿", async () => {
+  const { input, page } = await openNotes();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const original = commands.workSetNotes;
+  const save = vi
+    .spyOn(commands, "workSetNotes")
+    .mockImplementationOnce(async (args) => {
+      await pending;
+      return original(args);
+    });
+  fireEvent.change(input, { target: { value: "第一稿" } });
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  expect(page.getByText("正在保存…")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "第二稿" } });
+  fireEvent.blur(input);
+  expect(save).toHaveBeenCalledTimes(1);
+  await act(async () => release());
+  await page.findByText(/^更新于 /);
+  expect(save).toHaveBeenLastCalledWith({ workId: 1, notes: "第二稿" });
+  expect(input.value).toBe("第二稿");
+});
+
+test("未编辑时跟随远端刷新，字符上限按 Unicode 码点计数", async () => {
+  const { input } = await openNotes();
+  await act(async () => {
+    await commands.workSetNotes({ workId: 1, notes: "远端修改" });
+  });
+  await waitFor(() => expect(input.value).toBe("远端修改"));
+  const full = "🌱".repeat(20_000);
+  fireEvent.change(input, { target: { value: full + "字" } });
+  expect(input.value === full).toBe(true);
+});
+
+test("保存时交由后端判断 Unicode 空白字符", async () => {
+  const { input, page, writes } = await openNotes();
+  // U+FEFF 不是 Rust trim 所认定的空白，不能在前端转为 null。
+  fireEvent.change(input, { target: { value: "\uFEFF" } });
+  fireEvent.blur(input);
+  await page.findByText(/^更新于 /);
+  expect(writes().at(-1)?.[1]).toEqual({
+    args: { workId: 1, notes: "\uFEFF" },
+  });
+  expect(input.value).toBe("\uFEFF");
+  // U+0085 属于 Unicode White_Space，后端会清空笔记和时间。
+  fireEvent.change(input, { target: { value: "\u0085" } });
+  fireEvent.blur(input);
+  await waitFor(() => expect(input.value).toBe(""));
+  expect(page.queryByText(/^更新于 /)).toBeNull();
+});
+
+test("远端刷新保留未保存草稿，切换作品后读取对应笔记", async () => {
+  const { input, page, refresh } = await openNotes("作品一原文");
+  await act(async () => {
+    await commands.workSetNotes({ workId: 2, notes: "作品二原文" });
+  });
+  fireEvent.change(input, { target: { value: "作品一草稿" } });
+  await act(async () => {
+    await commands.workSetNotes({ workId: 1, notes: "远端新文" });
+  });
+  await refresh(2);
+  await page.findByRole("heading", { name: /版本 2/ });
+  expect(input.value).toBe("作品一草稿");
+  fireEvent.blur(input);
+  await page.findByText(/^更新于 /);
+  fireEvent.click(page.getByRole("button", { name: "返回" }));
+  fireEvent.click(await screen.findByText("サンプル作品 00002"));
+  const drawer = within(
+    await screen.findByRole("dialog", { name: "作品摘要" }),
+  );
+  fireEvent.click(await drawer.findByRole("button", { name: "进入详情页" }));
+  const other =
+    await screen.findByLabelText<HTMLTextAreaElement>("作品感想与笔记");
+  expect(other.value).toBe("作品二原文");
+  expect((await commands.workGet({ workId: 1 })).notes).toBe("作品一草稿");
+});
+
+test("保存期间重新进入同一作品，旧队列先于新页面保存完成", async () => {
+  const { input, page } = await openNotes();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const original = commands.workSetNotes;
+  const save = vi
+    .spyOn(commands, "workSetNotes")
+    .mockImplementationOnce(async (args) => {
+      const result = await original(args);
+      await pending;
+      return result;
+    });
+  fireEvent.change(input, { target: { value: "第一稿" } });
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  await waitFor(async () =>
+    expect((await commands.workGet({ workId: 1 })).notes).toBe("第一稿"),
+  );
+  fireEvent.change(input, { target: { value: "第二稿" } });
+  fireEvent.blur(input);
+  fireEvent.click(page.getByRole("button", { name: "返回" }));
+  fireEvent.click(await screen.findByText("サンプル作品 00001"));
+  const drawer = within(
+    await screen.findByRole("dialog", { name: "作品摘要" }),
+  );
+  fireEvent.click(await drawer.findByRole("button", { name: "进入详情页" }));
+  const reopened =
+    await screen.findByLabelText<HTMLTextAreaElement>("作品感想与笔记");
+  fireEvent.change(reopened, { target: { value: "第三稿" } });
+  fireEvent.blur(reopened);
+  expect(save).toHaveBeenCalledTimes(1);
+  await act(async () => release());
+  await waitFor(async () =>
+    expect((await commands.workGet({ workId: 1 })).notes).toBe("第三稿"),
+  );
+  expect(save.mock.calls.map(([args]) => args.notes)).toEqual([
+    "第一稿",
+    "第二稿",
+    "第三稿",
+  ]);
+  expect(reopened.value).toBe("第三稿");
 });

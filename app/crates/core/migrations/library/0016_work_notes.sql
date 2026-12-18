@@ -1,0 +1,2 @@
+ALTER TABLE works ADD COLUMN notes TEXT;
+ALTER TABLE works ADD COLUMN notes_updated_at INTEGER;

@@ -6,7 +6,7 @@ import { EditionPages } from "../../components/EditionPages";
 import { HiddenAds } from "../ads/Ads";
 import { OnlineLookup, providerName } from "../tags/OnlineLookup";
 import { GlossTitle } from "../../components/GlossTitle";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Cover, type PreviewCover } from "../../components/Cover";
 import {
   displayDate,
@@ -24,6 +24,7 @@ import {
   type TagId,
   type TagNamespace,
   type WorkDetail,
+  type WorkNotesDto,
   type WorkId,
   type WorkTagDto,
 } from "../../ipc";
@@ -402,6 +403,17 @@ export function DetailPage({
               />
             </section>
           )}
+          <WorkNotes
+            key={card.id}
+            detail={detail}
+            onSaved={(saved) =>
+              resource.update((current) =>
+                current.card.id === card.id
+                  ? { ...current, ...saved }
+                  : current,
+              )
+            }
+          />
           <section className="detail-section">
             <h3>
               版本 <span className="muted">{detail.editions.length}</span>
@@ -525,6 +537,137 @@ export function DetailPage({
           onConfirm={() => removeTag(confirmTag)}
         />
       )}
+    </section>
+  );
+}
+
+// 同一作品可能在上一页的保存结束前被重新打开，需按请求顺序写入。
+const notesSaves = new Map<WorkId, Promise<void>>();
+
+function WorkNotes({
+  detail,
+  onSaved,
+}: {
+  detail: WorkDetail;
+  onSaved: (saved: WorkNotesDto) => void;
+}) {
+  const { report } = useFeedback();
+  const [draft, setDraft] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const saved = detail.notes ?? "";
+  const text = draft ?? saved;
+  const dirty = text !== saved;
+  const pending = useRef<string | undefined>(undefined);
+  if (!saving && draft !== undefined && !dirty) setDraft(undefined);
+
+  async function save(value: string) {
+    // 保存期间再次失焦或按快捷键时，只排队最后一次请求。
+    if (pending.current !== undefined) {
+      pending.current = value;
+      return;
+    }
+    if (!dirty && value === saved) return;
+    pending.current = value;
+    setSaving(true);
+    const workId = detail.card.id;
+    const previous = notesSaves.get(workId);
+    const run = async () => {
+      try {
+        if (previous) await previous;
+        while (pending.current !== undefined) {
+          const submitted: string = pending.current;
+          const result = await commands.workSetNotes({
+            workId,
+            notes: submitted === "" ? null : submitted,
+          });
+          onSaved(result);
+          if (pending.current === submitted) {
+            setDraft((current) =>
+              current === submitted ? undefined : current,
+            );
+            break;
+          }
+        }
+      } catch (error) {
+        report(error);
+      } finally {
+        pending.current = undefined;
+        setSaving(false);
+      }
+    };
+    const task = run();
+    notesSaves.set(workId, task);
+    try {
+      await task;
+    } finally {
+      if (notesSaves.get(workId) === task) notesSaves.delete(workId);
+    }
+  }
+
+  return (
+    <section className="detail-section detail-notes">
+      <header>
+        <h3>感想与笔记</h3>
+        <span className="muted" role="status">
+          {saving
+            ? "正在保存…"
+            : dirty
+              ? "未保存"
+              : detail.notesUpdatedAt != null
+                ? "更新于 " + displayDate(detail.notesUpdatedAt)
+                : ""}
+        </span>
+      </header>
+      <textarea
+        aria-label="作品感想与笔记"
+        placeholder="写下对这部作品的评价或感想…"
+        rows={4}
+        value={text}
+        onChange={(event) => {
+          // 原生 maxLength 按 UTF-16 单元计数，需与 Rust 的字符上限一致。
+          const raw = event.target.value;
+          const next =
+            raw.length > 20_000
+              ? Array.from(raw).slice(0, 20_000).join("")
+              : raw;
+          setDraft(next);
+        }}
+        onBlur={() => void save(text)}
+        onKeyDown={(event) => {
+          if (
+            event.key === "Enter" &&
+            (event.ctrlKey || event.metaKey) &&
+            !event.nativeEvent.isComposing
+          ) {
+            event.preventDefault();
+            void save(text);
+          }
+        }}
+      />
+      <div
+        className="detail-notes-actions"
+        onMouseDown={(event) => event.preventDefault()}
+      >
+        <button
+          type="button"
+          disabled={!dirty || saving}
+          onClick={() => void save(text)}
+        >
+          保存
+        </button>
+        {(saved || text) && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              setDraft("");
+              void save("");
+            }}
+          >
+            清空
+          </button>
+        )}
+      </div>
     </section>
   );
 }
