@@ -352,18 +352,42 @@
   }
 }
 
-.software-update,
-.update-card {
+.settings-field-control:has(.update-card, .update-progress) {
+  width: min(400px, 100%);
+}
+.software-update {
   display: grid;
-  gap: 8px;
-  justify-items: start;
+  justify-items: end;
+  width: 100%;
   max-width: min(440px, 100%);
   overflow-wrap: anywhere;
   white-space: normal;
 }
+.update-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.update-row > span {
+  text-align: right;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.update-row > [role="alert"] {
+  color: var(--warn);
+}
+.update-card,
+.update-progress {
+  display: grid;
+  gap: 8px;
+  width: min(400px, 100%);
+}
 .update-card {
+  text-align: start;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-md, var(--radius));
   background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 .update-card p {
@@ -372,7 +396,12 @@
   max-height: 12em;
   overflow: auto;
 }
-.software-update progress {
+.update-progress {
+  text-align: right;
+}
+.update-progress progress {
+  min-width: 0;
   width: 100%;
+  border-radius: var(--radius-sm);
   accent-color: var(--accent);
 }

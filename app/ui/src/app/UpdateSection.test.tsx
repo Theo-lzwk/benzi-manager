@@ -44,9 +44,33 @@ test("检查失败后重试显示最新版本", async () => {
     .mockRejectedValueOnce(new Error("离线"))
     .mockResolvedValue(latest);
   render(<UpdateSection />);
+  const row = screen.getByText("未检查").closest(".update-row")!;
+  expect(row.contains(screen.getByRole("button", { name: "检查更新" }))).toBe(
+    true,
+  );
   click("检查更新");
-  await screen.findByRole("alert");
+  expect(row.contains(screen.getByText("正在检查…"))).toBe(true);
+  expect(screen.getByRole("button", { name: "检查更新" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(row.contains(await screen.findByRole("alert"))).toBe(true);
   click("重试");
+  await screen.findByText("已是最新版本（v1.0.0）");
+});
+test("版本卡片的两个操作同排，重新检查可返回最新状态", async () => {
+  vi.spyOn(commands, "appUpdateCheck")
+    .mockResolvedValueOnce(available)
+    .mockResolvedValueOnce(latest);
+  render(<UpdateSection />);
+  click("检查更新");
+  const install = await screen.findByRole("button", { name: "下载并安装" });
+  expect(
+    install
+      .closest(".update-card .update-row")
+      ?.contains(screen.getByRole("button", { name: "重新检查" })),
+  ).toBe(true);
+  click("重新检查");
   await screen.findByText("已是最新版本（v1.0.0）");
 });
 test("便携版显示新版本、安装失败重试及进度", async () => {
@@ -70,7 +94,12 @@ test("便携版显示新版本、安装失败重试及进度", async () => {
     }),
   );
   expect(screen.getByRole<HTMLProgressElement>("progressbar").value).toBe(50);
-  screen.getByText(/50% 1.0 KB .* 2.0 KB/);
+  expect(
+    screen
+      .getByRole("progressbar")
+      .closest(".update-progress")
+      ?.contains(screen.getByText(/50% 1.0 KB .* 2.0 KB/)),
+  ).toBe(true);
   await act(() =>
     emit(EVENTS.updateProgress, {
       downloaded: 2048,

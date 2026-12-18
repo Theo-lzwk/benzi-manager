@@ -947,6 +947,186 @@ test("扫描与任务事件更新顶栏，扫描结束后清除扫描状态", as
   expect(within(statusRegion).getByText("已暂停")).toBeTruthy();
 });
 
+test.each(["roots_list", "jobs_summary"])(
+  "启动时 %s 后到，空闲摘要只重读一次陈旧根目录",
+  async (delayed) => {
+    const mock = createLibraryMock(1, lifetime.signal);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    let scanning = true;
+    mockIPC(
+      async (name, payload) => {
+        if (name === delayed) await pending;
+        if (name === "roots_list") {
+          reads++;
+          return (mock(name, payload) as RootDto[]).map((root) => ({
+            ...root,
+            scanning,
+          }));
+        }
+        if (name === "covers_set_viewport") return null;
+        return mock(name, payload);
+      },
+      { shouldMockEvents: true },
+    );
+    await act(async () => {
+      render(<App />);
+    });
+    const status = screen.getByRole("region", { name: "后台状态" });
+    if (delayed === "jobs_summary") {
+      expect(status.title).toContain("扫描：已发现 0 本");
+      await act(() =>
+        emitMockEvent(EVENTS.scanProgress, {
+          jobId: 5,
+          rootId: 1,
+          mode: "full",
+          phase: "listing",
+          dirsDone: 0,
+          dirsTotal: null,
+          editionsFound: 3,
+        }),
+      );
+      expect(status.title).toContain("扫描：已发现 3 本");
+    } else expect(status.dataset.state).toBe("idle");
+    await act(async () => {
+      release();
+    });
+    expect(reads).toBe(2);
+    expect(status.dataset.state).toBe("idle");
+    await act(() =>
+      emitMockEvent(EVENTS.jobsSummary, {
+        ...(mock("jobs_summary") as JobsSummary),
+        running: 1,
+        phases: [{ phase: "cover", queued: 0, running: 1, done: 0, failed: 0 }],
+      }),
+    );
+    expect(reads).toBe(2);
+    expect(status.title).not.toContain("扫描：已发现 0 本");
+    const progress = () =>
+      emitMockEvent(EVENTS.scanProgress, {
+        jobId: 6,
+        rootId: 1,
+        mode: "full",
+        phase: "listing",
+        dirsDone: 0,
+        dirsTotal: null,
+        editionsFound: 4,
+      });
+    const finish = () => {
+      scanning = false;
+      return emitMockEvent(
+        EVENTS.jobsSummary,
+        mock("jobs_summary") as JobsSummary,
+      );
+    };
+    if (delayed === "roots_list") {
+      await act(async () => {
+        await progress();
+        await finish();
+      });
+    } else {
+      await act(progress);
+      expect(status.title).toContain("扫描：已发现 4 本");
+      await act(finish);
+    }
+    expect(reads).toBe(3);
+    expect(status.dataset.state).toBe("idle");
+  },
+);
+
+test("扫描从排队转入运行时刷新根目录扫描标志", async () => {
+  const mock = createLibraryMock(1, lifetime.signal);
+  const idle = mock("jobs_summary") as JobsSummary;
+  let scanning = false;
+  mockIPC(
+    (name, payload) => {
+      if (name === "roots_list")
+        return (mock(name, payload) as RootDto[]).map((root) => ({
+          ...root,
+          scanning: root.id === 1 && scanning,
+        }));
+      if (name === "covers_set_viewport") return null;
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
+  const article = (
+    await screen.findByRole("heading", { name: "示例资料库" })
+  ).closest("article")!;
+  const button = within(article).getByRole("button", { name: "全量扫描" });
+  await act(() =>
+    emitMockEvent(EVENTS.jobsSummary, {
+      ...idle,
+      queued: [1, 0, 0, 0],
+      phases: [{ phase: "scan", queued: 1, running: 0, done: 0, failed: 0 }],
+    }),
+  );
+  expect(button).toHaveProperty("disabled", false);
+  scanning = true;
+  await act(() =>
+    emitMockEvent(EVENTS.jobsSummary, {
+      ...idle,
+      running: 1,
+      phases: [{ phase: "scan", queued: 0, running: 1, done: 0, failed: 0 }],
+    }),
+  );
+  await waitFor(() => expect(button).toHaveProperty("disabled", true));
+});
+
+test("漏收扫描结束事件时排队校验保留进度，空闲摘要清除进度并刷新根目录", async () => {
+  const mock = createLibraryMock(1, lifetime.signal);
+  const idle = mock("jobs_summary") as JobsSummary;
+  let scanning = true;
+  mockIPC(
+    (name, payload) => {
+      if (name === "roots_list")
+        return (mock(name, payload) as RootDto[]).map((root) => ({
+          ...root,
+          scanning: root.id === 1 && scanning,
+        }));
+      if (name === "covers_set_viewport") return null;
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
+  const article = (
+    await screen.findByRole("heading", { name: "示例资料库" })
+  ).closest("article")!;
+  const button = within(article).getByRole("button", { name: "全量扫描" });
+  const status = screen.getByRole("region", { name: "后台状态" });
+  await act(() =>
+    emitMockEvent(EVENTS.scanProgress, {
+      jobId: 5,
+      rootId: 1,
+      mode: "full",
+      phase: "listing",
+      dirsDone: 0,
+      dirsTotal: null,
+      editionsFound: 7,
+    }),
+  );
+  await act(() =>
+    emitMockEvent(EVENTS.jobsSummary, {
+      ...idle,
+      queued: [1, 0, 0, 0],
+      phases: [{ phase: "verify", queued: 1, running: 0, done: 0, failed: 0 }],
+    }),
+  );
+  expect(status.title).toContain("扫描：已发现 7 本");
+  expect(button).toHaveProperty("disabled", true);
+  scanning = false;
+  await act(() => emitMockEvent(EVENTS.jobsSummary, idle));
+  expect(status.dataset.state).toBe("idle");
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+});
+
 test("根目录在初始校验结束后重新启用扫描按钮", async () => {
   const mock = createLibraryMock(1, lifetime.signal);
   let scanning = true;
