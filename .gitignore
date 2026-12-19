@@ -9,12 +9,19 @@
 /app/target/
 /app/ui/node_modules/
 /app/ui/dist/
+/app/ui/dist-mobile/
 /app/src-tauri/target/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
 target/
 
 # 本机配置与凭据
 .env
 .env.*
+*.keystore
+*.jks
 .claude/
 .vscode/
 .idea/
