@@ -1,15 +1,16 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import {
   qualities,
   layouts,
   switches,
   useMobile,
+  useModalDialog,
   useBackLayer,
   themes,
 } from "./shared";
 import { isNativeAndroid, openServerManager } from "./native";
 import { IconButton } from "./Icon";
-const directions = { rtl: "日漫右开 RTL", ltr: "左开 LTR" };
+const directions = { rtl: "从右到左（日漫）", ltr: "从左到右" };
 const labels = {
   ...switches,
   rtl: "阅读方向",
@@ -19,6 +20,7 @@ const labels = {
 };
 const hints = {
   rtl: "选择翻页和跨页排列方向",
+  fillHeight: "适应屏幕或按画面高度缩放",
   coverAlone: "将第一页作为独立封面",
   hideAds: "阅读时自动跳过广告页",
   keep: "阅读期间保持屏幕常亮",
@@ -45,7 +47,7 @@ const groups: { section: string; name: string; keys: Key[] }[] = [
   {
     section: "阅读设置",
     name: "折叠屏与大屏",
-    keys: ["layoutMode", "coverAlone"],
+    keys: ["layoutMode", "coverAlone", "fillHeight"],
   },
   { section: "阅读设置", name: "画质与传输", keys: ["quality"] },
   { section: "系统与连接", name: "服务器与账号", keys: [] },
@@ -65,6 +67,23 @@ export function ReaderOptions({
             <small>{hints[k]}</small>
           </span>
         );
+        if (k === "fillHeight")
+          return (
+            <div className="setting" key={k}>
+              缩放模式
+              <div className="segments">
+                {["适应屏幕", "填满高度"].map((title, i) => (
+                  <button
+                    key={title}
+                    aria-pressed={s.fillHeight === !!i}
+                    onClick={() => update({ fillHeight: !!i })}
+                  >
+                    {title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
         if (
           k === "rtl" ||
           k === "layoutMode" ||
@@ -115,35 +134,39 @@ export function SwitchServer() {
 export function MobileSettingsView({
   name,
   logout,
-  close,
+  close: finish,
   version,
 }: {
   name: string;
-  logout: () => void;
+  logout?: () => void;
   close: () => void;
   version: string;
 }) {
+  const [closing, leave] = useState(false);
+  function close() {
+    leave(true);
+  }
+  useEffect(() => {
+    if (closing) {
+      const timer = window.setTimeout(finish, 220);
+      return () => window.clearTimeout(timer);
+    }
+  }, [closing, finish]);
   const [query, search] = useState("");
   const [selected, choose] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const node = dialog.current;
-    if (node?.showModal) node.showModal();
-    else node?.setAttribute("open", "");
-    return () => node?.close?.();
-  }, []);
+  const dialog = useModalDialog(true);
   const [wide, setWide] = useState(window.innerWidth >= 600);
   useEffect(() => {
     const resize = () => setWide(window.innerWidth >= 600);
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
-  useBackLayer("settings", selected && !wide ? () => choose("") : undefined);
+  useBackLayer("settings", selected && !wide ? () => choose("") : close);
   const q = query.trim().toLowerCase();
   const matches = groups.flatMap((g) => {
     const summary =
       g.keys.map((k) => labels[k]).join(" · ") ||
-      name + " · 切换服务器 · 退出登录";
+      name + " · 切换服务器" + (logout ? " · 退出登录" : "");
     const all = [g.name, g.section, ...(g.keys.length ? [] : [summary])]
       .join("")
       .toLowerCase()
@@ -166,7 +189,8 @@ export function MobileSettingsView({
     <dialog
       ref={dialog}
       aria-label="设置"
-      className="shade"
+      className="shade scrim"
+      data-closing={closing}
       onCancel={(e) => {
         e.preventDefault();
         close();
@@ -224,7 +248,7 @@ export function MobileSettingsView({
                 <strong>{name}</strong>
                 {location.origin}
                 <SwitchServer />
-                <button onClick={logout}>退出登录</button>
+                {logout && <button onClick={logout}>退出登录</button>}
               </div>
             )}
           </section>

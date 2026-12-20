@@ -1,6 +1,15 @@
-import { useState, useEffect } from "react";
-import { Choice, useBackLayer, Resource, Title, useMobile } from "./shared";
-import type { Filters } from "./api";
+import { IconButton, Glyph } from "./Icon";
+import { useRef, useState, useEffect } from "react";
+import {
+  Search,
+  Choice,
+  useModalDialog,
+  useBackLayer,
+  Resource,
+  Title,
+  useMobile,
+} from "./shared";
+import { ApiError, type Card, type Filters } from "./api";
 import { Heart } from "../components/Rating";
 import { groupTags } from "./tags";
 const sorts = {
@@ -19,28 +28,6 @@ const kinds = {
   video: "视频",
   game: "游戏",
 };
-function Search({
-  apply,
-  label,
-}: {
-  apply: (q: string) => void;
-  label: string;
-}) {
-  const [text, set] = useState("");
-  useEffect(() => {
-    const timer = setTimeout(() => apply(text.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [text, apply]);
-  return (
-    <input
-      type="search"
-      aria-label={label}
-      placeholder={label}
-      value={text}
-      onChange={(e) => set(e.target.value)}
-    />
-  );
-}
 function Drawer({
   value,
   done,
@@ -52,6 +39,7 @@ function Drawer({
   const [query, setQuery] = useState("");
   const [namespace, select] = useState("");
   const [draft, set] = useState(value);
+  const dialog = useModalDialog(true);
   const patch = (p: Filters) => set({ ...draft, ...p });
   const invalidRange =
     draft.ratingMin != null &&
@@ -86,129 +74,143 @@ function Drawer({
     });
   }
   return (
-    <aside className="drawer options" role="dialog" aria-label="筛选">
-      <div className="line">
-        <button onClick={() => done()}>取消</button>
-        <button
-          onClick={() =>
-            set({
-              collectionId: draft.collectionId,
-              q: value.q,
-              sort: draft.sort,
-              desc: draft.desc,
-            })
-          }
-        >
-          重置
-        </button>
-        <button
-          className="primary"
-          disabled={invalidRange}
-          onClick={() => done(draft)}
-        >
-          应用
-        </button>
-      </div>
-      <Choice
-        label="媒体类型"
-        value={draft.kind ?? ""}
-        options={kinds}
-        change={(kind) => patch({ kind })}
-      />
-      <label>
-        <input
-          type="checkbox"
-          checked={draft.status !== "all"}
-          onChange={(e) => patch({ status: e.target.checked ? "ok" : "all" })}
+    <dialog
+      ref={dialog}
+      aria-label="筛选"
+      className="shade scrim shelfDialog"
+      onCancel={(e) => {
+        e.preventDefault();
+        done();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) done();
+      }}
+    >
+      <aside className="drawer options">
+        <div className="line">
+          <button onClick={() => done()}>取消</button>
+          <button
+            onClick={() =>
+              set({
+                seriesId: draft.seriesId,
+                collectionId: draft.collectionId,
+                q: value.q,
+                sort: draft.sort,
+                desc: draft.desc,
+              })
+            }
+          >
+            重置
+          </button>
+          <button
+            className="primary"
+            disabled={invalidRange}
+            onClick={() => done(draft)}
+          >
+            应用
+          </button>
+        </div>
+        <Choice
+          label="媒体类型"
+          value={draft.kind ?? ""}
+          options={kinds}
+          change={(kind) => patch({ kind })}
         />
-        仅看可用
-      </label>
-      <label>
-        <input
-          type="checkbox"
-          checked={!!draft.unrated}
-          onChange={(e) =>
-            patch({
-              unrated: e.target.checked,
-              ratingMin: undefined,
-              ratingMax: undefined,
-            })
-          }
-        />
-        未评分
-      </label>
-      <div className="line">
-        {(["ratingMin", "ratingMax"] as const).map((k, i) => (
-          <label key={k}>
-            {i ? "最高分" : "最低分"}
-            <input
-              type="number"
-              disabled={draft.unrated}
-              min="0"
-              max="10"
-              step="0.5"
-              value={draft[k] == null ? "" : draft[k] / 2}
-              onChange={(e) =>
-                patch({
-                  [k]:
-                    e.target.value === ""
-                      ? undefined
-                      : Math.round(
-                          Math.min(10, Math.max(0, +e.target.value)) * 2,
-                        ),
-                })
-              }
-            />
-          </label>
-        ))}
-      </div>
-      {invalidRange && <p role="alert">最低分不能高于最高分</p>}
-      <Search label="搜索标签" apply={setQuery} />
-      <Resource key={JSON.stringify([facets, query])} load={loadTags}>
-        {(data) => {
-          const groups = groupTags(
-            data.filter((t) => t.count > 0),
-            query,
-          );
-          const current =
-            groups.find(([name]) => name === namespace) ?? groups[0];
-          return current ? (
-            <>
-              <div>
-                {groups.map(([name]) => (
-                  <button
-                    key={name}
-                    className="chip"
-                    aria-pressed={current[0] === name}
-                    onClick={() => select(name)}
-                  >
-                    {name}
-                  </button>
-                ))}
-              </div>
-              {current[1].map((t) => (
-                <div className="line" key={t.id}>
-                  <span>
-                    {t.name} · {t.count}
-                  </span>
-                  {(["includeTags", "excludeTags"] as const).map((k, i) => (
+        <label>
+          <input
+            type="checkbox"
+            checked={draft.status !== "all"}
+            onChange={(e) => patch({ status: e.target.checked ? "ok" : "all" })}
+          />
+          仅看可用
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={!!draft.unrated}
+            onChange={(e) =>
+              patch({
+                unrated: e.target.checked,
+                ratingMin: undefined,
+                ratingMax: undefined,
+              })
+            }
+          />
+          未评分
+        </label>
+        <div className="line">
+          {(["ratingMin", "ratingMax"] as const).map((k, i) => (
+            <label key={k}>
+              {i ? "最高分" : "最低分"}
+              <input
+                type="number"
+                disabled={draft.unrated}
+                min="0"
+                max="10"
+                step="0.5"
+                value={draft[k] == null ? "" : draft[k] / 2}
+                onChange={(e) =>
+                  patch({
+                    [k]:
+                      e.target.value === ""
+                        ? undefined
+                        : Math.round(
+                            Math.min(10, Math.max(0, +e.target.value)) * 2,
+                          ),
+                  })
+                }
+              />
+            </label>
+          ))}
+        </div>
+        {invalidRange && <p role="alert">最低分不能高于最高分</p>}
+        <Search label="搜索标签" apply={setQuery} />
+        <Resource key={JSON.stringify([facets, query])} load={loadTags}>
+          {(data) => {
+            const groups = groupTags(
+              data.filter((t) => t.count > 0),
+              query,
+            );
+            const current =
+              groups.find(([name]) => name === namespace) ?? groups[0];
+            return current ? (
+              <>
+                <div>
+                  {groups.map(([name]) => (
                     <button
-                      key={k}
-                      aria-pressed={!!draft[k]?.includes(t.id)}
-                      onClick={() => toggle(t.id, k)}
+                      key={name}
+                      className="chip"
+                      aria-pressed={current[0] === name}
+                      onClick={() => select(name)}
                     >
-                      {i ? "排除" : "包含"}
+                      {name}
                     </button>
                   ))}
                 </div>
-              ))}
-            </>
-          ) : (
-            <p>暂无匹配标签</p>
-          );
-        }}
-      </Resource>
-    </aside>
+                {current[1].map((t) => (
+                  <div className="line" key={t.id}>
+                    <span>
+                      {t.name} · {t.count}
+                    </span>
+                    {(["includeTags", "excludeTags"] as const).map((k, i) => (
+                      <button
+                        key={k}
+                        aria-pressed={!!draft[k]?.includes(t.id)}
+                        onClick={() => toggle(t.id, k)}
+                      >
+                        {i ? "排除" : "包含"}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </>
+            ) : (
+              <p>暂无匹配标签</p>
+            );
+          }}
+        </Resource>
+      </aside>
+    </dialog>
   );
 }
 export function LibraryView({
@@ -220,7 +222,6 @@ export function LibraryView({
   clear: () => void;
   detail: (id: number) => void;
 }) {
-  const { api } = useMobile();
   const { label, ...params } = initial;
   const [filters, set] = useState<Filters>(params);
   const [q, search] = useState("");
@@ -228,13 +229,16 @@ export function LibraryView({
   const [drawer, show] = useState(false);
   useBackLayer("drawer", drawer ? () => show(false) : undefined);
   const [seed] = useState(() => Math.floor(Math.random() * 10000000));
-  const [page, go] = useState({ key: "", offset: 0 });
-  const key = JSON.stringify([filters, q]);
-  const offset = page.key === key ? page.offset : 0;
+  const { identity } = useMobile();
+  const [list, layout] = useState(false);
+  const [minimal, simplify] = useState(false);
+  const [multi, select] = useState(false);
+  const [revision, refresh] = useState(0);
+  const [message, notify] = useState("");
   useBackLayer(
     "library",
-    offset
-      ? () => go({ key, offset: offset - 40 })
+    multi
+      ? () => select(false)
       : q || JSON.stringify(filters) !== JSON.stringify(params)
         ? () => {
             set(params);
@@ -250,7 +254,6 @@ export function LibraryView({
   const request = {
     ...filters,
     q,
-    offset,
     limit: 40,
     randomSeed: filters.sort === "random" ? seed : undefined,
   };
@@ -265,13 +268,37 @@ export function LibraryView({
           value={filters.sort ?? "added"}
           change={(sort) => set({ ...filters, sort })}
         />
-        <button
+        <IconButton
+          icon={filters.desc === false ? "升序" : "降序"}
           aria-label="切换顺序"
           onClick={() => set({ ...filters, desc: filters.desc === false })}
-        >
-          {filters.desc === false ? "↑" : "↓"}
+        />
+        <IconButton
+          icon={list ? "宫格" : "列表"}
+          onClick={() => layout(!list)}
+        />
+        {identity?.role === "admin" && (
+          <IconButton
+            icon="多选"
+            aria-pressed={multi}
+            onClick={() => select(!multi)}
+          />
+        )}
+        <button onClick={() => show(true)}>
+          <Glyph icon="筛选" />
+          筛选
         </button>
-        <button onClick={() => show(true)}>筛选</button>
+      </div>
+      <div className="line summary">
+        <label>
+          仅显示标题
+          <input
+            type="checkbox"
+            checked={minimal}
+            onChange={() => simplify(!minimal)}
+          />
+        </label>
+        {message}
       </div>
       {drawer && (
         <Drawer
@@ -282,61 +309,377 @@ export function LibraryView({
           }}
         />
       )}
-      <Resource
-        key={JSON.stringify(request)}
-        load={() => api.listWorks(request)}
-      >
-        {(data) => (
-          <>
-            <p className="muted">共 {data.total} 部</p>
-            <div className="wall">
-              {data.items.map((w) => (
-                <button
-                  className="card"
-                  key={w.workId}
-                  onClick={() => detail(w.workId)}
-                >
-                  <div className="cover">
-                    {w.available && w.kind === "comic" ? (
-                      <img
-                        loading="lazy"
-                        alt=""
-                        src={api.comicCoverUrl(w.editionId, w.coverRev)}
-                      />
-                    ) : (
-                      <span>{w.available ? w.kind : "离线 · 不可用"}</span>
-                    )}
-                    {w.rating != null && (
-                      <b>
-                        <Heart fill={1} /> {w.rating / 2}
-                      </b>
-                    )}
-                    {w.progress && (
-                      <progress
-                        value={w.progress.page + 1}
-                        max={w.progress.pageCount}
-                      />
-                    )}
-                  </div>
-                  <Title text={w.title} />
-                </button>
-              ))}
-            </div>
-            <div className="line">
-              {offset > 0 && (
-                <button onClick={() => go({ key, offset: offset - 40 })}>
-                  上一页
-                </button>
+
+      <Shelf
+        key={JSON.stringify([request, revision])}
+        request={request}
+        list={list}
+        minimal={minimal}
+        multi={multi}
+        select={select}
+        detail={detail}
+        reload={(msg) => {
+          notify(msg);
+          select(false);
+          refresh((n) => n + 1);
+        }}
+      />
+    </>
+  );
+}
+function Shelf({
+  request,
+  list,
+  minimal,
+  multi,
+  select,
+  detail,
+  reload,
+}: {
+  request: Filters;
+  list: boolean;
+  minimal: boolean;
+  multi: boolean;
+  select: (v: boolean) => void;
+  detail: (id: number) => void;
+  reload: (msg: string) => void;
+}) {
+  const { api, identity } = useMobile();
+  const [query] = useState(request);
+  const [books, append] = useState<Card[]>([]);
+  const [total, count] = useState<number>();
+  const [received, setReceived] = useState(0);
+  const [offset, next] = useState(0);
+  const [error, report] = useState("");
+  const [retry, again] = useState(0);
+  const end = useRef<HTMLParagraphElement>(null);
+  const [chosen, choose] = useState<Card[]>([]);
+  const admin = identity?.role === "admin";
+  if (!multi && chosen.length) choose([]);
+  useEffect(() => {
+    let active = true;
+    api.listWorks({ ...query, offset }).then(
+      (data) => {
+        if (!active) return;
+        append((prev) => {
+          const known = new Set(prev.map((w) => w.workId));
+          return [
+            ...prev,
+            ...data.items.filter((w) => {
+              if (known.has(w.workId)) return false;
+              known.add(w.workId);
+              return true;
+            }),
+          ];
+        });
+        setReceived(offset + data.items.length);
+        count(data.items.length ? data.total : offset);
+      },
+      (e) => {
+        if (active) report(e instanceof Error ? e.message : "加载失败");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, query, offset, retry]);
+  const loading = total === undefined || (offset >= received && offset < total);
+  const done = total !== undefined && received >= total;
+  useEffect(() => {
+    const node = end.current,
+      root = node?.closest("main");
+    if (!node || done || loading || error) return;
+    let active = true;
+    const more = () => {
+      if (active) next(received);
+    };
+    const check = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.height && rect.top <= window.innerHeight + 240) more();
+    };
+    const observer =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              if (entries.some((e) => e.isIntersecting)) more();
+            },
+            { root, rootMargin: "240px" },
+          )
+        : null;
+    observer?.observe(node);
+    root?.addEventListener("scroll", check);
+    window.addEventListener("resize", check);
+    check();
+    return () => {
+      active = false;
+      observer?.disconnect();
+      root?.removeEventListener("scroll", check);
+      window.removeEventListener("resize", check);
+    };
+  }, [received, loading, done, error, list, minimal]);
+  const timer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const press = useRef({ x: 0, y: 0 });
+  function cancel() {
+    window.clearTimeout(timer.current);
+  }
+  useEffect(() => cancel, []);
+  function toggle(w: Card) {
+    choose((prev) =>
+      prev.includes(w) ? prev.filter((b) => b !== w) : [...prev, w],
+    );
+  }
+  return (
+    <>
+      {total != null && <p className="muted">共 {total} 部</p>}
+      <div className={list ? "rows" : "wall"}>
+        {books.map((w) => (
+          <button
+            className="card"
+            key={w.workId}
+            aria-pressed={multi ? chosen.includes(w) : undefined}
+            onContextMenu={(e) => {
+              if (admin) e.preventDefault();
+            }}
+            onPointerDown={(e) => {
+              cancel();
+              held.current = false;
+              press.current = { x: e.clientX, y: e.clientY };
+              if (admin && !multi && e.isPrimary !== false && e.button === 0)
+                timer.current = window.setTimeout(() => {
+                  held.current = true;
+                  select(true);
+                  choose([w]);
+                }, 450);
+            }}
+            onPointerMove={(e) => {
+              if (
+                Math.hypot(
+                  e.clientX - press.current.x,
+                  e.clientY - press.current.y,
+                ) > 8
+              )
+                cancel();
+            }}
+            onPointerCancel={cancel}
+            onPointerLeave={cancel}
+            onPointerUp={cancel}
+            onClick={() => {
+              if (held.current) {
+                held.current = false;
+                return;
+              }
+              if (multi) toggle(w);
+              else detail(w.workId);
+            }}
+          >
+            <div className="cover">
+              {w.available && w.kind === "comic" ? (
+                <img
+                  loading="lazy"
+                  alt=""
+                  draggable={false}
+                  src={api.comicCoverUrl(w.editionId, w.coverRev)}
+                />
+              ) : (
+                <span>{w.available ? w.kind : "离线 · 不可用"}</span>
               )}
-              {offset + 40 < data.total && (
-                <button onClick={() => go({ key, offset: offset + 40 })}>
-                  下一页
-                </button>
+              {!minimal && !list && (
+                <>
+                  {w.rating != null && (
+                    <b>
+                      <Heart fill={1} /> {w.rating / 2}
+                    </b>
+                  )}
+                  {w.progress && (
+                    <progress
+                      value={w.progress.page + 1}
+                      max={w.progress.pageCount}
+                    />
+                  )}
+                </>
               )}
             </div>
-          </>
+            <div>
+              <Title text={w.title} />
+              {list && !minimal && (
+                <small>
+                  {w.pageCount} 页 ·{" "}
+                  {w.progress
+                    ? "读至 " + (w.progress.page + 1) + " 页"
+                    : "未读"}{" "}
+                  · {w.rating == null ? "未评分" : w.rating / 2 + " 分"}
+                </small>
+              )}
+            </div>
+            {multi && chosen.includes(w) && (
+              <span className="tick">
+                <Glyph icon="勾选" />
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      <p ref={end} className="muted">
+        {error ? (
+          <button
+            onClick={() => {
+              report("");
+              again((n) => n + 1);
+            }}
+          >
+            {error} · 重试
+          </button>
+        ) : done ? (
+          "已加载全部"
+        ) : (
+          "加载中…"
         )}
-      </Resource>
+      </p>
+      {multi && admin && (
+        <Batch chosen={chosen} cancel={() => select(false)} reload={reload} />
+      )}
+    </>
+  );
+}
+function commonTitle(books: Card[]) {
+  const prefix = Array.from(books[0]?.title ?? "");
+  for (const b of books) {
+    const title = Array.from(b.title);
+    const mismatch = prefix.findIndex((char, i) => char !== title[i]);
+    if (mismatch !== -1) prefix.length = mismatch;
+  }
+  return Array.from(prefix.join("").replace(/[\s第#_·（(【-]+$/u, ""))
+    .slice(0, 128)
+    .join("");
+}
+function Batch({
+  chosen,
+  cancel,
+  reload,
+}: {
+  chosen: Card[];
+  cancel: () => void;
+  reload: (msg: string) => void;
+}) {
+  const { api } = useMobile();
+  const [action, set] = useState("");
+  const [name, edit] = useState("");
+  const [busy, wait] = useState(false);
+  const [error, report] = useState("");
+  const dialog = useModalDialog(!!action);
+  function close() {
+    if (!busy) {
+      set("");
+      report("");
+    }
+  }
+  useBackLayer("drawer", action ? close : undefined);
+  const ids = chosen.map((w) => w.workId);
+  const trash = action === "移入回收站";
+  async function submit() {
+    if (busy) return;
+    wait(true);
+    report("");
+    try {
+      if (trash) {
+        const result = await api.trashWorks(ids);
+        reload(
+          "已移入 " + result.trashed + " 部，失败 " + result.failed + " 部",
+        );
+      } else {
+        const result = await api.assignSeries(ids, name.trim());
+        reload("已归入 " + result.assigned + " 部");
+      }
+    } catch (e) {
+      if (trash && (!(e instanceof ApiError) || e.status >= 500)) {
+        reload("回收站操作结果未知，请检查电脑回收站，并核对刷新后的书架");
+        return;
+      }
+      report(e instanceof Error ? e.message : "操作失败");
+      wait(false);
+    }
+  }
+  return (
+    <>
+      <div className="batch line">
+        <strong>{ids.length}</strong>
+        {["归入系列", "移入回收站"].map((a, i) => (
+          <button
+            key={a}
+            disabled={!ids.length || ids.length > (i ? 100 : 200)}
+            onClick={() => {
+              set(a);
+              edit(commonTitle(chosen));
+            }}
+          >
+            {a}
+          </button>
+        ))}
+        <button onClick={cancel}>取消</button>
+      </div>
+      {action && (
+        <dialog
+          ref={dialog}
+          className="shade scrim shelfDialog"
+          aria-label={action}
+          onCancel={(e) => {
+            e.preventDefault();
+            close();
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) close();
+          }}
+        >
+          <section className="confirm options">
+            <h2>
+              {action} · {ids.length} 部
+            </h2>
+            {trash ? (
+              <p>将移入电脑系统回收站，可在电脑回收站恢复</p>
+            ) : (
+              <>
+                <input
+                  aria-label="系列名"
+                  value={name}
+                  onChange={(e) =>
+                    edit(Array.from(e.target.value).slice(0, 128).join(""))
+                  }
+                />
+                <Resource load={() => api.listSeries()}>
+                  {({ items }) => (
+                    <select
+                      aria-label="已有系列"
+                      value=""
+                      onChange={(e) => edit(e.target.value)}
+                    >
+                      <option value="" disabled>
+                        选择已有系列
+                      </option>
+                      {items.map((s) => (
+                        <option key={s.seriesId}>{s.name}</option>
+                      ))}
+                    </select>
+                  )}
+                </Resource>
+              </>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <div className="line">
+              <button disabled={busy} onClick={close}>
+                取消
+              </button>
+              <button
+                className="primary"
+                disabled={busy || (!trash && !name.trim())}
+                onClick={submit}
+              >
+                确认{action}
+              </button>
+            </div>
+          </section>
+        </dialog>
+      )}
     </>
   );
 }

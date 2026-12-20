@@ -32,13 +32,32 @@ export function FoldComicReader(props: Props) {
     >
       {(comic) =>
         comic.pageCount ? (
-          <Reader {...props} comic={comic} />
+          <ReadableComic {...props} comic={comic} />
         ) : (
           <p>没有可读页面</p>
         )
       }
     </Resource>
   );
+}
+function ReadableComic(props: Props & { comic: Comic }) {
+  const { settings } = useMobile();
+  const { comic, start } = props;
+  const [reveal, setReveal] = useState(
+    () => start != null && comic.adPages.includes(start),
+  );
+  if (
+    settings.hideAds &&
+    !reveal &&
+    new Set(comic.adPages).size === comic.pageCount
+  )
+    return (
+      <section className="options">
+        <p>全部页面均已标为广告，暂无可读页面</p>
+        <button onClick={() => setReveal(true)}>临时显示广告页</button>
+      </section>
+    );
+  return <Reader {...props} reveal={reveal} setReveal={setReveal} />;
 }
 function useProgress(api: Api, comic: Comic, page: number) {
   const [warning, warn] = useState("");
@@ -90,15 +109,26 @@ function useProgress(api: Api, comic: Comic, page: number) {
   }, []);
   return warning;
 }
-function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
-  const { api, settings: s, update } = useMobile();
+function Reader({
+  comic,
+  editionId,
+  start,
+  exit,
+  reveal,
+  setReveal,
+}: Props & {
+  comic: Comic;
+  reveal: boolean;
+  setReveal: (value: boolean) => void;
+}) {
+  const { api, settings: s } = useMobile();
   const [fold, setFold] = useState(getFoldState);
   const [hud, show] = useState(true);
   const menus = {
     画质: ["quality"],
-    布局: ["layoutMode"],
+    布局: ["layoutMode", "coverAlone", "fillHeight"],
     阅读方向: ["rtl"],
-    设置: ["keep", "volume"],
+    设置: ["hideAds", "keep", "volume"],
     目录: [],
   } as const;
   type Menu = keyof typeof menus;
@@ -122,13 +152,11 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
     if (!success) show(true);
   }, []);
   const [landscapes, mark] = useState(new Set<number>());
-  const [reveal, setReveal] = useState(
-    () => start != null && comic.adPages.includes(start),
-  );
+
   const count = comic.pageCount;
   const [all] = useState(() => Array.from({ length: count }, (_, i) => i));
   const [ads] = useState(() => new Set(comic.adPages));
-  const hidden = s.hideAds && !reveal && ads.size < count;
+  const hidden = s.hideAds && !reveal;
   const visible = hidden ? all.filter((i) => !ads.has(i)) : all;
   const [currentPage, go] = useState(
     () =>
@@ -136,7 +164,10 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
       visible[visible.length - 1],
   );
   // 先映射到连续的可读页序号，跨页计算后还原为服务器的物理页码。
-  const anchor = currentPage;
+  const anchor =
+    visible.find((p) => p >= currentPage) ?? visible[visible.length - 1];
+  // 广告重新隐藏时将物理锚点移至相邻可读页，避免下次切换跳回广告。
+  if (currentPage !== anchor) go(anchor);
   const index = visible.indexOf(anchor);
   const strip = s.layoutMode === "strip";
   const wide =
@@ -150,8 +181,6 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
   );
   const screen = screenAt(index, visible.length, double, s.coverAlone, mapped);
   const group = pagesIn(screen).map((i) => visible[i]);
-  const first = visible[screen.first],
-    last = visible[screen.last];
   const warning = useProgress(api, comic, anchor);
   const url = (p: number) =>
     api.comicPageUrl(editionId, p, comic.rev, s.quality);
@@ -214,6 +243,7 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
   return (
     <div
       className="reader"
+      data-fit={s.fillHeight ? "height" : "contain"}
       onClick={(e) => {
         if (!(e.target as Element).closest("button,.options,input"))
           toggle(undefined);
@@ -292,7 +322,7 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
               <div className="options" key={menu}>
                 {menu === "目录" ? (
                   <div className="preview">
-                    {visible.map((p) => (
+                    {visible.map((p, i) => (
                       <button
                         key={p}
                         aria-current={p === anchor ? "page" : undefined}
@@ -306,12 +336,24 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
                           loading="lazy"
                           src={api.comicThumbUrl(editionId, p, comic.rev, 192)}
                         />
-                        {p + 1}
+                        {i + 1}
                       </button>
                     ))}
                   </div>
                 ) : (
-                  <ReaderOptions items={[...menus[menu]]} />
+                  <>
+                    <ReaderOptions items={[...menus[menu]]} />
+                    {menu === "设置" && s.hideAds && ads.size > 0 && (
+                      <label className="setting">
+                        临时显示广告页
+                        <input
+                          type="checkbox"
+                          checked={reveal}
+                          onChange={() => setReveal(!reveal)}
+                        />
+                      </label>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -321,7 +363,7 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
                 label="上一屏"
                 onClick={() => turn(false)}
               />
-              <span>{pageLabel({ first, last }, count)}</span>
+              <span>{pageLabel(screen, visible.length)}</span>
               <IconButton
                 icon={s.rtl ? "左" : "右"}
                 label="下一屏"
@@ -333,39 +375,15 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
               type="range"
               dir={s.rtl ? "rtl" : "ltr"}
               min={0}
-              max={count - 1}
-              value={anchor}
-              onChange={(e) => jump(Number(e.target.value))}
+              max={visible.length - 1}
+              value={index}
+              onChange={(e) => jump(visible[Number(e.target.value)])}
             />
             <div className="line">
               {tool("画质")}
               {tool("布局")}
               {tool("阅读方向")}
-              <IconButton
-                icon="封面"
-                label="封面单独成页"
-                aria-pressed={s.coverAlone}
-                onClick={() => {
-                  toggle(undefined);
-                  update({ coverAlone: !s.coverAlone });
-                }}
-              />
               {tool("目录")}
-              {s.hideAds && comic.adPages.length > 0 && (
-                <IconButton
-                  icon="广告"
-                  label={reveal ? "恢复隐藏" : "临时显示广告页"}
-                  aria-pressed={reveal}
-                  onClick={() => {
-                    if (reveal && ads.has(anchor) && ads.size < count)
-                      go(
-                        all.find((p) => p >= anchor && !ads.has(p)) ??
-                          all.filter((p) => !ads.has(p)).at(-1)!,
-                      );
-                    setReveal(!reveal);
-                  }}
-                />
-              )}
             </div>
             {imageFailed ? "图片加载失败，请切换画质重试" : error || warning}
           </footer>
