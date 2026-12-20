@@ -100,6 +100,11 @@ import {
   type WorkTagDto,
   type WorksArgs,
   type WorksRatingArgs,
+  type SeriesDto,
+  type SeriesListArgs,
+  type WorkSetSeriesArgs,
+  type WorkRemoveSeriesArgs,
+  type WorksSeriesArgs,
   type WorksTagArgs,
   type WorksUntagArgs,
 } from "../ipc";
@@ -196,7 +201,12 @@ export function createLibraryMock(
     return {
       query,
       tags: labels,
-      seriesName: input.seriesId === 1 ? "示例系列" : null,
+      seriesName:
+        input.seriesId === null
+          ? null
+          : (seriesCounts(cards.values()).find(
+              (item) => item.seriesId === input.seriesId,
+            )?.name ?? null),
       missingTags: [],
       count: 0,
     };
@@ -561,7 +571,80 @@ export function createLibraryMock(
       .replace(/\s+/gu, " ");
   }
 
+  const memberships = new Map<WorkId, WorkDetail["series"]>();
+  let nextSeriesId = 2;
+  function seriesCounts(works: Iterable<WorkCard>) {
+    const result = new Map<number, SeriesDto>();
+    for (const { id } of works)
+      for (const { seriesId, name } of seriesFor(id)) {
+        const item = result.get(seriesId) ?? { seriesId, name, workCount: 0 };
+        item.workCount++;
+        result.set(seriesId, item);
+      }
+    return [...result.values()].sort(
+      (a, b) =>
+        b.workCount - a.workCount ||
+        normalizeTag(a.name).localeCompare(normalizeTag(b.name)) ||
+        a.seriesId - b.seriesId,
+    );
+  }
+
+  function saveSeries(
+    ids: WorkId[],
+    input: string,
+    ordinal: number | null,
+    batch: boolean,
+    auto: boolean,
+  ) {
+    const name = input.trim();
+    if (
+      !name ||
+      Array.from(name).length > 200 ||
+      (ordinal !== null && (!Number.isFinite(ordinal) || ordinal <= 0))
+    )
+      fail("invalid_argument", "请检查系列名和卷号");
+    if (!ids.length) fail("not_found", "找不到示例作品");
+    const series = seriesCounts(cards.values()).find(
+      (item) => normalizeTag(item.name) === normalizeTag(name),
+    ) ?? { seriesId: nextSeriesId++, name, workCount: 0 };
+    let last = 0;
+    if (auto)
+      for (const id of cards.keys())
+        for (const entry of seriesFor(id)) {
+          if (entry.seriesId === series.seriesId)
+            last = Math.max(last, Math.floor(entry.ordinal ?? 0));
+        }
+    const assignments = ids.map((id) => {
+      const entries = seriesFor(id);
+      const prior = entries.find((item) => item.seriesId === series.seriesId);
+      if (!prior) series.workCount++;
+      const manual =
+        batch && prior?.source === "manual" ? prior.ordinal : ordinal;
+      let next = manual;
+      if (next === null && auto) {
+        next = last + 1;
+        if (next - last !== 1) fail("invalid_argument", "卷号过大，无法续排");
+        last = next;
+      }
+      const updated: WorkDetail["series"] = [
+        ...entries.filter((item) => item !== prior),
+        {
+          seriesId: series.seriesId,
+          name: series.name,
+          source: "manual",
+          ordinal: next,
+        },
+      ];
+      return { id, updated };
+    });
+    for (const { id, updated } of assignments) memberships.set(id, updated);
+    update(ids);
+    return series;
+  }
+
   function seriesFor(id: WorkId): WorkDetail["series"] {
+    const stored = memberships.get(id);
+    if (stored) return stored;
     return id % 5 === 1
       ? [
           {
@@ -727,11 +810,12 @@ export function createLibraryMock(
         { unrated: false, ratingMin: null, ratingMax: null },
         ({ rating }) => (rating === null ? null : Math.floor(rating)),
       ).map(([bucket, count]) => ({ bucket, count })),
-      series: group(
-        { seriesId: null },
-        ({ id }) => seriesFor(id)[0]?.seriesId,
-      ).flatMap(([seriesId, count]) =>
-        seriesId === undefined ? [] : [{ seriesId, name: "示例系列", count }],
+      series: seriesCounts(matching({ ...args, seriesId: null })).map(
+        ({ seriesId, name, workCount }) => ({
+          seriesId,
+          name,
+          count: workCount,
+        }),
       ),
       tags: tagCounts(ids)
         .filter(({ tag }) => !args.includeTags.includes(tag.id))
@@ -1319,6 +1403,40 @@ export function createLibraryMock(
         workNotes.set(workId, saved);
         update([workId]);
         return saved;
+      }
+      case "series_list": {
+        const { query, limit } = args as SeriesListArgs;
+        return seriesCounts(cards.values())
+          .filter((item) =>
+            searchFold(item.name).includes(searchFold(query?.trim() ?? "")),
+          )
+          .slice(0, Math.min(200, Math.max(1, limit ?? 20)));
+      }
+      case "work_set_series": {
+        const { workId, name, ordinal } = args as WorkSetSeriesArgs;
+        required(cards.get(workId), "找不到示例作品");
+        saveSeries([workId], name, ordinal, false, false);
+        return seriesFor(workId).at(-1);
+      }
+      case "work_remove_series": {
+        const { workId, seriesId } = args as WorkRemoveSeriesArgs;
+        required(cards.get(workId), "找不到示例作品");
+        memberships.set(
+          workId,
+          seriesFor(workId).filter((item) => item.seriesId !== seriesId),
+        );
+        update([workId]);
+        return null;
+      }
+      case "works_add_series": {
+        const batch = args as WorksSeriesArgs;
+        return saveSeries(
+          selectedIds(batch),
+          batch.name,
+          null,
+          true,
+          batch.autoOrdinal,
+        );
       }
       case "work_set_rating": {
         const { workId, rating } = args as SetRatingArgs;

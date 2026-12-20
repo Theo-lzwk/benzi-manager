@@ -36,6 +36,7 @@ import {
   decideSuggestions,
   useSuggestionAction,
 } from "../suggestions/suggestionActions";
+import { SeriesNameInput } from "../library/BatchActions";
 import { TagEditor } from "./TagEditor";
 import { namespaces, normalizeTag, tagNames } from "./tagNames";
 
@@ -185,6 +186,35 @@ export function DetailPage({
     void mutate(edit, async () => {
       await commands.workSetRating({ workId, rating });
       return edit;
+    });
+  }
+
+  function saveSeries(name: string, ordinal: number | null) {
+    return mutate(
+      (current) => current,
+      async () => {
+        const saved = await commands.workSetSeries({ workId, name, ordinal });
+        return (current) => ({
+          ...current,
+          series: [
+            ...current.series.filter(
+              (item) => item.seriesId !== saved.seriesId,
+            ),
+            saved,
+          ],
+        });
+      },
+    );
+  }
+
+  function removeSeries(seriesId: number) {
+    const remove: Edit = (current) => ({
+      ...current,
+      series: current.series.filter((item) => item.seriesId !== seriesId),
+    });
+    void mutate(remove, async () => {
+      await commands.workRemoveSeries({ workId, seriesId });
+      return remove;
     });
   }
 
@@ -512,15 +542,54 @@ export function DetailPage({
                     >
                       {series.name}
                     </button>
-                    {series.ordinal !== null && (
-                      <span className="muted"> #{series.ordinal}</span>
-                    )}
+                    <input
+                      className="series-ordinal"
+                      type="number"
+                      min="0"
+                      step="any"
+                      aria-label={"卷号 " + series.name}
+                      placeholder="卷号"
+                      disabled={!!optimistic}
+                      key={series.ordinal}
+                      defaultValue={series.ordinal ?? ""}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          event.currentTarget.blur();
+                        }
+                      }}
+                      onBlur={(event) => {
+                        const input = event.currentTarget;
+                        const ordinal =
+                          input.value === "" ? null : input.valueAsNumber;
+                        if (
+                          !input.validity.valid ||
+                          (ordinal !== null && ordinal <= 0)
+                        ) {
+                          input.value = String(series.ordinal ?? "");
+                          return;
+                        }
+                        if (ordinal !== series.ordinal)
+                          void saveSeries(series.name, ordinal).then((ok) => {
+                            if (!ok) input.value = String(series.ordinal ?? "");
+                          });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={!!optimistic}
+                      aria-label={"移出系列 " + series.name}
+                      onClick={() => removeSeries(series.seriesId)}
+                    >
+                      移出
+                    </button>
                   </li>
                 ))}
               </ul>
             ) : (
               <p className="muted">未归入系列</p>
             )}
+            <JoinSeries key={workId} busy={!!optimistic} save={saveSeries} />
           </section>
         </div>
       ) : (
@@ -669,5 +738,50 @@ function WorkNotes({
         )}
       </div>
     </section>
+  );
+}
+
+function JoinSeries({
+  busy,
+  save,
+}: {
+  busy: boolean;
+  save: (name: string, ordinal: number | null) => Promise<boolean>;
+}) {
+  const [name, setName] = useState("");
+  const [volume, setVolume] = useState("");
+  const ordinal = volume === "" ? null : Number(volume);
+  return (
+    <form
+      aria-label="加入系列"
+      className="join-series"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save(name.trim(), ordinal).then((ok) => {
+          if (ok) {
+            setName("");
+            setVolume("");
+          }
+        });
+      }}
+    >
+      <SeriesNameInput name={name} change={setName} disabled={busy} />
+      <input
+        className="series-ordinal"
+        type="number"
+        step="any"
+        min="0"
+        aria-label="可选卷号"
+        placeholder="卷号"
+        disabled={busy}
+        value={volume}
+        onChange={(event) => setVolume(event.target.value)}
+      />
+      <button
+        disabled={busy || !name.trim() || (ordinal !== null && ordinal <= 0)}
+      >
+        加入
+      </button>
+    </form>
   );
 }

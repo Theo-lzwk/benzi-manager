@@ -388,6 +388,21 @@ wire_structs! {
         confidence: f64,
         confirmed: bool,
     }
+    SeriesListArgs { query: Option<String>, limit: Option<u32> }
+    SeriesDto {
+        #[ts(type = "number")]
+        series_id: i64,
+        name: String,
+        #[ts(type = "number")]
+        work_count: i64,
+    }
+    WorkSetSeriesArgs { work_id: WorkId, name: String, ordinal: Option<f64> }
+    WorkRemoveSeriesArgs {
+        work_id: WorkId,
+        #[ts(type = "number")]
+        series_id: i64,
+    }
+    WorksSeriesArgs { work_ids: Vec<WorkId>, name: String, auto_ordinal: bool }
     WorkSeriesDto {
         #[ts(type = "number")]
         series_id: i64,

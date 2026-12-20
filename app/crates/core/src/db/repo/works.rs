@@ -1,6 +1,6 @@
 //! 单本及批量作品操作。
 
-use super::{tags, TagId, WorkId};
+use super::{tags, SeriesId, TagId, WorkId};
 use crate::error::DbError;
 use rusqlite::{params, Connection, Transaction};
 
@@ -67,6 +67,118 @@ pub fn set_rating(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn series_name(name: &str) -> Result<&str, DbError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(DbError::InvalidArgument("系列名须为 1 至 200 字"));
+    }
+    Ok(name)
+}
+
+fn save_series(
+    tx: &Transaction<'_>,
+    work_id: WorkId,
+    series_id: SeriesId,
+    ordinal: Option<f64>,
+    now: i64,
+) -> Result<(), DbError> {
+    tags::set_series(
+        tx,
+        tags::WorkSeries {
+            work_id,
+            series_id,
+            ordinal,
+            source: tags::SeriesSource::Manual,
+        },
+    )?;
+    tx.prepare_cached("UPDATE works SET updated_at=?2 WHERE id=?1")?
+        .execute(params![work_id, now])?;
+    Ok(())
+}
+
+/// 加入系列或修改手动卷号，返回已存储的系列名称。
+pub fn set_series(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    name: &str,
+    ordinal: Option<f64>,
+    now: i64,
+) -> Result<(SeriesId, String, Option<f64>), DbError> {
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)",
+        [work],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(DbError::NotFound);
+    }
+    if ordinal.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        return Err(DbError::InvalidArgument("卷号须为正数"));
+    }
+    let id = tags::get_or_create_series(tx, series_name(name)?, tags::SeriesSource::Manual, now)?;
+    save_series(tx, work, id, ordinal, now)?;
+    let stored = tx.query_row("SELECT name FROM series WHERE id=?1", [id], |r| r.get(0))?;
+    Ok((id, stored, ordinal))
+}
+
+/// 按用户选择顺序批量归组，保留手动卷号，忽略失效或重复的作品。
+pub fn add_series_batch(
+    tx: &Transaction<'_>,
+    selected: &WorkSelection,
+    ordered_ids: &[WorkId],
+    name: &str,
+    auto_ordinal: bool,
+    now: i64,
+) -> Result<(tags::SeriesSummary, Vec<WorkId>), DbError> {
+    let name = series_name(name)?;
+    let mut remaining = selected
+        .existing(tx)?
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let ids = ordered_ids
+        .iter()
+        .copied()
+        .filter(|id| remaining.remove(id))
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Err(DbError::NotFound);
+    }
+    let id = tags::get_or_create_series(tx, name, tags::SeriesSource::Manual, now)?;
+    let mut last: f64 = tx.query_row(
+        "SELECT coalesce(max(ordinal),0) FROM work_series WHERE series_id=?1 AND ordinal>0",
+        [id],
+        |r| r.get(0),
+    )?;
+    last = last.floor();
+    let mut current = tx.prepare_cached(
+        "SELECT max(ordinal) FROM work_series
+         WHERE series_id=?1 AND work_id=?2 AND source='manual'",
+    )?;
+    for &work in &ids {
+        let mut ordinal: Option<f64> = current.query_row(params![id, work], |r| r.get(0))?;
+        if auto_ordinal && ordinal.is_none() {
+            let next = last + 1.0;
+            if next - last != 1.0 {
+                return Err(DbError::InvalidArgument("卷号过大，无法续排"));
+            }
+            last = next;
+            ordinal = Some(last);
+        }
+        save_series(tx, work, id, ordinal, now)?;
+    }
+    let summary = tx.query_row(
+        "SELECT name,(SELECT count(*) FROM work_series WHERE series_id=?1) FROM series WHERE id=?1",
+        [id],
+        |r| {
+            Ok(tags::SeriesSummary {
+                id,
+                name: r.get(0)?,
+                work_count: r.get(1)?,
+            })
+        },
+    )?;
+    Ok((summary, ids))
+}
+
 /// 批量添加手动标签并返回标签资料及存在的作品 ID。
 pub fn add_tag(
     tx: &Transaction<'_>,
@@ -124,6 +236,105 @@ pub fn tag_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_manual_batch_order_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::LibraryDb::open(dir.path()).unwrap();
+        db.write(check_series).unwrap();
+    }
+
+    #[test]
+    fn series_batch_rejects_unrepresentable_next_ordinal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::LibraryDb::open(dir.path()).unwrap();
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO works(id,title,title_norm,created_at,updated_at)
+                 VALUES(1,'a','a',1,1),(2,'b','b',1,1);",
+            )?;
+            set_series(tx, WorkId(1), "测试系列", Some(9_007_199_254_740_994.0), 2)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(
+            db.write(|tx| {
+                let ids = [WorkId(2)];
+                add_series_batch(
+                    tx,
+                    &WorkSelection::new(ids.to_vec())?,
+                    &ids,
+                    "测试系列",
+                    true,
+                    3,
+                )
+            }),
+            Err(DbError::InvalidArgument(_))
+        ));
+        let series = db.read(|conn| tags::list_series(conn, None, 20)).unwrap();
+        assert_eq!(series[0].work_count, 1);
+    }
+
+    fn check_series(tx: &Transaction<'_>) -> Result<(), DbError> {
+        for i in 1..=4 {
+            tx.execute(
+                "INSERT INTO works(id,title,title_norm,created_at,updated_at)
+                 VALUES(?1,'a','a',1,1)",
+                [i],
+            )?;
+        }
+        assert!(matches!(
+            set_series(tx, WorkId(9), "X", None, 2),
+            Err(DbError::NotFound)
+        ));
+        for name in ["  ", &"长".repeat(201)] {
+            assert!(set_series(tx, WorkId(1), name, None, 2).is_err());
+        }
+        let (id, name, _) = set_series(tx, WorkId(2), "  Alpha ", Some(2.5), 2)?;
+        assert_eq!(name, "Alpha");
+        set_series(tx, WorkId(1), "Beta", None, 2)?;
+        let (same, stored, _) = set_series(tx, WorkId(2), "alpha", Some(2.5), 2)?;
+        assert_eq!((same, stored), (id, name));
+        assert!(set_series(tx, WorkId(2), "Alpha", Some(-1.0), 2).is_err());
+        let order = [3, 2, 3, 9, 1].map(WorkId);
+        let selected = WorkSelection::new(order.to_vec())?;
+        let (summary, ids) = add_series_batch(tx, &selected, &order, "alpha", true, 3)?;
+        assert_eq!(ids, [3, 2, 1].map(WorkId));
+        assert_eq!(summary.work_count, 3);
+        assert_eq!(tags::list_series(tx, None, 0)?, [summary]);
+        assert_eq!(tags::list_series(tx, Some(" PH "), 20)?[0].id, id);
+        assert!(!tags::set_series(
+            tx,
+            tags::WorkSeries {
+                work_id: WorkId(3),
+                series_id: id,
+                ordinal: Some(8.0),
+                source: tags::SeriesSource::Folder
+            }
+        )?);
+        let all = [1, 2, 3, 4].map(WorkId);
+        add_series_batch(
+            tx,
+            &WorkSelection::new(all.to_vec())?,
+            &all,
+            "Alpha",
+            false,
+            4,
+        )?;
+        for (work, expected) in all.into_iter().zip([Some(4.0), Some(2.5), Some(3.0), None]) {
+            let value: Option<f64> = tx.query_row(
+                "SELECT ordinal FROM work_series JOIN works ON works.id=work_id
+                 WHERE work_id=?1 AND series_id=?2 AND source='manual' AND updated_at=4",
+                params![work, id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(value, expected);
+            assert!(tags::remove_series(tx, work, id)?);
+        }
+        assert!(!tags::remove_series(tx, WorkId(1), id)?);
+        assert!(tags::list_series(tx, Some("alpha"), 20)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn notes_round_trip_and_limits() {

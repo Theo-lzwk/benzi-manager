@@ -1,6 +1,8 @@
 import { TagChip } from "../../components/TagChip";
 import { SuggestionTags } from "../suggestions/SuggestionTags";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
+import { Rating } from "../../components/Rating";
+import { useFeedback } from "../../state/feedback";
 import { Cover, type PreviewCover } from "../../components/Cover";
 import { EditionPages } from "../../components/EditionPages";
 import {
@@ -59,7 +61,40 @@ export function DetailDrawer({
   preview?: PreviewCover;
 }) {
   const load = useCallback(() => commands.workGet({ workId }), [workId]);
-  const { value: detail, error, reload } = useResource(load, refresh);
+  const { value, error, reload, update } = useResource(load, refresh);
+  const { report } = useFeedback();
+  const [pending, setPending] = useState<number | null>();
+  const ratingBusy = pending !== undefined;
+  const detail =
+    value && ratingBusy
+      ? {
+          ...value,
+          card: { ...value.card, rating: pending },
+          ratingSource: pending === null ? null : "manual",
+        }
+      : value;
+  async function rate(rating: number | null) {
+    if (ratingBusy) return;
+    setPending(rating);
+    try {
+      await commands.workSetRating({ workId, rating });
+      // 封面墙由 libraryChanged 事件刷新。
+      update((current) =>
+        current.card.id !== workId
+          ? current
+          : {
+              ...current,
+              card: { ...current.card, rating },
+              ratingSource: rating === null ? null : "manual",
+            },
+      );
+      reload();
+    } catch (error) {
+      report(error);
+    } finally {
+      setPending(undefined);
+    }
+  }
   const loadSuggestions = useCallback(
     () => commands.suggestionsForWork({ workId }),
     [workId],
@@ -119,8 +154,13 @@ export function DetailDrawer({
               </h3>
               <dl className="metadata">
                 <dt>评分</dt>
-                <dd>
-                  {card.rating === null ? "未评分" : card.rating + " / 10"}
+                <dd className="summary-rating">
+                  <Rating
+                    value={card.rating}
+                    fromFolder={detail.ratingSource === "folder"}
+                    disabled={ratingBusy}
+                    onChange={rate}
+                  />
                 </dd>
                 <dt>版本</dt>
                 <dd>{detail.editions.length}</dd>

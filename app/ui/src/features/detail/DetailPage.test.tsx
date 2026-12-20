@@ -506,3 +506,75 @@ test("保存期间重新进入同一作品，旧队列先于新页面保存完�
   ]);
   expect(reopened.value).toBe("第三稿");
 });
+
+test("摘要半心评分、失败回滚并再次点击清除", async () => {
+  const { drawer, invoke } = await summary();
+  const tileRating = () =>
+    document
+      .querySelector('.tile-title[title="サンプル作品 00001"]')
+      ?.closest(".tile-label")
+      ?.querySelector(".rating-caption")?.textContent;
+  const heart = drawer.getByRole("button", { name: "4 颗心" });
+  const click = () => fireEvent.click(heart, { detail: 1, clientX: 1 });
+  vi.spyOn(heart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 20, 20),
+  );
+  const ready = () =>
+    waitFor(() => expect(heart.getAttribute("aria-disabled")).toBe("false"));
+  click();
+  await ready();
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 1, rating: 7 },
+  });
+  expect(drawer.getByLabelText("当前评分").textContent).toBe("7 / 10");
+  await waitFor(() => expect(tileRating()).toBe("♥ 7"));
+  vi.spyOn(commands, "workSetRating").mockRejectedValueOnce({
+    code: "invalid_argument",
+    message: "评分保存失败",
+    retryable: true,
+    detail: null,
+  });
+  click();
+  expect(drawer.getByLabelText("当前评分").textContent).toBe("未评分");
+  await screen.findByText("评分保存失败");
+  expect(drawer.getByLabelText("当前评分").textContent).toBe("7 / 10");
+  expect(tileRating()).toBe("♥ 7");
+  click();
+  await ready();
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 1, rating: null },
+  });
+  expect(drawer.getByLabelText("当前评分").textContent).toBe("未评分");
+  await waitFor(() => expect(tileRating()).toBeUndefined());
+});
+
+test("详情联想、加入系列、回车改卷号、失焦清空和移出", async () => {
+  const { page } = await openNotes();
+  const name = page.getByLabelText("系列名");
+  fireEvent.focus(name);
+  await waitFor(() =>
+    expect(
+      document.querySelector('datalist option[value="示例系列"]'),
+    ).toBeTruthy(),
+  );
+  fireEvent.change(name, { target: { value: " 新系列 " } });
+  fireEvent.change(page.getByLabelText("可选卷号"), { target: { value: "1" } });
+  fireEvent.click(page.getByRole("button", { name: "加入" }));
+  const volume = () => page.getByLabelText<HTMLInputElement>("卷号 新系列");
+  await page.findByRole("button", { name: "新系列" });
+  expect(volume().value).toBe("1");
+  volume().focus();
+  fireEvent.change(volume(), { target: { value: "2.5" } });
+  fireEvent.keyDown(volume(), { key: "Enter" });
+  const saved = async () =>
+    (await commands.workGet({ workId: 1 })).series.find(
+      (item) => item.name === "新系列",
+    );
+  await waitFor(async () => expect((await saved())?.ordinal).toBe(2.5));
+  fireEvent.change(volume(), { target: { value: "" } });
+  fireEvent.blur(volume());
+  await waitFor(async () => expect((await saved())?.ordinal).toBeNull());
+  fireEvent.click(page.getByRole("button", { name: "移出系列 新系列" }));
+  await waitFor(async () => expect(await saved()).toBeUndefined());
+  expect(page.queryByLabelText("卷号 新系列")).toBeNull();
+});

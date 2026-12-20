@@ -253,7 +253,7 @@ test("最近看过右键使用作品菜单并能打开详情页", async () => {
   mount();
   fireEvent.contextMenu(await screen.findByRole("button", { name: title }));
   expect(screen.getByRole("menu", { name: "作品操作" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("menuitem", { name: "打开详情" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "作品详情" }));
   expect(await screen.findByRole("heading", { name: "作品详情" })).toBeTruthy();
 });
 

@@ -80,7 +80,7 @@ export function WorkMenu({
       label="作品操作"
       onClose={close}
       items={[
-        { label: "打开详情", run: open },
+        { label: "作品详情", run: open },
         { label: "阅读", run: read },
         {
           label: "文件",
