@@ -90,6 +90,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "work_notes",
         sql: include_str!("../../migrations/library/0016_work_notes.sql"),
     },
+    Migration {
+        version: 17,
+        name: "remote_sessions",
+        sql: include_str!("../../migrations/library/0017_remote_sessions.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[

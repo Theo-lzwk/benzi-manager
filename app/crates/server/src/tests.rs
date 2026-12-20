@@ -1,0 +1,652 @@
+use super::*;
+use axum::{
+    body::{to_bytes, Body},
+    Router,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use benzi_core::{
+    db::{
+        repo::{collections, VolumeId, WorkId},
+        LibraryDb, ThumbsDb,
+    },
+    error::ErrorCode,
+    pages::{CatalogCache, EditionSource},
+    thumbs::PageThumbCache,
+};
+use http::{HeaderMap, Request};
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use tower::ServiceExt;
+
+struct Host {
+    db: Arc<LibraryDb>,
+    thumbs: Arc<ThumbsDb>,
+    pages: PageThumbCache,
+    updated: AtomicUsize,
+    favorites: AtomicUsize,
+    dir: tempfile::TempDir,
+}
+impl ServerBackend for Host {
+    fn db(&self) -> Arc<LibraryDb> {
+        self.db.clone()
+    }
+    fn thumbs(&self) -> Arc<ThumbsDb> {
+        self.thumbs.clone()
+    }
+    fn catalogs(&self) -> Arc<CatalogCache> {
+        Arc::default()
+    }
+    fn page_thumbs(&self) -> &PageThumbCache {
+        &self.pages
+    }
+    fn volume_mount(&self, _: VolumeId) -> Option<PathBuf> {
+        Some(self.dir.path().into())
+    }
+    fn root_mount(&self, _: &EditionSource) -> Result<PathBuf, ErrorCode> {
+        Ok(self.dir.path().into())
+    }
+    fn notify_work_updated(&self, id: WorkId) {
+        assert_eq!(id.0, 1);
+        self.updated.fetch_add(1, Ordering::Relaxed);
+    }
+    fn notify_favorites_changed(&self) {
+        self.favorites.fetch_add(1, Ordering::Relaxed);
+    }
+}
+fn setup() -> (Arc<Host>, App) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(LibraryDb::open(dir.path()).unwrap());
+    db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,1,1);
+ INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES(1,1,'private-root','test',1);
+ INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'sample','sample',1,1);
+ INSERT INTO editions(id,work_id,root_id,rel_path,name,format,
+     size_bytes,mtime_ns,page_count,status,added_at,updated_at,seen_scan_id)
+ VALUES(1,1,1,'private-folder','display','folder',1,1,8,'ok',1,1,1);",
+        )?;
+        collections::create(
+            tx,
+            "test",
+            json!({"includeTags":[],"excludeTags":[],"ratingMin":5}),
+            1,
+        )?;
+        benzi_core::gloss::cache::store(tx, &[("テストテスト".into(), Some("命中".into()))], 1)?;
+        Ok(())
+    })
+    .unwrap();
+    let folder = dir.path().join("private-root/private-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    let png=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    for name in ["001.png", "002.png"] {
+        std::fs::write(folder.join(name), &png).unwrap()
+    }
+    let host = Arc::new(Host {
+        db,
+        thumbs: Arc::new(ThumbsDb::open(dir.path()).unwrap()),
+        pages: Default::default(),
+        updated: 0.into(),
+        favorites: 0.into(),
+        dir,
+    });
+    let cfg = Config {
+        enabled: true,
+        bind_mode: "loopback".into(),
+        password_hash: Some(hash_password("123456").unwrap()),
+        ..Default::default()
+    };
+    let app = Shared::new(cfg, host.clone()).unwrap();
+    (host, app)
+}
+struct Client {
+    router: Router,
+    token: String,
+}
+impl Client {
+    fn new(a: &App) -> Self {
+        Self {
+            router: routes::router(a.clone()),
+            token: String::new(),
+        }
+    }
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        data: Value,
+        extra: (&str, &str),
+        status: u16,
+    ) -> (HeaderMap, bytes::Bytes) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .header(extra.0, extra.1);
+        if !self.token.is_empty() {
+            req = req.header("authorization", format!("Bearer {}", self.token))
+        }
+        let res = self
+            .router
+            .clone()
+            .oneshot(
+                req.body(if data.is_null() {
+                    Body::empty()
+                } else {
+                    Body::from(data.to_string())
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (parts, body) = res.into_parts();
+        let b = to_bytes(body, 1024 * 1024).await.unwrap();
+        assert_eq!(
+            parts.status,
+            status,
+            "{path}: {}",
+            String::from_utf8_lossy(&b)
+        );
+        assert_eq!(parts.headers["x-frame-options"], "DENY");
+        if parts
+            .headers
+            .get("content-type")
+            .is_some_and(|h| h == "application/json")
+        {
+            let s = String::from_utf8_lossy(&b);
+            for secret in [
+                "private-root",
+                "private-folder",
+                "rel_path",
+                "relPath",
+                "rootPath",
+                "C:\\",
+                "J:\\",
+            ] {
+                assert!(!s.contains(secret), "{s}")
+            }
+        }
+        (parts.headers, b)
+    }
+    async fn api(&self, m: &str, path: &str, data: Value, status: u16) -> Value {
+        let (_, b) = self
+            .request(
+                m,
+                &format!("/api/v1/{path}"),
+                data,
+                ("accept", "application/json"),
+                status,
+            )
+            .await;
+        if b.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&b).unwrap()
+        }
+    }
+    async fn get(&self, path: &str) -> Value {
+        self.api("GET", path, Value::Null, 200).await
+    }
+}
+fn pair(a: &App) -> String {
+    let p = network::create(a, "http://127.0.0.1:18420").unwrap();
+    assert_eq!(p.qr.modules.len(), (p.qr.size * p.qr.size) as usize);
+    assert!((now() + 295000..=now() + 300000).contains(&p.expires_at));
+    p.url
+        .split("pair=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .into()
+}
+#[tokio::test]
+async fn authentication() {
+    let (_, app) = setup();
+    let mut c = Client::new(&app);
+    assert_eq!(c.get("health").await["apiVersion"], 1);
+    for (method, path) in [
+        ("GET", "auth/me"),
+        ("POST", "auth/logout"),
+        ("GET", "library/works"),
+        ("GET", "library/facets"),
+        ("GET", "library/collections"),
+        ("GET", "library/tags"),
+        ("GET", "library/history"),
+        ("GET", "library/favorites"),
+        ("POST", "library/gloss"),
+        ("GET", "works/1"),
+        ("PUT", "works/1/rating"),
+        ("PUT", "works/1/notes"),
+        ("GET", "comic/editions/1/pages"),
+        ("GET", "comic/editions/1/pages/0"),
+        ("GET", "comic/editions/1/cover"),
+        ("GET", "comic/editions/1/thumb/0"),
+        ("PUT", "comic/editions/1/progress"),
+        ("POST", "comic/editions/1/favorites"),
+        ("DELETE", "comic/favorites/1"),
+        ("GET", "audio/editions/1/tracks"),
+        ("GET", "audio/editions/1/tracks/0"),
+        ("PUT", "audio/editions/1/progress"),
+        ("GET", "novel/editions/1/chapters"),
+        ("GET", "novel/editions/1/chapters/0"),
+        ("PUT", "novel/editions/1/progress"),
+    ] {
+        c.api(method, path, Value::Null, 401).await;
+    }
+    assert!(network::create(&app, "https://bad.invalid").is_err());
+    let old = pair(&app);
+    let fresh = pair(&app);
+    c.api("POST", "auth/pair", json!({"pairToken":old}), 401)
+        .await;
+    let data = json!({"pairToken":fresh});
+    let (h, b) = c
+        .request(
+            "POST",
+            "/api/v1/auth/pair",
+            data.clone(),
+            ("x-forwarded-proto", "https"),
+            200,
+        )
+        .await;
+    let cookie = h["set-cookie"].to_str().unwrap();
+    assert!(cookie.contains("HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"));
+    assert!(!cookie.contains("Secure"));
+    c.request(
+        "GET",
+        "/api/v1/auth/me",
+        Value::Null,
+        ("cookie", cookie.split(';').next().unwrap()),
+        200,
+    )
+    .await;
+    c.api("POST", "auth/pair", data, 401).await;
+    let token = serde_json::from_slice::<Value>(&b).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    c.api("GET", &format!("auth/me?token={token}"), Value::Null, 401)
+        .await;
+    c.token = token;
+    assert_eq!(c.token.len(), 43);
+    c.get("auth/me").await;
+    c.api("POST", "auth/logout", Value::Null, 204).await;
+    c.api("GET", "auth/me", Value::Null, 401).await;
+    c.token.clear();
+    let expired = pair(&app);
+    app.pair.lock().unwrap().as_mut().unwrap().1 = now() - 1;
+    c.api("POST", "auth/pair", json!({"pairToken":expired}), 401)
+        .await;
+    for _ in 0..2 {
+        c.api("POST", "auth/pair", json!({}), 401).await;
+    }
+    let (h, _) = c
+        .request(
+            "POST",
+            "/api/v1/auth/login",
+            json!({"password":"123456"}),
+            ("accept", "*/*"),
+            200,
+        )
+        .await;
+    assert!(h.contains_key("set-cookie"));
+    for _ in 0..4 {
+        c.api("POST", "auth/pair", json!({}), 401).await;
+    }
+    let (h, _) = c
+        .request(
+            "POST",
+            "/api/v1/auth/pair",
+            json!({}),
+            ("x-forwarded-for", "192.0.2.1"),
+            429,
+        )
+        .await;
+    assert_eq!(h["retry-after"], "60");
+    c.api("POST", "auth/login", json!({"password":"123456"}), 429)
+        .await;
+}
+#[tokio::test]
+async fn closing_does_not_issue_or_consume_pair_session() {
+    let (host, app) = setup();
+    let client = Client::new(&app);
+    let data = json!({"pairToken":pair(&app)});
+    app.closing
+        .store(true, std::sync::atomic::Ordering::Release);
+    client.api("POST", "auth/pair", data.clone(), 400).await;
+    assert!(host.db.read(|c| remote::list(c, now())).unwrap().is_empty());
+    // 模拟写入恢复，必须仍然可以兑换尚未消费的码。
+    app.closing
+        .store(false, std::sync::atomic::Ordering::Release);
+    client.api("POST", "auth/pair", data.clone(), 200).await;
+    client.api("POST", "auth/pair", data, 401).await;
+}
+#[tokio::test]
+async fn reading_and_images() {
+    let (host, app) = setup();
+    let mut c = Client::new(&app);
+    c.token = c
+        .api("POST", "auth/pair", json!({"pairToken":pair(&app)}), 200)
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .into();
+    for path in [
+        "settings",
+        "roots",
+        "backup",
+        "restore",
+        "comic/editions/1/ads",
+        "editions/1/trash",
+    ] {
+        c.api("POST", path, Value::Null, 404).await;
+    }
+    c.api("DELETE", "comic/editions/1", Value::Null, 404).await;
+    for (method, path) in [
+        ("GET", "audio/editions/1/tracks"),
+        ("GET", "audio/editions/1/tracks/0"),
+        ("PUT", "audio/editions/1/progress"),
+        ("GET", "novel/editions/1/chapters"),
+        ("GET", "novel/editions/1/chapters/0"),
+        ("PUT", "novel/editions/1/progress"),
+    ] {
+        assert_eq!(
+            c.api(method, path, Value::Null, 501).await["error"]["code"],
+            "not_implemented"
+        )
+    }
+    assert_eq!(
+        c.get("library/works?kind=comic&status=ok").await["items"][0]["kind"],
+        "comic"
+    );
+    assert_eq!(c.get("library/works?collectionId=1").await["total"], 0);
+    assert_eq!(c.get("library/facets?kind=comic").await["total"], 1);
+    c.get("library/tags").await;
+    c.get("library/collections").await;
+    let v = c
+        .api(
+            "POST",
+            "library/gloss",
+            json!({"texts":["テストテスト"]}),
+            200,
+        )
+        .await;
+    assert_eq!(v["items"][0][0]["gloss"], "命中");
+    c.api("PUT", "works/1/rating", json!({"rating":21}), 400)
+        .await;
+    c.api("PUT", "works/1/rating", json!({"rating":12}), 200)
+        .await;
+    assert_eq!(
+        c.get("library/works?collectionId=1&ratingMax=15").await["total"],
+        1
+    );
+    c.api("PUT", "works/1/notes", json!({"notes":"a\r\nb"}), 200)
+        .await;
+    assert_eq!(c.get("works/1").await["notes"], "a\nb");
+    c.api(
+        "PUT",
+        "works/1/notes",
+        json!({"notes":"C:\\private-root\\test"}),
+        200,
+    )
+    .await;
+    c.api(
+        "PUT",
+        "works/1/notes",
+        json!({"notes":"z".repeat(131072)}),
+        413,
+    )
+    .await;
+    c.request(
+        "HEAD",
+        "/api/v1/comic/editions/1/pages",
+        Value::Null,
+        ("accept", "*/*"),
+        200,
+    )
+    .await;
+    assert_eq!(
+        host.db
+            .read(|db| Ok(
+                db.query_row("SELECT count(*) FROM reading_sessions", [], |r| {
+                    r.get::<_, i64>(0)
+                })?
+            ))
+            .unwrap(),
+        0
+    );
+    let v = c.get("comic/editions/1/pages?preview=1").await;
+    assert_eq!(v["pageCount"], 2);
+    assert_eq!(c.get("library/history").await["entries"], json!([]));
+    let v = c.get("comic/editions/1/pages").await;
+    let rev = v["rev"].as_str().unwrap();
+    let path = "comic/editions/1/progress";
+    assert_eq!(c.api("PUT", path, json!({"page":8}), 200).await["page"], 1);
+    assert_eq!(
+        c.api("PUT", path, json!({"page":0,"clientUpdatedAt":1}), 200)
+            .await["applied"],
+        false
+    );
+    assert_eq!(
+        c.api(
+            "PUT",
+            path,
+            json!({"page":0,"clientUpdatedAt":1,"force":true}),
+            200
+        )
+        .await["applied"],
+        true
+    );
+    assert_eq!(host.updated.load(Ordering::Relaxed), 6);
+    // 历史列表只展示阅读至少十秒的会话。
+    host.db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE reading_sessions SET started_at=started_at-11000",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(c.get("library/history").await["entries"][0]["workId"], 1);
+    c.api("POST", "comic/editions/1/favorites", json!({"page":1}), 200)
+        .await;
+    assert_eq!(c.get("library/favorites").await["items"][0]["pageIndex"], 1);
+    assert_eq!(
+        c.get("comic/editions/1/pages?preview=1").await["favoritePages"][0]["id"],
+        1
+    );
+    // 作品级收藏保留首次记录，即使后来版本中的索引与之不同。
+    host.db
+        .write(|tx| {
+            tx.execute("UPDATE page_favorites SET page_index=0 WHERE id=1", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let duplicate = c
+        .api("POST", "comic/editions/1/favorites", json!({"page":1}), 200)
+        .await;
+    assert_eq!(duplicate["id"], 1);
+    assert_eq!(duplicate["pageIndex"], 0);
+    c.api("DELETE", "comic/favorites/1", Value::Null, 204).await;
+    assert_eq!(host.favorites.load(Ordering::Relaxed), 3);
+    for q in ["original", "high", "medium", "data_saver", "medium"] {
+        let path = format!("/api/v1/comic/editions/1/pages/0?v={rev}&quality={q}");
+        let (h, b) = c
+            .request("GET", &path, Value::Null, ("accept", "*/*"), 200)
+            .await;
+        assert_eq!(
+            h["x-benzi-image-mode"],
+            if q == "original" { "original" } else { "webp" }
+        );
+        assert!(h["cache-control"].to_str().unwrap().contains("immutable"));
+        assert_eq!(benzi_core::thumbs::page_dimensions(&b), Some((1, 1)));
+        if q == "original" {
+            assert_eq!(
+                b.as_ref(),
+                std::fs::read(host.dir.path().join("private-root/private-folder/001.png"))
+                    .unwrap()
+                    .as_slice()
+            );
+        }
+        c.request(
+            "GET",
+            &path,
+            Value::Null,
+            ("if-none-match", h["etag"].to_str().unwrap()),
+            304,
+        )
+        .await;
+    }
+    assert_eq!(app.images.lock().unwrap().hits, 1);
+    c.request(
+        "GET",
+        "/api/v1/comic/editions/1/thumb/0?w=192",
+        Value::Null,
+        ("accept", "*/*"),
+        200,
+    )
+    .await;
+    c.api("GET", "comic/editions/1/cover", Value::Null, 404)
+        .await;
+    use benzi_core::db::repo::{thumbs, EditionId};
+    let bytes = benzi_core::thumbs::render_page_webp(
+        &std::fs::read(host.dir.path().join("private-root/private-folder/001.png")).unwrap(),
+        128,
+        80,
+    )
+    .unwrap();
+    let cover = thumbs::Cover {
+        rev: rev.to_owned(),
+        bytes: bytes.clone(),
+    };
+    host.thumbs
+        .write(move |tx| {
+            thumbs::put(
+                tx,
+                &thumbs::NewCover {
+                    edition_id: EditionId(1),
+                    cover,
+                    page_index: 0,
+                    width: 1,
+                    height: 1,
+                    created_at: 1,
+                },
+            )
+        })
+        .unwrap();
+    let (headers, body) = c
+        .request(
+            "GET",
+            "/api/v1/comic/editions/1/cover?v=stale",
+            Value::Null,
+            ("accept", "*/*"),
+            200,
+        )
+        .await;
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(body, bytes);
+}
+#[test]
+fn sliding_window_and_capacity() {
+    use routes::ApiError;
+    let mut limits = auth::Limits::default();
+    let ip = std::net::Ipv4Addr::LOCALHOST.into();
+    for i in 1..=10 {
+        let outcome = limits.check(ip, i * 60000, true);
+        match i {
+            1..=4 => outcome.unwrap(),
+            5..=9 => assert!(matches!(outcome, Err(ApiError::Limited(60)))),
+            _ => assert!(matches!(outcome, Err(ApiError::Limited(300)))),
+        }
+    }
+    limits.check(ip, 1600000, true).unwrap();
+    for i in 1..4096 {
+        limits
+            .check(std::net::Ipv4Addr::from(i as u32).into(), 1600000, true)
+            .unwrap();
+    }
+    let extra = std::net::Ipv4Addr::from(5000u32).into();
+    assert!(limits.check(extra, 1600000, true).is_err());
+    limits.check(extra, 2600000, true).unwrap();
+}
+
+#[tokio::test]
+async fn trusted_proxy_and_revoke() {
+    let (host, mut app) = setup();
+    Arc::get_mut(&mut app).unwrap().cfg.trust_proxy = true;
+    let mut c = Client::new(&app);
+    let (h, b) = c
+        .request(
+            "POST",
+            "/api/v1/auth/login",
+            json!({"password":"123456"}),
+            ("x-forwarded-proto", "https"),
+            200,
+        )
+        .await;
+    assert!(h["set-cookie"].to_str().unwrap().ends_with("; Secure"));
+    c.token = serde_json::from_slice::<Value>(&b).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .into();
+    c.get("auth/me").await;
+    assert_eq!(host.db.write(|tx| remote::revoke(tx, None)).unwrap(), 1);
+    c.api("GET", "auth/me", Value::Null, 401).await;
+}
+
+#[test]
+fn loopback_shutdown() {
+    let (host, a) = setup();
+    let mut cfg = a.cfg.clone();
+    cfg.port = 0;
+    let mut handle = RemoteServerHandle::start(cfg, host).unwrap();
+    let addr = handle.local_addr();
+    assert!(addr.ip().is_loopback());
+    // 只访问本测试分配的环回端口，验证实际 TCP 服务与路由接线。
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+        .write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.contains("\"apiVersion\":1"));
+    drop(stream);
+    handle.shutdown();
+    TcpListener::bind(addr).unwrap();
+}
+#[tokio::test]
+async fn assets_and_traversal() {
+    let (host, mut a) = setup();
+    let root = host.dir.path().join("web");
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    std::fs::write(root.join("index.html"), "spa").unwrap();
+    std::fs::write(root.join("assets/a.js"), "js").unwrap();
+    Arc::get_mut(&mut a).unwrap().dist = Some(root);
+    let c = Client::new(&a);
+    for (path, status) in [
+        ("/", 302),
+        ("/mobile/", 200),
+        ("/mobile/reader/1", 200),
+        ("/mobile/assets/a.js", 200),
+        ("/mobile/%2e%2e/secret", 400),
+        ("/mobile/a%5cb", 400),
+    ] {
+        let (h, _) = c
+            .request("GET", path, Value::Null, ("accept", "*/*"), status)
+            .await;
+        if status == 200 {
+            assert_eq!(
+                h["cache-control"].to_str().unwrap().contains("immutable"),
+                path.ends_with(".js")
+            )
+        }
+    }
+}

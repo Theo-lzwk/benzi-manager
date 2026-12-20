@@ -400,6 +400,7 @@ pub fn get_progress(conn: &Connection, id: EditionId) -> Result<Option<Progress>
 /// 组装作品卡片所需的主库字段，封面版本号可用文件信息和缩略图设置计算。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CardFields {
+    pub kind: String,
     pub work_id: WorkId,
     pub title: String,
     pub rating: Option<i64>,
@@ -439,7 +440,7 @@ pub fn cards_by_edition_ids(
 fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>, DbError> {
     let mut stmt = conn.prepare_cached(
         "SELECT w.id,w.title,w.rating,e.id,e.format,e.status,e.size_bytes,e.mtime_ns,e.page_count,
-         e.seen_scan_id,e.fp,e.fp_algo,e.added_at,p.page,p.page_count,p.updated_at,roots.volume_id
+         e.seen_scan_id,e.fp,e.fp_algo,e.added_at,p.page,p.page_count,p.updated_at,roots.volume_id,coalesce(w.kind,'comic')
          FROM json_each(?1) requested
          JOIN editions e ON e.id=CASE WHEN ?2
              THEN (SELECT id FROM editions WHERE work_id=requested.value ORDER BY (status='ok') DESC,id LIMIT 1)
@@ -482,6 +483,7 @@ fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>,
             })?
             .collect::<rusqlite::Result<_>>()?;
         result.push(CardFields {
+            kind: r.get(17)?,
             work_id,
             edition_id,
             progress,

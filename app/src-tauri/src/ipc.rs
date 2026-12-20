@@ -18,6 +18,18 @@ macro_rules! tauri_command {
             crate::updater::$name(&app, &state).await
         }
     };
+    (async remote_settings_set($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn remote_settings_set(
+            state: State<'_, AppState>,
+            args: $args,
+        ) -> Result<$returns, IpcError> {
+            let service = state.service()?;
+            tauri::async_runtime::spawn_blocking(move || service.remote_settings_set(args))
+                .await
+                .map_err(|e| with_cause(CoreCode::Internal, &e))?
+        }
+    };
     (async suggestions_list($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn suggestions_list(

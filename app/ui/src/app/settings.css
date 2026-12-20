@@ -405,3 +405,66 @@
   border-radius: var(--radius-sm);
   accent-color: var(--accent);
 }
+
+.remote-heading,
+.remote-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.remote-info,
+.remote-badge[data-running="true"] {
+  color: var(--accent);
+}
+.remote-badge,
+.remote-pin {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.remote-pin {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.18em;
+  user-select: text;
+}
+.remote-pair,
+.remote-fields {
+  display: grid;
+  gap: var(--space-12);
+  max-width: 100%;
+  min-width: 0;
+}
+.remote-fields label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
+}
+.remote-pair {
+  justify-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.settings-page .remote-pair select,
+.settings-page .remote-fields input,
+.settings-page .remote-fields select {
+  width: min(20rem, 100%);
+}
+.settings-page .settings-field-control input[type="checkbox"] {
+  width: auto;
+  accent-color: var(--accent);
+}
+.remote-guide {
+  max-width: min(34rem, 92vw);
+  border-radius: var(--radius-lg);
+}
+.remote-guide .modal-content {
+  padding: 24px;
+  line-height: 1.65;
+}
+.remote-guide h3 {
+  margin: 16px 0 4px;
+}
+.remote-guide p {
+  margin: 0 0 12px;
+}

@@ -20,6 +20,7 @@ mod online;
 mod page_actions;
 mod paths;
 mod protocol;
+mod remote;
 mod reveal;
 mod roots;
 mod state;

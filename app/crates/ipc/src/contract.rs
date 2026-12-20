@@ -120,6 +120,11 @@ macro_rules! ipc_commands {
             restart_command backup_restore(RestoreBackupArgs) -> ();
             async backup_startup() -> BackupStartup;
             async backup_preferences(UiPreferences) -> ();
+            async remote_status() -> RemoteServerStatus;
+            async remote_settings_set(RemoteSettingsArgs) -> RemoteSettingsResult;
+            async remote_pairing_create(RemotePairingArgs) -> RemotePairingDto;
+            async remote_sessions_list() -> Vec<RemoteSessionDto>;
+            async remote_sessions_revoke(RemoteRevokeArgs) -> u32;
             sync settings_get() -> Settings;
             settings_command settings_set(Settings) -> Settings;
             async duplicates_list(DuplicatesListArgs) -> Vec<DuplicateGroup>;

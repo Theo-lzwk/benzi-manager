@@ -1,0 +1,233 @@
+use super::*;
+use crate::routes::{output, ApiError, Reply};
+use axum::response::IntoResponse;
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
+use http::{header, HeaderMap};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, VecDeque},
+    net::IpAddr,
+};
+use subtle::ConstantTimeEq;
+
+fn random<const N: usize>() -> Result<[u8; N], ServerError> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| ServerError::Internal)?;
+    Ok(bytes)
+}
+pub(super) fn token() -> Result<String, ServerError> {
+    Ok(URL_SAFE_NO_PAD.encode(random::<32>()?))
+}
+/// 拒绝采样，避免取余偏差。
+pub fn generate_pin() -> Result<String, ServerError> {
+    let mut pin = String::new();
+    while pin.len() < 6 {
+        for b in random::<8>()? {
+            if b < 250 {
+                pin.push(char::from(b'0' + b % 10));
+                if pin.len() == 6 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(pin)
+}
+fn derive(password: &str, salt: &[u8]) -> [u8; 32] {
+    pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(password.as_bytes(), salt, 100_000)
+}
+/// 校验密码长度，只返回带盐的慢哈希。
+pub fn hash_password(password: &str) -> Result<String, ServerError> {
+    if !(6..=64).contains(&password.chars().count()) || password.trim().is_empty() {
+        return Err(ServerError::Invalid);
+    }
+    let salt = random::<16>()?;
+    Ok(format!(
+        "pbkdf2$sha256$100000${}${}",
+        STANDARD.encode(salt),
+        STANDARD.encode(derive(password, &salt))
+    ))
+}
+fn verify(hash: &str, password: &str) -> bool {
+    let Some((a, b)) = hash
+        .strip_prefix("pbkdf2$sha256$100000$")
+        .and_then(|h| h.split_once('$'))
+    else {
+        return false;
+    };
+    let (Ok(salt), Ok(expected)) = (STANDARD.decode(a), STANDARD.decode(b)) else {
+        return false;
+    };
+    salt.len() == 16
+        && expected.len() == 32
+        && password.chars().count() <= 64
+        && bool::from(derive(password, &salt).ct_eq(&expected))
+}
+#[derive(Default)]
+struct Window {
+    failures: VecDeque<i64>,
+    until: i64,
+}
+#[derive(Default)]
+pub(super) struct Limits(HashMap<IpAddr, Window>);
+impl Limits {
+    pub(super) fn check(&mut self, ip: IpAddr, t: i64, failed: bool) -> Result<(), ApiError> {
+        if self.0.len() >= 4096 && !self.0.contains_key(&ip) {
+            self.0
+                .retain(|_, w| w.until > t || w.failures.back().is_some_and(|n| *n > t - 900000));
+            if self.0.len() >= 4096 {
+                return Err(ApiError::Limited(60));
+            }
+        }
+        if !failed && !self.0.contains_key(&ip) {
+            return Ok(());
+        }
+        let w = self.0.entry(ip).or_default();
+        if w.until > t {
+            return Err(ApiError::Limited((w.until - t + 999) / 1000));
+        }
+        if failed {
+            while w.failures.front().is_some_and(|n| *n <= t - 900000) {
+                w.failures.pop_front();
+            }
+            w.failures.push_back(t);
+            let secs = match w.failures.len() {
+                10.. => 300,
+                5.. => 60,
+                _ => 0,
+            };
+            if secs > 0 {
+                w.until = t + secs * 1000;
+                return Err(ApiError::Limited(secs));
+            }
+        }
+        Ok(())
+    }
+}
+fn header(h: &HeaderMap, key: &str) -> Option<String> {
+    Some(h.get(key)?.to_str().ok()?.to_owned())
+}
+fn digest(s: &str) -> [u8; 32] {
+    Sha256::digest(s.as_bytes()).into()
+}
+pub(super) fn session(app: &App, h: &HeaderMap) -> Result<remote::Session, ApiError> {
+    let token = if let Some(auth) = h.get(header::AUTHORIZATION) {
+        auth.to_str().ok().and_then(|a| a.strip_prefix("Bearer "))
+    } else {
+        h.get(header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| {
+                s.split(';')
+                    .find_map(|v| v.trim().strip_prefix("benzi_session="))
+            })
+    }
+    .filter(|t| t.len() == 43)
+    .ok_or(ApiError::Unauthorized)?;
+    let db = app.backend.db();
+    let t = now();
+    let mut s = db
+        .read(|c| remote::lookup(c, digest(token), t))?
+        .ok_or(ApiError::Unauthorized)?;
+    if t - s.last_seen_at >= 300000 {
+        db.write(move |tx| remote::touch(tx, s.id, t))?;
+        s.expires_at = t + remote::TTL
+    }
+    Ok(s)
+}
+pub(super) fn login(
+    app: &App,
+    h: &HeaderMap,
+    peer: IpAddr,
+    pair: bool,
+    https: bool,
+    data: Value,
+) -> Reply {
+    let trusted = app.cfg.trust_proxy;
+    let ip = if trusted {
+        header(h, "x-forwarded-for")
+            .and_then(|v| v.split(',').next()?.trim().parse().ok())
+            .unwrap_or(peer)
+    } else {
+        peer
+    };
+    // 从限流检查到认证结果提交保持串行，避免并发请求绕过锁定。
+    let mut limits = app.limits.lock().map_err(|_| ApiError::Internal)?;
+    limits.check(ip, now(), false)?;
+    let mut pairing = if pair {
+        Some(app.pair.lock().map_err(|_| ApiError::Internal)?)
+    } else {
+        None
+    };
+    let valid = if let Some(slot) = pairing.as_mut() {
+        let supplied = data["pairToken"].as_str().unwrap_or_default();
+        let good = slot.as_ref().is_some_and(|(code, end)| {
+            *end > now() && bool::from(code.as_bytes().ct_eq(supplied.as_bytes()))
+        });
+        if slot.as_ref().is_some_and(|(_, end)| *end <= now()) {
+            **slot = None
+        }
+        good
+    } else {
+        verify(
+            app.cfg.password_hash.as_deref().unwrap_or_default(),
+            data["password"].as_str().unwrap_or_default(),
+        )
+    };
+    if !valid {
+        limits.check(ip, now(), true)?;
+        return Err(ApiError::Credentials);
+    }
+
+    let name: String = data["deviceName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("移动设备")
+        .chars()
+        .take(64)
+        .collect();
+    let agent: String = header(h, "user-agent")
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect();
+    let token = token().map_err(|_| ApiError::Internal)?;
+    let hash = digest(&token);
+    let state = app.clone();
+    let s = app.backend.db().write(move |tx| {
+        if state.closing.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(benzi_core::error::DbError::InvalidArgument("remote"));
+        }
+        remote::insert(tx, hash, &name, &agent, now())
+    })?;
+    if let Some(slot) = pairing.as_mut() {
+        **slot = None;
+    }
+    limits.0.remove(&ip);
+    let secure = if https
+        || trusted
+            && header(h, "x-forwarded-proto").is_some_and(|v| v.eq_ignore_ascii_case("https"))
+    {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie =
+        format!("benzi_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}");
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        output(json!({
+        "token": token,
+        "sessionId": s.id,
+        "expiresAt": s.expires_at,
+        "deviceName": s.device_name,
+        "serverId": app.uuid,
+        "serverName": app.cfg.server_name
+        })),
+    )
+        .into_response())
+}

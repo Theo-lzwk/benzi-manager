@@ -277,6 +277,7 @@ fn failed_services(error: IpcError) -> ServicesStatus {
 }
 
 pub(crate) struct Service {
+    pub(crate) remote: Mutex<crate::remote::RemoteServerManager>,
     pub(crate) gloss: crate::gloss::Translator,
     pub(crate) backups: crate::backup::Backups,
     pub(crate) vocabulary: Mutex<crate::online::Vocabulary>,
@@ -381,6 +382,7 @@ impl Service {
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
         Arc::new(Self {
+            remote: Default::default(),
             gloss: Default::default(),
             backups: Default::default(),
             vocabulary: Default::default(),
@@ -521,6 +523,9 @@ impl Service {
         let _ = self.scheduler.set(scheduler.clone());
         crate::index_copies::Copies::start(&self);
         drop(gate);
+        if scheduler.is_ok() {
+            self.start_remote();
+        }
         self.publish_services(scheduler.map(drop));
         let mut next_backup = Instant::now();
         while !self.stopping.load(Ordering::Acquire) {
@@ -562,6 +567,7 @@ impl Service {
 
     pub(crate) fn shutdown(&self) {
         if !self.stopping.swap(true, Ordering::AcqRel) {
+            self.stop_remote();
             self.gloss.stop();
             self.stop_workers();
             self.copies.shutdown();
