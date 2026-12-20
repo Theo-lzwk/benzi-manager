@@ -3,8 +3,10 @@ package com.benzi.manager
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager.LayoutParams
@@ -12,6 +14,8 @@ import android.webkit.*
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -21,18 +25,24 @@ import java.util.UUID
 
 class WebViewActivity : AppCompatActivity() {
     private val store by lazy { ServerStore(this) }
-    private val tracker by lazy { FoldTracker(this) }
-    private val bridge by lazy { BenziBridge(this, tracker.current()) }
+    private val tracker by lazy { FoldTracker(this, web) }
+    private val bridge by lazy { BenziBridge(this, store.deviceId, tracker.current()) }
     private lateinit var web: WebView
     private lateinit var offline: LinearLayout
     private lateinit var base: String
     private lateinit var entry: String
-    private var fullScreen = false
+    private lateinit var cover: ImageView
+    private val reveal = Runnable { revealPage() }
+    private var revealing = false
+    private var statusHeight = 0f
+    private var pageDark: Boolean? = null
+    private var exitGuard = BackExitGuard()
+    private var exitToast: Toast? = null
     internal var volumePageTurnEnabled = false
     private var scanDocument: String? = null
     private val timeout = Runnable { fail() }
     private val scanner = registerForActivityResult(ScanContract()) { result ->
-        val current = scanDocument == bridge.document
+        val current = scanDocument != null && scanDocument == bridge.document
         scanDocument = null
         if (current && trusted()) result.contents?.let {
             event("qrResult", JSONObject().put("raw", it).toString())
@@ -53,8 +63,7 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     internal fun manage() {
-        startActivity(Intent(this, ServerListActivity::class.java).putExtra("manage", true))
-        finish()
+        fadeTo(Intent(this, ServerListActivity::class.java).putExtra("manage", true))
     }
 
     @Suppress("SetJavaScriptEnabled", "DEPRECATION")
@@ -68,6 +77,11 @@ class WebViewActivity : AppCompatActivity() {
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         web = WebView(this)
+        web.setBackgroundColor(getColor(R.color.window_background))
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
         web.settings.apply {
             allowFileAccess = false
             allowContentAccess = false
@@ -84,6 +98,7 @@ class WebViewActivity : AppCompatActivity() {
         web.addJavascriptInterface(bridge, "__BenziAndroidBridge")
         web.webViewClient = Client()
         offline = LinearLayout(this).apply {
+            safeInsets()
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
             visibility = View.GONE
@@ -91,19 +106,77 @@ class WebViewActivity : AppCompatActivity() {
             addView(Button(context).apply { text = "重试"; setOnClickListener { connect() } })
             addView(Button(context).apply { text = "切换服务器"; setOnClickListener { manage() } })
         }
+        cover = ImageView(this).apply {
+            setBackgroundColor(getColor(R.color.window_background))
+            setImageResource(R.mipmap.ic_launcher)
+            scaleType = ImageView.ScaleType.CENTER
+            isClickable = true
+        }
         setContentView(FrameLayout(this).apply {
-            safeInsets { fullScreen }
+            ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+                val top = insets.getInsets(WindowInsetsCompat.Type.statusBars() or
+                    WindowInsetsCompat.Type.displayCutout()).top
+                statusHeight = top / resources.displayMetrics.density
+                updateStatusHeight()
+                insets
+            }
             addView(web)
             addView(offline)
+            addView(cover)
         })
+        applyThemeStyle(null)
+        cover.postDelayed(reveal, 1200)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (offline.visibility == View.VISIBLE) manage()
-                else if (web.canGoBack()) web.goBack() else finish()
+                else handlePageBack()
             }
         })
         tracker.start { sendFold() }
         connect()
+    }
+
+    private fun revealPage() {
+        if (revealing) return
+        revealing = true
+        cover.removeCallbacks(reveal)
+        cover.animate().alpha(0f).setDuration(220).withEndAction {
+            cover.visibility = View.GONE
+        }.start()
+    }
+
+    private fun handlePageBack() {
+        val document = bridge.document
+        val guard = exitGuard
+        val pressedAt = SystemClock.elapsedRealtime()
+        if (document.isEmpty() || !trusted()) {
+            completeBack(pressedAt, false)
+            return
+        }
+        web.evaluateJavascript("""
+            (() => {
+              if (window !== window.top || window.location.origin !== ${JSONObject.quote(base)}) return null;
+              if (typeof window.__BenziHandleBack === "function") return window.__BenziHandleBack();
+              return !window.dispatchEvent(new CustomEvent("benzi:backPressed", {cancelable: true}));
+            })()
+        """.trimIndent()) { result ->
+            if (guard === exitGuard && document == bridge.document && trusted()) {
+                completeBack(pressedAt, result?.toBooleanStrictOrNull())
+            }
+        }
+    }
+
+    private fun completeBack(pressedAt: Long, consumed: Boolean?) {
+        exitToast?.cancel()
+        exitToast = null
+        when (exitGuard.press(pressedAt, consumed)) {
+            BackExitGuard.Action.CONSUMED -> Unit
+            BackExitGuard.Action.EXIT -> finish()
+            BackExitGuard.Action.PROMPT -> {
+                exitToast = Toast.makeText(this, "再按一次退出本子管理器", Toast.LENGTH_SHORT)
+                exitToast?.show()
+            }
+        }
     }
 
     private fun connect() {
@@ -120,14 +193,24 @@ class WebViewActivity : AppCompatActivity() {
 
     private fun resetReader() {
         bridge.document = ""
+        resetBack()
         volumePageTurnEnabled = false
         keepAwake(false)
         immersive(false)
     }
 
+    private fun resetBack() {
+        exitGuard = BackExitGuard()
+        exitToast?.cancel()
+        exitToast = null
+    }
+
     private fun fail() {
+        revealPage()
+        applyThemeStyle(null)
         web.removeCallbacks(timeout)
         offline.visibility = View.VISIBLE
+        offline.requestApplyInsets()
         web.visibility = View.GONE
         resetReader()
         web.stopLoading()
@@ -150,6 +233,13 @@ class WebViewActivity : AppCompatActivity() {
             inject()
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            if (OriginGuard.allows(url, base) && trusted()) {
+                inject()
+                revealPage()
+            }
+        }
+
         override fun onPageFinished(view: WebView, url: String) {
             if (!OriginGuard.allows(url, base) || !trusted()) return
             web.removeCallbacks(timeout)
@@ -170,7 +260,30 @@ class WebViewActivity : AppCompatActivity() {
     private fun inject() {
         if (trusted()) {
             bridge.fold = tracker.current()
+            updateStatusHeight()
             web.evaluateJavascript(bridge.script(base), null)
+        }
+    }
+
+    private fun updateStatusHeight() {
+        if (bridge.document.isEmpty() || !trusted()) return
+        web.evaluateJavascript("""
+            if (window === window.top && window.location.origin === ${JSONObject.quote(base)} && document.documentElement) {
+              document.documentElement.style.setProperty('--benzi-status-bar-height', '${statusHeight}px');
+            }
+        """.trimIndent(), null)
+    }
+
+    internal fun applyThemeStyle(dark: Boolean?) {
+        pageDark = dark
+        val isDark = dark ?: !resources.getBoolean(R.bool.light_system_bars)
+        val color = getColor(if (isDark) R.color.background_dark else R.color.background_light)
+        window.setBackgroundDrawable(ColorDrawable(color))
+        web.setBackgroundColor(color)
+        cover.setBackgroundColor(color)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
         }
     }
 
@@ -188,11 +301,18 @@ class WebViewActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(config: Configuration) {
         super.onConfigurationChanged(config)
-        if (::web.isInitialized) sendFold()
+        if (!::web.isInitialized) return
+        applyThemeStyle(pageDark)
+        window.decorView.requestApplyInsets()
+        window.decorView.doOnPreDraw { sendFold() }
+    }
+
+    override fun onPause() {
+        resetBack()
+        super.onPause()
     }
 
     internal fun immersive(enabled: Boolean) {
-        fullScreen = enabled
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = if (enabled) LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -226,6 +346,9 @@ class WebViewActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (::web.isInitialized) {
+            exitToast?.cancel()
+            cover.removeCallbacks(reveal)
+            cover.animate().cancel()
             web.removeCallbacks(timeout)
             (web.parent as? FrameLayout)?.removeView(web)
             web.destroy()

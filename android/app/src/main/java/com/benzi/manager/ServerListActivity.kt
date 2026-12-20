@@ -1,5 +1,6 @@
 package com.benzi.manager
 
+import android.app.ActivityOptions
 import android.content.Intent
 import android.os.Bundle
 import android.text.InputType
@@ -8,6 +9,7 @@ import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import com.journeyapps.barcodescanner.ScanContract
@@ -16,12 +18,17 @@ import com.journeyapps.barcodescanner.ScanOptions
 internal fun qrOptions() = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
     .setPrompt("扫描电脑端的配对二维码").setBeepEnabled(false)
 
-internal fun View.safeInsets(immersive: () -> Boolean = { false }) {
+internal fun AppCompatActivity.fadeTo(intent: Intent) {
+    val options = ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out)
+    startActivity(intent, options.toBundle())
+    finish()
+}
+
+internal fun View.safeInsets() {
     ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
         val space = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
             WindowInsetsCompat.Type.displayCutout())
-        if (immersive()) view.setPadding(0, 0, 0, 0)
-        else view.setPadding(space.left, space.top, space.right, space.bottom)
+        view.setPadding(space.left, space.top, space.right, space.bottom)
         insets
     }
 }
@@ -48,6 +55,13 @@ class ServerListActivity : AppCompatActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (state == null && !intent.getBooleanExtra("manage", false)) {
+            store.read().active?.let {
+                connect(Pairing(it.baseUrl, null, null), it.name)
+                return
+            }
+        }
         val gap = (20 * resources.displayMetrics.density).toInt()
         rows = column()
         val content = column().apply {
@@ -58,14 +72,11 @@ class ServerListActivity : AppCompatActivity() {
             addView(rows)
         }
         setContentView(ScrollView(this).apply { safeInsets(); addView(content) })
-        if (state == null && !intent.getBooleanExtra("manage", false)) {
-            store.read().active?.let { connect(Pairing(it.baseUrl, null, null), it.name) }
-        }
     }
 
     override fun onResume() {
         super.onResume()
-        render()
+        if (!isFinishing) render()
     }
 
     private fun render() {
@@ -122,8 +133,7 @@ class ServerListActivity : AppCompatActivity() {
 
     private fun connect(pair: Pairing, label: String, editId: String? = null) {
         store.update { save(pair.baseUrl, label, editId) }
-        startActivity(Intent(this, WebViewActivity::class.java)
+        fadeTo(Intent(this, WebViewActivity::class.java)
             .putExtra("base", pair.baseUrl).putExtra("url", pair.mobileUrl()))
-        finish()
     }
 }
