@@ -1,3 +1,4 @@
 dist/
+dist-mobile/
 pnpm-lock.yaml
 src/ipc/bindings.ts

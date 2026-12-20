@@ -6,6 +6,8 @@
   "packageManager": "pnpm@12.25.1",
   "scripts": {
     "dev": "vite",
+    "dev:mobile": "vite --config vite.mobile.config.mjs --port 1421",
+    "build:mobile": "tsc --noEmit && vite build --config vite.mobile.config.mjs",
     "build": "tsc --noEmit && vite build",
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "typecheck": "tsc --noEmit",

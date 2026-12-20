@@ -4,7 +4,7 @@ import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
 export default [
-  { ignores: ["dist/", "src/ipc/bindings.ts"] },
+  { ignores: ["dist/", "dist-mobile/", "src/ipc/bindings.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
