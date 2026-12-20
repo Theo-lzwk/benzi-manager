@@ -1547,9 +1547,9 @@ test("顶栏拖动区和窗口按钮分离，尺寸变更同步还原按钮", as
   expect(
     controls
       .getByRole("button", { name: "最小化" })
-      .querySelector("path")
-      ?.getAttribute("d"),
-  ).toBe("M4 12h16");
+      .querySelector("svg")
+      ?.getAttribute("data-icon"),
+  ).toBe("minimize");
   expect(
     controls.getByRole("button", { name: "最小化" }).dataset.tauriDragRegion,
   ).toBeUndefined();
