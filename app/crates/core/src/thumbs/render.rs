@@ -164,6 +164,54 @@ fn resize(image: RgbImage, size: u32) -> Result<RgbImage, ThumbError> {
     RgbImage::from_raw(width, height, dst.into_vec()).ok_or(ThumbError::Encode)
 }
 
+/// 仅读图片头，供移动端判断是否需要转码。
+pub fn page_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = if ImageMime::detect(bytes) == Some(ImageMime::WebP) {
+        image_webp::WebPDecoder::new(Cursor::new(bytes))
+            .ok()?
+            .dimensions()
+    } else {
+        image::io::Reader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?
+    };
+    check_dimensions(w, h).ok()?;
+    Some((w, h))
+}
+
+/// 安全解码、转正，按长边等比缩小并编码移动阅读页。
+pub fn render_page_webp(bytes: &[u8], max_edge: u32, quality: u8) -> Result<Vec<u8>, ThumbError> {
+    if max_edge == 0 || max_edge > WEBP_MAX_EDGE || quality > 100 {
+        return Err(ThumbError::Invalid);
+    }
+    let image = resize(page_rgb(bytes)?, max_edge)?;
+    webp::Encoder::from_rgb(&image, image.width(), image.height())
+        .encode_simple(false, quality as f32)
+        .map(|b| b.to_vec())
+        .map_err(|_| ThumbError::Encode)
+}
+
+#[test]
+fn render_mobile_page_resizes_and_never_upscales() {
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(RgbImage::new(2400, 1200))
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    for (edge, quality, dimensions) in [
+        (2200, 88, (2200, 1100)),
+        (1600, 80, (1600, 800)),
+        (1200, 72, (1200, 600)),
+        (3000, 80, (2400, 1200)),
+    ] {
+        let webp = render_page_webp(&bytes, edge, quality).unwrap();
+        assert_eq!(page_dimensions(&webp), Some(dimensions));
+    }
+    assert!(render_page_webp(&bytes, WEBP_MAX_EDGE + 1, 80).is_err());
+}
+
 // 先按 EXIF 转正，再按显示宽度缩放，极长页最多保留三倍高度。
 pub(super) fn page_thumb(bytes: &[u8], width: u32) -> Result<Vec<u8>, ThumbError> {
     if !matches!(width, 128 | 192 | 256 | 384 | 512) {

@@ -1,0 +1,30 @@
+use benzi_core::{
+    db::{
+        repo::{VolumeId, WorkId},
+        LibraryDb, ThumbsDb,
+    },
+    error::ErrorCode,
+    pages::{CatalogCache, EditionSource},
+    thumbs::PageThumbCache,
+};
+use std::{path::PathBuf, sync::Arc};
+
+/// 由宿主提供挂载点、共享缓存和通知通道。
+pub trait ServerBackend: Send + Sync + 'static {
+    /// 主库。
+    fn db(&self) -> Arc<LibraryDb>;
+    /// 封面库。
+    fn thumbs(&self) -> Arc<ThumbsDb>;
+    /// 压缩包目录。
+    fn catalogs(&self) -> Arc<CatalogCache>;
+    /// 页缩略图。
+    fn page_thumbs(&self) -> &PageThumbCache;
+    /// 卷离线时返回空。
+    fn volume_mount(&self, id: VolumeId) -> Option<PathBuf>;
+    /// 核实根目录仍在线。
+    fn root_mount(&self, source: &EditionSource) -> Result<PathBuf, ErrorCode>;
+    /// 通知作品状态变化。
+    fn notify_work_updated(&self, id: WorkId);
+    /// 通知收藏变化。
+    fn notify_favorites_changed(&self);
+}

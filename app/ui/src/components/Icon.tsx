@@ -1,6 +1,9 @@
 import type { SVGProps } from "react";
 
 const paths = {
+  info: "M12 11v6 M12 7h.01",
+  phone:
+    "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2 M11 18h2",
   home: "M3 10l9-7 9 7v11h-7v-7h-4v7H3z",
   star: "M12 2l3.1 6.4 7.1 1-5.1 5 1.2 7L12 18l-6.3 3.4 1.2-7-5.1-5 7.1-1z",
   heart: "M12 21 3 12C-2 5 7-1 12 6 17-1 26 5 21 12Z",
@@ -78,6 +81,7 @@ export function Icon({
       strokeLinejoin="round"
       {...props}
     >
+      {name === "info" && <circle cx="12" cy="12" r="9.5" />}
       <path d={paths[name]} />
     </svg>
   );

@@ -221,9 +221,31 @@ export type PruneMissingArgs = { rootId: RootId | null, };
 
 export type PruneMissingResult = { editionsRemoved: number, worksRemoved: number, };
 
+export type QrMatrixDto = { size: number, modules: string, };
+
 export type RatingCount = { bucket: number | null, count: number, };
 
 export type RatingSource = "manual" | "folder";
+
+export type RemoteAddressCandidate = { label: string, url: string, kind: RemoteAddressKind, recommended: boolean, };
+
+export type RemoteAddressKind = "lan" | "tailscale" | "external" | "loopback" | "other";
+
+export type RemoteBindMode = "lan" | "loopback";
+
+export type RemotePairingArgs = { baseUrl: string, };
+
+export type RemotePairingDto = { pairUrl: string, expiresAt: number, ttlSecs: number, qr: QrMatrixDto, };
+
+export type RemoteRevokeArgs = { sessionId: number | null, };
+
+export type RemoteServerStatus = { running: boolean, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, hasPassword: boolean, activeSessions: number, addresses: Array<RemoteAddressCandidate>, lastError: string | null, };
+
+export type RemoteSessionDto = { id: number, deviceName: string, userAgent: string, createdAt: number, lastSeenAt: number, expiresAt: number, };
+
+export type RemoteSettingsArgs = { enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, newPassword: string | null, revokeSessionsOnPasswordChange: boolean, };
+
+export type RemoteSettingsResult = { status: RemoteServerStatus, generatedPin: string | null, };
 
 export type RemoveRootArgs = { rootId: RootId, };
 
@@ -522,6 +544,11 @@ export const commands = {
   backupRestore: (args: RestoreBackupArgs): Promise<null> => call("backup_restore", { args }),
   backupStartup: (): Promise<BackupStartup> => call("backup_startup"),
   backupPreferences: (args: UiPreferences): Promise<null> => call("backup_preferences", { args }),
+  remoteStatus: (): Promise<RemoteServerStatus> => call("remote_status"),
+  remoteSettingsSet: (args: RemoteSettingsArgs): Promise<RemoteSettingsResult> => call("remote_settings_set", { args }),
+  remotePairingCreate: (args: RemotePairingArgs): Promise<RemotePairingDto> => call("remote_pairing_create", { args }),
+  remoteSessionsList: (): Promise<Array<RemoteSessionDto>> => call("remote_sessions_list"),
+  remoteSessionsRevoke: (args: RemoteRevokeArgs): Promise<number> => call("remote_sessions_revoke", { args }),
   settingsGet: (): Promise<Settings> => call("settings_get"),
   settingsSet: (args: Settings): Promise<Settings> => call("settings_set", { args }),
   duplicatesList: (args: DuplicatesListArgs): Promise<Array<DuplicateGroup>> => call("duplicates_list", { args }),

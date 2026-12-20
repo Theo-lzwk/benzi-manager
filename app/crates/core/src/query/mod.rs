@@ -61,6 +61,7 @@ pub struct WorkSeries {
 
 /// 作品详情中需要补充到卡片上的字段。
 pub struct WorkDetail {
+    pub kind: String,
     pub card: editions::CardFields,
     pub editions: Vec<(editions::Edition, crate::db::repo::VolumeId)>,
     pub tags: Vec<WorkTag>,
@@ -96,6 +97,7 @@ pub fn work_detail(conn: &Connection, id: WorkId) -> Result<WorkDetail, DbError>
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(WorkDetail {
+        kind: card.kind.clone(),
         card,
         editions: editions::list_for_work(conn, id)?,
         tags: work_tags(conn, id)?,

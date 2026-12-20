@@ -1,0 +1,149 @@
+import { afterEach, expect, test, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
+import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { createLibraryMock } from "../mocks/libraryMock";
+import { RemoteSettingsGroup } from "./RemoteSettingsGroup";
+import {
+  commands,
+  type RemotePairingDto,
+  type RemoteServerStatus,
+} from "../ipc";
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.restoreAllMocks();
+});
+async function mount() {
+  mockIPC(createLibraryMock(1), { shouldMockEvents: true });
+  render(<RemoteSettingsGroup />);
+  return screen.findByRole("switch", { name: "启用跨端访问" });
+}
+test("教程含三种部署方式，支持 Esc 和遮罩", async () => {
+  await mount();
+  const button = screen.getByLabelText("跨端访问与远程部署教程");
+  fireEvent.click(button);
+  const dialog = screen.getByRole("dialog");
+  for (const word of ["专用网络", "Tailscale", "Nginx", "NAS", "Docker"])
+    expect(dialog.textContent).toContain(word);
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole("dialog"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+test("首次启用显示 PIN，保存外部地址与密码，刷新配对并停服", async () => {
+  const save = vi.spyOn(commands, "remoteSettingsSet");
+  const pair = vi.spyOn(commands, "remotePairingCreate");
+  const toggle = await mount();
+  fireEvent.click(toggle);
+  await screen.findByText("123456");
+  fireEvent.click(screen.getByText("我已记住"));
+  expect(screen.queryByText("123456")).toBeNull();
+  expect((await screen.findByRole("img")).tagName).toBe("svg");
+  fireEvent.change(screen.getByLabelText("外部访问地址（Base URL）"), {
+    target: { value: "https://example.invalid" },
+  });
+  fireEvent.change(screen.getByLabelText("新密码"), {
+    target: { value: "abcdef" },
+  });
+  fireEvent.click(screen.getByText("保存跨端设置"));
+  await screen.findByText(/外部地址 ·/);
+  expect(save.mock.calls.at(-1)?.[0]).toMatchObject({
+    newPassword: "abcdef",
+    revokeSessionsOnPasswordChange: true,
+  });
+  fireEvent.change(screen.getByLabelText("配对地址"), {
+    target: { value: "https://example.invalid" },
+  });
+  await waitFor(() =>
+    expect(pair).toHaveBeenLastCalledWith({
+      baseUrl: "https://example.invalid",
+    }),
+  );
+  const calls = pair.mock.calls.length;
+  fireEvent.click(screen.getByText("刷新二维码"));
+  await waitFor(() => expect(pair.mock.calls.length).toBeGreaterThan(calls));
+  fireEvent.click(toggle);
+  await screen.findByText("已停止");
+  expect(screen.queryByRole("img")).toBeNull();
+});
+test("刷新时等待在途配对请求，避免旧码覆盖新码", async () => {
+  let finish!: (pair: RemotePairingDto) => void;
+  const pair = vi.spyOn(commands, "remotePairingCreate").mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  fireEvent.click(await mount());
+  await waitFor(() => expect(pair).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByText("刷新二维码"));
+  expect(pair).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    finish({
+      pairUrl: "http://127.0.0.1:18420/mobile/?pair=old",
+      ttlSecs: 300,
+      expiresAt: Date.now() + 300000,
+      qr: { size: 1, modules: "1" },
+    });
+  });
+  await waitFor(() => expect(pair).toHaveBeenCalledTimes(2));
+  expect((await screen.findByRole("img")).tagName).toBe("svg");
+});
+
+test("后端就绪后自动刷新运行状态", async () => {
+  const pending: RemoteServerStatus = {
+    enabled: true,
+    running: false,
+    bindMode: "loopback",
+    port: 18420,
+    externalUrl: null,
+    trustProxy: false,
+    serverName: "测试",
+    hasPassword: true,
+    activeSessions: 0,
+    addresses: [],
+    lastError: null,
+  };
+  const status = vi
+    .spyOn(commands, "remoteStatus")
+    .mockResolvedValueOnce(pending)
+    .mockResolvedValue({ ...pending, running: true });
+  await mount();
+  expect(screen.getByText("已停止")).toBeTruthy();
+  await screen.findByText("运行中", {}, { timeout: 3000 });
+  expect(status).toHaveBeenCalledTimes(2);
+});
+
+test("单台与全部注销", async () => {
+  vi.spyOn(commands, "remoteSessionsList").mockResolvedValue([
+    {
+      id: 3,
+      deviceName: "手机",
+      userAgent: "",
+      lastSeenAt: 1,
+      createdAt: 1,
+      expiresAt: 2,
+    },
+  ]);
+  const revoke = vi.spyOn(commands, "remoteSessionsRevoke");
+  await mount();
+  fireEvent.click(await screen.findByLabelText("注销 手机"));
+  await waitFor(() =>
+    expect(screen.getByText<HTMLButtonElement>("注销全部设备").disabled).toBe(
+      false,
+    ),
+  );
+  fireEvent.click(screen.getByText("注销全部设备"));
+  expect(revoke.mock.calls).toEqual([
+    [{ sessionId: 3 }],
+    [{ sessionId: null }],
+  ]);
+});

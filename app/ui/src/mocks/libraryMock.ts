@@ -40,6 +40,9 @@ import {
   type RescanArgs,
   type RootDto,
   type ScanSummary,
+  type RemotePairingArgs,
+  type RemoteServerStatus,
+  type RemoteSettingsArgs,
   type Settings,
   type DuplicateGroup,
   type DuplicatesListArgs,
@@ -298,6 +301,19 @@ export function createLibraryMock(
       (m) =>
         m.namespace === "artist" && m.raw === "合成作者" && m.pref === "skip",
     );
+  let remote: RemoteServerStatus = {
+    enabled: false,
+    running: false,
+    port: 18420,
+    bindMode: "lan",
+    externalUrl: null,
+    trustProxy: false,
+    serverName: "本子管理器",
+    hasPassword: false,
+    activeSessions: 0,
+    addresses: [],
+    lastError: null,
+  };
   let settings: Settings = {
     scanThreads: 4,
     watchQuietSecs: 3,
@@ -2023,6 +2039,59 @@ export function createLibraryMock(
         coverJobs();
         startSuggestionJob();
         return null;
+      case "remote_status":
+        return remote;
+      case "remote_sessions_list":
+        return [];
+      case "remote_sessions_revoke":
+        return 0;
+      case "remote_pairing_create":
+        return {
+          pairUrl: (args as RemotePairingArgs).baseUrl + "/mobile/?pair=mock",
+          ttlSecs: 300,
+          expiresAt: Date.now() + 300000,
+          qr: { size: 5, modules: "1111110001101011000111111" },
+        };
+      case "remote_settings_set": {
+        const {
+          enabled,
+          port,
+          bindMode,
+          externalUrl,
+          trustProxy,
+          serverName,
+          newPassword,
+        } = args as RemoteSettingsArgs;
+        const generatedPin =
+          enabled && !remote.hasPassword && !newPassword ? "123456" : null;
+        remote = {
+          ...remote,
+          enabled,
+          running: enabled,
+          port,
+          bindMode,
+          externalUrl,
+          trustProxy,
+          serverName,
+          hasPassword: remote.hasPassword || !!newPassword || enabled,
+          addresses: [
+            {
+              label: "仅本机",
+              kind: "loopback",
+              recommended: true,
+              url: "http://127.0.0.1:" + port,
+            },
+          ],
+        };
+        if (externalUrl)
+          remote.addresses.push({
+            label: "外部地址",
+            kind: "external",
+            recommended: false,
+            url: externalUrl,
+          });
+        return { status: remote, generatedPin };
+      }
       case "settings_get":
         return { ...settings };
       case "settings_set":

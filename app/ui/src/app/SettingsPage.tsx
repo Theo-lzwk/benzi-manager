@@ -27,6 +27,7 @@ import {
   type PrefValue,
 } from "../state/uiPrefs";
 import { useResource } from "../state/useResource";
+import { RemoteSettingsGroup } from "./RemoteSettingsGroup";
 import { BackupSettingsGroup } from "./BackupSettingsGroup";
 import { Icon } from "../components/Icon";
 
@@ -523,6 +524,7 @@ export function SettingsPage({
         </SettingsGroup>
         <OnlinePermissions />
         <OfflinePacksGroup />
+        <RemoteSettingsGroup />
         <BackupSettingsGroup />
         {settings.value ? (
           <BackendSettings initial={settings.value} logs={logs} />

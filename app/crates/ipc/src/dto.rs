@@ -73,6 +73,8 @@ macro_rules! wire_enums {
 }
 
 wire_enums! {
+    RemoteBindMode { Lan, Loopback }
+    RemoteAddressKind { Lan, Tailscale, External, Loopback, Other }
     PageMatch { Exact, Near, Different, Unknown }
     MetadataTagStatus { New, Existing, Pending, Rejected, Skipped }
     GlossSource { Dictionary, Google }
@@ -138,6 +140,15 @@ fn default_expand() -> bool {
 }
 
 wire_structs! {
+    RemoteAddressCandidate {label:String,url:String,kind:RemoteAddressKind,recommended:bool}
+    RemoteServerStatus {running:bool,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,has_password:bool,active_sessions:u32,addresses:Vec<RemoteAddressCandidate>,last_error:Option<String>}
+    RemoteSettingsArgs {enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,new_password:Option<String>,revoke_sessions_on_password_change:bool}
+    RemoteSettingsResult {status:RemoteServerStatus,generated_pin:Option<String>}
+    RemotePairingArgs {base_url:String}
+    RemotePairingDto {pair_url:String,#[ts(type="number")] expires_at:i64,ttl_secs:u32,qr:QrMatrixDto}
+    QrMatrixDto {size:u32,modules:String}
+    RemoteRevokeArgs {#[ts(type="number | null")] session_id:Option<i64>}
+    RemoteSessionDto {#[ts(type="number")] id:i64,device_name:String,user_agent:String,#[ts(type="number")] created_at:i64,#[ts(type="number")] last_seen_at:i64,#[ts(type="number")] expires_at:i64}
     UpdateCheckResult {
         status: UpdateStatus, current_version: String, version: Option<String>, date: Option<String>, body: Option<String>, install_mode: InstallMode,
     }

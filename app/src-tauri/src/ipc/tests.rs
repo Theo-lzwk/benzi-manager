@@ -142,6 +142,60 @@ fn text_gloss_respects_batch_limit_and_order() {
 }
 
 #[test]
+fn remote_lifecycle_and_port_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, window) = open_app(dir.path());
+    let state = app.state::<AppState>();
+    wait_for(|| state.services_status().state == ServicesState::Ready);
+    let status: RemoteServerStatus = call(&window, "remote_status", json!({}));
+    assert!(!status.enabled && !status.running && !status.has_password);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let args = json!({"args":{"enabled":true,"bindMode":"loopback","port":addr.port(),
+        "externalUrl":"https://example.invalid/","trustProxy":false,"serverName":"测试",
+        "newPassword":null,"revokeSessionsOnPasswordChange":true}});
+    let conflict: RemoteSettingsResult = call(&window, "remote_settings_set", args.clone());
+    assert!(conflict.status.last_error.is_some() && !conflict.status.running);
+    assert_eq!(conflict.generated_pin.unwrap().len(), 6);
+    drop(listener);
+    let result: RemoteSettingsResult = call(&window, "remote_settings_set", args);
+    assert!(result.status.running && result.generated_pin.is_none());
+    assert_eq!(
+        result.status.external_url.as_deref(),
+        Some("https://example.invalid")
+    );
+    let pair: RemotePairingDto = call(
+        &window,
+        "remote_pairing_create",
+        json!({"args":{"baseUrl":"https://example.invalid"}}),
+    );
+    assert!(pair
+        .pair_url
+        .starts_with("https://example.invalid/mobile/?pair="));
+    assert_eq!(pair.ttl_secs, 300);
+    assert_eq!(
+        fail(
+            &window,
+            "remote_pairing_create",
+            json!({"args":{"baseUrl":"https://bad.invalid"}})
+        ),
+        ErrorCode::InvalidArgument
+    );
+    let sessions: Vec<RemoteSessionDto> = call(&window, "remote_sessions_list", json!({}));
+    assert!(sessions.is_empty());
+    assert_eq!(
+        call::<u32>(
+            &window,
+            "remote_sessions_revoke",
+            json!({"args":{"sessionId":null}})
+        ),
+        0
+    );
+    state.shutdown();
+    std::net::TcpListener::bind(addr).unwrap();
+}
+
+#[test]
 fn invokes_every_command_through_the_registered_handler() {
     let data = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(data.path()).unwrap();
@@ -163,6 +217,13 @@ fn invokes_every_command_through_the_registered_handler() {
     let (app, window) = mock_app(state);
     for command in COMMANDS {
         let body = match command.args_type() {
+            Some(args) if args == "RemoteSettingsArgs" => {
+                json!({"args":{"enabled":false,"bindMode":"loopback","port":18420,"externalUrl":null,"trustProxy":false,"serverName":"Test","newPassword":null,"revokeSessionsOnPasswordChange":true}})
+            }
+            Some(args) if args == "RemoteRevokeArgs" => json!({"args":{"sessionId":null}}),
+            Some(args) if args == "RemotePairingArgs" => {
+                json!({"args":{"baseUrl":"http://localhost"}})
+            }
             Some(args) if args == "WindowDecorationsArgs" => json!({"args":{"decorated":false}}),
             Some(args) if args == "SetNotesArgs" => json!({"args":{"workId":1,"notes":null}}),
             Some(args) if args == "FavoriteArgs" => json!({"args":{"id":1}}),
@@ -241,7 +302,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        16
+        17
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -319,7 +380,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        16
+        17
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1585,7 +1646,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        16
+        17
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(

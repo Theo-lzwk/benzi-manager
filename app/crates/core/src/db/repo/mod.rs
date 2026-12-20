@@ -9,6 +9,7 @@ pub mod folders;
 pub mod history;
 pub mod jobs;
 pub mod recycle;
+pub mod remote;
 pub mod roots;
 pub mod scans;
 pub mod settings;
