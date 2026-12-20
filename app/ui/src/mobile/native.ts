@@ -1,5 +1,6 @@
 declare global {
   interface Window {
+    __BenziHandleBack?: () => boolean;
     BenziNative?: BenziNativeBridge;
   }
 }
@@ -67,11 +68,22 @@ export function subscribeFoldState(cb: (state: FoldState) => void) {
   const update = (e: Event) => {
     const detail: unknown =
       e.type === "benzi:foldState" ? (e as CustomEvent).detail : undefined;
-    cb(validFoldState(detail) ? detail : getFoldState());
+    if (validFoldState(detail)) return cb(detail);
+    const state = getFoldState();
+    cb({
+      ...state,
+      viewportWidthDp: window.innerWidth,
+      viewportHeightDp: window.innerHeight,
+    });
   };
   const keys = ["benzi:foldState", "resize", "orientationchange"];
   keys.forEach((k) => window.addEventListener(k, update));
-  return () => keys.forEach((k) => window.removeEventListener(k, update));
+  const orientation = window.screen.orientation;
+  orientation?.addEventListener("change", update);
+  return () => {
+    orientation?.removeEventListener("change", update);
+    keys.forEach((k) => window.removeEventListener(k, update));
+  };
 }
 export function subscribeVolumeKey(cb: (direction: "up" | "down") => void) {
   const update = (e: Event) => {
@@ -86,9 +98,17 @@ export interface BenziNativeBridge {
   readonly platform: "android";
   device: {
     getFoldState(): FoldState;
-    getAppInfo(): { appVersion: string; versionCode: number; sdkInt: number };
+    getAppInfo(): {
+      appVersion: string;
+      versionCode: number;
+      sdkInt: number;
+      deviceId?: string;
+      deviceModel?: string;
+    };
   };
   display: {
+    setThemeStyle?(isDark: boolean): void;
+    setStatusBarStyle?(isDark: boolean): void;
     setImmersive(enabled: boolean): void;
     setKeepScreenOn(enabled: boolean): void;
   };
@@ -118,4 +138,48 @@ export interface FoldState {
   hingeOrientation: "vertical" | "horizontal" | "none";
   viewportWidthDp: number;
   viewportHeightDp: number;
+}
+
+let temporaryDeviceId: string | undefined;
+export function deviceIdentity() {
+  const info = native((b) => b.device.getAppInfo());
+  const deviceName =
+    (typeof info?.deviceModel === "string" && info.deviceModel.trim()) ||
+    (isNativeAndroid() ? "Android" : "移动浏览器");
+  const key = "benzi.mobile.deviceId";
+  let deviceId =
+    typeof info?.deviceId === "string" ? info.deviceId.trim() : undefined;
+  if (!deviceId) {
+    try {
+      deviceId = localStorage.getItem(key) || undefined;
+    } catch {
+      /* 禁用存储 */
+    }
+    if (!deviceId) {
+      // 局域网 HTTP 环境不能依赖 randomUUID。
+      if (!temporaryDeviceId) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        temporaryDeviceId = Array.from(
+          bytes,
+          (b, i) =>
+            ([4, 6, 8, 10].includes(i) ? "-" : "") +
+            b.toString(16).padStart(2, "0"),
+        ).join("");
+      }
+      deviceId = temporaryDeviceId;
+      try {
+        localStorage.setItem(key, deviceId);
+        temporaryDeviceId = undefined;
+      } catch {
+        /* 本次页面会话中仍保持稳定 */
+      }
+    }
+  }
+  return { deviceId, deviceName };
+}
+export function notifyTheme(dark: boolean) {
+  native(({ display }) => display.setThemeStyle?.(dark));
+  native(({ display }) => display.setStatusBarStyle?.(dark));
 }

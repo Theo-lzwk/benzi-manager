@@ -1,6 +1,9 @@
 import { useState, useRef } from "react";
 import type { Detail } from "./api";
 import { Title, Resource, useMobile } from "./shared";
+import { Rating } from "../components/Rating";
+import { IconButton } from "./Icon";
+import { groupTags } from "./tags";
 type Props = {
   id: number;
   back: () => void;
@@ -53,6 +56,20 @@ function Details({ work: w, tag }: { work: Detail; tag: Props["tag"] }) {
       },
     );
   }
+  async function saveRating(score: number | null) {
+    setSaving(true);
+    report("");
+    try {
+      rate(
+        (await api.setWorkRating(w.workId, score === null ? null : score * 2))
+          .rating,
+      );
+    } catch {
+      report("评分失败，请重试");
+    } finally {
+      setSaving(false);
+    }
+  }
   const progress = version?.progress;
   return (
     <section className="detail">
@@ -78,38 +95,36 @@ function Details({ work: w, tag }: { work: Detail; tag: Props["tag"] }) {
         <h2>
           <Title text={w.title} />
         </h2>
-        {w.tags.map((t) => (
-          <button className="chip" key={t.id} onClick={() => tag(t)}>
-            {t.name}
-          </button>
+        {groupTags(w.tags).map(([name, tags]) => (
+          <div className="tags" key={name}>
+            <small>{name}</small>
+            <div>
+              {tags.map((t) => (
+                <button className="chip" key={t.id} onClick={() => tag(t)}>
+                  {t.name}
+                </button>
+              ))}
+            </div>
+          </div>
         ))}
         {w.series.map((s) => (
           <p key={s.id}>
             系列 · {s.name} {s.ordinal}
           </p>
         ))}
-        <h3>评分 · {rating == null ? "未评分" : rating / 2}</h3>
+        <h3>评分</h3>
         <div className="scores">
-          {[...Array.from({ length: 21 }, (_, i) => i), null].map((n) => (
-            <button
-              key={String(n)}
-              disabled={saving}
-              aria-pressed={rating === n}
-              onClick={async () => {
-                setSaving(true);
-                report("");
-                try {
-                  rate((await api.setWorkRating(w.workId, n)).rating);
-                } catch {
-                  report("评分失败，请重试");
-                } finally {
-                  setSaving(false);
-                }
-              }}
-            >
-              {n === null ? "清除" : n / 2}
-            </button>
-          ))}
+          <Rating
+            value={rating === null ? null : rating / 2}
+            disabled={saving}
+            onChange={saveRating}
+          />
+          <IconButton
+            icon="清除"
+            label="清除评分"
+            disabled={saving || rating === null}
+            onClick={() => saveRating(null)}
+          />
         </div>
         {error}
         <h3>感想与笔记</h3>
@@ -152,6 +167,50 @@ function Details({ work: w, tag }: { work: Detail; tag: Props["tag"] }) {
           </button>
         ))}
       </div>
+      {version?.available && w.kind === "comic" && version.pageCount > 0 && (
+        <Preview key={version.id} workId={w.workId} version={version} />
+      )}
+    </section>
+  );
+}
+
+function Preview({
+  version,
+  workId,
+}: {
+  version: Detail["editions"][number];
+  workId: number;
+}) {
+  const { api, open } = useMobile();
+  const [expanded, expand] = useState(false);
+  return (
+    <section className="previewBlock">
+      <h3>页面预览 · {version.pageCount}</h3>
+      <div className="preview">
+        {Array.from(
+          {
+            length: expanded
+              ? version.pageCount
+              : Math.min(18, version.pageCount),
+          },
+          (_, page) => (
+            <button
+              key={page}
+              onClick={() => open({ workId, editionId: version.id, page })}
+            >
+              <img
+                loading="lazy"
+                alt={"第 " + (page + 1) + " 页"}
+                src={api.comicThumbUrl(version.id, page, version.coverRev, 192)}
+              />
+              {page + 1}
+            </button>
+          ),
+        )}
+      </div>
+      {!expanded && version.pageCount > 18 && (
+        <button onClick={() => expand(true)}>展开全部页面</button>
+      )}
     </section>
   );
 }

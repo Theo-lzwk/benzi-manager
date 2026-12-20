@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, createApi } from "./api";
-import { isNativeAndroid, savePairing } from "./native";
+import { notifyTheme, deviceIdentity, savePairing } from "./native";
 import {
   Context,
+  themes,
   defaults,
   Resource,
+  type BackLayer,
   type Settings,
   type Target,
 } from "./shared";
@@ -17,22 +19,21 @@ import { HistoryView } from "./HistoryView";
 import { FavoritesView } from "./FavoritesView";
 import { WorkDetailView } from "./WorkDetailView";
 
-const tabs = ["书架", "合集", "历史", "收藏", "设置"];
-const paths = [
-  "M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z",
-  "M3 7h18v14H3zM6 3h12M9 12h6",
-  "M3 12a9 9 0 1 0 3-7L3 8m0-5v5h5m4-1v6l3 2",
-  "M12 21 3 12C-2 4 7 0 12 7c5-7 14-3 9 5Z",
-  "M3 6h5m4 0h9M3 17h10m4 0h4M8 4h4v4H8zM13 15h4v4h-4z",
-];
+import { IconButton } from "./Icon";
+import { version } from "../../package.json";
+const tabs = ["书架", "合集", "历史", "收藏"] as const;
 export function MobileShell({
   tab,
   select,
   children,
+  theme = "system",
+  cycle,
 }: {
   tab: number;
   select: (n: number) => void;
   children: ReactNode;
+  theme?: Settings["theme"];
+  cycle?: () => void;
 }) {
   return (
     <div className="shell">
@@ -43,34 +44,69 @@ export function MobileShell({
       <MiniPlayerSlot />
       <nav>
         {tabs.map((name, i) => (
-          <button
+          <IconButton
             key={name}
+            icon={name}
             aria-current={tab === i ? "page" : undefined}
             onClick={() => select(i)}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden>
-              <path d={paths[i]} />
-            </svg>
-            {name}
-          </button>
+          />
         ))}
+        <span className="spacer" />
+        <IconButton
+          icon={theme}
+          label={"切换主题 · " + themes[theme]}
+          onClick={cycle}
+        />
+        <IconButton icon="设置" onClick={() => select(4)} />
       </nav>
     </div>
   );
 }
 function preferences(): Settings {
   try {
+    const { light, ...saved } = JSON.parse(
+      localStorage.getItem("mobile.settings") || "{}",
+    );
     return {
       ...defaults,
-      ...JSON.parse(localStorage.getItem("mobile.settings") || "{}"),
+      ...saved,
+      theme: Object.hasOwn(themes, saved.theme)
+        ? saved.theme
+        : light == null
+          ? "system"
+          : light
+            ? "light"
+            : "dark",
     };
   } catch {
     return defaults;
   }
 }
-const device = () => (isNativeAndroid() ? "Android" : "移动浏览器");
+function useTheme(theme: Settings["theme"]) {
+  const [media] = useState(() =>
+    window.matchMedia?.("(prefers-color-scheme: dark)"),
+  );
+  const [systemDark, set] = useState(media?.matches ?? true);
+  useEffect(() => {
+    const change = () => set(media?.matches ?? true);
+    media?.addEventListener("change", change);
+    return () => media?.removeEventListener("change", change);
+  }, [media]);
+  const dark = theme === "system" ? systemDark : theme === "dark";
+  useEffect(() => {
+    notifyTheme(dark);
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", dark ? "#0d0e12" : "#f7f8fa");
+  }, [dark, theme]);
+  return dark ? "dark" : "light";
+}
 export default function App() {
   const [settings, setSettings] = useState(preferences);
+  const theme = useTheme(settings.theme);
+  const [panel, setPanel] = useState(false);
+  const [backLayers] = useState(() => new Map<BackLayer, () => void>());
+  const [serverVersion, setVersion] = useState("");
   const [name, setName] = useState("本子管理器");
   const [logged, setLogged] = useState<boolean>();
   const [tab, setTab] = useState(0);
@@ -88,6 +124,7 @@ export default function App() {
   const seconds = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
   const [busy, setBusy] = useState(false);
   function reset() {
+    setPanel(false);
     report("");
     setLogged(false);
     setDetail(undefined);
@@ -113,12 +150,17 @@ export default function App() {
     let active = true;
     async function start() {
       try {
-        const server = await (token ? api.pair(token, device()) : api.me());
+        const identity = token ? deviceIdentity() : undefined;
+        const server = await (token && identity
+          ? api.pair(token, identity.deviceName, identity.deviceId)
+          : api.me());
         if (!active) return;
         if (token) {
           history.replaceState(null, "", location.pathname + location.hash);
           savePairing(location.origin, params.get("name") || server.serverName);
         }
+        if ("appVersion" in server && typeof server.appVersion === "string")
+          setVersion(server.appVersion);
         setName(server.serverName);
         setLogged(true);
       } catch (e) {
@@ -133,7 +175,10 @@ export default function App() {
         api
           .health()
           .then((s) => {
-            if (active) setName(s.serverName);
+            if (active) {
+              setName(s.serverName);
+              setVersion(s.appVersion);
+            }
           })
           .catch(() => {});
       }
@@ -166,13 +211,47 @@ export default function App() {
       /* 临时浏览模式仍保留内存设置 */
     }
   }
+  function exitReader() {
+    open(undefined);
+    refresh((v) => v + 1);
+  }
+  useEffect(() => {
+    function back() {
+      if (!logged) return false;
+      if (reader) {
+        if (backLayers.has("menu")) backLayers.get("menu")?.();
+        else exitReader();
+      } else if (panel) {
+        if (backLayers.has("settings")) backLayers.get("settings")?.();
+        else setPanel(false);
+      } else if (backLayers.has("drawer")) backLayers.get("drawer")?.();
+      else if (detail !== undefined) setDetail(undefined);
+      else if (backLayers.has("library")) backLayers.get("library")?.();
+      else if (tab !== 0 || filter.label) select(0);
+      else return false;
+      return true;
+    }
+    function pressed(event: Event) {
+      if (back()) event.preventDefault();
+    }
+    window.__BenziHandleBack = back;
+    window.addEventListener("benzi:backPressed", pressed);
+    return () => {
+      delete window.__BenziHandleBack;
+      window.removeEventListener("benzi:backPressed", pressed);
+    };
+  });
   function select(n: number) {
+    if (n === 4) {
+      setPanel(true);
+      return;
+    }
     setDetail(undefined);
     filterBy({});
     setTab(n);
   }
   return (
-    <div className="mobile" data-theme={settings.light ? "light" : "dark"}>
+    <div className="mobile" data-theme={theme}>
       {logged === undefined ? (
         <p>正在连接…</p>
       ) : !logged ? (
@@ -187,7 +266,12 @@ export default function App() {
             setBusy(true);
             report("");
             try {
-              const server = await api.login(password, device());
+              const identity = deviceIdentity();
+              const server = await api.login(
+                password,
+                identity.deviceName,
+                identity.deviceId,
+              );
               setName(server.serverName);
               setLogged(true);
             } catch (err) {
@@ -218,9 +302,20 @@ export default function App() {
           <SwitchServer />
         </form>
       ) : (
-        <Context.Provider value={{ api, settings, update, open }}>
+        <Context.Provider value={{ api, settings, update, open, backLayers }}>
           <MediaPlayerProvider>
-            <MobileShell tab={tab} select={select}>
+            <MobileShell
+              theme={settings.theme}
+              cycle={() =>
+                update({
+                  theme: (
+                    { system: "light", light: "dark", dark: "system" } as const
+                  )[settings.theme],
+                })
+              }
+              tab={tab}
+              select={select}
+            >
               {error && <p role="alert">{error}</p>}
               {detail !== undefined ? (
                 <WorkDetailView
@@ -248,29 +343,35 @@ export default function App() {
                 />
               ) : tab === 2 ? (
                 <HistoryView key={revision} />
-              ) : tab === 3 ? (
-                <FavoritesView key={revision} />
               ) : (
-                <MobileSettingsView
-                  name={name}
-                  logout={() =>
-                    api.logout().then(reset, (e) => report(e.message))
-                  }
-                />
+                <FavoritesView key={revision} />
               )}
             </MobileShell>
+            {panel && (
+              <MobileSettingsView
+                name={name}
+                version={
+                  serverVersion ? "服务端 " + serverVersion : "应用 " + version
+                }
+                close={() => setPanel(false)}
+                logout={() =>
+                  api.logout().then(reset, (e) => {
+                    setPanel(false);
+                    report(e.message);
+                  })
+                }
+              />
+            )}
+
             {reader && (
               <div className="viewer">
-                <button onClick={() => open(undefined)}>返回</button>
+                <IconButton icon="返回" label="退出查看" onClick={exitReader} />
                 <Resource load={() => api.getWorkDetail(reader.workId)}>
                   {(work) => (
                     <MediaViewerRouter
                       work={work}
                       target={reader}
-                      exit={() => {
-                        open(undefined);
-                        refresh((v) => v + 1);
-                      }}
+                      exit={exitReader}
                     />
                   )}
                 </Resource>

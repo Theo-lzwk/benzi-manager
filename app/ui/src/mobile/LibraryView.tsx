@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
-import { Choice, Resource, Title, useMobile } from "./shared";
+import { Choice, useBackLayer, Resource, Title, useMobile } from "./shared";
 import type { Filters } from "./api";
+import { Heart } from "../components/Rating";
+import { groupTags } from "./tags";
 const sorts = {
   added: "入库时间",
   title: "标题",
@@ -48,12 +50,33 @@ function Drawer({
 }) {
   const { api } = useMobile();
   const [query, setQuery] = useState("");
+  const [namespace, select] = useState("");
   const [draft, set] = useState(value);
   const patch = (p: Filters) => set({ ...draft, ...p });
   const invalidRange =
     draft.ratingMin != null &&
     draft.ratingMax != null &&
     draft.ratingMin > draft.ratingMax;
+  const facets = { ...draft, includeTags: undefined, excludeTags: undefined };
+  async function loadTags() {
+    if (invalidRange) return [];
+    const lookup = async () =>
+      (await api.listTags({ q: query })).items.map((t) => ({
+        ...t,
+        count: t.workCount,
+      }));
+    try {
+      const { tags } = await api.getFacets(facets);
+      if (!Array.isArray(tags)) return lookup();
+      if (!query) return tags;
+      // 聚合每组只给前 30 个；搜索时补充长尾标签。
+      const extra = await lookup().catch(() => []);
+      const known = new Set(tags.map((t) => t.id));
+      return [...tags, ...extra.filter((t) => !known.has(t.id))];
+    } catch {
+      return lookup();
+    }
+  }
   function toggle(id: number, k: "includeTags" | "excludeTags") {
     const other = k === "includeTags" ? "excludeTags" : "includeTags";
     const list = draft[k] ?? [];
@@ -70,6 +93,7 @@ function Drawer({
           onClick={() =>
             set({
               collectionId: draft.collectionId,
+              q: value.q,
               sort: draft.sort,
               desc: draft.desc,
             })
@@ -140,25 +164,49 @@ function Drawer({
       </div>
       {invalidRange && <p role="alert">最低分不能高于最高分</p>}
       <Search label="搜索标签" apply={setQuery} />
-      <Resource key={query} load={() => api.listTags({ q: query })}>
-        {(data) =>
-          data.items.map((t) => (
-            <div className="line" key={t.id}>
-              <span>
-                {t.namespace} · {t.name}
-              </span>
-              {(["includeTags", "excludeTags"] as const).map((k, i) => (
-                <button
-                  key={k}
-                  aria-pressed={!!draft[k]?.includes(t.id)}
-                  onClick={() => toggle(t.id, k)}
-                >
-                  {i ? "排除" : "包含"}
-                </button>
+      <Resource key={JSON.stringify([facets, query])} load={loadTags}>
+        {(data) => {
+          const groups = groupTags(
+            data.filter((t) => t.count > 0),
+            query,
+          );
+          const current =
+            groups.find(([name]) => name === namespace) ?? groups[0];
+          return current ? (
+            <>
+              <div>
+                {groups.map(([name]) => (
+                  <button
+                    key={name}
+                    className="chip"
+                    aria-pressed={current[0] === name}
+                    onClick={() => select(name)}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+              {current[1].map((t) => (
+                <div className="line" key={t.id}>
+                  <span>
+                    {t.name} · {t.count}
+                  </span>
+                  {(["includeTags", "excludeTags"] as const).map((k, i) => (
+                    <button
+                      key={k}
+                      aria-pressed={!!draft[k]?.includes(t.id)}
+                      onClick={() => toggle(t.id, k)}
+                    >
+                      {i ? "排除" : "包含"}
+                    </button>
+                  ))}
+                </div>
               ))}
-            </div>
-          ))
-        }
+            </>
+          ) : (
+            <p>暂无匹配标签</p>
+          );
+        }}
       </Resource>
     </aside>
   );
@@ -176,11 +224,25 @@ export function LibraryView({
   const { label, ...params } = initial;
   const [filters, set] = useState<Filters>(params);
   const [q, search] = useState("");
+  const [searchKey, resetSearch] = useState(0);
   const [drawer, show] = useState(false);
+  useBackLayer("drawer", drawer ? () => show(false) : undefined);
   const [seed] = useState(() => Math.floor(Math.random() * 10000000));
   const [page, go] = useState({ key: "", offset: 0 });
   const key = JSON.stringify([filters, q]);
   const offset = page.key === key ? page.offset : 0;
+  useBackLayer(
+    "library",
+    offset
+      ? () => go({ key, offset: offset - 40 })
+      : q || JSON.stringify(filters) !== JSON.stringify(params)
+        ? () => {
+            set(params);
+            search("");
+            resetSearch((n) => n + 1);
+          }
+        : undefined,
+  );
   const showLabel =
     label &&
     params.includeTags?.every((id) => filters.includeTags?.includes(id)) !==
@@ -196,7 +258,7 @@ export function LibraryView({
     <>
       {showLabel && <button onClick={clear}>{label} ×</button>}
       <div className="line tools">
-        <Search label="搜索作品" apply={search} />
+        <Search key={searchKey} label="搜索作品" apply={search} />
         <Choice
           label="排序"
           options={sorts}
@@ -213,9 +275,9 @@ export function LibraryView({
       </div>
       {drawer && (
         <Drawer
-          value={filters}
+          value={{ ...filters, q }}
           done={(f) => {
-            if (f) set(f);
+            if (f) set({ ...f, q: undefined });
             show(false);
           }}
         />
@@ -244,7 +306,11 @@ export function LibraryView({
                     ) : (
                       <span>{w.available ? w.kind : "离线 · 不可用"}</span>
                     )}
-                    {w.rating != null && <b>★ {w.rating / 2}</b>}
+                    {w.rating != null && (
+                      <b>
+                        <Heart fill={1} /> {w.rating / 2}
+                      </b>
+                    )}
                     {w.progress && (
                       <progress
                         value={w.progress.page + 1}

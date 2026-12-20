@@ -19,11 +19,27 @@ export function HistoryView() {
         <>
           {!entries.length && <p>暂无阅读历史</p>}
           {entries.map((entry, i) => (
-            <article key={i} className="line">
+            <article key={entry.editionId + "-" + i} className="line history">
+              <div className="cover">
+                <span>暂无封面</span>
+                {entry.available && (
+                  <img
+                    alt={entry.title + " 的封面"}
+                    loading="lazy"
+                    src={api.comicCoverUrl(entry.editionId, entry.coverRev)}
+                    onLoad={(e) => {
+                      e.currentTarget.hidden = false;
+                    }}
+                    onError={(e) => {
+                      e.currentTarget.hidden = true;
+                    }}
+                  />
+                )}
+              </div>
               <div>
                 <small>{new Date(entry.endedAt).toLocaleString()}</small>
                 <h3>{entry.title}</h3>第 {entry.endPage + 1}/{entry.pageCount}{" "}
-                页
+                页<progress max={entry.pageCount} value={entry.endPage + 1} />
               </div>
               <button
                 disabled={!entry.available}

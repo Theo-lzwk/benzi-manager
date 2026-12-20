@@ -190,22 +190,26 @@ export function createApi(onUnauthorized: () => void = () => {}) {
   }
   return {
     health: () => request<Info & { ok: boolean }>("/health"),
-    pair: (pairToken: string, deviceName: string) =>
+    pair: (pairToken: string, deviceName: string, deviceId?: string) =>
       request<Session & { token: string }>("/auth/pair", "POST", {
         pairToken,
         deviceName,
+        deviceId,
       }),
-    login: (password: string, deviceName: string) =>
+    login: (password: string, deviceName: string, deviceId?: string) =>
       request<Session & { token: string }>("/auth/login", "POST", {
         password,
         deviceName,
+        deviceId,
       }),
     logout: () => request<void>("/auth/logout", "POST"),
     me: () => request<Session & Info>("/auth/me"),
     listWorks: (params: Filters = {}) =>
       request<Page<Card>>("/library/works" + query(params)),
     getFacets: (params: Filters = {}) =>
-      request<Record<string, unknown>>("/library/facets" + query(params)),
+      request<{ tags: (Tag & { count: number })[] }>(
+        "/library/facets" + query(params),
+      ),
     listCollections: () =>
       request<
         List<{

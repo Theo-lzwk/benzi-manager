@@ -26,7 +26,6 @@ export const switches = {
   keep: "屏幕常亮",
   volume: "音量键翻页",
   gloss: "片假名注音",
-  light: "浅色主题",
 };
 export const defaults = {
   quality: "medium" as Quality,
@@ -37,11 +36,13 @@ export const defaults = {
   keep: true,
   volume: true,
   gloss: false,
-  light: false,
+  theme: "system" as "light" | "dark" | "system",
 };
 export type Settings = typeof defaults;
 export type Target = { workId: number; editionId?: number; page?: number };
+export type BackLayer = "menu" | "drawer" | "settings" | "library";
 export const Context = createContext<{
+  backLayers?: Map<BackLayer, () => void>;
   api: Api;
   settings: Settings;
   update: (s: Partial<Settings>) => void;
@@ -201,4 +202,16 @@ export function Title({ text }: { text: string }) {
       )}
     </span>
   );
+}
+
+export const themes = { light: "浅色", dark: "深色", system: "跟随系统" };
+export function useBackLayer(layer: BackLayer, close?: () => void) {
+  const { backLayers } = useMobile();
+  useEffect(() => {
+    if (!close || !backLayers) return;
+    backLayers.set(layer, close);
+    return () => {
+      backLayers.delete(layer);
+    };
+  }, [backLayers, layer, close]);
 }
