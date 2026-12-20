@@ -11,8 +11,10 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { displayDate } from "../../components/displays";
 import { App } from "../../App";
+import { BatchActions } from "./BatchActions";
 import { CountedOption, WorkCountWidth } from "../../components/WorkCount";
 import {
+  commands,
   EVENTS,
   type IpcError,
   type LibraryFacets,
@@ -644,6 +646,8 @@ test.each(["封面墙", "文字列表"] as const)(
     fireEvent.change(search(), { target: { value: "" } });
     await screen.findByText(sample(1));
     expect(selected(1)).toBe("false");
+    expect(button("多选").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.keyDown(viewport, { key: "Escape" });
     fireEvent.click(item(1), { detail: 1 });
     const drawer = await screen.findByRole("dialog", { name: "作品摘要" });
     await within(drawer).findByRole("heading", { name: sample(1) });
@@ -940,6 +944,8 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
     "主页",
     "资料库",
     "合集",
+    "系列",
+    "示例系列",
     "阅读历史",
     "收藏",
     "标签",
@@ -1019,8 +1025,8 @@ test("正在筛选在面板外同步所有条件，单项移除和全部清除�
     strip.getByLabelText("移除条件 评分 ≥ 7"),
     button("移除条件 搜索：合成搜索"),
   ]) {
-    expect(control.querySelector("svg path")?.getAttribute("d")).toBe(
-      "M5 5l14 14 M19 5L5 19",
+    expect(control.querySelector("svg")?.getAttribute("data-icon")).toBe(
+      "close",
     );
     expect(control.textContent).not.toContain("×");
   }
@@ -1259,7 +1265,7 @@ test.each([true, false])("批量归入系列，续排 %s", async (autoOrdinal) =
   fireEvent.click(button("批量归入系列"));
   const toggle =
     screen.getByLabelText<HTMLInputElement>("自动按顺序分配卷号（续排）");
-  expect(toggle.checked).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   if (!autoOrdinal) fireEvent.click(toggle);
   fireEvent.change(screen.getByLabelText("系列名"), {
     target: { value: " 新系列 " },
@@ -1270,4 +1276,48 @@ test.each([true, false])("批量归入系列，续排 %s", async (autoOrdinal) =
     args: { workIds: [1, 2, 3, 4, 5, 6, 7, 8], name: "新系列", autoOrdinal },
   });
   expect(screen.queryByLabelText("系列名")).toBeNull();
+});
+
+test("侧栏系列可独立收起和直接筛选", async () => {
+  const { sent } = setup();
+  const nav = within(screen.getByRole("navigation", { name: "主导航" }));
+  const group = nav.getByRole("button", { name: "系列" });
+  await nav.findByTitle("示例系列");
+  fireEvent.click(group);
+  expect(nav.queryByTitle("示例系列")).toBeNull();
+  fireEvent.click(group);
+  fireEvent.click(await nav.findByTitle("示例系列"));
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)?.seriesId).toBe(1),
+  );
+});
+
+test("归入系列弹窗在选中作品变化后关闭且不会自行重开", async () => {
+  mockIPC(createLibraryMock(8, lifetime.signal));
+  const clear = vi.fn();
+  let finish = () => {};
+  const pending = new Promise<
+    Awaited<ReturnType<typeof commands.libraryCards>>
+  >((resolve) => {
+    finish = () => resolve([]);
+  });
+  const cards = vi.spyOn(commands, "libraryCards").mockReturnValue(pending);
+  const { rerender } = render(
+    <BatchActions
+      workIds={Array.from({ length: 201 }, (_, i) => i + 1)}
+      refresh={0}
+      clear={clear}
+    />,
+  );
+  fireEvent.click(button("批量归入系列"));
+  expect(screen.getByRole("dialog", { name: "归入系列" })).toBeTruthy();
+  await act(async () => {
+    rerender(<BatchActions workIds={[]} refresh={1} clear={clear} />);
+  });
+  await act(async () => finish());
+  expect(cards).toHaveBeenCalledTimes(1);
+  rerender(<BatchActions workIds={[3]} refresh={1} clear={clear} />);
+  expect(screen.queryByRole("dialog", { name: "归入系列" })).toBeNull();
+  fireEvent.click(button("批量归入系列"));
+  expect(screen.getByRole("heading", { name: "归入系列 · 1 本" })).toBeTruthy();
 });

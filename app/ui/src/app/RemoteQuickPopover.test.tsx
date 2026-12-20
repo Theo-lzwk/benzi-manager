@@ -37,7 +37,7 @@ test("快捷启停、复制链接、重新打开复用配对码及跳转设置",
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole("switch", { name: "启用跨端访问" }));
   await screen.findByRole("img");
-  expect(trigger.querySelector(".remote-dot")).toBeTruthy();
+  expect(trigger.dataset.state).toBe("running");
   expect(pair.mock.calls.at(-1)?.[0].forceRefresh).toBe(false);
   fireEvent.click(screen.getByText("复制配对链接"));
   await waitFor(() =>
@@ -52,7 +52,7 @@ test("快捷启停、复制链接、重新打开复用配对码及跳转设置",
   expect(pair.mock.calls.at(-1)?.[0].forceRefresh).toBe(false);
   fireEvent.click(screen.getByRole("switch"));
   await screen.findByText("已停止");
-  expect(trigger.querySelector(".remote-dot")).toBeNull();
+  expect(trigger.dataset.state).toBe("off");
   fireEvent.pointerDown(document.body);
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(trigger);
@@ -117,11 +117,17 @@ test("完整设置启服时使快捷入口尚未返回的旧状态失效", async
     fireEvent.click(
       await screen.findByRole("switch", { name: "启用跨端访问" }),
     );
-    await waitFor(() =>
-      expect(trigger.querySelector(".remote-dot")).toBeTruthy(),
-    );
+    await waitFor(() => expect(trigger.dataset.state).toBe("running"));
   } finally {
     await act(async () => finish(stopped));
   }
-  expect(trigger.querySelector(".remote-dot")).toBeTruthy();
+  expect(trigger.dataset.state).toBe("running");
+});
+
+test("读取失败显示琥珀色状态且没有圆点", async () => {
+  vi.spyOn(commands, "remoteStatus").mockRejectedValue(new Error("读取失败"));
+  render(<RemoteQuickPopover openSettings={vi.fn()} />);
+  const trigger = screen.getByTitle("跨端访问");
+  await waitFor(() => expect(trigger.dataset.state).toBe("error"));
+  expect(trigger.querySelector(".remote-dot")).toBeNull();
 });

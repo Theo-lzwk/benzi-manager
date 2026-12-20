@@ -428,6 +428,9 @@
   background: color-mix(in srgb, currentColor 9%, transparent);
 }
 .remote-pin {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.18em;
   user-select: text;

@@ -128,11 +128,29 @@ impl Service {
             .map_err(|message| IpcError::new(crate::error::wire_code(ErrorCode::Io), message))
     }
     pub(crate) fn edition_trash(&self, args: wire::EditionArgs) -> Result<(), IpcError> {
+        self.edition_trash_for(args, None)
+    }
+    pub(crate) fn edition_trash_for(
+        &self,
+        args: wire::EditionArgs,
+        expected: Option<WorkId>,
+    ) -> Result<(), IpcError> {
         let _guard = RemovalGuard::acquire(args.edition_id.0)?;
         let probe = self.probe.clone();
         let (work, removed) = self
             .db
             .write(move |tx| {
+                // 远程批处理枚举版本后，作品归属可能已经改变。与回收操作在同一写事务中复核。
+                if let Some(work) = expected {
+                    let same: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM editions WHERE id=? AND work_id=?)",
+                        (args.edition_id.0, work),
+                        |row| row.get(0),
+                    )?;
+                    if !same {
+                        return Err(DbError::NotFound);
+                    }
+                }
                 benzi_core::db::repo::recycle::trash(
                     tx,
                     EditionId(args.edition_id.0),
@@ -1039,6 +1057,7 @@ impl Service {
                 .into_iter()
                 .map(|row| wire::HistoryEntry {
                     session_id: row.session_id,
+                    session_count: Some(row.session_count),
                     edition_id: wire::EditionId(row.edition_id.0),
                     work_id: wire::WorkId(row.work_id.0),
                     title: row.title,

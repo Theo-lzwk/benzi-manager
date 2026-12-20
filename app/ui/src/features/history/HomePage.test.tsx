@@ -12,7 +12,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { writeUiPref } from "../../state/uiPrefs";
 import { App } from "../../App";
 import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
-import type { HistoryPage, WorkDetail } from "../../ipc";
+import { commands, type HistoryPage, type WorkDetail } from "../../ipc";
 
 afterEach(() => {
   cleanup();
@@ -92,6 +92,7 @@ test("启动在主页，最近看过去重后倒序且限两行，查看全部�
     screen.getByText("读到 7 / 17 页 · 刚刚").matches(".recent-progress"),
   ).toBe(true);
   expect(cards[0].querySelector(".tile-title")).toBeTruthy();
+  expect(cards[0].querySelector(".tile-meta .quick-trigger")).toBeTruthy();
   expect(cards[0].querySelector(".recent-progress")).toBeNull();
   fireEvent.click(screen.getByText("查看全部 ›"));
   expect(await screen.findByRole("heading", { name: "阅读历史" })).toBeTruthy();
@@ -273,4 +274,28 @@ test("侧栏收起时保留可访问名称，切换状态写入偏好", async ()
   fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
   expect(localStorage.getItem("benzi.ui.sidebar.collapsed")).toBe("false");
   expect(screen.getByRole("button", { name: "文件夹" })).toBeTruthy();
+});
+
+test("最近看过的旧评分请求完成时不关闭新卡片评分浮层", async () => {
+  mount();
+  let finish = () => {};
+  const pending = new Promise<null>((resolve) => {
+    finish = () => resolve(null);
+  });
+  const save = vi.spyOn(commands, "workSetRating").mockReturnValue(pending);
+  const first = await screen.findByRole("button", { name: title });
+  const second = await screen.findByRole("button", {
+    name: "サンプル作品 00002",
+  });
+  fireEvent.click(within(first).getByRole("button", { name: "快捷评分" }));
+  fireEvent.click(screen.getByRole("button", { name: "清除评分" }));
+  expect(save).toHaveBeenCalledWith({ workId: 1, rating: null });
+  fireEvent.click(within(second).getByRole("button", { name: "快捷评分" }));
+  expect(
+    within(second)
+      .getByRole("button", { name: "快捷评分" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  await act(async () => finish());
+  expect(screen.getByRole("group", { name: "快捷评分" })).toBeTruthy();
 });

@@ -126,6 +126,7 @@ macro_rules! ipc_commands {
             async backup_preferences(UiPreferences) -> ();
             async remote_status() -> RemoteServerStatus;
             async remote_settings_set(RemoteSettingsArgs) -> RemoteSettingsResult;
+            async remote_pin_reveal(RemotePinRevealArgs) -> RemotePinResult;
             async remote_pin_regenerate(RemotePinRegenerateArgs) -> RemoteSettingsResult;
             async remote_pairing_create(RemotePairingArgs) -> RemotePairingDto;
             async remote_sessions_list() -> Vec<RemoteSessionDto>;

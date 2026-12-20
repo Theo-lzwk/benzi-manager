@@ -14,6 +14,7 @@ export const uiPrefValues = {
   "ads.confirmDelete": ["true", "false"],
   "duplicates.confirmDelete": ["true", "false"],
   "duplicates.size": ["medium", "small", "large"],
+  "display.titleOnly": ["false", "true"],
   "display.fullTitles": ["false", "true"],
   "search.expandIp": ["true", "false"],
   "display.katakanaGloss": ["false", "true"],

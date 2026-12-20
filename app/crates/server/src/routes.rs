@@ -21,6 +21,7 @@ pub(super) enum ApiError {
     Bad,
     Missing,
     Internal,
+    Forbidden,
     Unauthorized,
     Credentials,
     Limited(i64),
@@ -44,6 +45,7 @@ impl IntoResponse for ApiError {
             Self::Bad => (400, "invalid_argument", "请求参数无效"),
             Self::Missing => (404, "not_found", "内容不存在或不可用"),
             Self::Internal => (500, "internal", "服务暂时无法处理请求"),
+            Self::Forbidden => (403, "forbidden", "只读访客无权执行此操作"),
             Self::Unauthorized => (401, "unauthorized", "登录已过期，请重新验证"),
             Self::Credentials => (401, "invalid_credentials", "密码或配对码无效"),
             Self::Limited(_) => (429, "rate_limited", "尝试过于频繁"),
@@ -99,6 +101,9 @@ pub(super) fn router(app: App) -> Router {
         .route("/auth/pair", post(dispatch))
         .route("/auth/me", get(dispatch))
         .route("/auth/logout", post(dispatch))
+        .route("/library/series", get(dispatch))
+        .route("/works/series", post(dispatch))
+        .route("/works/trash", post(dispatch))
         .route("/library/works", get(dispatch))
         .route("/library/tags", get(dispatch))
         .route("/library/history", get(dispatch))
@@ -250,6 +255,8 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
         let segments: Vec<_> = path.trim_start_matches('/').split('/').collect();
         let value = match segments.as_slice() {
             ["auth", "me"] => {
+                info["role"] = json!(s.role);
+                info["userId"] = json!(s.user_id);
                 info["sessionId"] = json!(s.id);
                 info["expiresAt"] = json!(s.expires_at);
                 info["deviceName"] = json!(s.device_name);
@@ -268,6 +275,12 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
             }
             ["audio" | "novel", ..] => return Err(ApiError::Reserved),
             ["library", what] => dto::library(&app, what, &params, data)?,
+            ["works", op @ ("series" | "trash")] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::manage(&app, op, data)?
+            }
             ["works", id, rest @ ..] => dto::work(&app, WorkId(parse(id)?), rest, data)?,
             ["comic", "favorites", id] => {
                 let id = parse(id)?;

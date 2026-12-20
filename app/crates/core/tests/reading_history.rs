@@ -16,12 +16,12 @@ fn setup() -> (tempfile::TempDir, LibraryDb) {
              INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
              VALUES (1,1,'synthetic-a','Synthetic A',0),(2,2,'synthetic-b','Synthetic B',0);
              INSERT INTO works(id,title,title_norm,created_at,updated_at)
-             VALUES (1,'Synthetic work','synthetic work',0,0);
+             VALUES (1,'Synthetic work','synthetic work',0,0),(2,'B','b',0,0),(3,'C','c',0,0);
              INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
                                   page_count,status,added_at,updated_at,seen_scan_id)
              VALUES (1,1,1,'edition-a','Synthetic A','folder',10,20,25,'ok',0,0,1),
-                    (2,1,2,'edition-b','Synthetic B','folder',10,20,25,'ok',0,0,1),
-                    (3,1,1,'edition-c','Synthetic C','folder',10,20,25,'missing',0,0,1);",
+                    (2,2,2,'edition-b','Synthetic B','folder',10,20,25,'ok',0,0,1),
+                    (3,3,1,'edition-c','Synthetic C','folder',10,20,25,'missing',0,0,1);",
         )?;
         Ok(())
     })
@@ -220,6 +220,7 @@ fn history_paginates_timestamp_ties_and_checks_duration_and_availability() {
             id: 5
         })
     );
+    assert_eq!(first.entries[1].session_count, 2);
     let second = list(&db, 2, first.next);
     assert_eq!(
         second
@@ -227,10 +228,14 @@ fn history_paginates_timestamp_ties_and_checks_duration_and_availability() {
             .iter()
             .map(|r| (r.session_id, r.available))
             .collect::<Vec<_>>(),
-        [(2, false), (1, true)]
+        [(2, false)]
     );
     assert!(second.next.is_none());
-    assert_eq!(list(&db, 200, None).entries.len(), 4);
+    assert_eq!(list(&db, 200, None).entries.len(), 3);
+    assert_eq!(session_count(&db), 5);
+    db.write(|tx| history::delete(tx, &[5])).unwrap();
+    assert_eq!(session_count(&db), 2);
+    assert_eq!(list(&db, 200, None).entries.len(), 2);
     for limit in [-1, 0, 201] {
         assert!(matches!(
             db.read(|conn| history::list(conn, None, limit, |_| true)),
@@ -275,7 +280,7 @@ fn history_clear_does_not_reuse_ids_and_stale_delete_keeps_new_session() {
         .into_iter()
         .map(|entry| entry.session_id)
         .collect();
-    assert_eq!(old_ids.len(), 2);
+    assert_eq!(old_ids.len(), 1);
 
     db.write(history::clear).unwrap();
     assert_eq!(session_count(&db), 0);
@@ -290,4 +295,31 @@ fn history_clear_does_not_reuse_ids_and_stale_delete_keeps_new_session() {
     db.write(move |tx| history::delete(tx, &old_ids)).unwrap();
     assert_eq!(session_count(&db), 1);
     assert_eq!(list(&db, 50, None).entries[0].session_id, new_id);
+}
+
+#[test]
+fn history_groups_editions_before_paging_and_deletes_all_versions() {
+    let (_temp, db) = setup();
+    db.write(|tx|{
+tx.execute_batch("UPDATE editions SET work_id=1 WHERE id=2;
+INSERT INTO reading_sessions(id,edition_id,started_at,ended_at,start_page,end_page,max_page,page_count)
+VALUES(1,1,0,12000,0,3,3,25),(2,2,20000,36000,0,11,11,36);")?;
+Ok(())
+}).unwrap();
+    let result = list(&db, 1, None);
+    assert!(result.next.is_none());
+    let entry = &result.entries[0];
+    assert_eq!(
+        (
+            entry.session_count,
+            entry.session_id,
+            entry.ended_at,
+            entry.end_page,
+            entry.page_count
+        ),
+        (2, 2, 36000, 11, 36)
+    );
+    assert_eq!(session_count(&db), 2);
+    db.write(|tx| history::delete(tx, &[2])).unwrap();
+    assert_eq!(session_count(&db), 0);
 }

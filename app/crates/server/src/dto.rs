@@ -263,6 +263,13 @@ fn counts(c: &Connection, ids: &[WorkId]) -> Result<Value, DbError> {
 pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultValue {
     let db = app.backend.db();
     match what {
+        "series" => {
+            let n = limit(p, 50, 200)?;
+            let rows = db.read(|c| tags::list_series(c, p.get("q").map(String::as_str), n))?;
+            Ok(
+                json!({"items":rows.iter().map(|r|json!({"seriesId":r.id.0,"name":r.name,"workCount":r.work_count})).collect::<Vec<_>>()}),
+            )
+        }
         "works" | "facets" => filtered(app, p, what == "facets"),
         "collections" => Ok(json!({
         "items": db.read(collections::list)?.into_iter().map(|x|json!({
@@ -304,7 +311,7 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
             "title": e.title,
             "coverRev": e.cover_rev,
             "startedAt": e.started_at,
-            "endedAt": e.ended_at,
+            "endedAt": e.ended_at,"sessionCount":e.session_count,
             "startPage": e.start_page,
             "endPage": e.end_page,
             "maxPage": e.max_page,
@@ -415,6 +422,7 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
             return Ok(db.read(|c| {
                 let tx = c.unchecked_transaction()?;
                 let d = query::work_detail(&tx, id)?;
+let last_read:Option<i64>=tx.query_row("SELECT max(p.updated_at) FROM progress p JOIN editions e ON e.id=p.edition_id WHERE e.work_id=?",[id],|r|r.get(0))?;
                 let s = settings::get(&tx)?;
                 let mut editions = vec![];
                 for (e, v) in d.editions {
@@ -442,7 +450,7 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
                 Ok(json!({
                 "workId": id.0,
                 "kind": d.kind,
-                "title": d.card.title,
+                "title": d.card.title,"addedAt":d.card.added_at,"lastReadAt":last_read,
                 "rating": d.card.rating,
                 "ratingSource": d.rating_source,
                 "acquiredAt": d.acquired_at,
@@ -468,4 +476,52 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
     };
     app.backend.notify_work_updated(id);
     Ok(result)
+}
+
+pub(super) fn manage(app: &App, op: &str, data: Value) -> ResultValue {
+    let raw = data["workIds"].as_array().ok_or(ApiError::Bad)?;
+    if raw.is_empty() || raw.len() > if op == "trash" { 100 } else { 200 } {
+        return Err(ApiError::Bad);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    for value in raw {
+        let id = value.as_i64().filter(|id| *id > 0).ok_or(ApiError::Bad)?;
+        if seen.insert(id) {
+            ids.push(WorkId(id))
+        }
+    }
+    if op == "trash" {
+        let (trashed, failed) = app
+            .backend
+            .trash_works(&ids)
+            .map_err(|_| ApiError::Internal)?;
+        return Ok(json!({"trashed":trashed,"failed":failed}));
+    }
+    let name = data["name"]
+        .as_str()
+        .ok_or(ApiError::Bad)?
+        .trim()
+        .to_owned();
+    if !(1..=128).contains(&name.chars().count()) {
+        return Err(ApiError::Bad);
+    }
+    let auto = match data.get("autoOrdinal") {
+        Some(v) => v.as_bool().ok_or(ApiError::Bad)?,
+        None => false,
+    };
+    let (row, assigned) = app.backend.db().write(move |tx| {
+        works::add_series_batch(
+            tx,
+            &works::WorkSelection::new(ids.clone())?,
+            &ids,
+            &name,
+            auto,
+            now(),
+        )
+    })?;
+    for id in &assigned {
+        app.backend.notify_work_updated(*id)
+    }
+    Ok(json!({"seriesId":row.id.0,"name":row.name,"assigned":assigned.len()}))
 }

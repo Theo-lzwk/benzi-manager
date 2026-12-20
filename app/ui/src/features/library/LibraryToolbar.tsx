@@ -47,15 +47,17 @@ export function LibraryToolbar({
 }) {
   return (
     <div className="library-toolbar" role="group" aria-label="资料库工具栏">
+      <LibrarySearch assist={assist} value={search} onChange={setSearch} />
       <button
         type="button"
         aria-pressed={selectMode}
-        title="进入或退出多选模式（也可按住 Ctrl/Shift 选择）"
+        className="icon-button"
+        title="多选"
+        aria-label="多选"
         onClick={toggleSelectMode}
       >
-        多选
+        <Icon name="multiSelect" />
       </button>
-      <LibrarySearch assist={assist} value={search} onChange={setSearch} />
       <button
         type="button"
         aria-expanded={filterOpen}

@@ -815,9 +815,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   setPage("settings");
                   requestAnimationFrame(() =>
                     document
-                      .querySelector(".settings-page .remote-heading")
+                      .querySelector('.settings-page [data-group="remote"]')
                       ?.closest(".settings-group")
-                      ?.scrollIntoView?.({ block: "start" }),
+                      ?.scrollIntoView?.({
+                        behavior: "smooth",
+                        block: "start",
+                      }),
                   );
                 }}
               />

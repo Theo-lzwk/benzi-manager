@@ -224,7 +224,7 @@ function Timeline({
                       });
                     }}
                   >
-                    <time dateTime={new Date(entry.startedAt).toISOString()}>
+                    <time dateTime={new Date(entry.endedAt).toISOString()}>
                       {readingTime(entry)}
                     </time>
                     <div className="history-entry-text">
@@ -242,6 +242,9 @@ function Timeline({
                         <strong>{entry.title}</strong>
                       </button>
                       <div className="history-meta">
+                        <span>
+                          第 {entry.endPage + 1} / {entry.pageCount} 页
+                        </span>
                         <span id={`history-session-${entry.sessionId}`}>
                           阅读
                           {readingDuration(entry).replace(/^([0-9])/u, " $1")}

@@ -13,6 +13,10 @@ pub struct Config {
     pub external_url: Option<String>,
     pub trust_proxy: bool,
     pub server_name: String,
+    pub guest_enabled: bool,
+    pub guest_password_hash: Option<String>,
+    pub pin_protected: Option<String>,
+    pub guest_pin_protected: Option<String>,
     pub password_hash: Option<String>,
 }
 impl Default for Config {
@@ -24,6 +28,10 @@ impl Default for Config {
             external_url: None,
             trust_proxy: false,
             server_name: "本子管理器".into(),
+            guest_enabled: false,
+            guest_password_hash: None,
+            pin_protected: None,
+            guest_pin_protected: None,
             password_hash: None,
         }
     }
@@ -72,7 +80,7 @@ impl Config {
                 return Err(DbError::InvalidArgument("remote.external_url"));
             }
         }
-        if let Some(h) = &self.password_hash {
+        for h in self.password_hash.iter().chain(&self.guest_password_hash) {
             let parts: Vec<_> = h.split('$').collect();
             if !matches!(parts.as_slice(),["pbkdf2","sha256","100000",salt,key] if salt.len()==24 && key.len()==44)
             {
@@ -96,7 +104,7 @@ pub fn get(c: &Connection) -> Result<Config, DbError> {
     config.normalize()?;
     Ok(config)
 }
-/// 在同一事务写入七个键。
+/// 在同一事务写入跨端配置。
 pub fn set(tx: &Transaction<'_>, mut cfg: Config, now: i64) -> Result<(), DbError> {
     cfg.normalize()?;
     if let Value::Object(obj) = json!(cfg) {
@@ -109,6 +117,8 @@ pub fn set(tx: &Transaction<'_>, mut cfg: Config, now: i64) -> Result<(), DbErro
 pub const TTL: i64 = 2_592_000_000;
 #[derive(Clone)]
 pub struct Session {
+    pub role: String,
+    pub user_id: i64,
     pub id: i64,
     pub device_name: String,
     pub user_agent: String,
@@ -118,6 +128,8 @@ pub struct Session {
 }
 fn row(r: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
+        role: r.get(6)?,
+        user_id: r.get(7)?,
         id: r.get(0)?,
         device_name: r.get(1)?,
         user_agent: r.get(2)?,
@@ -135,22 +147,37 @@ pub fn create_session(
     device_id: Option<&str>,
     now: i64,
 ) -> Result<Session, DbError> {
+    create_role_session(tx, hash, name, agent, device_id, now, "admin")
+}
+/// 按认证结果签发会话，同一设备在同一角色内替换。
+pub fn create_role_session(
+    tx: &Transaction<'_>,
+    hash: [u8; 32],
+    name: &str,
+    agent: &str,
+    device_id: Option<&str>,
+    now: i64,
+    role: &str,
+) -> Result<Session, DbError> {
     cleanup(tx, now)?;
     let device_id = device_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(|id| id.chars().take(128).collect::<String>());
     if let Some(id) = &device_id {
-        tx.execute("DELETE FROM remote_sessions WHERE device_id=?1", [id])?;
+        tx.execute(
+            "DELETE FROM remote_sessions WHERE device_id=?1 AND role=?2",
+            (id, role),
+        )?;
     }
     Ok(tx.query_row(
-        "INSERT INTO remote_sessions(token_hash,device_name,user_agent,created_at,last_seen_at,expires_at,device_id)
-         VALUES(?1,?2,?3,?4,?4,?5,?6) RETURNING id,device_name,user_agent,created_at,last_seen_at,expires_at",
-        (hash,name,agent,now,now+TTL,device_id),row)?)
+        "INSERT INTO remote_sessions(token_hash,device_name,user_agent,created_at,last_seen_at,expires_at,device_id,role)
+         VALUES(?1,?2,?3,?4,?4,?5,?6,?7) RETURNING id,device_name,user_agent,created_at,last_seen_at,expires_at,role,user_id",
+        (hash,name,agent,now,now+TTL,device_id,role),row)?)
 }
 /// 过期会话不可用于鉴权。
 pub fn lookup(c: &Connection, hash: [u8; 32], now: i64) -> Result<Option<Session>, DbError> {
-    Ok(c.query_row("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at FROM remote_sessions WHERE token_hash=?1 AND expires_at>?2",(hash,now),row).optional()?)
+    Ok(c.query_row("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at,role,user_id FROM remote_sessions WHERE token_hash=?1 AND expires_at>?2",(hash,now),row).optional()?)
 }
 /// 至少间隔五分钟才续期。
 pub fn touch(tx: &Transaction<'_>, id: i64, now: i64) -> Result<(), DbError> {
@@ -159,7 +186,7 @@ pub fn touch(tx: &Transaction<'_>, id: i64, now: i64) -> Result<(), DbError> {
 }
 /// 按活跃时间倒序列出。
 pub fn list(c: &Connection, now: i64) -> Result<Vec<Session>, DbError> {
-    let mut s=c.prepare("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at FROM remote_sessions WHERE expires_at>?1 ORDER BY last_seen_at DESC")?;
+    let mut s=c.prepare("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at,role,user_id FROM remote_sessions WHERE expires_at>?1 ORDER BY last_seen_at DESC")?;
     let rows = s.query_map([now], row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

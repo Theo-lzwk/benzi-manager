@@ -17,7 +17,7 @@ import {
 } from "../../ipc";
 import { useEditionTrash, WorkMenu } from "../library/WorkMenu";
 import type { MenuAnchor } from "../../components/ContextMenu";
-import { Tile } from "../library/LibraryPage";
+import { Tile, QuickRating, type Quick } from "../library/LibraryPage";
 import { TILE_WIDTH, TILE_GAP } from "../../components/VirtualGrid";
 import { useWorkClicks } from "../../components/useWorkClicks";
 import type { PreviewCover } from "../../components/Cover";
@@ -91,6 +91,9 @@ function RecentWorks({
   openPage,
   openViewer,
 }: Props) {
+  const [quick, setQuick] = useState<Quick>();
+  const pendingRatings = useRef(new Set<WorkId>());
+  const closeQuick = useCallback(() => setQuick(undefined), []);
   const [menu, setMenu] = useState<{ card: WorkCard; anchor: MenuAnchor }>();
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const section = useRef<HTMLElement>(null);
@@ -146,6 +149,24 @@ function RecentWorks({
   return (
     <section ref={section}>
       {trash.dialog}
+      {quick && (
+        <QuickRating
+          key={quick.card.id}
+          quick={quick}
+          pending={pendingRatings}
+          close={closeQuick}
+          saved={() => {
+            setQuick((old) => (old === quick ? undefined : old));
+            store.invalidate({
+              updated: [quick.card.id],
+              added: [],
+              removed: [],
+              reset: false,
+            });
+            reload();
+          }}
+        />
+      )}
       {menu && (
         <WorkMenu
           trash={trash.request}
@@ -212,7 +233,20 @@ function RecentWorks({
                 onClick={(e) => clicks.click(e, card.id)}
                 onDoubleClick={(e) => clicks.doubleClick(e, card.id)}
               >
-                <Tile card={card} store={store} preview={preview} />
+                <Tile
+                  actions={{
+                    active: quick?.card.id,
+                    show: (next) => {
+                      if (!pendingRatings.current.has(next.card.id))
+                        setQuick((old) =>
+                          old?.card.id === next.card.id ? undefined : next,
+                        );
+                    },
+                  }}
+                  card={card}
+                  store={store}
+                  preview={preview}
+                />
               </div>
               <p className="muted recent-progress">
                 读到 {entry.endPage + 1} / {entry.pageCount} 页 ·{" "}

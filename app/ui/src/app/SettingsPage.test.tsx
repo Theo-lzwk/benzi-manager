@@ -195,6 +195,7 @@ const fields = [
   ["duplicates.confirmDelete", "删除重复作品前确认", null, "false"],
   ["duplicates.size", "对比缩略图大小", "大", "large"],
   ["coverFit", "封面显示方式", "完整", "contain"],
+  ["display.titleOnly", "仅显示标题", null, "true"],
   ["display.fullTitles", "显示完整标题", null, "true"],
   ["search.expandIp", "搜索包括关联原作", null, "false"],
   ["display.katakanaGloss", "片假名终结者", null, "true"],

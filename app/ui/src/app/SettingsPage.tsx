@@ -96,6 +96,7 @@ function PrefSwitch({
     | "edition.confirmDelete"
     | "ads.confirmDelete"
     | "duplicates.confirmDelete"
+    | "display.titleOnly"
     | "display.fullTitles"
     | "search.expandIp"
     | "reader.coverAlone"
@@ -388,6 +389,11 @@ export function SettingsPage({
           >
             <PreloadControl />
           </SettingsRow>
+          <PrefSwitch
+            name="display.titleOnly"
+            label="仅显示标题"
+            description="隐藏资料库与最近看过的封面卡片底栏，保留封面和标题。"
+          />
           <PrefSwitch
             name="display.fullTitles"
             label="显示完整标题"

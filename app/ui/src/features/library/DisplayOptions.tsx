@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "../../components/SettingsCards";
 import { useId } from "react";
 import { Icon } from "../../components/Icon";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
@@ -18,6 +19,7 @@ const fits = [
 export function DisplayOptions() {
   const [density, setDensity] = useUiPref("gridDensity");
   const [fit, setFit] = useUiPref("coverFit");
+  const [titleOnly, setTitleOnly] = useUiPref("display.titleOnly");
   const id = useId();
 
   return (
@@ -29,6 +31,14 @@ export function DisplayOptions() {
     >
       {() => (
         <div className="display-options">
+          <div>
+            仅显示标题{" "}
+            <SettingsSwitch
+              label="仅显示标题"
+              checked={titleOnly === "true"}
+              onChange={(v) => setTitleOnly(v ? "true" : "false")}
+            />
+          </div>
           <fieldset>
             <legend>封面密度</legend>
             {densities.map(([value, label]) => (

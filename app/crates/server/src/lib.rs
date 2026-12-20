@@ -9,7 +9,7 @@ pub mod network;
 mod routes;
 #[cfg(test)]
 mod tests;
-pub use auth::{generate_pin, hash_password};
+pub use auth::{generate_pin, hash_password, verify as verify_password};
 pub use backend::ServerBackend;
 pub use benzi_core::db::repo::remote::Config;
 use benzi_core::db::repo::{remote, settings};
@@ -148,7 +148,16 @@ impl RemoteServerHandle {
         base: &str,
         force_refresh: bool,
     ) -> Result<network::Pairing, ServerError> {
-        network::create(&self.state, base, force_refresh)
+        self.pairing_for(base, force_refresh, false)
+    }
+    /// 为指定角色生成一次性配对码。
+    pub fn pairing_for(
+        &self,
+        base: &str,
+        force_refresh: bool,
+        reader: bool,
+    ) -> Result<network::Pairing, ServerError> {
+        network::create(&self.state, base, force_refresh, reader)
     }
     /// 停止接入并等待在途请求。
     pub fn shutdown(&mut self) {

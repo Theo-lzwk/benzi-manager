@@ -233,7 +233,7 @@
   "HistoryArgs": { "before": { "endedAt": 1700000030000, "id": 18 }, "limit": 50 },
   "HistoryCursor": { "endedAt": 1700000030000, "id": 18 },
   "HistoryEntry": {
-    "sessionId": 18, "editionId": 4, "workId": 3, "title": "Synthetic atlas",
+    "sessionCount": 2, "sessionId": 18, "editionId": 4, "workId": 3, "title": "Synthetic atlas",
     "coverRev": "0123456789abcdef", "startedAt": 1700000000000, "endedAt": 1700000030000,
     "startPage": 0, "endPage": 1, "maxPage": 2, "pageCount": 12, "pagesTurned": 3,
     "available": true,
