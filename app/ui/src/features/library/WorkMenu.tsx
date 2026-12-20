@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useUiPref } from "../../state/uiPrefs";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
 import { ConfirmDialog } from "../../components/Feedback";
@@ -14,8 +15,13 @@ export function useEditionTrash(onTrashed: (id: EditionId) => void) {
   }>();
   const [busy, setBusy] = useState(false);
 
-  async function confirm() {
-    if (!target || busy) return;
+  const [confirmDelete, setConfirmDelete] = useUiPref("edition.confirmDelete");
+  const [skip, setSkip] = useState(false);
+  const locked = useRef(false);
+
+  async function move(target: { editionId: EditionId; title: string }) {
+    if (locked.current) return;
+    locked.current = true;
     setBusy(true);
     try {
       await commands.editionTrash({ editionId: target.editionId });
@@ -23,27 +29,56 @@ export function useEditionTrash(onTrashed: (id: EditionId) => void) {
       report(error);
       return;
     } finally {
+      locked.current = false;
       // 返回操作会优先关闭最上层弹窗，先确保确认框已卸载。
       flushSync(() => {
         setBusy(false);
         setTarget(undefined);
       });
     }
-    notify("已移到回收站");
+    notify(
+      confirmDelete === "false"
+        ? `已将「${target.title}」移到回收站`
+        : "已移到回收站",
+    );
     onTrashed(target.editionId);
   }
 
   return {
-    request: (editionId: EditionId, title: string) =>
-      setTarget({ editionId, title }),
+    request(editionId: EditionId, title: string) {
+      if (locked.current || target) return;
+      if (confirmDelete === "false") void move({ editionId, title });
+      else {
+        setSkip(false);
+        setTarget({ editionId, title });
+      }
+    },
     dialog: target && (
       <ConfirmDialog
         title="移到回收站"
-        message={`将把「${target.title}」移到 Windows 回收站，之后可在回收站中还原。`}
+        message={
+          <>
+            <p>
+              将把「{target.title}」移到 Windows 回收站，之后可在回收站中还原。
+            </p>
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={skip}
+                onChange={(event) => setSkip(event.target.checked)}
+              />{" "}
+              不再询问（可在设置中重新开启）
+            </label>
+          </>
+        }
         action="移到回收站"
         busy={busy}
         onCancel={() => setTarget(undefined)}
-        onConfirm={() => void confirm()}
+        onConfirm={() => {
+          if (skip) setConfirmDelete("false");
+          void move(target);
+        }}
       />
     ),
   };

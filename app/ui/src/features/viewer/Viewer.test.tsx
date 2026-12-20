@@ -865,6 +865,68 @@ test("进度条有焦点时保留方向键，F11 和 Esc 仍可用", async () =>
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+test("全屏按钮与 F11 进入后双击标题退出，中键阻止自动滚屏且仅切换一次", async () => {
+  const { invoke, container } = await open();
+  const title = container.querySelector(".viewer-toolbar h2")!;
+  for (const enter of [
+    () => fireEvent.click(button("全屏")),
+    () => press("F11"),
+  ]) {
+    await act(async () => {
+      enter();
+    });
+    fireEvent.doubleClick(button("退出全屏"));
+    expect(button("退出全屏")).toBeTruthy();
+    await act(async () => {
+      fireEvent.doubleClick(title);
+    });
+    expect(invoke).toHaveBeenCalledWith("window_set_fullscreen", {
+      args: { fullscreen: false },
+    });
+    expect(button("全屏")).toBeTruthy();
+  }
+  for (const label of ["退出全屏", "全屏"]) {
+    await act(async () => {
+      expect(fireEvent.mouseDown(viewport(), { button: 1 })).toBe(false);
+      fireEvent(
+        viewport(),
+        new MouseEvent("auxclick", { button: 1, bubbles: true }),
+      );
+    });
+    expect(button(label)).toBeTruthy();
+  }
+});
+
+test("混合分辨率双页等比等高，原始大小清除归一化，手动缩放恢复", async () => {
+  writeUiPref("reader.spread", "double");
+  await open();
+  const images = viewport().querySelectorAll("img");
+  expect(images).toHaveLength(2);
+  images.forEach((image, i) =>
+    Object.defineProperties(image, {
+      naturalWidth: { value: i ? 600 : 2400 },
+      naturalHeight: { value: i ? 900 : 3600 },
+    }),
+  );
+  fireEvent.load(images[1]);
+  const sizes = () =>
+    Array.from(images, (image) => [image.style.width, image.style.height]);
+  const aligned = [
+    ["2400px", "3600px"],
+    ["2400px", "3600px"],
+  ];
+  expect(sizes()).toEqual(aligned);
+  press("f");
+  expect(sizes()).toEqual(aligned);
+  press("f");
+  expect(sizes()).toEqual([
+    ["", ""],
+    ["", ""],
+  ]);
+  fireEvent.click(button("放大"));
+  expect(sizes()).toEqual(aligned);
+});
+
 test("F11 调用全屏，第一次 Esc 退出全屏，第二次 Esc 才关闭", async () => {
   const { invoke, onClose, container } = await open();
   await act(async () => press("F11"));

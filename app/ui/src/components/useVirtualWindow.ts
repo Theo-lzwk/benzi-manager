@@ -96,6 +96,28 @@ export function useVirtualWindow(
     layout,
     sizes: new Map<number, number>(),
   });
+  if (measured.layout !== layout) {
+    const old = measured.layout;
+    const sizes = new Map<number, number>();
+    if (
+      dynamicItems &&
+      old.dynamicItems &&
+      old.columns === columns &&
+      old.columnWidth === columnWidth &&
+      old.lineHeight === lineHeight
+    ) {
+      let common = 0;
+      while (
+        common < dynamicItems.length &&
+        dynamicItems[common] === old.dynamicItems[common]
+      )
+        common++;
+      const changedRow = Math.floor(common / columns);
+      for (const [row, size] of measured.sizes)
+        if (row < changedRow) sizes.set(row, size);
+    }
+    setMeasured({ layout, sizes });
+  }
   const offsets = useMemo(() => {
     if (!dynamicItems || measured.layout !== layout) return;
     const positions = new Float64Array(rows + 1);
@@ -111,10 +133,11 @@ export function useVirtualWindow(
   const measureRows = useCallback(
     (sizes: Map<number, number>) => {
       setMeasured((old) => {
-        const current = old.layout === layout ? old.sizes : undefined;
-        if ([...sizes].every(([row, size]) => current?.get(row) === size))
+        if (old.layout !== layout) return old;
+        const current = old.sizes;
+        if ([...sizes].every(([row, size]) => current.get(row) === size))
           return old;
-        return { layout, sizes: new Map([...(current ?? []), ...sizes]) };
+        return { layout, sizes: new Map([...current, ...sizes]) };
       });
     },
     [layout],
@@ -146,12 +169,27 @@ export function useVirtualWindow(
   const start = (firstRow - before) * columns;
   const end = Math.min(count, (endRow + after) * columns);
 
-  function reveal(index: number) {
+  function reveal(index: number, trailingGap = 0) {
     const row = Math.floor(index / columns);
     const startY = rowTop(row);
     const node = ref.current;
     if (!node) return;
     const bottomAligned = rowTop(row + 1) - viewport.height;
+    // 卡片已完整露出时，无需为了行间留白而移动。需要下滚时尽量保留留白。
+    if (
+      trailingGap &&
+      startY >= node.scrollTop &&
+      bottomAligned - trailingGap <= node.scrollTop
+    )
+      return;
+    if (
+      trailingGap &&
+      bottomAligned > startY &&
+      bottomAligned - trailingGap <= startY
+    ) {
+      setTop(startY);
+      return;
+    }
     // 行比视口高时，首尾对齐之间的滚动位置都能铺满视口。
     const minTop = Math.min(startY, bottomAligned);
     const maxTop = Math.max(startY, bottomAligned);
@@ -171,6 +209,7 @@ export function useVirtualWindow(
     rowTop,
     measureRows: dynamicItems ? measureRows : undefined,
     height,
+    viewportHeight: viewport.height,
     top: viewport.top,
     start,
     end,

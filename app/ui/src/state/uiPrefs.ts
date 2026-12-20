@@ -10,6 +10,7 @@ export const uiPrefValues = {
   surfaceStyle: ["acrylic", "mica", "gradient", "solid"],
   "sidebar.collapsed": ["false", "true"],
   coverFit: ["crop", "contain"],
+  "edition.confirmDelete": ["true", "false"],
   "ads.confirmDelete": ["true", "false"],
   "duplicates.confirmDelete": ["true", "false"],
   "duplicates.size": ["medium", "small", "large"],

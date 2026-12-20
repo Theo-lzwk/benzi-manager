@@ -23,6 +23,7 @@ export function ReaderViewport({
   ready,
   zoom,
   rotate,
+  onToggleFullscreen,
   onZoom,
   move,
   children,
@@ -34,6 +35,7 @@ export function ReaderViewport({
   ready: boolean;
   zoom?: number;
   rotate: number;
+  onToggleFullscreen?: () => void;
   onZoom: (step: number) => void;
   move: (direction: -1 | 1) => void;
   children: ReactNode;
@@ -107,6 +109,25 @@ export function ReaderViewport({
         aria-label="阅读页面"
         tabIndex={0}
         ref={stage}
+        onLoadCapture={() => {
+          if (stage.current) layoutSpread(stage.current, rotate, fit, zoom);
+        }}
+        onMouseDown={(event) => {
+          if (
+            event.button !== 1 ||
+            (event.target instanceof Element &&
+              event.target.closest(
+                "button, input, select, textarea, a, [role='menu'], .viewer-popover",
+              ))
+          )
+            return;
+          event.preventDefault();
+          if (
+            ready &&
+            !document.querySelector("dialog[open] dialog[open], .context-menu")
+          )
+            onToggleFullscreen?.();
+        }}
         onClick={(event) => {
           if (
             !ready ||
@@ -169,6 +190,20 @@ function layoutSpread(
   const spread = el.querySelector<HTMLElement>(".viewer-spread");
   const frame = spread?.parentElement;
   if (!spread || !frame) return;
+  const images = Array.from(spread.querySelectorAll("img"));
+  const normalize =
+    images.length === 2 &&
+    (fit !== "original" || !!zoom) &&
+    images.every((image) => image.naturalWidth > 0 && image.naturalHeight > 0);
+  const target = normalize
+    ? Math.max(...images.map((image) => image.naturalHeight))
+    : 0;
+  for (const image of images) {
+    image.style.width = target
+      ? (image.naturalWidth * target) / image.naturalHeight + "px"
+      : "";
+    image.style.height = target ? target + "px" : "";
+  }
   const width = spread.offsetWidth,
     height = spread.offsetHeight;
   if (!width || !height || !el.clientWidth || !el.clientHeight) return;
