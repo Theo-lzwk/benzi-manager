@@ -527,7 +527,7 @@ test("摘要半心评分、失败回滚并再次点击清除", async () => {
     args: { workId: 1, rating: 7 },
   });
   expect(drawer.getByLabelText("当前评分").textContent).toBe("7 / 10");
-  await waitFor(() => expect(tileRating()).toBe("♥ 7"));
+  await waitFor(() => expect(tileRating()).toBe("7"));
   vi.spyOn(commands, "workSetRating").mockRejectedValueOnce({
     code: "invalid_argument",
     message: "评分保存失败",
@@ -538,14 +538,14 @@ test("摘要半心评分、失败回滚并再次点击清除", async () => {
   expect(drawer.getByLabelText("当前评分").textContent).toBe("未评分");
   await screen.findByText("评分保存失败");
   expect(drawer.getByLabelText("当前评分").textContent).toBe("7 / 10");
-  expect(tileRating()).toBe("♥ 7");
+  expect(tileRating()).toBe("7");
   click();
   await ready();
   expect(invoke).toHaveBeenCalledWith("work_set_rating", {
     args: { workId: 1, rating: null },
   });
   expect(drawer.getByLabelText("当前评分").textContent).toBe("未评分");
-  await waitFor(() => expect(tileRating()).toBeUndefined());
+  await waitFor(() => expect(tileRating()).toBe(""));
 });
 
 test("详情联想、加入系列、回车改卷号、失焦清空和移出", async () => {

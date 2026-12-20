@@ -641,7 +641,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     return (
       <button
         type="button"
-        title={id === "library" ? "双击回到顶部" : label}
+        title={id === "library" && !collapsed ? "双击回到顶部" : label}
         onDoubleClick={
           id === "library"
             ? () => {
