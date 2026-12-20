@@ -85,7 +85,14 @@ test("多选按钮切换勾选，取消或 Esc 退出", async () => {
   expect(mode.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(mode);
   fireEvent.click(tile);
-  fireEvent.click(screen.getByText("取消选择"));
+  fireEvent.click(screen.getByText("取消"));
+  fireEvent.click(tile, { ctrlKey: true });
+  expect(mode.getAttribute("aria-pressed")).toBe("true");
+  expect(tile.querySelector(".selection-check")).toBeTruthy();
+  for (const text of ["归入系列", "加 Tag", "移除 Tag", "评分", "取消"]) {
+    expect(screen.getByText(text).querySelector("svg")).toBeTruthy();
+  }
+  fireEvent.click(mode);
   expect(mode.getAttribute("aria-pressed")).toBe("false");
 });
 test.each(["封面墙", "文字列表"])(
@@ -137,7 +144,9 @@ test("卡片快捷评分独立于打开操作，键盘半分、清除与滚动�
       name: "快捷评分",
     });
   expect(trigger().title).toBe("快捷评分");
-  expect(trigger().querySelector("path")?.getAttribute("fill")).toBe("none");
+  expect(trigger().querySelector("path")?.getAttribute("fill")).toBe(
+    "currentColor",
+  );
   expect(trigger().querySelector("linearGradient")).toBeNull();
   fireEvent.click(trigger());
   fireEvent.doubleClick(trigger());
@@ -1738,4 +1747,17 @@ test("侧栏只保留最近二十次跳转，后退后新跳转清空前进记�
   fireEvent.mouseDown(window, { button: 4 });
   expect(settings.getAttribute("aria-current")).toBe("page");
   await screen.findByRole("heading", { name: "日志" });
+});
+
+test("显示选项可切换仅显示标题", async () => {
+  const { grid } = await library();
+  const tile = grid.querySelector("#work-2")!;
+  expect(tile.querySelector(".tile-meta")).toBeTruthy();
+  fireEvent.click(screen.getByTitle("显示选项"));
+  const toggle = screen.getByRole("switch", { name: "仅显示标题" });
+  fireEvent.click(toggle);
+  expect(tile.querySelector(".tile-meta")).toBeNull();
+  expect(tile.querySelector(".tile-title")).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(tile.querySelector(".tile-meta")).toBeTruthy();
 });

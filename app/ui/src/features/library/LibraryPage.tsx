@@ -69,7 +69,7 @@ const emptyIds: WorkId[] = [];
 const noSelection = new Set<WorkId>();
 const skipQuery = () => undefined;
 
-type Quick = { card: WorkCard; trigger: HTMLButtonElement };
+export type Quick = { card: WorkCard; trigger: HTMLButtonElement };
 type QuickActions = { active?: WorkId; show: (next: Quick) => void };
 
 function RatingCaption({
@@ -106,7 +106,7 @@ function RatingCaption({
   );
 }
 
-function QuickRating({
+export function QuickRating({
   quick,
   close,
   saved,
@@ -213,6 +213,7 @@ export const Tile = memo(function Tile({
   store: LibraryStore;
   preview?: PreviewCover;
 }) {
+  const [titleOnly] = useUiPref("display.titleOnly");
   if (!card)
     return (
       <div
@@ -227,13 +228,15 @@ export const Tile = memo(function Tile({
         <span className="tile-title" title={card.title}>
           <GlossTitle text={card.title} />
         </span>
-        <span className="tile-meta">
-          <span>
-            {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
-            {card.pageCount} 页
+        {titleOnly !== "true" && (
+          <span className="tile-meta">
+            <span>
+              {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
+              {card.pageCount} 页
+            </span>
+            <RatingCaption card={card} actions={actions} />
           </span>
-          <RatingCaption card={card} actions={actions} />
-        </span>
+        )}
       </div>
     </>
   );
@@ -434,6 +437,7 @@ export function LibraryPage({
       return;
     }
     if (!currentResults) return;
+    setSelectMode(true);
     setSelection((current) => {
       const start =
         current.anchor === undefined ? -1 : ids.indexOf(current.anchor);
@@ -473,6 +477,7 @@ export function LibraryPage({
     ) {
       cancelClick();
       if (currentResults) {
+        setSelectMode(true);
         setSelection({
           resultIds: ids,
           selected: new Set(ids),

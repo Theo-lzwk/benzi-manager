@@ -1,7 +1,6 @@
 import { useId, useState, type KeyboardEvent, type MouseEvent } from "react";
 
-const heartPath =
-  "M12 21C10 19.4 1.5 13.6 1.5 7.9C1.5 2.1 8.5 0.8 12 5.7C15.5 0.8 22.5 2.1 22.5 7.9C22.5 13.6 14 19.4 12 21Z";
+import { materialIconPaths } from "./materialIcons";
 
 export function heartScore(event: MouseEvent<HTMLElement>, index: number) {
   const { left, width } = event.currentTarget.getBoundingClientRect();
@@ -35,19 +34,11 @@ export function Heart({
           <rect width={fill * 24} height="24" />
         </clipPath>
       </defs>
-      <path
-        d={heartPath}
-        fill="none"
-        stroke="currentColor"
-        strokeOpacity=".68"
-        strokeWidth="1.65"
-      />
+      <path d={materialIconPaths.heart} fill="currentColor" opacity=".68" />
       {fill > 0 && (
         <path
-          d={heartPath}
+          d={materialIconPaths.heartFilled}
           fill="var(--heart)"
-          strokeWidth="1.65"
-          stroke="var(--heart)"
           opacity={preview ? 0.6 : undefined}
           clipPath={"url(#" + mask + ")"}
         />

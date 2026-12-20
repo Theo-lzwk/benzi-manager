@@ -207,6 +207,41 @@ fn remote_lifecycle_and_port_conflict() {
         assert!(result.status.running);
         assert_eq!(result.status.active_sessions, u32::from(!revoke));
     }
+    let off: RemoteSettingsResult = call(
+        &window,
+        "remote_settings_set",
+        json!({"args":{"enabled":false,"guestEnabled":true,"bindMode":"loopback","port":addr.port(),"externalUrl":null,"trustProxy":false,"serverName":"测试","newPassword":null,"revokeSessionsOnPasswordChange":false}}),
+    );
+    assert!(!off.status.running && off.status.guest_enabled == Some(true));
+    let fresh: RemoteSettingsResult = call(
+        &window,
+        "remote_pin_regenerate",
+        json!({"args":{"role":"reader","revokeSessions":false}}),
+    );
+    assert!(fresh.generated_pin.is_some());
+    #[cfg(windows)]
+    {
+        let shown: RemotePinResult = call(
+            &window,
+            "remote_pin_reveal",
+            json!({"args":{"role":"reader"}}),
+        );
+        let config = service.db.read(benzi_core::db::repo::remote::get).unwrap();
+        if config.guest_pin_protected.is_some() {
+            assert_eq!(shown.pin, fresh.generated_pin);
+        } else {
+            assert!(benzi_platform::protect_secret("probe").is_err());
+            assert!(shown.pin.is_none());
+        }
+        assert_eq!(
+            fail(
+                &window,
+                "remote_settings_set",
+                json!({"args":{"enabled":false,"guestEnabled":true,"bindMode":"loopback","port":addr.port(),"externalUrl":null,"trustProxy":false,"serverName":"测试","newPassword":fresh.generated_pin,"revokeSessionsOnPasswordChange":false}})
+            ),
+            ErrorCode::InvalidArgument
+        );
+    }
     drop(service);
     let sessions: Vec<RemoteSessionDto> = call(&window, "remote_sessions_list", json!({}));
     assert!(sessions.is_empty());
@@ -248,6 +283,7 @@ fn invokes_every_command_through_the_registered_handler() {
                 json!({"args":{"enabled":false,"bindMode":"loopback","port":18420,"externalUrl":null,"trustProxy":false,"serverName":"Test","newPassword":null,"revokeSessionsOnPasswordChange":true}})
             }
             Some(args) if args == "RemoteRevokeArgs" => json!({"args":{"sessionId":null}}),
+            Some(args) if args == "RemotePinRevealArgs" => json!({"args":{"role":"admin"}}),
             Some(args) if args == "RemotePinRegenerateArgs" => {
                 json!({"args":{"revokeSessions":true}})
             }

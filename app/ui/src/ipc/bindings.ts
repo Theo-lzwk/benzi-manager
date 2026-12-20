@@ -125,7 +125,7 @@ export type HistoryCursor = { endedAt: number, id: number, };
 
 export type HistoryDeleteArgs = { sessionIds: number[], };
 
-export type HistoryEntry = { sessionId: number, editionId: EditionId, workId: WorkId, title: string, coverRev: string | null, startedAt: number, endedAt: number, startPage: number, endPage: number, maxPage: number, pageCount: number, pagesTurned: number, available: boolean, unavailable?: HistoryUnavailable | null, };
+export type HistoryEntry = { sessionId: number, sessionCount?: number, editionId: EditionId, workId: WorkId, title: string, coverRev: string | null, startedAt: number, endedAt: number, startPage: number, endPage: number, maxPage: number, pageCount: number, pagesTurned: number, available: boolean, unavailable?: HistoryUnavailable | null, };
 
 export type HistoryPage = { entries: Array<HistoryEntry>, next: HistoryCursor | null, };
 
@@ -233,19 +233,25 @@ export type RemoteAddressKind = "lan" | "tailscale" | "external" | "loopback" | 
 
 export type RemoteBindMode = "lan" | "loopback";
 
-export type RemotePairingArgs = { baseUrl: string, forceRefresh?: boolean, };
+export type RemotePairingArgs = { role?: RemoteRole, baseUrl: string, forceRefresh?: boolean, };
 
 export type RemotePairingDto = { pairUrl: string, expiresAt: number, ttlSecs: number, qr: QrMatrixDto, };
 
-export type RemotePinRegenerateArgs = { revokeSessions: boolean, };
+export type RemotePinRegenerateArgs = { role?: RemoteRole, revokeSessions: boolean, };
+
+export type RemotePinResult = { pin: string | null, };
+
+export type RemotePinRevealArgs = { role: RemoteRole, };
 
 export type RemoteRevokeArgs = { sessionId: number | null, };
 
-export type RemoteServerStatus = { running: boolean, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, hasPassword: boolean, activeSessions: number, addresses: Array<RemoteAddressCandidate>, lastError: string | null, };
+export type RemoteRole = "admin" | "reader";
 
-export type RemoteSessionDto = { id: number, deviceName: string, userAgent: string, createdAt: number, lastSeenAt: number, expiresAt: number, };
+export type RemoteServerStatus = { guestEnabled?: boolean, running: boolean, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, hasPassword: boolean, activeSessions: number, addresses: Array<RemoteAddressCandidate>, lastError: string | null, };
 
-export type RemoteSettingsArgs = { enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, newPassword: string | null, revokeSessionsOnPasswordChange: boolean, };
+export type RemoteSessionDto = { role: RemoteRole, id: number, deviceName: string, userAgent: string, createdAt: number, lastSeenAt: number, expiresAt: number, };
+
+export type RemoteSettingsArgs = { guestEnabled?: boolean, guestPassword?: string, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, newPassword: string | null, revokeSessionsOnPasswordChange: boolean, };
 
 export type RemoteSettingsResult = { status: RemoteServerStatus, generatedPin: string | null, };
 
@@ -562,6 +568,7 @@ export const commands = {
   backupPreferences: (args: UiPreferences): Promise<null> => call("backup_preferences", { args }),
   remoteStatus: (): Promise<RemoteServerStatus> => call("remote_status"),
   remoteSettingsSet: (args: RemoteSettingsArgs): Promise<RemoteSettingsResult> => call("remote_settings_set", { args }),
+  remotePinReveal: (args: RemotePinRevealArgs): Promise<RemotePinResult> => call("remote_pin_reveal", { args }),
   remotePinRegenerate: (args: RemotePinRegenerateArgs): Promise<RemoteSettingsResult> => call("remote_pin_regenerate", { args }),
   remotePairingCreate: (args: RemotePairingArgs): Promise<RemotePairingDto> => call("remote_pairing_create", { args }),
   remoteSessionsList: (): Promise<Array<RemoteSessionDto>> => call("remote_sessions_list"),

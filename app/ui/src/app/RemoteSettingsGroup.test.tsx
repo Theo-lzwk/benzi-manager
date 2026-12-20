@@ -66,6 +66,7 @@ test("首次启用显示 PIN，保存外部地址与密码，刷新配对并停�
     expect(pair).toHaveBeenLastCalledWith({
       baseUrl: "https://example.invalid",
       forceRefresh: false,
+      role: "admin",
     }),
   );
   const calls = pair.mock.calls.length;
@@ -133,6 +134,7 @@ test("单台与全部注销", async () => {
   vi.spyOn(commands, "remoteSessionsList").mockResolvedValue([
     {
       id: 3,
+      role: "admin",
       deviceName: "手机",
       userAgent: "",
       lastSeenAt: 1,
@@ -153,4 +155,54 @@ test("单台与全部注销", async () => {
     [{ sessionId: 3 }],
     [{ sessionId: null }],
   ]);
+});
+
+test("停服可刷新、隐藏和重新查看管理员 PIN", async () => {
+  await mount();
+  const reveal = vi
+    .spyOn(commands, "remotePinReveal")
+    .mockResolvedValue({ pin: "654321" });
+  vi.spyOn(commands, "remotePinRegenerate").mockImplementation(async () => ({
+    status: await commands.remoteStatus(),
+    generatedPin: "654321",
+  }));
+  fireEvent.click(screen.getByText("随机刷新 6 位 PIN"));
+  await screen.findByText("654321");
+  fireEvent.click(screen.getByTitle("隐藏当前 PIN"));
+  expect(screen.queryByText("654321")).toBeNull();
+  fireEvent.click(screen.getByTitle("查看当前 PIN"));
+  await screen.findByText("654321");
+  expect(reveal).toHaveBeenCalledWith({ role: "admin" });
+});
+
+test("访客开关与访客配对、刷新相互独立", async () => {
+  const toggle = await mount();
+  fireEvent.click(toggle);
+  await screen.findByRole("img");
+  const pair = vi.spyOn(commands, "remotePairingCreate");
+  const status = { ...(await commands.remoteStatus()), guestEnabled: true };
+  vi.spyOn(commands, "remoteStatus").mockResolvedValue(status);
+  vi.spyOn(commands, "remoteSettingsSet").mockResolvedValue({
+    status,
+    generatedPin: null,
+  });
+  fireEvent.click(screen.getByRole("switch", { name: "只读访客访问" }));
+  await screen.findByLabelText("配对角色");
+  await screen.findByRole("img");
+  fireEvent.change(screen.getByLabelText("配对角色"), {
+    target: { value: "reader" },
+  });
+  expect((screen.getByLabelText("配对角色") as HTMLSelectElement).value).toBe(
+    "reader",
+  );
+  await waitFor(() => expect(pair.mock.calls.at(-1)?.[0].role).toBe("reader"));
+  const refresh = vi
+    .spyOn(commands, "remotePinRegenerate")
+    .mockResolvedValue({ status, generatedPin: "987654" });
+  fireEvent.click(screen.getByText("刷新访客 PIN"));
+  await screen.findByText("987654");
+  expect(refresh).toHaveBeenCalledWith({
+    role: "reader",
+    revokeSessions: true,
+  });
 });

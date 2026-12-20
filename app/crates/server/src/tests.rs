@@ -48,6 +48,10 @@ impl ServerBackend for Host {
     fn root_mount(&self, _: &EditionSource) -> Result<PathBuf, ErrorCode> {
         Ok(self.dir.path().into())
     }
+    fn trash_works(&self, ids: &[WorkId]) -> Result<(usize, usize), ErrorCode> {
+        assert_eq!(ids, &[WorkId(1)]);
+        Ok((1, 0))
+    }
     fn notify_work_updated(&self, id: WorkId) {
         assert_eq!(id.0, 1);
         self.updated.fetch_add(1, Ordering::Relaxed);
@@ -191,7 +195,7 @@ impl Client {
     }
 }
 fn pair(a: &App) -> String {
-    let p = network::create(a, "http://127.0.0.1:18420", true).unwrap();
+    let p = network::create(a, "http://127.0.0.1:18420", true, false).unwrap();
     assert_eq!(p.qr.modules.len(), (p.qr.size * p.qr.size) as usize);
     assert!((now() + 295000..=now() + 300000).contains(&p.expires_at));
     p.url
@@ -208,8 +212,8 @@ async fn same_device_pair_and_login() {
     let (_, app) = setup();
     let mut c = Client::new(&app);
     let base = "http://127.0.0.1:18420";
-    let first = network::create(&app, base, false).unwrap();
-    let reused = network::create(&app, base, false).unwrap();
+    let first = network::create(&app, base, false, false).unwrap();
+    let reused = network::create(&app, base, false, false).unwrap();
     assert_eq!(
         (first.url, first.expires_at),
         (reused.url.clone(), reused.expires_at)
@@ -221,7 +225,7 @@ async fn same_device_pair_and_login() {
         .unwrap()
         .pairing
         .expires_at = now() + 15_000;
-    let renewed = network::create(&app, base, false).unwrap();
+    let renewed = network::create(&app, base, false, false).unwrap();
     assert_ne!(renewed.url, reused.url);
     let code = pair(&app);
     let data = c
@@ -285,7 +289,7 @@ async fn authentication() {
     ] {
         c.api(method, path, Value::Null, 401).await;
     }
-    assert!(network::create(&app, "https://bad.invalid", false).is_err());
+    assert!(network::create(&app, "https://bad.invalid", false, false).is_err());
     let old = pair(&app);
     let fresh = pair(&app);
     c.api("POST", "auth/pair", json!({"pairToken":old}), 401)
@@ -701,6 +705,114 @@ async fn assets_and_traversal() {
                 h["cache-control"].to_str().unwrap().contains("immutable"),
                 path.ends_with(".js")
             )
+        }
+    }
+}
+
+#[tokio::test]
+async fn remote_roles_and_management() {
+    let (host, mut app) = setup();
+    let base = "http://127.0.0.1:18420";
+    assert!(network::create(&app, base, false, true).is_err());
+    Arc::get_mut(&mut app).unwrap().cfg.guest_password_hash =
+        Some(hash_password("654321").unwrap());
+    {
+        let c = Client::new(&app);
+        c.api("POST", "auth/login", json!({"password":"654321"}), 401)
+            .await;
+        c.api("GET", "library/series", Value::Null, 401).await;
+        for op in ["series", "trash"] {
+            c.api(
+                "POST",
+                &format!("works/{op}"),
+                json!({"workIds":[1],"name":"示例"}),
+                401,
+            )
+            .await;
+        }
+    }
+    Arc::get_mut(&mut app).unwrap().cfg.guest_enabled = true;
+    let mut c = Client::new(&app);
+    let pair = network::create(&app, base, false, true).unwrap();
+    let token = pair
+        .url
+        .split("pair=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let result = c
+        .api("POST", "auth/pair", json!({"pairToken":token}), 200)
+        .await;
+    assert_eq!(result["role"], "reader");
+    assert_eq!(result["userId"], 1);
+    c.token = result["token"].as_str().unwrap().to_owned();
+    assert_eq!(c.get("auth/me").await["role"], "reader");
+    c.get("library/series?q=&limit=20").await;
+    let detail = c.get("works/1").await;
+    assert_eq!(detail["addedAt"], 1);
+    assert!(detail.get("lastReadAt").unwrap().is_null());
+    host.db.write(|tx|{
+tx.execute_batch("INSERT INTO reading_sessions(edition_id,started_at,ended_at,start_page,end_page,max_page,page_count)
+VALUES(1,0,12000,0,2,2,8),(1,16000,28000,2,5,5,8);
+INSERT INTO progress(edition_id,page,page_count,updated_at) VALUES(1,5,8,28000);")?;
+Ok(())
+}).unwrap();
+    assert_eq!(c.get("works/1").await["lastReadAt"], 28000);
+    let history = c.get("library/history?limit=1").await;
+    assert!(history["next"].is_null());
+    assert_eq!(history["entries"][0]["sessionCount"], 2);
+    assert_eq!(history["entries"][0]["endPage"], 5);
+    assert_eq!(history["entries"][0]["pageCount"], 8);
+    assert_eq!(history["entries"][0]["endedAt"], 28000);
+    for (password, role) in [("654321", "reader"), ("123456", "admin")] {
+        let result = c
+            .api("POST", "auth/login", json!({"password":password}), 200)
+            .await;
+        assert_eq!(result["role"], role);
+        assert_eq!(result["userId"], 1);
+        c.token = result["token"].as_str().unwrap().into();
+        assert_eq!(c.get("auth/me").await["role"], role);
+        let body = json!({"workIds":[1],"name":"示例"});
+        if role == "reader" {
+            for op in ["series", "trash"] {
+                assert_eq!(
+                    c.api("POST", &format!("works/{op}"), body.clone(), 403)
+                        .await["error"]["code"],
+                    "forbidden"
+                );
+            }
+        } else {
+            assert_eq!(
+                c.api("POST", "works/series", body, 200).await["assigned"],
+                1
+            );
+            assert_eq!(c.get("library/series").await["items"][0]["workCount"], 1);
+            assert_eq!(host.updated.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                c.api("POST", "works/trash", json!({"workIds":[1,1]}), 200)
+                    .await,
+                json!({"trashed":1,"failed":0})
+            );
+            c.api(
+                "POST",
+                "works/series",
+                json!({"workIds":[1],"name":" ".repeat(20)}),
+                400,
+            )
+            .await;
+            c.api(
+                "POST",
+                "works/series",
+                json!({"workIds":[1],"name":"a".repeat(129)}),
+                400,
+            )
+            .await;
+            c.api("POST", "works/trash", json!({"workIds":vec![1;101]}), 400)
+                .await;
+            c.api("POST", "works/trash", json!({"workIds":[]}), 400)
+                .await;
         }
     }
 }

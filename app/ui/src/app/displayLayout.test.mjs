@@ -11,10 +11,10 @@ const viewerStyles = loadCss(
 
 test("开关仅移动滑块，减少动态效果时关闭过渡", () => {
   expect(styles).toMatch(
-    /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*transform: translateX\(16px\)/,
+    /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*transform: translateX\(14px\)/,
   );
   expect(styles).toMatch(
-    /\.settings-switch-track \{[^}]*width: 40px;[^}]*padding: 2px 3px/,
+    /\.settings-switch-track \{[^}]*width: 34px;[^}]*height: 14px/,
   );
   expect(styles).toMatch(
     /\.settings-switch:hover:enabled \{\s*background: transparent/,
@@ -48,15 +48,13 @@ test("深浅主题的单选、复选与开关共用强调色，开启时圆钮�
           accent,
         );
       }
-      expect(
-        getComputedStyle(group.querySelector("span")).backgroundColor,
-      ).toBe(accent);
+      expect(styles).toContain("var(--accent) 48%");
     }
     expect(styles).toMatch(
-      /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*background: #fff/,
+      /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*background: var\(--accent\)/,
     );
     expect(styles).toMatch(
-      /\.settings-switch-track::before \{[^}]*background: var\(--text-dim\)/,
+      /\.settings-switch-track::before \{[^}]*background: #fff/,
     );
   } finally {
     delete document.documentElement.dataset.theme;

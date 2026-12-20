@@ -74,7 +74,12 @@ test("页数优先，同组按标题相似度", () => {
 });
 test("批量暂停，逐项跳过和全部跳过后仍复用保存的画廊", async () => {
   const calls = setup(true);
-  await click("在线查找标签");
+  expect(
+    (await screen.findByText("在线查找")).querySelector(
+      '[data-icon="onlineLookup"]',
+    ),
+  ).toBeTruthy();
+  await click("在线查找");
   await screen.findByText("跳过");
   expect(calls).toHaveLength(1);
   await click("跳过");
@@ -85,7 +90,7 @@ test("批量暂停，逐项跳过和全部跳过后仍复用保存的画廊", as
 });
 test("取消后停止队列", async () => {
   const calls = setup(true);
-  await click("在线查找标签");
+  await click("在线查找");
   await screen.findByText("跳过");
   await click("取消");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -491,7 +496,7 @@ test("批量手选多个画廊，确认后继续下一项", async () => {
     candidate,
     { ...candidate, gid: 4000000002, title: "合成乙", pages: 14 },
   ]);
-  await click("在线查找标签");
+  await click("在线查找");
   await click("按标题搜索");
   await click("搜索");
   const radios = await screen.findAllByRole("radio");
@@ -508,7 +513,7 @@ test.each([true, "451"] as const)(
   "批量搜索失败可改贴链接 %s",
   async (failed) => {
     const calls = setup(true, failed);
-    await click("在线查找标签");
+    await click("在线查找");
     await click("按标题搜索");
     await click("搜索");
     await screen.findByText(failed === "451" ? /HTTP 451/ : /搜索失败/);

@@ -8,6 +8,8 @@ use thiserror::Error;
 mod win;
 
 pub mod recycle;
+mod secret;
+pub use secret::{protect_secret, unprotect_secret};
 
 #[cfg(windows)]
 mod caption;

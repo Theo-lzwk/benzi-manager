@@ -52,7 +52,8 @@ pub fn hash_password(password: &str) -> Result<String, ServerError> {
         STANDARD.encode(derive(password, &salt))
     ))
 }
-fn verify(hash: &str, password: &str) -> bool {
+/// 用于本机设置时校验两种角色的口令是否重复。
+pub fn verify(hash: &str, password: &str) -> bool {
     let Some((a, b)) = hash
         .strip_prefix("pbkdf2$sha256$100000$")
         .and_then(|h| h.split_once('$'))
@@ -132,6 +133,9 @@ pub(super) fn session(app: &App, h: &HeaderMap) -> Result<remote::Session, ApiEr
     let mut s = db
         .read(|c| remote::lookup(c, digest(token), t))?
         .ok_or(ApiError::Unauthorized)?;
+    if s.role == "reader" && !app.cfg.guest_enabled {
+        return Err(ApiError::Unauthorized);
+    }
     if t - s.last_seen_at >= 300000 {
         db.write(move |tx| remote::touch(tx, s.id, t))?;
         s.expires_at = t + remote::TTL
@@ -162,8 +166,10 @@ pub(super) fn login(
     } else {
         None
     };
+    let mut reader = false;
     let valid = if let Some(slot) = pairing.as_mut() {
         let supplied = data["pairToken"].as_str().unwrap_or_default();
+        reader = slot.as_ref().is_some_and(|p| p.reader);
         let good = slot.as_ref().is_some_and(|p| {
             p.pairing.expires_at > now()
                 && bool::from(p.token.as_bytes().ct_eq(supplied.as_bytes()))
@@ -173,10 +179,21 @@ pub(super) fn login(
         }
         good
     } else {
-        verify(
+        let password = data["password"].as_str().unwrap_or_default();
+        if verify(
             app.cfg.password_hash.as_deref().unwrap_or_default(),
-            data["password"].as_str().unwrap_or_default(),
-        )
+            password,
+        ) {
+            true
+        } else {
+            reader = app.cfg.guest_enabled
+                && app
+                    .cfg
+                    .guest_password_hash
+                    .as_deref()
+                    .is_some_and(|hash| verify(hash, password));
+            reader
+        }
     };
     if !valid {
         limits.check(ip, now(), true)?;
@@ -206,7 +223,15 @@ pub(super) fn login(
         if state.closing.load(std::sync::atomic::Ordering::Acquire) {
             return Err(benzi_core::error::DbError::InvalidArgument("remote"));
         }
-        remote::create_session(tx, hash, &name, &agent, device_id.as_deref(), now())
+        remote::create_role_session(
+            tx,
+            hash,
+            &name,
+            &agent,
+            device_id.as_deref(),
+            now(),
+            if reader { "reader" } else { "admin" },
+        )
     })?;
     if let Some(slot) = pairing.as_mut() {
         **slot = None;
@@ -226,7 +251,7 @@ pub(super) fn login(
         [(header::SET_COOKIE, cookie)],
         output(json!({
         "token": token,
-        "sessionId": s.id,
+        "sessionId": s.id,"role":s.role,"userId":s.user_id,
         "expiresAt": s.expires_at,
         "deviceName": s.device_name,
         "serverId": app.uuid,

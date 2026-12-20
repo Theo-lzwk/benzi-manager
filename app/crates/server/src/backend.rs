@@ -27,4 +27,8 @@ pub trait ServerBackend: Send + Sync + 'static {
     fn notify_work_updated(&self, id: WorkId);
     /// 通知收藏变化。
     fn notify_favorites_changed(&self);
+    /// 移入系统回收站，返回成功和失败数。
+    fn trash_works(&self, _work_ids: &[WorkId]) -> Result<(usize, usize), ErrorCode> {
+        Err(ErrorCode::Internal)
+    }
 }

@@ -7,6 +7,7 @@ import {
   toIpcError,
   type LibraryQuery,
   type SmartCollection,
+  type SeriesDto,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import { useSidebarGroup, useUiPref } from "../../state/uiPrefs";
@@ -29,6 +30,8 @@ export function useCollections(
   jump: () => void,
 ) {
   const [expanded, toggle] = useSidebarGroup("collections");
+  const [seriesOpen, toggleSeries] = useSidebarGroup("series");
+  const [series, setSeries] = useState<SeriesDto[]>([]);
   const [sidebar] = useUiPref("sidebar.collapsed");
   const collapsed = sidebar === "true";
   const open = collapsed || expanded;
@@ -46,6 +49,21 @@ export function useCollections(
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const { report, notify } = useFeedback();
+  useEffect(() => {
+    if (collapsed || !seriesOpen) return;
+    let active = true;
+    void commands.seriesList({ query: null, limit: 200 }).then(
+      (rows) => {
+        if (active) setSeries(rows);
+      },
+      (err) => {
+        if (active) report(err);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [revision, seriesOpen, collapsed, report]);
   const { query, snapshot } = filters;
   const selected = items.find((item) => item.id === snapshot.collectionId);
   const dirty = selected && !matches(query, selected.query);
@@ -200,6 +218,42 @@ export function useCollections(
               </button>
             ))}
           </div>
+        )}
+        {!collapsed && (
+          <>
+            <button
+              type="button"
+              aria-expanded={seriesOpen}
+              onClick={toggleSeries}
+            >
+              <Icon name="chevron" />
+              系列
+            </button>
+            {seriesOpen && (
+              <div className="sidebar-children series-list">
+                {series.map((item) => (
+                  <button
+                    type="button"
+                    key={item.seriesId}
+                    title={item.name}
+                    aria-current={
+                      inLibrary && query.seriesId === item.seriesId
+                        ? "page"
+                        : undefined
+                    }
+                    onClick={() => {
+                      jump();
+                      filters.showOnly(item);
+                    }}
+                  >
+                    <Icon name="series" />
+                    <span>{item.name}</span>
+                    <span className="sidebar-count">{item.workCount}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
         )}
         {menu && (
           <ContextMenu

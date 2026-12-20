@@ -46,6 +46,13 @@ export function RemoteQuickPopover({
         type="button"
         ref={trigger}
         className="remote-trigger"
+        data-state={
+          resource.error || resource.value?.lastError
+            ? "error"
+            : resource.value?.running
+              ? "running"
+              : "off"
+        }
         aria-label="跨端访问"
         title="跨端访问"
         aria-expanded={open}
@@ -56,9 +63,6 @@ export function RemoteQuickPopover({
         }}
       >
         <Icon name="lan" />
-        {resource.value?.running && (
-          <span className="remote-dot" aria-hidden="true" />
-        )}
       </button>
       {open &&
         createPortal(

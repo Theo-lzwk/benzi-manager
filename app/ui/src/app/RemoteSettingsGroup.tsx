@@ -9,6 +9,7 @@ import { Icon } from "../components/Icon";
 import {
   commands,
   toIpcError,
+  type RemoteRole,
   type RemoteServerStatus,
   type RemoteSettingsArgs,
   type RemotePairingDto,
@@ -93,7 +94,15 @@ function Matrix({ qr }: { qr: QrMatrixDto }) {
     </svg>
   );
 }
-function Pair({ status }: { status: RemoteServerStatus }) {
+function Pair({
+  status,
+  role,
+  setRole,
+}: {
+  status: RemoteServerStatus;
+  role: RemoteRole;
+  setRole: (v: RemoteRole) => void;
+}) {
   const [url, setUrl] = useState(
     () =>
       status.addresses.find((a) => a.recommended)?.url ??
@@ -116,6 +125,7 @@ function Pair({ status }: { status: RemoteServerStatus }) {
         force.current = false;
         const p = await commands.remotePairingCreate({
           baseUrl: url,
+          role,
           forceRefresh,
         });
         if (active) {
@@ -131,7 +141,7 @@ function Pair({ status }: { status: RemoteServerStatus }) {
       active = false;
       clearInterval(timer);
     };
-  }, [url, refresh]);
+  }, [url, refresh, role]);
   const left = pair ? Math.max(0, Math.ceil((pair.expiresAt - now) / 1000)) : 0;
   function reset(manual = false) {
     force.current = manual;
@@ -145,6 +155,19 @@ function Pair({ status }: { status: RemoteServerStatus }) {
       description="链接仅可使用一次，5 分钟内有效。请勿转发给他人。"
     >
       <div className="remote-pair">
+        {status.guestEnabled && (
+          <select
+            aria-label="配对角色"
+            value={role}
+            onChange={(e) => {
+              setRole(e.target.value === "reader" ? "reader" : "admin");
+              reset();
+            }}
+          >
+            <option value="admin">管理员码</option>
+            <option value="reader">只读访客码</option>
+          </select>
+        )}
         <select
           aria-label="配对地址"
           value={url}
@@ -156,7 +179,8 @@ function Pair({ status }: { status: RemoteServerStatus }) {
           {status.addresses.map((a) => (
             <option key={a.kind + a.url} value={a.url}>
               {a.label}
-              {a.recommended ? "（推荐）" : ""} · {a.url}
+              {a.recommended ? "（推荐）" : ""} ·{" "}
+              {a.url.replace(/^https?:\/\//u, "")}
             </option>
           ))}
         </select>
@@ -236,11 +260,12 @@ export function RemotePanel({
     value: string;
     regenerated: boolean;
   } | null>(null);
-  if (!status.running && pin) setPin(null);
+  const [guestPin, setGuestPin] = useState<string | null>(null);
   if (draft.enabled !== status.enabled)
     setDraft({ ...draft, enabled: status.enabled });
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pairRole, setPairRole] = useState<RemoteRole>("admin");
   const [version, setVersion] = useState(0);
   const [devices, setDevices] = useState<RemoteSessionDto[]>([]);
   const listVersion = useRef(0);
@@ -293,10 +318,11 @@ export function RemotePanel({
       return;
     }
     if (
-      args.newPassword &&
-      (!args.newPassword.trim() ||
-        Array.from(args.newPassword).length < 6 ||
-        Array.from(args.newPassword).length > 64)
+      [args.newPassword, args.guestPassword].some(
+        (p) =>
+          p &&
+          (!p.trim() || Array.from(p).length < 6 || Array.from(p).length > 64),
+      )
     ) {
       setMessage("密码须为 6 至 64 个字符，不能全为空白");
       return;
@@ -308,7 +334,8 @@ export function RemotePanel({
         enabled === false ? { ...draft, enabled: false } : fields(r.status),
       );
       setVersion((v) => v + 1);
-      if (!r.status.running) setPin(null);
+      setGuestPin(null);
+      if (!r.status.running && !r.generatedPin) setPin(null);
       else if (r.generatedPin)
         setPin({ value: r.generatedPin, regenerated: false });
       else if (args.newPassword) setPin(null);
@@ -316,18 +343,89 @@ export function RemotePanel({
       await list();
     });
   }
-  function regenerate() {
+  function regenerate(role: RemoteRole) {
     void run(async () => {
       const r = await commands.remotePinRegenerate({
+        ...(role === "reader" ? { role } : {}),
         revokeSessions: draft.revokeSessionsOnPasswordChange,
       });
       update(r.status);
-      setPin(
-        r.status.running && r.generatedPin
-          ? { value: r.generatedPin, regenerated: true }
-          : null,
-      );
-      edit({ newPassword: null });
+      if (role === "reader") {
+        setGuestPin(r.generatedPin);
+        edit({ guestPassword: undefined });
+      } else {
+        setPin(
+          r.generatedPin ? { value: r.generatedPin, regenerated: true } : null,
+        );
+        edit({ newPassword: null });
+      }
+      setVersion((v) => v + 1);
+      await list();
+    });
+  }
+  function pinControls(role: RemoteRole) {
+    const reader = role === "reader";
+    const value = reader ? guestPin : pin?.value;
+    const label = reader ? "访客" : "当前";
+    return (
+      <SettingsRow
+        title={reader ? "访客 PIN" : "管理员 PIN"}
+        description={
+          value && (reader || pin?.regenerated)
+            ? "此 PIN 已生效，请妥善保管。"
+            : undefined
+        }
+      >
+        <strong className="remote-pin" aria-live="polite">
+          {value ?? "••••••"}
+        </strong>
+        <button
+          disabled={busy}
+          title={(value ? "隐藏" : "查看") + label + " PIN"}
+          onClick={() => {
+            if (value) {
+              if (reader) setGuestPin(null);
+              else setPin(null);
+              return;
+            }
+            void run(async () => {
+              const result = await commands.remotePinReveal({ role });
+              if (!result.pin) {
+                setMessage("无法查看旧密码，请刷新 PIN 或重新设置密码");
+                return;
+              }
+              if (reader) setGuestPin(result.pin);
+              else setPin({ value: result.pin, regenerated: false });
+            });
+          }}
+        >
+          <Icon name={value ? "eyeOff" : "eye"} />
+        </button>
+        {value && (
+          <button onClick={() => void copy(value, setMessage)}>
+            <Icon name="copy" />
+            复制 PIN
+          </button>
+        )}
+        {!reader && pin && !pin.regenerated && (
+          <button onClick={() => setPin(null)}>我已记住</button>
+        )}
+        <button disabled={busy} onClick={() => regenerate(role)}>
+          <Icon name="refresh" />
+          {reader ? "刷新访客 PIN" : "随机刷新 6 位 PIN"}
+        </button>
+      </SettingsRow>
+    );
+  }
+  function toggleGuest(guestEnabled: boolean) {
+    void run(async () => {
+      const r = await commands.remoteSettingsSet({
+        ...fields(status),
+        guestEnabled,
+      });
+      setGuestPin(null);
+      edit({ guestPassword: undefined });
+      update(r.status);
       setVersion((v) => v + 1);
       await list();
     });
@@ -371,10 +469,10 @@ export function RemotePanel({
       {guide && <Guide close={() => setGuide(false)} />}
       {status.lastError && <p role="alert">{status.lastError}</p>}
       {message && <p role="status">{message}</p>}
-      {status.running && pin && (
+      {quick && pin && (
         <SettingsRow
           title={pin.regenerated ? "新访问 PIN" : "首次访问 PIN"}
-          description="仅显示一次，请妥善记录。"
+          description="请妥善记录，也可在完整设置中查看。"
         >
           <strong className="remote-pin">{pin.value}</strong>
           <button onClick={() => void copy(pin.value, setMessage)}>
@@ -383,7 +481,14 @@ export function RemotePanel({
           <button onClick={() => setPin(null)}>我已记住</button>
         </SettingsRow>
       )}
-      {status.running && !covered && <Pair key={version} status={status} />}
+      {status.running && !covered && (
+        <Pair
+          role={status.guestEnabled ? pairRole : "admin"}
+          setRole={setPairRole}
+          key={version + ":" + String(status.guestEnabled)}
+          status={status}
+        />
+      )}
       {quick ? (
         status.running && <span>已连接设备 {devices.length} 台</span>
       ) : (
@@ -467,24 +572,56 @@ export function RemotePanel({
               value={draft.newPassword ?? ""}
               onChange={(e) => edit({ newPassword: e.target.value || null })}
             />
-            <label>
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={draft.revokeSessionsOnPasswordChange}
-                onChange={(e) =>
-                  edit({ revokeSessionsOnPasswordChange: e.target.checked })
-                }
-              />
-              改密时同时注销全部设备
-            </label>
-            <button disabled={busy || !status.running} onClick={regenerate}>
-              随机刷新 6 位 PIN
-            </button>
+            改密时同时注销全部设备
+            <SettingsSwitch
+              label="改密时同时注销全部设备"
+              checked={draft.revokeSessionsOnPasswordChange}
+              disabled={busy}
+              onChange={(v) => edit({ revokeSessionsOnPasswordChange: v })}
+            />
             <button disabled={busy} onClick={() => save()}>
               保存跨端设置
             </button>
           </SettingsRow>
+          {pinControls("admin")}
+          <SettingsRow
+            title="只读访客访问"
+            description="访客可阅读与同步进度，不能管理系列或移入回收站。"
+          >
+            <SettingsSwitch
+              label="只读访客访问"
+              checked={!!status.guestEnabled}
+              disabled={busy}
+              onChange={toggleGuest}
+            />
+          </SettingsRow>
+          {status.guestEnabled && (
+            <>
+              <SettingsRow
+                title="自定义访客密码"
+                description="请使用与管理员不同的 6–64 位密码。"
+              >
+                <input
+                  type="password"
+                  aria-label="新访客密码"
+                  autoComplete="new-password"
+                  placeholder="6–64 个字符"
+                  disabled={busy}
+                  value={draft.guestPassword ?? ""}
+                  onChange={(e) =>
+                    edit({ guestPassword: e.target.value || undefined })
+                  }
+                />
+                <button
+                  disabled={busy || !draft.guestPassword}
+                  onClick={() => save()}
+                >
+                  保存访客密码
+                </button>
+              </SettingsRow>
+              {pinControls("reader")}
+            </>
+          )}
           <SettingsRow
             title="已连接设备"
             description={
@@ -502,7 +639,14 @@ export function RemotePanel({
           {devices.map((d) => (
             <SettingsRow
               key={d.id}
-              title={d.deviceName}
+              title={
+                <>
+                  {d.deviceName}{" "}
+                  <span className="remote-badge">
+                    {d.role === "reader" ? "只读访客" : "管理员"}
+                  </span>
+                </>
+              }
               description={
                 "上次活跃 " +
                 new Date(d.lastSeenAt).toLocaleString() +

@@ -136,17 +136,23 @@ export function OnlineLookup({
   return (
     <>
       <button
+        aria-label={batch ? "在线查找标签" : undefined}
         type="button"
         onClick={() => {
           onOpenChange?.(true);
           setQueue([...ids]);
         }}
       >
-        {batch
-          ? "在线查找标签"
-          : settings.value === "offline"
-            ? "离线查找"
-            : "在线查找"}
+        {batch ? (
+          <>
+            <Icon name="onlineLookup" />
+            在线查找
+          </>
+        ) : settings.value === "offline" ? (
+          "离线查找"
+        ) : (
+          "在线查找"
+        )}
       </button>
       {queue && (
         <Dialog

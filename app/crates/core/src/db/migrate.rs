@@ -100,6 +100,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "remote_device_id",
         sql: include_str!("../../migrations/library/0018_remote_device_id.sql"),
     },
+    Migration {
+        version: 19,
+        name: "remote_roles",
+        sql: include_str!("../../migrations/library/0019_remote_roles.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[

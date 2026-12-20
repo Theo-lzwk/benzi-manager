@@ -31,7 +31,7 @@ export function SettingsGroup({
   const hint = useId();
   const heading = useId();
   return (
-    <section className="settings-group">
+    <section className="settings-group" data-group={id}>
       <h3 aria-labelledby={heading}>
         <button
           type="button"

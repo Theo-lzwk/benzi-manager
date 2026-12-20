@@ -1593,3 +1593,23 @@ test("资料库重置刷新顶栏根目录统计", async () => {
   );
   await waitFor(() => expect(roots).toHaveBeenCalled());
 });
+
+test("快捷跨端入口打开设置并平滑定位", async () => {
+  mockIPC(createLibraryMock(1, lifetime.signal), { shouldMockEvents: true });
+  const scroll = vi.fn();
+  const prior = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scroll;
+  try {
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("跨端访问"));
+    fireEvent.click(await screen.findByText("打开完整设置"));
+    await waitFor(() =>
+      expect(scroll).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      }),
+    );
+  } finally {
+    HTMLElement.prototype.scrollIntoView = prior;
+  }
+});

@@ -73,6 +73,7 @@ macro_rules! wire_enums {
 }
 
 wire_enums! {
+    RemoteRole { Admin, Reader }
     RemoteBindMode { Lan, Loopback }
     RemoteAddressKind { Lan, Tailscale, External, Loopback, Other }
     PageMatch { Exact, Near, Different, Unknown }
@@ -141,15 +142,17 @@ fn default_expand() -> bool {
 
 wire_structs! {
     RemoteAddressCandidate {label:String,url:String,kind:RemoteAddressKind,recommended:bool}
-    RemoteServerStatus {running:bool,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,has_password:bool,active_sessions:u32,addresses:Vec<RemoteAddressCandidate>,last_error:Option<String>}
-    RemoteSettingsArgs {enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,new_password:Option<String>,revoke_sessions_on_password_change:bool}
+    RemoteServerStatus {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] guest_enabled:Option<bool>,running:bool,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,has_password:bool,active_sessions:u32,addresses:Vec<RemoteAddressCandidate>,last_error:Option<String>}
+    RemoteSettingsArgs {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] guest_enabled:Option<bool>,#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] guest_password:Option<String>,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,new_password:Option<String>,revoke_sessions_on_password_change:bool}
     RemoteSettingsResult {status:RemoteServerStatus,generated_pin:Option<String>}
-    RemotePairingArgs {base_url:String,#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] force_refresh:Option<bool>}
-    RemotePinRegenerateArgs {revoke_sessions:bool}
+    RemotePairingArgs {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] role:Option<RemoteRole>,base_url:String,#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] force_refresh:Option<bool>}
+    RemotePinRevealArgs {role:RemoteRole}
+    RemotePinResult {pin:Option<String>}
+    RemotePinRegenerateArgs {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] role:Option<RemoteRole>,revoke_sessions:bool}
     RemotePairingDto {pair_url:String,#[ts(type="number")] expires_at:i64,ttl_secs:u32,qr:QrMatrixDto}
     QrMatrixDto {size:u32,modules:String}
     RemoteRevokeArgs {#[ts(type="number | null")] session_id:Option<i64>}
-    RemoteSessionDto {#[ts(type="number")] id:i64,device_name:String,user_agent:String,#[ts(type="number")] created_at:i64,#[ts(type="number")] last_seen_at:i64,#[ts(type="number")] expires_at:i64}
+    RemoteSessionDto {role:RemoteRole,#[ts(type="number")] id:i64,device_name:String,user_agent:String,#[ts(type="number")] created_at:i64,#[ts(type="number")] last_seen_at:i64,#[ts(type="number")] expires_at:i64}
     UpdateCheckResult {
         status: UpdateStatus, current_version: String, version: Option<String>, date: Option<String>, body: Option<String>, install_mode: InstallMode,
     }
@@ -858,6 +861,7 @@ wire_structs! {
     HistoryEntry {
         #[ts(type = "number")]
         session_id: i64,
+        #[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional,type="number")] session_count:Option<i64>,
         edition_id: EditionId,
         work_id: WorkId,
         title: String,
