@@ -1436,7 +1436,7 @@ test("侧栏拉手独立切换，底部只有主题和设置", async () => {
     Array.from(sidebar.querySelectorAll(".sidebar-actions button"), (b) =>
       b.getAttribute("aria-label"),
     ),
-  ).toEqual([expect.stringMatching(/^切换到[深浅]色$/), "设置"]);
+  ).toEqual([expect.stringMatching(/^切换到[深浅]色$/), "跨端访问", "设置"]);
   fireEvent.click(toggle);
   await waitFor(() => expect(sidebar.dataset.collapsed).toBe("true"));
   fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));

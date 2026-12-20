@@ -263,7 +263,9 @@ test("侧栏收起时保留可访问名称，切换状态写入偏好", async ()
   fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
   expect(localStorage.getItem("benzi.ui.sidebar.collapsed")).toBe("true");
   const sidebar = document.querySelector(".sidebar")!;
-  expect(sidebar.querySelector("[aria-expanded]")).toBeNull();
+  expect(
+    sidebar.querySelector("[aria-expanded]:not(.remote-trigger)"),
+  ).toBeNull();
   for (const item of sidebar.querySelectorAll("button")) {
     expect(item.getAttribute("aria-label")).toBeTruthy();
     expect(item.title).toBe(item.getAttribute("aria-label"));
