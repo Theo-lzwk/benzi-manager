@@ -848,7 +848,7 @@ test.each(["封面墙", "文字列表"] as const)(
     fireEvent.contextMenu(item, { clientX: 120, clientY: 140 });
     expect(state()).toEqual(before);
     expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
-    expect(document.activeElement).toBe(action("打开详情"));
+    expect(document.activeElement).toBe(action("作品详情"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(action("移到回收站"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
@@ -884,7 +884,7 @@ test.each(["封面墙", "文字列表"] as const)(
     );
 
     fireEvent.keyDown(viewport, { key: "ContextMenu" });
-    fireEvent.click(action("打开详情"));
+    fireEvent.click(action("作品详情"));
     const detail = await screen.findByRole("region", { name: "作品详情" });
     expect(await within(detail).findByText("サンプル作品 00002")).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("work_get", { args: { workId: 2 } });
@@ -903,7 +903,7 @@ test("列表视口尚未更新时，快捷键使用实际获得焦点的缓冲�
   });
   act(() => title.focus());
   fireEvent.keyDown(title, { key: "F10", shiftKey: true });
-  fireEvent.click(screen.getByRole("menuitem", { name: "打开详情" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "作品详情" }));
   expect(invoke).toHaveBeenCalledWith("work_get", { args: { workId: 15 } });
 });
 

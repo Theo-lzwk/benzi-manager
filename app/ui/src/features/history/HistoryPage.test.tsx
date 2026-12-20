@@ -248,7 +248,7 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
   expect(screen.getAllByRole("heading", { name: "今天" })).toHaveLength(1);
 
   fireEvent.contextMenu(blocked, { clientX: 20, clientY: 20 });
-  fireEvent.click(screen.getByRole("menuitem", { name: "打开详情" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "作品详情" }));
   expect(openDetail).toHaveBeenCalledWith(unavailable.workId);
   fireEvent.contextMenu(later, { clientX: 20, clientY: 20 });
   await act(async () =>

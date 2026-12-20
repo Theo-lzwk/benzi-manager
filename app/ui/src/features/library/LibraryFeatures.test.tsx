@@ -1251,3 +1251,23 @@ test("展开合集才计算数量，资料库变化后刷新", async () => {
     false,
   );
 });
+
+test.each([true, false])("批量归入系列，续排 %s", async (autoOrdinal) => {
+  const { invoke } = setup();
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  fireEvent.keyDown(grid, { ctrlKey: true, key: "a" });
+  fireEvent.click(button("批量归入系列"));
+  const toggle =
+    screen.getByLabelText<HTMLInputElement>("自动按顺序分配卷号（续排）");
+  expect(toggle.checked).toBe(true);
+  if (!autoOrdinal) fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText("系列名"), {
+    target: { value: " 新系列 " },
+  });
+  fireEvent.click(button("确认归入"));
+  await screen.findByText("已将 8 本归入系列「新系列」");
+  expect(invoke).toHaveBeenCalledWith("works_add_series", {
+    args: { workIds: [1, 2, 3, 4, 5, 6, 7, 8], name: "新系列", autoOrdinal },
+  });
+  expect(screen.queryByLabelText("系列名")).toBeNull();
+});

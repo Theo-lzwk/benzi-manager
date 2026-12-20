@@ -225,6 +225,16 @@ fn invokes_every_command_through_the_registered_handler() {
                 json!({"args":{"baseUrl":"http://localhost"}})
             }
             Some(args) if args == "WindowDecorationsArgs" => json!({"args":{"decorated":false}}),
+            Some(args) if args == "SeriesListArgs" => json!({"args":{"query":null,"limit":20}}),
+            Some(args) if args == "WorkSetSeriesArgs" => {
+                json!({"args":{"workId":1,"name":"示例","ordinal":2.5}})
+            }
+            Some(args) if args == "WorkRemoveSeriesArgs" => {
+                json!({"args":{"workId":1,"seriesId":1}})
+            }
+            Some(args) if args == "WorksSeriesArgs" => {
+                json!({"args":{"workIds":[2,1],"name":"示例","autoOrdinal":true}})
+            }
             Some(args) if args == "SetNotesArgs" => json!({"args":{"workId":1,"notes":null}}),
             Some(args) if args == "FavoriteArgs" => json!({"args":{"id":1}}),
             Some(args) if args == "FavoritesListArgs" => json!({"args":{"offset":0,"limit":10}}),
@@ -2156,7 +2166,8 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
     assert_eq!(result.total, 2);
     let mut ordinals: Vec<_> = result
         .ids
-        .into_iter()
+        .iter()
+        .copied()
         .map(|work| {
             let detail: WorkDetail = call(&window, "work_get", json!({"args": {"workId": work}}));
             detail.series[0].ordinal.unwrap() as i64
@@ -2164,6 +2175,56 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
         .collect();
     ordinals.sort_unstable();
     assert_eq!(ordinals, [2, 3]);
+
+    // 正常数据库上的四条手动系列路由，以及归组后的详情和筛选结果。
+    let [first, second] = result.ids.as_slice() else {
+        panic!("应有两本合成作品");
+    };
+    let saved: WorkSeriesDto = call(
+        &window,
+        "work_set_series",
+        json!({"args":{"workId":first,"name":" 手动测试系列 ","ordinal":2.5}}),
+    );
+    assert_eq!(saved.name, "手动测试系列");
+    assert_eq!(saved.ordinal, Some(2.5));
+    assert_eq!(saved.source, SeriesSource::Manual);
+    let batch: SeriesDto = call(
+        &window,
+        "works_add_series",
+        json!({"args":{"workIds":[second,first,second],"name":saved.name,"autoOrdinal":true}}),
+    );
+    assert_eq!(batch.series_id, saved.series_id);
+    assert_eq!(batch.work_count, 2);
+    let list = || {
+        call::<Vec<SeriesDto>>(
+            &window,
+            "series_list",
+            json!({"args":{"query":"测试系列","limit":20}}),
+        )
+    };
+    assert_eq!(list(), [batch]);
+    let mut manual_filter = query_body();
+    manual_filter["args"]["seriesId"] = json!(saved.series_id);
+    assert_eq!(
+        call::<LibraryQueryResult>(&window, "library_query", manual_filter).total,
+        2
+    );
+    for (work, ordinal) in [(first, 2.5), (second, 3.0)] {
+        let detail: WorkDetail = call(&window, "work_get", json!({"args":{"workId":work}}));
+        let series = detail
+            .series
+            .iter()
+            .find(|s| s.series_id == saved.series_id)
+            .unwrap();
+        assert_eq!(series.ordinal, Some(ordinal));
+        assert_eq!(series.source, SeriesSource::Manual);
+        call::<()>(
+            &window,
+            "work_remove_series",
+            json!({"args":{"workId":work,"seriesId":saved.series_id}}),
+        );
+    }
+    assert!(list().is_empty());
     app.state::<AppState>().shutdown();
 }
 

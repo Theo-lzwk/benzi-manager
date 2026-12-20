@@ -334,3 +334,36 @@
 .page-thumbnail strong {
   color: var(--accent);
 }
+
+.detail-drawer .summary-rating {
+  grid-column: 2 / -1;
+}
+.detail-drawer .metadata dt:first-child {
+  align-self: center;
+}
+.detail-drawer .rating {
+  margin-top: 0;
+  gap: 6px;
+}
+.batch-series {
+  display: grid;
+  gap: 10px;
+}
+.join-series {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.join-series input[list] {
+  flex: 1;
+  min-width: 8em;
+}
+.detail-page .detail-entries li:has(.series-ordinal) {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.detail-page .series-ordinal {
+  width: 6em;
+}

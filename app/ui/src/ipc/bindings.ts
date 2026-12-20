@@ -285,6 +285,10 @@ export type Segment = { text: string, gloss: string | null, };
 
 export type SeriesCount = { seriesId: number, name: string, count: number, };
 
+export type SeriesDto = { seriesId: number, name: string, workCount: number, };
+
+export type SeriesListArgs = { query: string | null, limit: number | null, };
+
 export type SeriesSource = "manual" | "folder" | "rule";
 
 export type ServicesState = "starting" | "ready" | "failed";
@@ -413,7 +417,11 @@ export type WorkNotesDto = { notes: string | null, notesUpdatedAt: number | null
 
 export type WorkOnlineRefDto = { provider: string, externalId: string, extraJson: string | null, fetchedAt: number, };
 
+export type WorkRemoveSeriesArgs = { workId: WorkId, seriesId: number, };
+
 export type WorkSeriesDto = { seriesId: number, name: string, ordinal: number | null, source: SeriesSource, };
+
+export type WorkSetSeriesArgs = { workId: WorkId, name: string, ordinal: number | null, };
 
 export type WorkSuggestionsDto = { workId: WorkId, title: string, coverRev: string | null, editionId: EditionId | null, items: Array<SuggestionDto>, };
 
@@ -422,6 +430,8 @@ export type WorkTagDto = { tag: TagDto, source: TagSource, confidence: number, c
 export type WorksArgs = { workIds: Array<WorkId>, };
 
 export type WorksRatingArgs = { workIds: Array<WorkId>, rating: number | null, };
+
+export type WorksSeriesArgs = { workIds: Array<WorkId>, name: string, autoOrdinal: boolean, };
 
 export type WorksTagArgs = { workIds: Array<WorkId>, namespace: TagNamespace, name: string, };
 
@@ -464,6 +474,10 @@ export const commands = {
   workSetRating: (args: SetRatingArgs): Promise<null> => call("work_set_rating", { args }),
   workAddTag: (args: AddTagArgs): Promise<WorkTagDto> => call("work_add_tag", { args }),
   workRemoveTag: (args: RemoveTagArgs): Promise<null> => call("work_remove_tag", { args }),
+  seriesList: (args: SeriesListArgs): Promise<Array<SeriesDto>> => call("series_list", { args }),
+  workSetSeries: (args: WorkSetSeriesArgs): Promise<WorkSeriesDto> => call("work_set_series", { args }),
+  workRemoveSeries: (args: WorkRemoveSeriesArgs): Promise<null> => call("work_remove_series", { args }),
+  worksAddSeries: (args: WorksSeriesArgs): Promise<SeriesDto> => call("works_add_series", { args }),
   worksAddTag: (args: WorksTagArgs): Promise<TagDto> => call("works_add_tag", { args }),
   worksRemoveTag: (args: WorksUntagArgs): Promise<null> => call("works_remove_tag", { args }),
   worksSetRating: (args: WorksRatingArgs): Promise<null> => call("works_set_rating", { args }),

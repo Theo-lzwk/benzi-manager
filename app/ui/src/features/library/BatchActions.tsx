@@ -1,5 +1,5 @@
 import { OnlineLookup } from "../tags/OnlineLookup";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { Rating } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
 import { CountedOption } from "../../components/WorkCount";
@@ -52,6 +52,22 @@ export function BatchActions({
     >
       <output aria-live="polite">已选 {count}</output>
       <OnlineLookup ids={workIds} batch onOpenChange={setLookingUp} />
+      <ToolbarPopover label="批量归入系列" trigger={<>归入系列</>}>
+        {(close) => (
+          <BatchSeries
+            busy={busy}
+            save={async (name, autoOrdinal) => {
+              if (
+                await run(
+                  () => commands.worksAddSeries({ workIds, name, autoOrdinal }),
+                  "已将 " + count + "归入系列「" + name + "」",
+                )
+              )
+                close();
+            }}
+          />
+        )}
+      </ToolbarPopover>
       <ToolbarPopover label="批量加标签" trigger={<>加标签</>}>
         {(close) => (
           <TagEditor
@@ -107,6 +123,88 @@ export function BatchActions({
         取消选择
       </button>
     </div>
+  );
+}
+
+export function SeriesNameInput({
+  name,
+  change,
+  disabled,
+}: {
+  name: string;
+  change: (value: string) => void;
+  disabled: boolean;
+}) {
+  const list = useId();
+  const [active, setActive] = useState(false);
+  const suggestions = useResource(
+    useCallback(
+      () =>
+        active
+          ? commands.seriesList({ query: name.trim() || null, limit: 20 })
+          : Promise.resolve([]),
+      [active, name],
+    ),
+  );
+  return (
+    <>
+      <input
+        aria-label="系列名"
+        placeholder="系列名"
+        required
+        disabled={disabled}
+        list={list}
+        value={name}
+        data-popover-focus
+        onFocus={() => setActive(true)}
+        onBlur={() => setActive(false)}
+        onChange={(event) => {
+          setActive(true);
+          change(event.target.value);
+        }}
+      />
+      <datalist id={list}>
+        {suggestions.value?.map((item) => (
+          <option key={item.seriesId} value={item.name}>
+            {item.workCount} 本
+          </option>
+        ))}
+      </datalist>
+    </>
+  );
+}
+
+function BatchSeries({
+  busy,
+  save,
+}: {
+  busy: boolean;
+  save: (name: string, autoOrdinal: boolean) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [auto, setAuto] = useState(true);
+  return (
+    <form
+      className="batch-series"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save(name.trim(), auto);
+      }}
+    >
+      <SeriesNameInput name={name} change={setName} disabled={busy} />
+      <label>
+        <input
+          type="checkbox"
+          checked={auto}
+          disabled={busy}
+          onChange={(event) => setAuto(event.target.checked)}
+        />
+        自动按顺序分配卷号（续排）
+      </label>
+      <button className="primary" disabled={busy || !name.trim()}>
+        确认归入
+      </button>
+    </form>
   );
 }
 

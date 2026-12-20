@@ -559,6 +559,94 @@ impl Service {
         Ok(())
     }
 
+    pub(crate) fn series_list(
+        &self,
+        args: wire::SeriesListArgs,
+    ) -> Result<Vec<wire::SeriesDto>, IpcError> {
+        let rows = self
+            .db
+            .read(|conn| tags::list_series(conn, args.query.as_deref(), args.limit.unwrap_or(20)))
+            .map_err(database)?;
+        Ok(rows.into_iter().map(series_dto).collect())
+    }
+
+    pub(crate) fn work_set_series(
+        &self,
+        args: wire::WorkSetSeriesArgs,
+    ) -> Result<wire::WorkSeriesDto, IpcError> {
+        let (id, name, ordinal) = self
+            .db
+            .write(move |tx| {
+                works::set_series(
+                    tx,
+                    WorkId(args.work_id.0),
+                    &args.name,
+                    args.ordinal,
+                    now_ms(),
+                )
+            })
+            .map_err(database)?;
+        self.events.updated(args.work_id);
+        Ok(wire::WorkSeriesDto {
+            series_id: id.0,
+            name,
+            ordinal,
+            source: wire::SeriesSource::Manual,
+        })
+    }
+
+    pub(crate) fn work_remove_series(
+        &self,
+        args: wire::WorkRemoveSeriesArgs,
+    ) -> Result<(), IpcError> {
+        let work = WorkId(args.work_id.0);
+        let changed = self
+            .db
+            .write(move |tx| {
+                require_work(tx, work)?;
+                let changed = tags::remove_series(tx, work, SeriesId(args.series_id))?;
+                if changed {
+                    tx.execute(
+                        "UPDATE works SET updated_at=?2 WHERE id=?1",
+                        params![work, now_ms()],
+                    )?;
+                }
+                Ok(changed)
+            })
+            .map_err(database)?;
+        if changed {
+            self.events.updated(args.work_id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn works_add_series(
+        &self,
+        args: wire::WorksSeriesArgs,
+    ) -> Result<wire::SeriesDto, IpcError> {
+        let ordered = args
+            .work_ids
+            .into_iter()
+            .map(|id| WorkId(id.0))
+            .collect::<Vec<_>>();
+        let selected = works::WorkSelection::new(ordered.clone()).map_err(database)?;
+        let (summary, ids) = self
+            .db
+            .write(move |tx| {
+                works::add_series_batch(
+                    tx,
+                    &selected,
+                    &ordered,
+                    &args.name,
+                    args.auto_ordinal,
+                    now_ms(),
+                )
+            })
+            .map_err(database)?;
+        self.works_updated(ids);
+        Ok(series_dto(summary))
+    }
+
     pub(crate) fn works_add_tag(&self, args: wire::WorksTagArgs) -> Result<wire::TagDto, IpcError> {
         let selected = work_selection(args.work_ids)?;
         let namespace = core_namespace(args.namespace);
@@ -1125,6 +1213,14 @@ fn require_work(tx: &Transaction<'_>, id: WorkId) -> Result<(), DbError> {
         Ok(())
     } else {
         Err(DbError::NotFound)
+    }
+}
+
+fn series_dto(row: tags::SeriesSummary) -> wire::SeriesDto {
+    wire::SeriesDto {
+        series_id: row.id.0,
+        name: row.name,
+        work_count: row.work_count,
     }
 }
 

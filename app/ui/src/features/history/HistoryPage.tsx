@@ -297,7 +297,7 @@ function Timeline({
                 void remove(menu.entry.sessionId);
               },
             },
-            { label: "打开详情", run: () => openDetail(menu.entry.workId) },
+            { label: "作品详情", run: () => openDetail(menu.entry.workId) },
           ]}
         />
       )}

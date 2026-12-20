@@ -478,6 +478,57 @@ pub fn get_or_create_series(
         .query_row([normalized], |r| r.get(0))?)
 }
 
+/// 系列联想项及关联作品数。
+#[derive(Debug, PartialEq)]
+pub struct SeriesSummary {
+    pub id: SeriesId,
+    pub name: String,
+    pub work_count: i64,
+}
+
+/// 按名称或折叠检索键查找系列，优先展示关联作品较多的系列。
+pub fn list_series(
+    conn: &Connection,
+    query: Option<&str>,
+    limit: u32,
+) -> Result<Vec<SeriesSummary>, DbError> {
+    let query = query.unwrap_or_default().trim();
+    let mut stmt = conn.prepare_cached(
+        "SELECT id,name,(SELECT count(*) FROM work_series WHERE series_id=s.id) AS work_count
+         FROM series s WHERE instr(name_norm,?1)>0 OR (?2<>'' AND instr(search_key,?2)>0)
+         ORDER BY work_count DESC,name_norm,id LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(
+        params![normalize(query), search_fold(query), limit.clamp(1, 200)],
+        |row| {
+            Ok(SeriesSummary {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                work_count: row.get(2)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 移除单本归属，同时清理不再关联作品的系列。
+pub fn remove_series(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    series_id: SeriesId,
+) -> Result<bool, DbError> {
+    let changed = tx.execute(
+        "DELETE FROM work_series WHERE work_id=?1 AND series_id=?2",
+        params![work, series_id],
+    )?;
+    tx.execute(
+        "DELETE FROM series WHERE id=?1
+         AND NOT EXISTS(SELECT 1 FROM work_series WHERE series_id=?1)",
+        [series_id],
+    )?;
+    Ok(changed > 0)
+}
+
 /// 作品的系列归属与可选序号。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkSeries {
