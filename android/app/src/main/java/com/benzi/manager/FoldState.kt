@@ -9,7 +9,9 @@ internal data class FoldState(
     val viewportWidthDp: Int,
     val viewportHeightDp: Int
 ) {
-    fun json() = """{"posture":"$posture","hingeWidthPx":$hingeWidthPx,"hingeOrientation":"$hingeOrientation","viewportWidthDp":$viewportWidthDp,"viewportHeightDp":$viewportHeightDp}"""
+    val orientation get() = if (viewportWidthDp > viewportHeightDp) "landscape" else "portrait"
+
+    fun json() = """{"posture":"$posture","hingeWidthPx":$hingeWidthPx,"hingeOrientation":"$hingeOrientation","viewportWidthDp":$viewportWidthDp,"viewportHeightDp":$viewportHeightDp,"orientation":"$orientation"}"""
 }
 
 internal fun computeFoldState(

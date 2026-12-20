@@ -37,6 +37,15 @@ internal class ServerList(initial: List<Server> = emptyList()) {
 
 // 仅接受本应用写出的固定字段顺序，不依赖 Android 的 org.json 桩。
 internal object ServerStoreCodec {
+    fun deviceId(saved: String?, persist: (String) -> Unit): String {
+        val value = saved.orEmpty().trim().lowercase()
+        // UUID.fromString 在部分系统上也接受缩短的分段，必须再比对标准形式。
+        val id = runCatching { UUID.fromString(value).toString() }.getOrNull()
+            ?.takeIf { it == value } ?: UUID.randomUUID().toString()
+        if (saved != id) persist(id)
+        return id
+    }
+
     private fun quote(value: String) = buildString {
         append('"')
         for (c in value) {

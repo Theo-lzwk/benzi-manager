@@ -6,6 +6,7 @@ import org.json.JSONObject
 
 internal class BenziBridge(
     private val host: WebViewActivity,
+    private val deviceId: String,
     @Volatile var fold: FoldState
 ) {
     // addJavascriptInterface 对子框架也可见。只把本次导航的凭据交给主文档闭包。
@@ -17,8 +18,18 @@ internal class BenziBridge(
     }
 
     @JavascriptInterface fun getFoldState() = fold.json()
-    @JavascriptInterface fun getAppInfo() =
-        """{"appVersion":"${BuildConfig.VERSION_NAME}","versionCode":${BuildConfig.VERSION_CODE},"sdkInt":${Build.VERSION.SDK_INT}}"""
+    // 安装标识只随可信主文档脚本下发，不在子框架可见的底层接口暴露。
+    private fun getAppInfo() = JSONObject()
+        .put("appVersion", BuildConfig.VERSION_NAME)
+        .put("versionCode", BuildConfig.VERSION_CODE)
+        .put("sdkInt", Build.VERSION.SDK_INT)
+        .put("deviceId", deviceId)
+        .put("deviceModel", Build.MODEL.orEmpty().replace(Regex("[\\s\\p{Cc}]+"), " ")
+            .trim().takeUnless { it.isEmpty() || it.equals("unknown", true) } ?: "Android")
+        .toString()
+
+    @JavascriptInterface fun setThemeStyle(key: String?, isDark: Boolean) =
+        request(key) { applyThemeStyle(isDark) }
 
     @JavascriptInterface fun setImmersive(key: String?, enabled: Boolean) =
         request(key) { immersive(enabled) }
@@ -43,9 +54,10 @@ internal class BenziBridge(
             apiVersion: 1, platform: "android",
             device: {
               getFoldState: () => JSON.parse(b.getFoldState()),
-              getAppInfo: () => JSON.parse(b.getAppInfo())
+              getAppInfo: () => (${getAppInfo()})
             },
             display: {
+              setThemeStyle: isDark => b.setThemeStyle(key, !!isDark),
               setImmersive: on => b.setImmersive(key, !!on),
               setKeepScreenOn: on => b.setKeepScreenOn(key, !!on)
             },

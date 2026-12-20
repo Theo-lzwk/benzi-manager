@@ -1,7 +1,15 @@
 <resources>
     <color name="background_dark">#14161D</color>
-    <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
-        <item name="android:windowBackground">@color/background_dark</item>
-        <item name="colorAccent">#91CAFF</item>
+    <color name="background_light">#F5F7FA</color>
+    <color name="window_background">@color/background_light</color>
+    <color name="app_accent">#3878A8</color>
+    <bool name="light_system_bars">true</bool>
+    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">@bool/light_system_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_system_bars</item>
+        <item name="colorAccent">@color/app_accent</item>
     </style>
 </resources>

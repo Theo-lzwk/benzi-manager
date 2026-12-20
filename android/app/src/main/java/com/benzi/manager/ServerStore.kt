@@ -4,6 +4,10 @@ import android.content.Context
 
 internal class ServerStore(context: Context) {
     private val prefs = context.getSharedPreferences("servers", Context.MODE_PRIVATE)
+    val deviceId = ServerStoreCodec.deviceId(prefs.getString("deviceId", null)) {
+        prefs.edit().putString("deviceId", it).apply()
+    }
+
     fun read() = ServerList(ServerStoreCodec.decode(prefs.getString("list", null) ?: "[]"))
 
     fun <T> update(change: ServerList.() -> T): T {

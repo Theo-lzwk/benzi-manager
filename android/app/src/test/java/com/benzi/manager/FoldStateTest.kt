@@ -19,7 +19,19 @@ class FoldStateTest {
 
     @Test fun verticalHalfOpened() {
         val state = computeFoldState(750, 900, 700, Hinge.VERTICAL, true, 8)
-        assertEquals("""{"posture":"half_opened","hingeWidthPx":8,"hingeOrientation":"vertical","viewportWidthDp":750,"viewportHeightDp":900}""",
+        assertEquals("""{"posture":"half_opened","hingeWidthPx":8,"hingeOrientation":"vertical","viewportWidthDp":750,"viewportHeightDp":900,"orientation":"portrait"}""",
             state.json())
+    }
+
+    @Test fun rotateViewport() {
+        val portrait = computeFoldState(720, 940, 720)
+        val landscape = computeFoldState(940, 720, 720)
+        assertEquals("portrait", portrait.orientation)
+        assertEquals("landscape", landscape.orientation)
+        assertEquals(940, landscape.viewportWidthDp)
+        assertEquals(720, landscape.viewportHeightDp)
+        assertEquals(portrait.viewportWidthDp, landscape.viewportHeightDp)
+        assertEquals(portrait.viewportHeightDp, landscape.viewportWidthDp)
+        assertTrue(landscape.json().contains(""""orientation":"landscape""""))
     }
 }

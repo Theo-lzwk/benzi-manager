@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ServerStoreCodecTest {
+    @Test fun deviceIdPersistsAcrossReads() {
+        var stored: String? = null
+        val first = ServerStoreCodec.deviceId(stored) { stored = it }
+        assertEquals(first, stored)
+        assertEquals(4, java.util.UUID.fromString(first).version())
+        assertEquals(first, ServerStoreCodec.deviceId(stored) { fail("重复写入") })
+    }
+
+    @Test fun normalizeOrReplaceDeviceId() {
+        val id = "e08f91ad-2cce-41e5-a113-b008faa01dbc"
+        var stored = ""
+        assertEquals(id, ServerStoreCodec.deviceId("  ${id.uppercase()} ") { stored = it })
+        assertEquals(id, stored)
+        for (bad in listOf("", "bad", "1-1-1-1-1")) {
+            val replacement = ServerStoreCodec.deviceId(bad) { stored = it }
+            assertEquals(replacement, stored)
+            assertEquals(4, java.util.UUID.fromString(replacement).version())
+        }
+    }
+
     @Test fun roundTrip() {
         val list = ServerList()
         list.save("http://nas:80/", "书房 \"A\"\n\\u0022")
