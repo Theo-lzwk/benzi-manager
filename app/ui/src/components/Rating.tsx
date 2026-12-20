@@ -1,7 +1,7 @@
 import { useId, useState, type KeyboardEvent, type MouseEvent } from "react";
 
 const heartPath =
-  "M12 20.5 4.2 13C-1 8 5.7 1.6 10 5.9l2 2 2-2C18.3 1.6 25 8 19.8 13Z";
+  "M12 21C10 19.4 1.5 13.6 1.5 7.9C1.5 2.1 8.5 0.8 12 5.7C15.5 0.8 22.5 2.1 22.5 7.9C22.5 13.6 14 19.4 12 21Z";
 
 export function heartScore(event: MouseEvent<HTMLElement>, index: number) {
   const { left, width } = event.currentTarget.getBoundingClientRect();
@@ -31,14 +31,27 @@ export function Heart({
       viewBox="0 0 24 24"
     >
       <defs>
+        <linearGradient id={mask + "-fill"} x2="0" y2="1">
+          <stop stopColor="#ff98ae" />
+          <stop offset=".5" stopColor="var(--heart)" />
+          <stop offset="1" stopColor="#da3264" />
+        </linearGradient>
         <clipPath id={mask}>
           <rect width={fill * 24} height="24" />
         </clipPath>
       </defs>
-      <path d={heartPath} fill="var(--border)" />
       <path
         d={heartPath}
-        fill="var(--heart)"
+        fill="currentColor"
+        fillOpacity=".13"
+        stroke="currentColor"
+        strokeOpacity=".68"
+        strokeWidth="1.4"
+      />
+      <path
+        d={heartPath}
+        fill={"url(#" + mask + "-fill)"}
+        stroke="var(--heart)"
         opacity={preview ? 0.6 : undefined}
         clipPath={"url(#" + mask + ")"}
       />

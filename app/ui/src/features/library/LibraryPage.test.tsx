@@ -37,6 +37,7 @@ afterEach(() => {
   cleanup();
   clearMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(document, "elementFromPoint");
   vi.useRealTimers();
   localStorage.clear();
 });
@@ -49,6 +50,316 @@ function scroll(element: HTMLElement, top: number, width = 1024, height = 720) {
   element.scrollTop = top;
   fireEvent.scroll(element);
 }
+
+function hoverTile(tile: Element, hit: Element = tile) {
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: () => hit,
+  });
+  fireEvent.pointerOver(tile);
+}
+
+async function library() {
+  const invoke = vi.fn(createLibraryMock(150, lifetime.signal));
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  const nav = screen.getByRole("button", { name: "资料库" });
+  fireEvent.click(nav);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00002");
+  return { invoke, nav, grid };
+}
+
+test("跨页保留滚动，双击侧栏资料库立即回顶", async () => {
+  const { grid, nav } = await library();
+  scroll(grid, 1320);
+  await within(grid).findByText("サンプル作品 00021");
+  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(nav);
+  const next = await screen.findByRole("listbox", { name: "封面墙" });
+  await waitFor(() => expect(next.scrollTop).toBe(1320));
+  fireEvent.doubleClick(nav);
+  expect(next.scrollTop).toBe(0);
+});
+
+test("卡片快捷评分独立于打开操作，键盘半分、清除与滚动收起", async () => {
+  const { invoke, grid } = await library();
+  const trigger = () =>
+    within(grid.querySelector<HTMLElement>("#work-2")!).getByRole("button", {
+      name: "快捷评分",
+    });
+  expect(trigger().querySelector("svg")).toBeTruthy();
+  fireEvent.click(trigger());
+  fireEvent.doubleClick(trigger());
+  const first = screen.getByRole("button", { name: "1 颗心" });
+  fireEvent.keyDown(first, { key: "End" });
+  await waitFor(() => expect(trigger().textContent).toBe("10"));
+  fireEvent.click(trigger());
+  fireEvent.keyDown(screen.getByRole("button", { name: "1 颗心" }), {
+    key: "ArrowLeft",
+  });
+  await waitFor(() => expect(trigger().textContent).toBe("9.5"));
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 2, rating: 9.5 },
+  });
+  fireEvent.click(trigger());
+  fireEvent.click(screen.getByRole("button", { name: "清除评分" }));
+  await waitFor(() => expect(trigger().dataset.empty).toBe("true"));
+  fireEvent.click(trigger());
+  fireEvent.scroll(grid);
+  expect(screen.queryByText("清除评分")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("列表快捷评分支持点半心，浮层拦截删除并支持 Esc 和外部关闭", async () => {
+  const { invoke } = await library();
+  fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  const row = (
+    await screen.findByText("サンプル作品 00003")
+  ).closest<HTMLElement>(".work-row")!;
+  const trigger = within(row).getByRole("button", { name: "快捷评分" });
+  hoverTile(row);
+  fireEvent.click(trigger);
+  fireEvent.keyDown(document, { key: "Delete" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(invoke.mock.calls.some(([name]) => name === "edition_trash")).toBe(
+    false,
+  );
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByText("清除评分")).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.click(document.body);
+  expect(screen.queryByText("清除评分")).toBeNull();
+  fireEvent.click(trigger);
+  const heart = screen.getByRole("button", { name: "4 颗心" });
+  vi.spyOn(heart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 30, 32),
+  );
+  fireEvent.click(heart, { detail: 1, clientX: 6 });
+  await waitFor(() =>
+    expect(
+      within(row).getByRole("button", { name: "快捷评分" }).textContent,
+    ).toBe("7"),
+  );
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 3, rating: 7 },
+  });
+});
+
+test("悬停 Delete 忽略编辑、重复与弹窗，主动勾选后才免确认", async () => {
+  const { invoke, grid } = await library();
+  const tile = grid.querySelector("#work-2")!;
+  hoverTile(tile);
+  fireEvent.keyDown(document, { key: "Delete", repeat: true });
+  fireEvent.keyDown(document, { key: "Delete", ctrlKey: true });
+  fireEvent.keyDown(document.querySelector("input")!, { key: "Delete" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.keyDown(document, { key: "Delete" });
+  const dialog = within(screen.getByRole("dialog", { name: "移到回收站" }));
+  fireEvent.keyDown(document, { key: "Delete" });
+  expect(invoke.mock.calls.some(([name]) => name === "edition_trash")).toBe(
+    false,
+  );
+  fireEvent.click(dialog.getByRole("checkbox"));
+  fireEvent.click(dialog.getByRole("button", { name: "移到回收站" }));
+  await screen.findByText("已移到回收站");
+  await waitFor(() => expect(tile.isConnected).toBe(false));
+  hoverTile(grid.querySelector("#work-3")!);
+  fireEvent.keyDown(document, { key: "Delete" });
+  await screen.findByText("已将「サンプル作品 00003」移到回收站");
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "edition_trash"),
+  ).toHaveLength(2);
+});
+
+test("滚动和卡片移位后旧悬停目标不能触发回收", async () => {
+  writeUiPref("edition.confirmDelete", "false");
+  const { invoke, grid } = await library();
+  const tile = grid.querySelector("#work-2")!;
+  hoverTile(tile, grid.querySelector("#work-3")!);
+  fireEvent.keyDown(document, { key: "Delete" });
+  hoverTile(tile);
+  scroll(grid, 30);
+  fireEvent.keyDown(document, { key: "Delete" });
+  expect(tile.isConnected).toBe(true);
+  expect(invoke.mock.calls.some(([name]) => name === "edition_trash")).toBe(
+    false,
+  );
+});
+
+test("快捷评分保存中关闭浮层后不能重复提交同一作品", async () => {
+  const mock = createLibraryMock(150, lifetime.signal);
+  let finish: (() => void) | undefined;
+  const invoke = vi.fn((name: string, payload: Parameters<typeof mock>[1]) => {
+    if (name === "work_set_rating")
+      return new Promise((resolve) => {
+        finish = () => resolve(mock(name, payload));
+      });
+    return mock(name, payload);
+  });
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  let grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00002");
+  const trigger = () =>
+    within(grid.querySelector<HTMLElement>("#work-2")!).getByRole("button", {
+      name: "快捷评分",
+    });
+  fireEvent.click(trigger());
+  fireEvent.keyDown(screen.getByRole("button", { name: "1 颗心" }), {
+    key: "End",
+  });
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(trigger());
+  expect(screen.queryByText("清除评分")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00002");
+  fireEvent.click(trigger());
+  expect(screen.queryByText("清除评分")).toBeNull();
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "work_set_rating"),
+  ).toHaveLength(1);
+  await act(async () => finish?.());
+  await waitFor(() => expect(trigger().textContent).toBe("10"));
+  fireEvent.click(trigger());
+  expect(screen.getByText("清除评分")).toBeTruthy();
+});
+
+function measureFirstRow() {
+  let resizeTiles: (() => void) | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private resize: () => void) {}
+      observe(node: Element) {
+        if (node.classList.contains("tile-content")) resizeTiles = this.resize;
+      }
+      disconnect() {}
+    },
+  );
+  return () => {
+    const tile = document.querySelector("#work-2 .tile-content")!;
+    vi.spyOn(tile, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 178, 382),
+    );
+    act(() => resizeTiles?.());
+    expect(
+      document.querySelector<HTMLElement>("#work-6")!.style.transform,
+    ).toContain("400px");
+  };
+}
+
+test("完整标题删除首行、中部和底部作品时保留上方已测高度，不写滚动条", async () => {
+  writeUiPref("display.fullTitles", "true");
+  writeUiPref("edition.confirmDelete", "false");
+  const measure = measureFirstRow();
+  const { grid } = await library();
+  measure();
+  scroll(grid, 1390);
+  await within(grid).findByText("サンプル作品 00031");
+  const writes = vi.fn();
+  Object.defineProperty(grid, "scrollTop", {
+    configurable: true,
+    get: () => 1390,
+    set: writes,
+  });
+  // 合成数据中第 26 项离线，即使关闭确认也不能移走。
+  hoverTile(grid.querySelector("#work-26")!);
+  fireEvent.keyDown(document, { key: "Delete" });
+  for (const id of [31, 27, 21]) {
+    const tile = grid.querySelector("#work-" + id)!;
+    hoverTile(tile);
+    fireEvent.keyDown(document, { key: "Delete" });
+    await waitFor(() => expect(tile.isConnected).toBe(false));
+    expect(
+      grid.querySelector<HTMLElement>("#work-22")!.style.transform,
+    ).toContain("1390px");
+    expect(grid.querySelector("#work-26")).toBeTruthy();
+    expect(writes).not.toHaveBeenCalled();
+  }
+});
+
+test("返回时完整露出的卡片不因底部行距额外滚动", async () => {
+  const { grid } = await library();
+  const top = 7 * TILE_HEIGHT - 720 - 8;
+  scroll(grid, top);
+  fireEvent.doubleClick(await within(grid).findByText("サンプル作品 00031"));
+  const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  await viewer.findByRole("slider");
+  fireEvent.click(viewer.getByRole("button", { name: "关闭" }));
+  await within(grid).findByText("サンプル作品 00031");
+  await act(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  expect(grid.scrollTop).toBe(top);
+});
+
+test("关闭后用户先滚动则取消自动定位", async () => {
+  const { grid } = await library();
+  scroll(grid, 1320);
+  fireEvent.doubleClick(await within(grid).findByText("サンプル作品 00031"));
+  const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  await viewer.findByRole("slider");
+  fireEvent.click(viewer.getByRole("button", { name: "关闭" }));
+  scroll(grid, 800);
+  await within(grid).findByText("サンプル作品 00011");
+  await act(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  expect(grid.scrollTop).toBe(800);
+});
+
+test.each(["true", "false"] as const)(
+  "阅读中刷新不漂移，退出完整露出末行，完整标题 %s",
+  async (full) => {
+    writeUiPref("display.fullTitles", full);
+    const measure = full === "true" ? measureFirstRow() : undefined;
+    const { grid, invoke } = await library();
+    measure?.();
+    const extra = measure ? 70 : 0;
+    scroll(grid, 1320 + extra);
+    const tile = (await within(grid).findByText("サンプル作品 00031")).closest(
+      '[role="option"]',
+    )!;
+    fireEvent.doubleClick(tile);
+    const viewer = within(
+      await screen.findByRole("dialog", { name: "查看器" }),
+    );
+    await viewer.findByRole("slider");
+    for (let i = 0; i < 2; i++) {
+      const count = invoke.mock.calls.filter(
+        ([name]) => name === "library_cards",
+      ).length;
+      await act(() =>
+        emitMockEvent(EVENTS.libraryChanged, {
+          added: [],
+          removed: [],
+          updated: [31],
+          reset: false,
+        }),
+      );
+      await waitFor(() =>
+        expect(
+          invoke.mock.calls.filter(([name]) => name === "library_cards").length,
+        ).toBeGreaterThan(count),
+      );
+      expect(grid.scrollTop).toBe(1320 + extra);
+    }
+    fireEvent.click(viewer.getByRole("button", { name: "关闭" }));
+    await waitFor(() =>
+      expect(grid.scrollTop).toBe(7 * TILE_HEIGHT + extra - 720),
+    );
+  },
+);
 
 test("列表表头拖动及左右移动会持久化，隐藏和恢复列时表头与作品行同步", async () => {
   mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });

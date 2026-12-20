@@ -257,6 +257,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     idleClears: 0,
   }));
   const [store] = useState(() => new LibraryStore(report));
+  const pendingRatings = useRef(new Set<WorkId>());
   const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
   const [sharpCorners] = useUiPref("sharpCorners");
@@ -268,6 +269,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [detail, setDetail] = useState<WorkId>();
   const [reading, setReading] = useState<{
     editionId: EditionId;
+    workId?: WorkId;
     startPage?: number;
     title: string;
   }>();
@@ -308,9 +310,22 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   useIpcEvent(EVENTS.favoritesChanged, () =>
     setFavoritesRevision((n) => n + 1),
   );
-  function openViewer(editionId: EditionId, title: string, startPage?: number) {
+  const nonce = useRef(0);
+  const [revealWorkId, setRevealWorkId] = useState<{
+    id: WorkId;
+    nonce: number;
+    ready: boolean;
+  }>();
+  const cancelReveal = useCallback(() => setRevealWorkId(undefined), []);
+  function openViewer(
+    editionId: EditionId,
+    title: string,
+    startPage?: number,
+    workId = detail ?? (typeof page === "object" ? page.workId : undefined),
+  ) {
+    cancelReveal();
     setDetail(undefined);
-    setReading({ editionId, title, startPage });
+    setReading({ editionId, title, startPage, workId });
   }
 
   // 原生请求发出后即可能生效，连续切换时不能只看已更新的 DOM。
@@ -512,22 +527,34 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [jump, setJump] = useState(0);
   const readPosition = useRef<() => LibraryPosition>(null);
   const [restorePosition, setRestorePosition] = useState<LibraryPosition>();
+  const [topRequest, setTopRequest] = useState(0);
+  const queryKey = JSON.stringify([
+    filters.request,
+    filters.snapshot.collectionId,
+  ]);
+  const lastLibraryPosition = useRef<
+    { queryKey: string; position: LibraryPosition } | undefined
+  >(undefined);
   type Entry = {
     page: Page;
     snapshot: typeof filters.snapshot;
     position?: LibraryPosition;
   };
   function currentEntry(): Entry {
+    const position = readPosition.current?.();
+    if (position) lastLibraryPosition.current = { queryKey, position };
+    cancelReveal();
     return {
       page,
       snapshot: filters.snapshot,
-      position: readPosition.current?.(),
+      position,
     };
   }
   const back = useRef<Entry[]>([]);
   const forward = useRef<Entry[]>([]);
 
   function resetFilters() {
+    lastLibraryPosition.current = undefined;
     const initial = filters.reset();
     // 保留页面顺序，避免前进或后退把已重置的筛选重新写入偏好。
     for (const entry of [...back.current, ...forward.current]) {
@@ -539,7 +566,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   function setPage(next: Page, force = false) {
     if (next === page && !force) return;
     back.current.push(currentEntry());
-    setRestorePosition(undefined);
+    const last = lastLibraryPosition.current;
+    setRestorePosition(
+      !force && next === "library" && last?.queryKey === queryKey
+        ? last.position
+        : undefined,
+    );
     if (back.current.length > 20) back.current.shift();
     forward.current = [];
     changePage(next);
@@ -609,7 +641,18 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     return (
       <button
         type="button"
-        title={label}
+        title={id === "library" ? "双击回到顶部" : label}
+        onDoubleClick={
+          id === "library"
+            ? () => {
+                setPage("library");
+                lastLibraryPosition.current = undefined;
+                cancelReveal();
+                setRestorePosition(undefined);
+                setTopRequest((value) => value + 1);
+              }
+            : undefined
+        }
         aria-label={collapsed ? label : undefined}
         aria-current={
           page === id && !(id === "library" && collections.highlighted)
@@ -801,6 +844,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 <WorkCountWidth>
                   <LibraryPage
                     readPosition={readPosition}
+                    pendingRatings={pendingRatings}
+                    reading={readingActive}
+                    topRequest={topRequest}
+                    revealWorkId={revealWorkId}
+                    cancelReveal={cancelReveal}
                     restorePosition={restorePosition}
                     openPage={openDetail}
                     key={jump}
@@ -960,7 +1008,19 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           onClose={(save) => {
             if (save) setLastSave(save);
             setReading(undefined);
+            const token = ++nonce.current;
+            if (page === "library" && reading.workId !== undefined)
+              setRevealWorkId({
+                id: reading.workId,
+                nonce: token,
+                ready: false,
+              });
             void Promise.resolve(save).then(() => {
+              setRevealWorkId((pending) =>
+                pending?.nonce === token
+                  ? { ...pending, ready: true }
+                  : pending,
+              );
               store.invalidate(resetLibrary);
               setLibraryRefresh((revision) => revision + 1);
               setDetailRefresh((revision) => revision + 1);

@@ -342,6 +342,14 @@ export function Viewer({
             first={firstPage}
             rtl={rtl}
             ready={!!count}
+            onToggleFullscreen={
+              !panel
+                ? () => {
+                    if (!closing.current)
+                      void view.setWindowFullscreen(!view.fullscreen);
+                  }
+                : undefined
+            }
             move={move}
           >
             {error ? (

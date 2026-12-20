@@ -93,6 +93,7 @@ function PrefSwitch({
     | "hideMissing"
     | "diag.perfEnabled"
     | "settings.treeStyle"
+    | "edition.confirmDelete"
     | "ads.confirmDelete"
     | "duplicates.confirmDelete"
     | "display.fullTitles"
@@ -356,6 +357,11 @@ export function SettingsPage({
             name="duplicates.confirmDelete"
             label="删除重复作品前确认"
             description="移到 Windows 回收站前显示版本信息并请求确认。"
+          />
+          <PrefSwitch
+            name="edition.confirmDelete"
+            label="移到回收站前确认"
+            description="关闭后按 Delete 键或菜单移到回收站将不再弹窗确认（文件仍会移入 Windows 回收站）"
           />
           <PrefControl
             name="duplicates.size"

@@ -483,6 +483,50 @@
   overflow-wrap: anywhere;
   min-height: 32px;
 }
+.quick-trigger {
+  border: none;
+  background: transparent;
+  padding: 0 3px;
+  min-height: 0;
+  line-height: 16px;
+  color: inherit;
+  font-size: 12px;
+}
+.quick-trigger[data-empty="true"][aria-expanded="false"] {
+  opacity: 0;
+}
+:is(.cover-tile, .work-row):is(:hover, :focus-within) .quick-trigger,
+.cover-scroll:focus-visible [data-active="true"] .quick-trigger {
+  opacity: 1;
+}
+.quick-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--heart) 16%, transparent);
+  color: var(--heart);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .quick-trigger {
+    transition:
+      opacity 130ms,
+      background 130ms;
+  }
+}
+.quick-rating {
+  position: fixed;
+  z-index: 1000;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 24%);
+}
+.quick-rating .rating {
+  margin: 0;
+}
 .tile-meta {
   display: flex;
   justify-content: space-between;

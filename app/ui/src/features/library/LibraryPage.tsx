@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { Heart, Rating } from "../../components/Rating";
 import { useTitleLayout } from "./useTitleLayout";
 import { GlossTitle } from "../../components/GlossTitle";
 import {
@@ -14,6 +16,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent,
 } from "react";
 import { useEditionTrash, WorkMenu } from "./WorkMenu";
 import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
@@ -66,11 +69,129 @@ const emptyIds: WorkId[] = [];
 const noSelection = new Set<WorkId>();
 const skipQuery = () => undefined;
 
-function RatingCaption({ value }: { value: number }) {
-  return (
+type Quick = { card: WorkCard; trigger: HTMLButtonElement };
+type QuickActions = { active?: WorkId; show: (next: Quick) => void };
+
+function RatingCaption({
+  card,
+  actions,
+}: {
+  card: WorkCard;
+  actions?: QuickActions;
+}) {
+  const caption = (
     <span className="rating-caption">
-      <span aria-hidden="true">♥</span> {value}
+      <Heart fill={card.rating === null ? 0 : 1} />
+      {card.rating}
     </span>
+  );
+  if (!actions) return card.rating === null ? null : caption;
+  return (
+    <button
+      type="button"
+      className="quick-trigger"
+      title="点击快捷评分"
+      aria-label="快捷评分"
+      data-empty={card.rating === null}
+      aria-expanded={actions.active === card.id}
+      onKeyDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        actions.show({ card, trigger: event.currentTarget });
+      }}
+    >
+      {caption}
+    </button>
+  );
+}
+
+function QuickRating({
+  quick,
+  close,
+  saved,
+  pending,
+}: {
+  quick: Quick;
+  close: () => void;
+  saved: () => void;
+  pending: React.RefObject<Set<WorkId>>;
+}) {
+  const { card, trigger } = quick;
+  const panel = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const { report } = useFeedback();
+  useLayoutEffect(() => {
+    const popup = panel.current!;
+    const rect = trigger.getBoundingClientRect();
+    const { width, height } = popup.getBoundingClientRect();
+    popup.style.left =
+      Math.max(8, Math.min(rect.left, innerWidth - width - 8)) + "px";
+    popup.style.top =
+      Math.max(
+        8,
+        rect.bottom + height + 12 > innerHeight
+          ? rect.top - height - 4
+          : rect.bottom + 4,
+      ) + "px";
+    popup.querySelector("button")?.focus({ preventScroll: true });
+    function outside(event: Event) {
+      if (
+        event.target instanceof Node &&
+        !trigger.contains(event.target) &&
+        !popup.contains(event.target)
+      )
+        close();
+    }
+    function escape(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        close();
+        trigger.focus({ preventScroll: true });
+      }
+    }
+    document.addEventListener("keydown", escape, true);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("click", outside, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("keydown", escape, true);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("click", outside, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [trigger, close]);
+  async function save(rating: number | null) {
+    if (pending.current.has(card.id)) return;
+    pending.current.add(card.id);
+    setBusy(true);
+    try {
+      await commands.workSetRating({ workId: card.id, rating });
+      saved();
+    } catch (error) {
+      report(error);
+      setBusy(false);
+    } finally {
+      pending.current.delete(card.id);
+    }
+  }
+  return createPortal(
+    <div
+      ref={panel}
+      className="quick-rating"
+      role="group"
+      aria-label="快捷评分"
+    >
+      <Rating
+        disabled={busy}
+        value={card.rating}
+        onChange={(value) => void save(value)}
+      />
+      <button type="button" disabled={busy} onClick={() => void save(null)}>
+        清除评分
+      </button>
+    </div>,
+    document.body,
   );
 }
 
@@ -78,7 +199,9 @@ export const Tile = memo(function Tile({
   card,
   store,
   preview,
+  actions,
 }: {
+  actions?: QuickActions;
   card?: WorkCard | null;
   store: LibraryStore;
   preview?: PreviewCover;
@@ -102,7 +225,7 @@ export const Tile = memo(function Tile({
             {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
             {card.pageCount} 页
           </span>
-          {card.rating !== null && <RatingCaption value={card.rating} />}
+          <RatingCaption card={card} actions={actions} />
         </span>
       </div>
     </>
@@ -113,7 +236,12 @@ export type LibraryPosition = { view: LibraryView; top: number };
 
 export function LibraryPage({
   readPosition,
+  pendingRatings,
   restorePosition,
+  reading,
+  topRequest,
+  revealWorkId,
+  cancelReveal,
   store,
   refresh,
   roots,
@@ -127,7 +255,12 @@ export function LibraryPage({
   preview,
 }: {
   readPosition?: React.Ref<() => LibraryPosition>;
+  pendingRatings: React.RefObject<Set<WorkId>>;
   restorePosition?: LibraryPosition;
+  reading?: boolean;
+  topRequest?: number;
+  revealWorkId?: { id: WorkId; nonce: number; ready: boolean };
+  cancelReveal?: () => void;
   store: LibraryStore;
   refresh: number;
   roots?: RootDto[];
@@ -137,7 +270,12 @@ export function LibraryPage({
   goToRoots: () => void;
   openPage?: (id: WorkId) => void;
   open: (id: WorkId | undefined) => void;
-  openViewer: (id: EditionId, title: string) => void;
+  openViewer: (
+    id: EditionId,
+    title: string,
+    startPage?: number,
+    workId?: WorkId,
+  ) => void;
   preview?: PreviewCover;
 }) {
   const { report } = useFeedback();
@@ -201,7 +339,7 @@ export function LibraryPage({
     pendingOpen.current = undefined;
     const card = store.getCard(id);
     if (card) {
-      openViewer(card.primaryEditionId, card.title);
+      openViewer(card.primaryEditionId, card.title, undefined, id);
       return;
     }
 
@@ -211,7 +349,7 @@ export function LibraryPage({
     try {
       const work = await request;
       if (pendingOpen.current === request)
-        openViewer(work.card.primaryEditionId, work.card.title);
+        openViewer(work.card.primaryEditionId, work.card.title, undefined, id);
     } catch (error) {
       if (pendingOpen.current === request) report(error);
     } finally {
@@ -228,16 +366,25 @@ export function LibraryPage({
   const queryLibrary = useCallback(
     async () => ({
       query: request,
+      refresh,
       data: await commands.libraryQuery(request),
     }),
-    [request],
+    [request, refresh],
   );
   const result = useResource(
     queryLibrary,
     refresh,
     ready ? store.scheduleQuery : skipQuery,
   );
-  const ids = result.value?.data.ids ?? emptyIds;
+  const incoming = result.value?.data.ids ?? emptyIds;
+  const [stable, setStable] = useState({ incoming, ids: incoming });
+  if (stable.incoming !== incoming) {
+    const same =
+      incoming.length === stable.ids.length &&
+      incoming.every((id, i) => id === stable.ids[i]);
+    setStable({ incoming, ids: same ? stable.ids : incoming });
+  }
+  const ids = stable.ids;
   const trash = useEditionTrash(result.reload);
   const currentResults = result.value?.query === request;
   const [selection, setSelection] = useState({
@@ -326,6 +473,88 @@ export function LibraryPage({
   });
   const { cancel: cancelClick } = clicks;
   useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);
+  const [quick, setQuick] = useState<
+    Quick & { ids: WorkId[]; view: LibraryView }
+  >();
+  if (
+    quick &&
+    (!currentResults || reading || quick.ids !== ids || quick.view !== view)
+  )
+    setQuick(undefined);
+  const closeQuick = useCallback(() => setQuick(undefined), [setQuick]);
+  const showQuick = useCallback(
+    (next: Quick) => {
+      if (pendingRatings.current.has(next.card.id)) return;
+      setQuick((old) =>
+        old?.trigger === next.trigger ? undefined : { ...next, ids, view },
+      );
+    },
+    [ids, view, setQuick, pendingRatings],
+  );
+  const actions = useMemo<QuickActions>(
+    () => ({
+      active: quick?.card.id,
+      show: showQuick,
+    }),
+    [quick?.card.id, showQuick],
+  );
+  const hovered = useRef<{ tile: Element; x: number; y: number } | null>(null);
+  function trackHover(event: PointerEvent<HTMLElement>) {
+    const tile =
+      event.target instanceof Element && event.pointerType !== "touch"
+        ? event.target.closest(".cover-tile[id],.work-row[id]")
+        : null;
+    hovered.current = tile
+      ? { tile, x: event.clientX, y: event.clientY }
+      : null;
+  }
+  const deleteHovered = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    const hover = hovered.current;
+    const tile = hover?.tile;
+    const editing =
+      "input,textarea,select,[contenteditable]:not([contenteditable=false])";
+    if (
+      event.key !== "Delete" ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.isComposing ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
+      reading ||
+      !currentResults ||
+      !tile?.isConnected ||
+      quick ||
+      menu ||
+      blankMenu ||
+      document.querySelector("dialog[open], [role=menu]") ||
+      document.activeElement?.closest(editing) ||
+      (event.target instanceof Element && event.target.closest(editing))
+    )
+      return;
+    // 虚拟列表重新排列后，旧悬停节点可能仍存在，但已不在指针下方。
+    if (!hover || !tile.contains(document.elementFromPoint(hover.x, hover.y)))
+      return;
+    const card = store.getCard(Number(tile.id.slice(5)));
+    if (card?.status !== "ok") return;
+    event.preventDefault();
+    cancelClick();
+    pendingOpen.current = undefined;
+    trash.request(card.primaryEditionId, card.title);
+  });
+  useEffect(() => {
+    const handle = (event: globalThis.KeyboardEvent) => deleteHovered(event);
+    const clear = () => {
+      hovered.current = null;
+    };
+    document.addEventListener("keydown", handle);
+    globalThis.addEventListener("blur", clear);
+    return () => {
+      document.removeEventListener("keydown", handle);
+      globalThis.removeEventListener("blur", clear);
+    };
+  }, []);
   const grid = view === "grid";
   const { full, lineHeight, glossTop, titleProps } = useTitleLayout();
   const [density] = useUiPref("gridDensity");
@@ -343,14 +572,20 @@ export function LibraryPage({
   );
   const { start, end, visibleStart, visibleEnd, top, columns, setTop, rowTop } =
     window;
+  useLayoutEffect(() => {
+    hovered.current = null;
+  }, [ids, query, view, reading]);
   const previous = useRef({
     value: result.value,
+    ids,
+    visibleEnd,
     visibleStart,
     offset: top - rowTop(visibleStart / columns),
   });
 
   // 历史位置只用于初始查询。等虚拟列表按实际视口宽度算好总高度再定位；
   // 完整标题模式在行高测量后总高度可能增长，若暂估高度截断了偏移则随高度增长补定位。
+  const initialTopRequest = useRef(topRequest);
   const pendingPosition = useRef({
     query,
     view,
@@ -360,10 +595,14 @@ export function LibraryPage({
   });
   useLayoutEffect(() => {
     const pending = pendingPosition.current;
-    if (query !== pending.query || view !== pending.view)
+    if (
+      query !== pending.query ||
+      view !== pending.view ||
+      topRequest !== initialTopRequest.current
+    )
       pending.top = undefined;
     setTop(0);
-  }, [query, view, setTop]);
+  }, [query, view, setTop, topRequest]);
   useLayoutEffect(() => {
     const pending = pendingPosition.current;
     if (!currentResults || !pending.top) return;
@@ -392,31 +631,125 @@ export function LibraryPage({
   }, [currentResults, full, grid, query, view, setTop, window.height]);
 
   useLayoutEffect(() => {
-    const { value: old, visibleStart: firstIndex, offset } = previous.current;
-    const current = result.value;
+    const old = previous.current;
     previous.current = {
-      value: current,
+      value: result.value,
+      ids,
       visibleStart,
+      visibleEnd,
       offset: top - rowTop(visibleStart / columns),
     };
     if (
       !top ||
-      !old ||
-      !current ||
-      old === current ||
-      old.query !== current.query ||
-      current.query !== request
+      reading ||
+      revealWorkId ||
+      !currentResults ||
+      old.value?.query !== request ||
+      old.value === result.value
     )
       return;
-
-    // 同一查询更新时，以原视口首行的作品作为滚动锚点。
-    const first = old.data.ids[firstIndex];
-    const index = current.data.ids.indexOf(first);
-    if (index >= 0) setTop(rowTop(Math.floor(index / columns)) + offset);
-  }, [columns, request, result.value, rowTop, setTop, top, visibleStart]);
+    const limit = Math.max(0, window.height - window.viewportHeight);
+    // 视口之前未变时，保留实际像素位置，避免首行删项后先回退到估算行高。
+    if (
+      old.ids === ids ||
+      old.ids.slice(0, old.visibleStart).every((id, i) => id === ids[i])
+    ) {
+      if (top > limit) setTop(limit);
+      return;
+    }
+    const available = new Set(ids);
+    const anchor = old.ids
+      .slice(old.visibleStart, old.visibleEnd)
+      .find((id) => available.has(id));
+    const index =
+      anchor === undefined
+        ? Math.min(old.visibleStart, ids.length - 1)
+        : ids.indexOf(anchor);
+    setTop(
+      Math.max(
+        0,
+        Math.min(limit, rowTop(Math.floor(index / columns)) + old.offset),
+      ),
+    );
+  }, [
+    columns,
+    currentResults,
+    ids,
+    reading,
+    request,
+    result.value,
+    revealWorkId,
+    rowTop,
+    setTop,
+    top,
+    visibleStart,
+    visibleEnd,
+    window.height,
+    window.viewportHeight,
+  ]);
   const cardVersion = useSyncExternalStore(store.subscribe, store.getVersion);
 
+  const expectedTop = useRef<number | undefined>(undefined);
+  const reveal = useEffectEvent((index: number) => {
+    window.reveal(index, grid ? TILE_GAP : 0);
+    expectedTop.current =
+      section.current?.querySelector(".virtual-scroll")?.scrollTop;
+  });
+  const revealIndex = useMemo(
+    () => (revealWorkId ? ids.indexOf(revealWorkId.id) : -1),
+    [ids, revealWorkId],
+  );
+  const revealCard = revealWorkId && store.getCard(revealWorkId.id);
+  const cardReady = !!revealCard;
+  const cardMissing = revealCard === null;
+  useLayoutEffect(() => {
+    if (!revealWorkId) {
+      expectedTop.current = undefined;
+      return;
+    }
+    if (result.error) {
+      cancelReveal?.();
+      return;
+    }
+    if (
+      !revealWorkId.ready ||
+      !currentResults ||
+      result.value?.refresh !== refresh
+    )
+      return;
+    if (revealIndex < 0 || cardMissing) {
+      cancelReveal?.();
+      return;
+    }
+    reveal(revealIndex);
+    if (!cardReady) return;
+    // 等待完整标题的 ResizeObserver 更新行高后再复核。
+    let frame = requestAnimationFrame(() => {
+      reveal(revealIndex);
+      frame = requestAnimationFrame(() => {
+        reveal(revealIndex);
+        cancelReveal?.();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    revealWorkId,
+    currentResults,
+    result.value,
+    refresh,
+    revealIndex,
+    cardReady,
+    cardMissing,
+    cancelReveal,
+    result.error,
+  ]);
+  function stopPositioning() {
+    pendingPosition.current.top = undefined;
+    if (revealWorkId) cancelReveal?.();
+  }
+
   function resetNavigation() {
+    stopPositioning();
     pendingOpen.current = undefined;
     closeMenu();
     setActive(0);
@@ -480,7 +813,7 @@ export function LibraryPage({
 
   useEffect(() => {
     store.ensure(ids.slice(start, end));
-  }, [store, ids, start, end, cardVersion]);
+  }, [store, ids, start, end, cardVersion, result.value]);
 
   const visibleEditions = grid
     ? ids
@@ -509,6 +842,44 @@ export function LibraryPage({
   return (
     <section
       ref={section}
+      onClickCapture={(event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(".quick-trigger")
+        ) {
+          cancelClick();
+          pendingOpen.current = undefined;
+        }
+      }}
+      onPointerOver={trackHover}
+      onPointerMove={trackHover}
+      onPointerOut={(event) => {
+        if (
+          !(event.relatedTarget instanceof Node) ||
+          !hovered.current?.tile.contains(event.relatedTarget)
+        )
+          hovered.current = null;
+      }}
+      onPointerLeave={() => {
+        hovered.current = null;
+      }}
+      onWheelCapture={stopPositioning}
+      onPointerDownCapture={stopPositioning}
+      onScrollCapture={(event) => {
+        if (
+          event.target instanceof HTMLElement &&
+          event.target.matches(".virtual-scroll")
+        ) {
+          hovered.current = null;
+          if (
+            event.target.scrollTop !== expectedTop.current &&
+            (revealWorkId ||
+              event.target.scrollTop !== pendingPosition.current.applied)
+          )
+            stopPositioning();
+          setQuick(undefined);
+        }
+      }}
       className="library-page"
       {...titleProps}
       onKeyDown={selectionKeys}
@@ -614,7 +985,12 @@ export function LibraryPage({
             selected={selection.selected}
             onMenu={openMenu}
             renderTile={(id) => (
-              <Tile card={store.getCard(id)} store={store} preview={preview} />
+              <Tile
+                actions={actions}
+                card={store.getCard(id)}
+                store={store}
+                preview={preview}
+              />
             )}
           />
         ) : (
@@ -658,12 +1034,7 @@ export function LibraryPage({
                     <GlossTitle text={card.title} />
                   </button>
                 ),
-                rating:
-                  card.rating === null ? (
-                    "—"
-                  ) : (
-                    <RatingCaption value={card.rating} />
-                  ),
+                rating: <RatingCaption card={card} actions={actions} />,
                 page_count: card.pageCount,
                 format: formatLabels[card.format],
                 added: displayDate(card.addedAt),
@@ -692,6 +1063,24 @@ export function LibraryPage({
           window.focus();
         }}
       />
+      {quick && (
+        <QuickRating
+          key={quick.card.id}
+          quick={quick}
+          close={closeQuick}
+          pending={pendingRatings}
+          saved={() => {
+            setQuick((old) => (old === quick ? undefined : old));
+            store.invalidate({
+              updated: [quick.card.id],
+              added: [],
+              removed: [],
+              reset: false,
+            });
+            result.reload();
+          }}
+        />
+      )}
       {trash.dialog}
       {blankMenu && (
         <ContextMenu

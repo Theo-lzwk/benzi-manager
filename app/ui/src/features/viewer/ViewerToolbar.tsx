@@ -55,6 +55,16 @@ export function ViewerHeader({
     <header
       data-tauri-drag-region={frameless ? "" : undefined}
       className="viewer-toolbar viewer-glass"
+      onDoubleClick={(event) => {
+        if (
+          fullscreen &&
+          event.target instanceof Element &&
+          !event.target.closest(
+            "button, input, select, textarea, [role='menu'], .viewer-popover",
+          )
+        )
+          void setWindowFullscreen(false);
+      }}
       {...controls.control(
         "top",
         panel === "file" ||

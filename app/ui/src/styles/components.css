@@ -82,8 +82,11 @@
 .rating-caption {
   white-space: nowrap;
 }
-.rating-caption > span {
-  color: var(--heart);
+.rating-caption .heart {
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+  margin-right: 2px;
 }
 .library-link {
   background: transparent;
@@ -152,9 +155,12 @@ dialog::backdrop {
 }
 @media (prefers-reduced-motion: no-preference) {
   .heart {
-    transition: scale 120ms ease-out;
+    transition:
+      scale 140ms ease-out,
+      filter 140ms ease-out;
   }
   .heart[data-hovered="true"] {
+    filter: brightness(1.1);
     scale: 1.15;
   }
   .heart[data-bounce="true"] {

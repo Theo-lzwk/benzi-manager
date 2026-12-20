@@ -190,6 +190,7 @@ const fields = [
   ["theme", "主题", "浅色", "light"],
   ["surfaceStyle", "外观材质", "云母玻璃", "mica"],
   ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
+  ["edition.confirmDelete", "移到回收站前确认", null, "false"],
   ["ads.confirmDelete", "删除广告页前确认", null, "false"],
   ["duplicates.confirmDelete", "删除重复作品前确认", null, "false"],
   ["duplicates.size", "对比缩略图大小", "大", "large"],
