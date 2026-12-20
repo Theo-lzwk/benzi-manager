@@ -1,6 +1,9 @@
 import type { SVGProps } from "react";
 
 const paths = {
+  lan: "M8 3h8v6H8z M12 9v4 M5 16v-3h14v3 M2 16h6v5H2z M16 16h6v5h-6z",
+  broom:
+    "M14 10l7-7 M12 8l4 4-2 2-4-4z M10 10c-2 3-5 4-8 4 2 5 7 7 13 7l-1-7 M7 19l2-3 M11 20l1-3",
   info: "M12 11v6 M12 7h.01",
   phone:
     "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2 M11 18h2",

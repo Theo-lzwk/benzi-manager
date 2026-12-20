@@ -233,9 +233,11 @@ export type RemoteAddressKind = "lan" | "tailscale" | "external" | "loopback" | 
 
 export type RemoteBindMode = "lan" | "loopback";
 
-export type RemotePairingArgs = { baseUrl: string, };
+export type RemotePairingArgs = { baseUrl: string, forceRefresh?: boolean, };
 
 export type RemotePairingDto = { pairUrl: string, expiresAt: number, ttlSecs: number, qr: QrMatrixDto, };
+
+export type RemotePinRegenerateArgs = { revokeSessions: boolean, };
 
 export type RemoteRevokeArgs = { sessionId: number | null, };
 
@@ -560,6 +562,7 @@ export const commands = {
   backupPreferences: (args: UiPreferences): Promise<null> => call("backup_preferences", { args }),
   remoteStatus: (): Promise<RemoteServerStatus> => call("remote_status"),
   remoteSettingsSet: (args: RemoteSettingsArgs): Promise<RemoteSettingsResult> => call("remote_settings_set", { args }),
+  remotePinRegenerate: (args: RemotePinRegenerateArgs): Promise<RemoteSettingsResult> => call("remote_pin_regenerate", { args }),
   remotePairingCreate: (args: RemotePairingArgs): Promise<RemotePairingDto> => call("remote_pairing_create", { args }),
   remoteSessionsList: (): Promise<Array<RemoteSessionDto>> => call("remote_sessions_list"),
   remoteSessionsRevoke: (args: RemoteRevokeArgs): Promise<number> => call("remote_sessions_revoke", { args }),

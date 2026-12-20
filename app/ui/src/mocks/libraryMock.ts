@@ -311,6 +311,7 @@ export function createLibraryMock(
       (m) =>
         m.namespace === "artist" && m.raw === "合成作者" && m.pref === "skip",
     );
+  let mockPair: { baseUrl: string; expiresAt: number } | undefined;
   let remote: RemoteServerStatus = {
     enabled: false,
     running: false,
@@ -2163,14 +2164,27 @@ export function createLibraryMock(
         return [];
       case "remote_sessions_revoke":
         return 0;
-      case "remote_pairing_create":
+      case "remote_pin_regenerate":
+        mockPair = undefined;
+        remote = { ...remote, hasPassword: true };
+        return { status: remote, generatedPin: "654321" };
+      case "remote_pairing_create": {
+        const { baseUrl, forceRefresh } = args as RemotePairingArgs;
+        if (
+          forceRefresh ||
+          mockPair?.baseUrl !== baseUrl ||
+          mockPair.expiresAt <= Date.now() + 15000
+        )
+          mockPair = { baseUrl, expiresAt: Date.now() + 300000 };
         return {
-          pairUrl: (args as RemotePairingArgs).baseUrl + "/mobile/?pair=mock",
+          pairUrl: baseUrl + "/mobile/?pair=mock" + mockPair.expiresAt,
           ttlSecs: 300,
-          expiresAt: Date.now() + 300000,
+          expiresAt: mockPair.expiresAt,
           qr: { size: 5, modules: "1111110001101011000111111" },
         };
+      }
       case "remote_settings_set": {
+        mockPair = undefined;
         const {
           enabled,
           port,

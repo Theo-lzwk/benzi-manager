@@ -16,6 +16,8 @@ export function VirtualGrid({
   setActive,
   clicks: work,
   selected,
+  selectMode = false,
+  cardVersion,
   onMenu,
   renderTile,
 }: {
@@ -25,6 +27,8 @@ export function VirtualGrid({
   setActive: (index: number) => void;
   clicks: WorkClicks;
   selected: ReadonlySet<WorkId>;
+  selectMode?: boolean;
+  cardVersion?: number;
   onMenu: (id: WorkId, anchor: MenuAnchor) => void;
   renderTile: (id: WorkId) => ReactNode;
 }) {
@@ -49,7 +53,12 @@ export function VirtualGrid({
     function resize() {
       const sizes = new Map<number, number>();
       tiles.forEach((tile, i) => {
-        const h = tile.getBoundingClientRect().height;
+        // 扣除底栏自动留白，以自然内容高度计算行高，允许标题变短时整行收缩。
+        const meta = tile.querySelector(".tile-meta");
+        const extra = meta
+          ? parseFloat(getComputedStyle(meta).marginTop) || 0
+          : 0;
+        const h = tile.getBoundingClientRect().height - extra;
         if (!h || !tile.querySelector(".tile-label")) return;
         const row = Math.floor((start + i) / columns);
         sizes.set(
@@ -60,9 +69,13 @@ export function VirtualGrid({
       if (sizes.size) measureRows?.(sizes);
     }
     const observer = new ResizeObserver(resize);
-    tiles.forEach((tile) => observer.observe(tile));
+    tiles.forEach((tile) => {
+      observer.observe(tile);
+      const title = tile.querySelector(".tile-title");
+      if (title) observer.observe(title);
+    });
     return () => observer.disconnect();
-  }, [start, end, columns, measureRows, ids]);
+  }, [start, end, columns, measureRows, ids, cardVersion]);
   const current =
     active >= window.visibleStart && active < window.visibleEnd
       ? active
@@ -175,9 +188,9 @@ export function VirtualGrid({
               ) : (
                 renderTile(id)
               )}
-              {selected.has(id) && (
+              {(selectMode || selected.has(id)) && (
                 <span className="selection-check" aria-hidden="true">
-                  ✓
+                  {selected.has(id) ? "✓" : null}
                 </span>
               )}
             </div>

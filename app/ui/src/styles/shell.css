@@ -627,3 +627,63 @@
   background: var(--accent);
   pointer-events: none;
 }
+
+.remote-trigger {
+  position: relative;
+}
+.remote-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #25c779;
+  box-shadow: 0 0 0 2px var(--panel);
+}
+.remote-quick {
+  position: fixed;
+  z-index: 100;
+  left: 12px;
+  bottom: 64px;
+  width: min(350px, calc(100vw - 24px));
+  max-height: calc(100vh - 94px);
+  overflow: auto;
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(22px);
+  box-shadow: 0 14px 46px #0003;
+}
+.remote-quick .settings-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.remote-quick .settings-field-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.remote-quick .settings-field-copy p {
+  font-size: 12px;
+  margin: 4px 0;
+  color: var(--text-dim);
+}
+.remote-quick .remote-pair {
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+}
+.remote-quick select {
+  width: 100%;
+}
+.remote-quick .remote-link {
+  color: var(--accent);
+  background: transparent;
+}

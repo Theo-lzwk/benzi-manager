@@ -164,10 +164,11 @@ pub(super) fn login(
     };
     let valid = if let Some(slot) = pairing.as_mut() {
         let supplied = data["pairToken"].as_str().unwrap_or_default();
-        let good = slot.as_ref().is_some_and(|(code, end)| {
-            *end > now() && bool::from(code.as_bytes().ct_eq(supplied.as_bytes()))
+        let good = slot.as_ref().is_some_and(|p| {
+            p.pairing.expires_at > now()
+                && bool::from(p.token.as_bytes().ct_eq(supplied.as_bytes()))
         });
-        if slot.as_ref().is_some_and(|(_, end)| *end <= now()) {
+        if slot.as_ref().is_some_and(|p| p.pairing.expires_at <= now()) {
             **slot = None
         }
         good
@@ -182,19 +183,22 @@ pub(super) fn login(
         return Err(ApiError::Credentials);
     }
 
+    let device_id = data["deviceId"].as_str().map(str::to_owned);
+    let ua = header(h, "user-agent").unwrap_or_default();
     let name: String = data["deviceName"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("移动设备")
+        .unwrap_or_else(|| {
+            ["iPad", "iPhone", "Android", "Windows", "Macintosh", "Linux"]
+                .into_iter()
+                .find(|platform| ua.contains(platform))
+                .unwrap_or("移动设备")
+        })
         .chars()
         .take(64)
         .collect();
-    let agent: String = header(h, "user-agent")
-        .unwrap_or_default()
-        .chars()
-        .take(512)
-        .collect();
+    let agent: String = ua.chars().take(512).collect();
     let token = token().map_err(|_| ApiError::Internal)?;
     let hash = digest(&token);
     let state = app.clone();
@@ -202,7 +206,7 @@ pub(super) fn login(
         if state.closing.load(std::sync::atomic::Ordering::Acquire) {
             return Err(benzi_core::error::DbError::InvalidArgument("remote"));
         }
-        remote::insert(tx, hash, &name, &agent, now())
+        remote::create_session(tx, hash, &name, &agent, device_id.as_deref(), now())
     })?;
     if let Some(slot) = pairing.as_mut() {
         **slot = None;

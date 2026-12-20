@@ -412,9 +412,14 @@
   align-items: center;
   gap: var(--space-8);
 }
-.remote-info,
+.icon-action.remote-info {
+  color: var(--text);
+}
 .remote-badge[data-running="true"] {
-  color: var(--accent);
+  color: #13824f;
+}
+[data-theme="dark"] .remote-badge[data-running="true"] {
+  color: #5cde98;
 }
 .remote-badge,
 .remote-pin {
