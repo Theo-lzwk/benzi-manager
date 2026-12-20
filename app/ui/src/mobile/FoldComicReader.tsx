@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -7,7 +8,7 @@ import {
 } from "react";
 import { screenAt, pageLabel, pagesIn } from "../features/viewer/spread";
 import { type Comic, type Api } from "./api";
-import { Resource, useMobile } from "./shared";
+import { Resource, useMobile, useBackLayer } from "./shared";
 import {
   getFoldState,
   subscribeFoldState,
@@ -17,7 +18,8 @@ import {
   subscribeVolumeKey,
 } from "./native";
 import { ReaderOptions } from "./MobileSettingsView";
-import { usePagePreloader } from "./usePagePreloader";
+import { IconButton } from "./Icon";
+import { usePagePreloader, useSpreadDecode } from "./usePagePreloader";
 import { useGestures } from "./useGestures";
 
 type Props = { editionId: number; start?: number; exit: () => void };
@@ -89,13 +91,36 @@ function useProgress(api: Api, comic: Comic, page: number) {
   return warning;
 }
 function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
-  const { api, settings: s } = useMobile();
+  const { api, settings: s, update } = useMobile();
   const [fold, setFold] = useState(getFoldState);
   const [hud, show] = useState(true);
-  const [options, toggle] = useState(false);
+  const menus = {
+    画质: ["quality"],
+    布局: ["layoutMode"],
+    阅读方向: ["rtl"],
+    设置: ["keep", "volume"],
+    目录: [],
+  } as const;
+  type Menu = keyof typeof menus;
+  const [menu, toggle] = useState<Menu>();
+  useBackLayer("menu", menu ? () => toggle(undefined) : undefined);
+  function tool(icon: Menu) {
+    return (
+      <IconButton
+        icon={icon}
+        aria-expanded={menu === icon}
+        onClick={() => toggle(menu === icon ? undefined : icon)}
+      />
+    );
+  }
   const [favorites, setFavorites] = useState(comic.favoritePages);
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
+  const [imageFailed, setImageFailed] = useState(false);
+  const imageDecoded = useCallback((success: boolean) => {
+    setImageFailed(!success);
+    if (!success) show(true);
+  }, []);
   const [landscapes, mark] = useState(new Set<number>());
   const [reveal, setReveal] = useState(
     () => start != null && comic.adPages.includes(start),
@@ -115,7 +140,8 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
   const index = visible.indexOf(anchor);
   const strip = s.layoutMode === "strip";
   const wide =
-    fold.viewportWidthDp >= 600 || fold.viewportWidthDp > fold.viewportHeightDp;
+    fold.viewportWidthDp >= 600 &&
+    fold.viewportWidthDp >= fold.viewportHeightDp * 0.92;
   const double =
     s.layoutMode === "double" ||
     (s.layoutMode === "auto" && fold.posture === "flat" && wide);
@@ -188,11 +214,25 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
   return (
     <div
       className="reader"
+      onClick={(e) => {
+        if (!(e.target as Element).closest("button,.options,input"))
+          toggle(undefined);
+      }}
       style={{ "--benzi-hinge-gap": fold.hingeWidthPx + "px" } as CSSProperties}
     >
       <Canvas
         key={strip ? "strip" + hidden : anchor}
+        pair={!strip && order.length === 2 ? order.map(url).join("|") : ""}
+        onDecoded={imageDecoded}
+        swipe={(right) => {
+          if (menu) toggle(undefined);
+          else turn(right === s.rtl);
+        }}
         tap={(x) => {
+          if (menu) {
+            toggle(undefined);
+            return;
+          }
           if (x < 0.3) turn(s.rtl);
           else if (x > 0.7) turn(!s.rtl);
           else show((h) => !h);
@@ -209,9 +249,11 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
             loading={strip ? "lazy" : "eager"}
             src={url(p)}
             alt={"第 " + (p + 1) + " 页"}
-            onError={() => report("图片加载失败，请切换画质重试")}
+            onError={() => imageDecoded(false)}
             onLoad={(e) => {
               e.currentTarget.classList.add("loaded");
+              if (order.length === 1 || (strip && p === anchor))
+                imageDecoded(true);
               const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
               if (w > h * 1.05)
                 mark((prev) => (prev.has(p) ? prev : new Set(prev).add(p)));
@@ -219,28 +261,72 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
           />
         ))}
       </Canvas>
+      {menu && (
+        <button
+          className="dismiss"
+          aria-label="关闭菜单"
+          onClick={() => toggle(undefined)}
+        />
+      )}
       {hud && (
         <>
           <header>
             <div className="line">
-              <button onClick={exit}>返回</button>
+              <IconButton
+                icon="返回"
+                onClick={() => (menu ? toggle(undefined) : exit())}
+              />
               <strong>{comic.title}</strong>
-              <button onClick={() => toggle(!options)}>选项</button>
-              <button disabled={busy} aria-pressed={!!fav} onClick={favorite}>
-                {fav ? "取消收藏" : "收藏"}
-              </button>
+              <IconButton
+                icon="收藏"
+                label={fav ? "取消收藏" : "收藏"}
+                disabled={busy}
+                aria-pressed={!!fav}
+                onClick={favorite}
+              />
+              {tool("设置")}
             </div>
-            {options && (
-              <div className="options">
-                <ReaderOptions />
-              </div>
-            )}
           </header>
           <footer>
+            {menu && (
+              <div className="options" key={menu}>
+                {menu === "目录" ? (
+                  <div className="preview">
+                    {visible.map((p) => (
+                      <button
+                        key={p}
+                        aria-current={p === anchor ? "page" : undefined}
+                        onClick={() => {
+                          jump(p);
+                          toggle(undefined);
+                        }}
+                      >
+                        <img
+                          alt=""
+                          loading="lazy"
+                          src={api.comicThumbUrl(editionId, p, comic.rev, 192)}
+                        />
+                        {p + 1}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <ReaderOptions items={[...menus[menu]]} />
+                )}
+              </div>
+            )}
             <div className="line">
-              <button onClick={() => turn(false)}>上一屏</button>
+              <IconButton
+                icon={s.rtl ? "右" : "左"}
+                label="上一屏"
+                onClick={() => turn(false)}
+              />
               <span>{pageLabel({ first, last }, count)}</span>
-              <button onClick={() => turn(true)}>下一屏</button>
+              <IconButton
+                icon={s.rtl ? "左" : "右"}
+                label="下一屏"
+                onClick={() => turn(true)}
+              />
             </div>
             <input
               aria-label="页码"
@@ -251,10 +337,25 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
               value={anchor}
               onChange={(e) => jump(Number(e.target.value))}
             />
-            {s.hideAds && comic.adPages.length > 0 && (
-              <>
-                跳过 {hidden ? comic.adPages.length : 0} 页广告{" "}
-                <button
+            <div className="line">
+              {tool("画质")}
+              {tool("布局")}
+              {tool("阅读方向")}
+              <IconButton
+                icon="封面"
+                label="封面单独成页"
+                aria-pressed={s.coverAlone}
+                onClick={() => {
+                  toggle(undefined);
+                  update({ coverAlone: !s.coverAlone });
+                }}
+              />
+              {tool("目录")}
+              {s.hideAds && comic.adPages.length > 0 && (
+                <IconButton
+                  icon="广告"
+                  label={reveal ? "恢复隐藏" : "临时显示广告页"}
+                  aria-pressed={reveal}
                   onClick={() => {
                     if (reveal && ads.has(anchor) && ads.size < count)
                       go(
@@ -263,12 +364,10 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
                       );
                     setReveal(!reveal);
                   }}
-                >
-                  {reveal ? "恢复隐藏" : "临时显示广告页"}
-                </button>
-              </>
-            )}
-            {error || warning}
+                />
+              )}
+            </div>
+            {imageFailed ? "图片加载失败，请切换画质重试" : error || warning}
           </footer>
         </>
       )}
@@ -276,6 +375,9 @@ function Reader({ comic, editionId, start, exit }: Props & { comic: Comic }) {
   );
 }
 function Canvas({
+  pair,
+  onDecoded,
+  swipe,
   tap,
   children,
   strip,
@@ -283,6 +385,9 @@ function Canvas({
   index,
   onScrollPage,
 }: {
+  pair: string;
+  onDecoded: (success: boolean) => void;
+  swipe: (right: boolean) => void;
   tap: (x: number) => void;
   children: React.ReactNode;
   strip: boolean;
@@ -290,7 +395,8 @@ function Canvas({
   index: number;
   onScrollPage: (i: number) => void;
 }) {
-  const { style, handlers } = useGestures(tap);
+  const { style, handlers } = useGestures(tap, swipe);
+  useSpreadDecode(roll, pair, onDecoded);
   const [initial] = useState(index);
   useLayoutEffect(() => {
     if (strip)
@@ -299,7 +405,7 @@ function Canvas({
   return (
     <div className={strip ? "canvas strip" : "canvas"} {...handlers}>
       <div
-        className="pages"
+        className={pair ? "pages spread" : "pages"}
         ref={roll}
         style={style}
         onScroll={(e) => {

@@ -12,12 +12,16 @@ function measure(points: Map<number, Point>) {
   const [a, b = a] = points.values();
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, size: distance(a, b) };
 }
-export function useGestures(tap: (ratio: number) => void) {
+export function useGestures(
+  tap: (ratio: number) => void,
+  swipe?: (right: boolean) => void,
+) {
   const [view, set] = useState(origin);
   const [moving, move] = useState(false);
   const points = useRef(new Map<number, Point>());
   const base = useRef({ ...origin, size: 0 });
   const initial = useRef(origin);
+  const started = useRef(0);
   const dragged = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const tapRef = useRef(tap);
@@ -40,7 +44,22 @@ export function useGestures(tap: (ratio: number) => void) {
       return;
     }
     move(false);
-    if (dragged.current || e.type !== "pointerup") {
+    const dx = e.clientX - base.current.x,
+      dy = e.clientY - base.current.y;
+    if (
+      e.type === "pointerup" &&
+      started.current >= 0 &&
+      view.scale <= 1.02 &&
+      Math.abs(dx) > Math.abs(dy) * 1.4 &&
+      (Math.abs(dx) >= 48 ||
+        (Math.abs(dx) >= 22 &&
+          Math.abs(dx) >= 0.55 * (e.timeStamp - started.current)))
+    ) {
+      cancelTap();
+      swipe?.(dx > 0);
+      return;
+    }
+    if (Math.hypot(dx, dy) >= 8 || dragged.current || e.type !== "pointerup") {
       cancelTap();
       return;
     }
@@ -67,6 +86,8 @@ export function useGestures(tap: (ratio: number) => void) {
         e.currentTarget.setPointerCapture?.(e.pointerId);
         points.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         dragged.current = points.current.size > 1;
+        started.current =
+          dragged.current || view.scale > 1.02 ? -1 : e.timeStamp;
         if (dragged.current) cancelTap();
         begin();
       },

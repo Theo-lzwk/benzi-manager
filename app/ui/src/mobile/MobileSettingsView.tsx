@@ -1,43 +1,107 @@
-import { Choice, qualities, layouts, switches, useMobile } from "./shared";
+import { useState, useEffect, useRef } from "react";
+import {
+  qualities,
+  layouts,
+  switches,
+  useMobile,
+  useBackLayer,
+  themes,
+} from "./shared";
 import { isNativeAndroid, openServerManager } from "./native";
-export function ReaderOptions({ full = false }: { full?: boolean }) {
+import { IconButton } from "./Icon";
+const directions = { rtl: "日漫右开 RTL", ltr: "左开 LTR" };
+const labels = {
+  ...switches,
+  rtl: "阅读方向",
+  layoutMode: "阅读布局",
+  quality: "画质",
+  theme: "主题",
+};
+const hints = {
+  rtl: "选择翻页和跨页排列方向",
+  coverAlone: "将第一页作为独立封面",
+  hideAds: "阅读时自动跳过广告页",
+  keep: "阅读期间保持屏幕常亮",
+  volume: "用音量键上下翻页",
+  gloss: "标题显示本地片假名注音",
+  layoutMode: "自动模式按折叠状态和屏幕比例切换单双页",
+  quality: "原图保留细节，WebP 节省流量",
+  theme: "跟随系统可自动切换浅色与深色",
+};
+const choices = {
+  rtl: directions,
+  layoutMode: layouts,
+  quality: qualities,
+  theme: themes,
+};
+type Key = keyof typeof labels;
+const groups: { section: string; name: string; keys: Key[] }[] = [
+  { section: "显示与外观", name: "外观与主题", keys: ["theme", "gloss"] },
+  {
+    section: "阅读设置",
+    name: "阅读习惯",
+    keys: ["rtl", "hideAds", "keep", "volume"],
+  },
+  {
+    section: "阅读设置",
+    name: "折叠屏与大屏",
+    keys: ["layoutMode", "coverAlone"],
+  },
+  { section: "阅读设置", name: "画质与传输", keys: ["quality"] },
+  { section: "系统与连接", name: "服务器与账号", keys: [] },
+];
+export function ReaderOptions({
+  items = ["keep", "volume"],
+}: {
+  items?: Key[];
+}) {
   const { settings: s, update } = useMobile();
   return (
     <>
-      <Choice
-        label="画质"
-        options={qualities}
-        value={s.quality}
-        change={(quality) => update({ quality })}
-      />
-      <Choice
-        label="阅读布局"
-        options={layouts}
-        value={s.layoutMode}
-        change={(layoutMode) => update({ layoutMode })}
-      />
-      <Choice
-        label="阅读方向"
-        options={{ rtl: "日漫右开 RTL", ltr: "左开 LTR" }}
-        value={s.rtl ? "rtl" : "ltr"}
-        change={(d) => update({ rtl: d === "rtl" })}
-      />
-      {(Object.keys(switches) as (keyof typeof switches)[])
-        .filter(
-          (k) =>
-            k !== "rtl" &&
-            (full || (k !== "gloss" && k !== "light" && k !== "hideAds")),
-        )
-        .map((k) => (
-          <label key={k}>
+      {items.map((k) => {
+        const text = (
+          <span>
+            {labels[k]}
+            <small>{hints[k]}</small>
+          </span>
+        );
+        if (
+          k === "rtl" ||
+          k === "layoutMode" ||
+          k === "quality" ||
+          k === "theme"
+        ) {
+          const value = k === "rtl" ? (s.rtl ? "rtl" : "ltr") : s[k];
+          return (
+            <div className="setting" key={k}>
+              {text}
+              <div className="segments" role="group" aria-label={labels[k]}>
+                {Object.entries(choices[k]).map(([id, title]) => (
+                  <button
+                    key={id}
+                    aria-pressed={value === id}
+                    onClick={() =>
+                      update(k === "rtl" ? { rtl: id === "rtl" } : { [k]: id })
+                    }
+                  >
+                    {title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <label className="setting" key={k}>
+            {text}
             <input
               type="checkbox"
               checked={s[k]}
               onChange={() => update({ [k]: !s[k] })}
             />
-            {switches[k]}
           </label>
-        ))}
+        );
+      })}
     </>
   );
 }
@@ -51,19 +115,121 @@ export function SwitchServer() {
 export function MobileSettingsView({
   name,
   logout,
+  close,
+  version,
 }: {
   name: string;
   logout: () => void;
+  close: () => void;
+  version: string;
 }) {
+  const [query, search] = useState("");
+  const [selected, choose] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current;
+    if (node?.showModal) node.showModal();
+    else node?.setAttribute("open", "");
+    return () => node?.close?.();
+  }, []);
+  const [wide, setWide] = useState(window.innerWidth >= 600);
+  useEffect(() => {
+    const resize = () => setWide(window.innerWidth >= 600);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  useBackLayer("settings", selected && !wide ? () => choose("") : undefined);
+  const q = query.trim().toLowerCase();
+  const matches = groups.flatMap((g) => {
+    const summary =
+      g.keys.map((k) => labels[k]).join(" · ") ||
+      name + " · 切换服务器 · 退出登录";
+    const all = [g.name, g.section, ...(g.keys.length ? [] : [summary])]
+      .join("")
+      .toLowerCase()
+      .includes(q);
+    const keys = all
+      ? g.keys
+      : g.keys.filter((k) =>
+          (
+            labels[k] +
+            hints[k] +
+            Object.values(choices[k as keyof typeof choices] ?? {}).join("")
+          )
+            .toLowerCase()
+            .includes(q),
+        );
+    return all || keys.length ? [{ ...g, summary, keys }] : [];
+  });
+  const active = matches.find((g) => g.name === selected) ?? matches[0];
   return (
-    <section className="options">
-      <h2>阅读与显示</h2>
-      <ReaderOptions full />
-      <h2>服务器</h2>
-      <strong>{name}</strong>
-      {location.origin}
-      <SwitchServer />
-      <button onClick={logout}>退出登录</button>
-    </section>
+    <dialog
+      ref={dialog}
+      aria-label="设置"
+      className="shade"
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div className="sheet" data-detail={!!selected}>
+        <div className="categories">
+          <div className="line">
+            <IconButton icon="关闭" label="关闭设置" onClick={close} />
+            <input
+              type="search"
+              aria-label="搜索设置"
+              placeholder="搜索设置"
+              value={query}
+              onChange={(e) => {
+                search(e.target.value);
+                choose("");
+              }}
+            />
+          </div>
+          <div className="groups">
+            {matches.map((g, i) => (
+              <div key={g.name}>
+                {matches[i - 1]?.section !== g.section && <h3>{g.section}</h3>}
+                <button
+                  aria-current={wide && active === g ? "true" : undefined}
+                  onClick={() => choose(g.name)}
+                >
+                  {g.name}
+                  <small>{g.summary}</small>
+                </button>
+              </div>
+            ))}
+            {!active && <p>没有匹配的设置</p>}
+          </div>
+          <small>{version}</small>
+        </div>
+        {active && (
+          <section key={active.name + q} className="settingsBody">
+            <div className="line">
+              <IconButton
+                icon="返回"
+                label="返回设置分类"
+                onClick={() => choose("")}
+              />
+              <h2>{active.name}</h2>
+            </div>
+            {active.keys.length ? (
+              <ReaderOptions items={active.keys} />
+            ) : (
+              <div className="options">
+                <strong>{name}</strong>
+                {location.origin}
+                <SwitchServer />
+                <button onClick={logout}>退出登录</button>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+    </dialog>
   );
 }
