@@ -30,6 +30,18 @@ macro_rules! tauri_command {
                 .map_err(|e| with_cause(CoreCode::Internal, &e))?
         }
     };
+    (async remote_pin_regenerate($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn remote_pin_regenerate(
+            state: State<'_, AppState>,
+            args: $args,
+        ) -> Result<$returns, IpcError> {
+            let service = state.service()?;
+            tauri::async_runtime::spawn_blocking(move || service.remote_pin_regenerate(args))
+                .await
+                .map_err(|e| with_cause(CoreCode::Internal, &e))?
+        }
+    };
     (async suggestions_list($args:ty) -> $returns:ty) => {
         #[tauri::command]
         async fn suggestions_list(

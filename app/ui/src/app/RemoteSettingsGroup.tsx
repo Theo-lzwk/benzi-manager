@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type RefObject } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   SettingsGroup,
@@ -18,6 +18,8 @@ import {
 import { useResource } from "../state/useResource";
 
 const tutorial = "跨端访问与远程部署教程";
+// 两个桌面入口共用服务端唯一的配对码，请求跨组件挂载串行执行。
+let pairingRequests = Promise.resolve();
 function Guide({ close }: { close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -91,13 +93,7 @@ function Matrix({ qr }: { qr: QrMatrixDto }) {
     </svg>
   );
 }
-function Pair({
-  status,
-  requestsRef,
-}: {
-  status: RemoteServerStatus;
-  requestsRef: RefObject<Promise<void>>;
-}) {
+function Pair({ status }: { status: RemoteServerStatus }) {
   const [url, setUrl] = useState(
     () =>
       status.addresses.find((a) => a.recommended)?.url ??
@@ -106,16 +102,22 @@ function Pair({
   );
   const [pair, setPair] = useState<RemotePairingDto>();
   const [refresh, setRefresh] = useState(0);
+  const force = useRef(false);
   const [now, setNow] = useState(Date.now);
   const [message, setMessage] = useState("");
   useEffect(() => {
     if (!url) return;
     let active = true;
     // 后端只保留最新配对码，串行请求以免较旧请求最后到达并作废正在显示的码。
-    requestsRef.current = requestsRef.current.then(async () => {
+    pairingRequests = pairingRequests.then(async () => {
       if (!active) return;
       try {
-        const p = await commands.remotePairingCreate({ baseUrl: url });
+        const forceRefresh = force.current;
+        force.current = false;
+        const p = await commands.remotePairingCreate({
+          baseUrl: url,
+          forceRefresh,
+        });
         if (active) {
           setPair(p);
           setNow(Date.now());
@@ -129,9 +131,10 @@ function Pair({
       active = false;
       clearInterval(timer);
     };
-  }, [url, refresh, requestsRef]);
+  }, [url, refresh]);
   const left = pair ? Math.max(0, Math.ceil((pair.expiresAt - now) / 1000)) : 0;
-  function reset() {
+  function reset(manual = false) {
+    force.current = manual;
     setPair(undefined);
     setMessage("");
     setRefresh((x) => x + 1);
@@ -170,7 +173,7 @@ function Pair({
             <span>配对码已过期</span>
           ))}
         <div>
-          <button disabled={!url} onClick={reset}>
+          <button disabled={!url} onClick={() => reset(true)}>
             刷新二维码
           </button>{" "}
           <button
@@ -208,22 +211,39 @@ function fields(s: RemoteServerStatus): RemoteSettingsArgs {
     revokeSessionsOnPasswordChange: true,
   };
 }
-function Panel({
+export function RemotePanel({
+  quick = false,
   status,
   update,
 }: {
   status: RemoteServerStatus;
+  quick?: boolean;
   update: (s: RemoteServerStatus) => void;
 }) {
+  // 快捷浮层操作同一份一次性配对码，关闭后重新获取，避免设置页展示已作废的码。
+  const [covered, setCovered] = useState(false);
+  useEffect(() => {
+    if (quick) return;
+    function changed(event: Event) {
+      setCovered((event as CustomEvent<boolean>).detail);
+    }
+    window.addEventListener("remote-quick", changed);
+    return () => window.removeEventListener("remote-quick", changed);
+  }, [quick]);
   const [guide, setGuide] = useState(false);
   const [draft, setDraft] = useState(() => fields(status));
-  const [pin, setPin] = useState<string | null>(null);
+  const [pin, setPin] = useState<{
+    value: string;
+    regenerated: boolean;
+  } | null>(null);
+  if (!status.running && pin) setPin(null);
+  if (draft.enabled !== status.enabled)
+    setDraft({ ...draft, enabled: status.enabled });
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
   const [devices, setDevices] = useState<RemoteSessionDto[]>([]);
   const listVersion = useRef(0);
-  const pairingRequests = useRef(Promise.resolve());
   async function list() {
     const id = ++listVersion.current;
     try {
@@ -255,8 +275,8 @@ function Panel({
   }
   function save(enabled?: boolean) {
     const args =
-      enabled === false
-        ? { ...fields(status), enabled }
+      enabled === false || quick
+        ? { ...fields(status), enabled: enabled ?? status.enabled }
         : {
             ...draft,
             enabled: enabled ?? draft.enabled,
@@ -288,8 +308,27 @@ function Panel({
         enabled === false ? { ...draft, enabled: false } : fields(r.status),
       );
       setVersion((v) => v + 1);
-      if (r.generatedPin || args.newPassword) setPin(r.generatedPin);
+      if (!r.status.running) setPin(null);
+      else if (r.generatedPin)
+        setPin({ value: r.generatedPin, regenerated: false });
+      else if (args.newPassword) setPin(null);
       if (!r.status.lastError) setMessage("跨端设置已保存");
+      await list();
+    });
+  }
+  function regenerate() {
+    void run(async () => {
+      const r = await commands.remotePinRegenerate({
+        revokeSessions: draft.revokeSessionsOnPasswordChange,
+      });
+      update(r.status);
+      setPin(
+        r.status.running && r.generatedPin
+          ? { value: r.generatedPin, regenerated: true }
+          : null,
+      );
+      edit({ newPassword: null });
+      setVersion((v) => v + 1);
       await list();
     });
   }
@@ -305,14 +344,16 @@ function Panel({
         title={
           <span className="remote-heading">
             跨端访问{" "}
-            <button
-              className="icon-action remote-info"
-              aria-label={tutorial}
-              title={tutorial}
-              onClick={() => setGuide(true)}
-            >
-              <Icon name="info" width={22} height={22} />
-            </button>
+            {!quick && (
+              <button
+                className="icon-action remote-info"
+                aria-label={tutorial}
+                title={tutorial}
+                onClick={() => setGuide(true)}
+              >
+                <Icon name="info" width={22} height={22} />
+              </button>
+            )}
           </span>
         }
         description="仅在可信网络中开启。外出访问请使用加密连接。"
@@ -330,148 +371,160 @@ function Panel({
       {guide && <Guide close={() => setGuide(false)} />}
       {status.lastError && <p role="alert">{status.lastError}</p>}
       {message && <p role="status">{message}</p>}
-      {pin && (
+      {status.running && pin && (
         <SettingsRow
-          title="首次访问 PIN"
+          title={pin.regenerated ? "新访问 PIN" : "首次访问 PIN"}
           description="仅显示一次，请妥善记录。"
         >
-          <strong className="remote-pin">{pin}</strong>
-          <button onClick={() => void copy(pin, setMessage)}>复制 PIN</button>
+          <strong className="remote-pin">{pin.value}</strong>
+          <button onClick={() => void copy(pin.value, setMessage)}>
+            复制 PIN
+          </button>
           <button onClick={() => setPin(null)}>我已记住</button>
         </SettingsRow>
       )}
-      {status.running && (
-        <Pair key={version} status={status} requestsRef={pairingRequests} />
-      )}
-      <SettingsRow
-        title="连接设置"
-        description="仅本机模式适用于同机反向代理。"
-      >
-        <div className="remote-fields">
-          <label>
-            服务名
-            <input
+      {status.running && !covered && <Pair key={version} status={status} />}
+      {quick ? (
+        status.running && <span>已连接设备 {devices.length} 台</span>
+      ) : (
+        <>
+          <SettingsRow
+            title="连接设置"
+            description="仅本机模式适用于同机反向代理。"
+          >
+            <div className="remote-fields">
+              <label>
+                服务名
+                <input
+                  disabled={busy}
+                  value={draft.serverName}
+                  onChange={(e) => edit({ serverName: e.target.value })}
+                />
+              </label>
+              <label>
+                监听端口
+                <input
+                  disabled={busy}
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={draft.port || ""}
+                  onChange={(e) => edit({ port: Number(e.target.value) })}
+                />
+              </label>
+              <label>
+                绑定范围
+                <select
+                  disabled={busy}
+                  value={draft.bindMode}
+                  onChange={(e) =>
+                    edit({
+                      bindMode: e.target.value === "lan" ? "lan" : "loopback",
+                    })
+                  }
+                >
+                  <option value="lan">局域网</option>
+                  <option value="loopback">仅本机</option>
+                </select>
+              </label>
+              <label>
+                外部访问地址（Base URL）
+                <input
+                  disabled={busy}
+                  type="url"
+                  placeholder="https://…"
+                  value={draft.externalUrl ?? ""}
+                  onChange={(e) => edit({ externalUrl: e.target.value })}
+                />
+              </label>
+            </div>
+          </SettingsRow>
+          <SettingsRow
+            title="信任反向代理"
+            description="只在代理会重写来源 IP 且客户端无法直连时开启，否则限流可能失效。"
+          >
+            <SettingsSwitch
+              label="信任反向代理"
               disabled={busy}
-              value={draft.serverName}
-              onChange={(e) => edit({ serverName: e.target.value })}
+              checked={draft.trustProxy}
+              onChange={(trustProxy) => edit({ trustProxy })}
             />
-          </label>
-          <label>
-            监听端口
+          </SettingsRow>
+          <SettingsRow
+            title="访问密码 / PIN"
+            description={
+              status.hasPassword
+                ? "已设置。留空保留现有密码。"
+                : "首次开启时自动生成 6 位 PIN。"
+            }
+          >
             <input
+              aria-label="新密码"
+              type="password"
+              autoComplete="new-password"
+              placeholder="6–64 个字符"
               disabled={busy}
-              type="number"
-              min={1024}
-              max={65535}
-              value={draft.port || ""}
-              onChange={(e) => edit({ port: Number(e.target.value) })}
+              value={draft.newPassword ?? ""}
+              onChange={(e) => edit({ newPassword: e.target.value || null })}
             />
-          </label>
-          <label>
-            绑定范围
-            <select
-              disabled={busy}
-              value={draft.bindMode}
-              onChange={(e) =>
-                edit({
-                  bindMode: e.target.value === "lan" ? "lan" : "loopback",
-                })
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={draft.revokeSessionsOnPasswordChange}
+                onChange={(e) =>
+                  edit({ revokeSessionsOnPasswordChange: e.target.checked })
+                }
+              />
+              改密时同时注销全部设备
+            </label>
+            <button disabled={busy || !status.running} onClick={regenerate}>
+              随机刷新 6 位 PIN
+            </button>
+            <button disabled={busy} onClick={() => save()}>
+              保存跨端设置
+            </button>
+          </SettingsRow>
+          <SettingsRow
+            title="已连接设备"
+            description={
+              devices.length ? devices.length + " 台设备" : "暂无已连接设备"
+            }
+          >
+            <button onClick={() => void list()}>刷新设备</button>
+            <button
+              disabled={busy || !devices.length}
+              onClick={() => revoke(null)}
+            >
+              注销全部设备
+            </button>
+          </SettingsRow>
+          {devices.map((d) => (
+            <SettingsRow
+              key={d.id}
+              title={d.deviceName}
+              description={
+                "上次活跃 " +
+                new Date(d.lastSeenAt).toLocaleString() +
+                " · 过期 " +
+                new Date(d.expiresAt).toLocaleString()
               }
             >
-              <option value="lan">局域网</option>
-              <option value="loopback">仅本机</option>
-            </select>
-          </label>
-          <label>
-            外部访问地址（Base URL）
-            <input
-              disabled={busy}
-              type="url"
-              placeholder="https://…"
-              value={draft.externalUrl ?? ""}
-              onChange={(e) => edit({ externalUrl: e.target.value })}
-            />
-          </label>
-        </div>
-      </SettingsRow>
-      <SettingsRow
-        title="信任反向代理"
-        description="只在代理会重写来源 IP 且客户端无法直连时开启，否则限流可能失效。"
-      >
-        <SettingsSwitch
-          label="信任反向代理"
-          disabled={busy}
-          checked={draft.trustProxy}
-          onChange={(trustProxy) => edit({ trustProxy })}
-        />
-      </SettingsRow>
-      <SettingsRow
-        title="访问密码 / PIN"
-        description={
-          status.hasPassword
-            ? "已设置。留空保留现有密码。"
-            : "首次开启时自动生成 6 位 PIN。"
-        }
-      >
-        <input
-          aria-label="新密码"
-          type="password"
-          autoComplete="new-password"
-          placeholder="6–64 个字符"
-          disabled={busy}
-          value={draft.newPassword ?? ""}
-          onChange={(e) => edit({ newPassword: e.target.value || null })}
-        />
-        <label>
-          <input
-            type="checkbox"
-            disabled={busy}
-            checked={draft.revokeSessionsOnPasswordChange}
-            onChange={(e) =>
-              edit({ revokeSessionsOnPasswordChange: e.target.checked })
-            }
-          />
-          改密时同时注销全部设备
-        </label>
-        <button disabled={busy} onClick={() => save()}>
-          保存跨端设置
-        </button>
-      </SettingsRow>
-      <SettingsRow
-        title="已连接设备"
-        description={
-          devices.length ? devices.length + " 台设备" : "暂无已连接设备"
-        }
-      >
-        <button onClick={() => void list()}>刷新设备</button>
-        <button disabled={busy || !devices.length} onClick={() => revoke(null)}>
-          注销全部设备
-        </button>
-      </SettingsRow>
-      {devices.map((d) => (
-        <SettingsRow
-          key={d.id}
-          title={d.deviceName}
-          description={
-            "上次活跃 " +
-            new Date(d.lastSeenAt).toLocaleString() +
-            " · 过期 " +
-            new Date(d.expiresAt).toLocaleString()
-          }
-        >
-          <button
-            disabled={busy}
-            aria-label={"注销 " + d.deviceName}
-            onClick={() => revoke(d.id)}
-          >
-            注销
-          </button>
-        </SettingsRow>
-      ))}
+              <button
+                disabled={busy}
+                aria-label={"注销 " + d.deviceName}
+                onClick={() => revoke(d.id)}
+              >
+                注销
+              </button>
+            </SettingsRow>
+          ))}
+        </>
+      )}
     </>
   );
 }
-export function RemoteSettingsGroup() {
+export function useRemoteStatus() {
   const resource = useResource(commands.remoteStatus);
   const retryStatus =
     resource.value?.enabled &&
@@ -483,6 +536,26 @@ export function RemoteSettingsGroup() {
     const timer = setInterval(reload, 1000);
     return () => clearInterval(timer);
   }, [retryStatus, reload]);
+  const { update } = resource;
+  useEffect(() => {
+    function changed(event: Event) {
+      update(() => (event as CustomEvent<RemoteServerStatus>).detail);
+      // 使尚未返回的旧状态请求失效，也让尚未加载的入口重新读取。
+      reload();
+    }
+    window.addEventListener("remote-status", changed);
+    return () => window.removeEventListener("remote-status", changed);
+  }, [update, reload]);
+  return {
+    ...resource,
+    publish: (status: RemoteServerStatus) =>
+      window.dispatchEvent(
+        new CustomEvent("remote-status", { detail: status }),
+      ),
+  };
+}
+export function RemoteSettingsGroup() {
+  const resource = useRemoteStatus();
   return (
     <SettingsGroup
       id="remote"
@@ -491,10 +564,7 @@ export function RemoteSettingsGroup() {
       description="手机扫码阅读、远程部署与设备管理"
     >
       {resource.value ? (
-        <Panel
-          status={resource.value}
-          update={(s) => resource.update(() => s)}
-        />
+        <RemotePanel status={resource.value} update={resource.publish} />
       ) : resource.error ? (
         <button onClick={resource.reload}>重新读取跨端设置</button>
       ) : null}

@@ -44,7 +44,7 @@ struct Shared {
     cfg: Config,
     backend: Arc<dyn ServerBackend>,
     uuid: String,
-    pair: Mutex<Option<(String, i64)>>,
+    pair: Mutex<Option<network::PendingPair>>,
     limits: Mutex<auth::Limits>,
     images: Mutex<image_cache::Cache>,
     slots: Arc<Semaphore>,
@@ -142,9 +142,13 @@ impl RemoteServerHandle {
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }
-    /// 生成并替换配对码。
-    pub fn pairing(&self, base: &str) -> Result<network::Pairing, ServerError> {
-        network::create(&self.state, base)
+    /// 复用有效配对码或强制刷新。
+    pub fn pairing(
+        &self,
+        base: &str,
+        force_refresh: bool,
+    ) -> Result<network::Pairing, ServerError> {
+        network::create(&self.state, base, force_refresh)
     }
     /// 停止接入并等待在途请求。
     pub fn shutdown(&mut self) {

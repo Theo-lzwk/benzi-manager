@@ -190,6 +190,40 @@ impl Service {
         cfg.normalize().map_err(database)?;
         let generated_pin = password(&mut cfg, a.new_password.as_deref())?;
         let revoke = a.new_password.is_some() && a.revoke_sessions_on_password_change;
+        self.save_remote(
+            &mut m,
+            old,
+            cfg,
+            generated_pin,
+            revoke,
+            a.new_password.is_some(),
+        )
+    }
+
+    pub(crate) fn remote_pin_regenerate(
+        self: &Arc<Self>,
+        args: wire::RemotePinRegenerateArgs,
+    ) -> Result<RemoteSettingsResult, IpcError> {
+        let mut m = self.manager()?;
+        if m.closed {
+            return Err(error(ErrorCode::Internal));
+        }
+        let old = self.db.read(remote::get).map_err(database)?;
+        let mut cfg = old.clone();
+        let pin = benzi_server::generate_pin().map_err(|_| error(ErrorCode::Internal))?;
+        password(&mut cfg, Some(&pin))?;
+        self.save_remote(&mut m, old, cfg, Some(pin), args.revoke_sessions, true)
+    }
+
+    fn save_remote(
+        self: &Arc<Self>,
+        m: &mut RemoteServerManager,
+        old: Config,
+        cfg: Config,
+        generated_pin: Option<String>,
+        revoke: bool,
+        changed: bool,
+    ) -> Result<RemoteSettingsResult, IpcError> {
         // 先等旧口令请求结束，再原子写入新口令和注销会话。
         m.handle.take();
         let saved = cfg.clone();
@@ -203,7 +237,7 @@ impl Service {
             m.launch(self, old);
             return Err(database(e));
         }
-        if a.new_password.is_some() {
+        if changed {
             m.pin = None;
         }
         if generated_pin.is_some() {
@@ -224,7 +258,7 @@ impl Service {
             .handle
             .as_ref()
             .ok_or_else(invalid)?
-            .pairing(&args.base_url)
+            .pairing(&args.base_url, args.force_refresh.unwrap_or_default())
             .map_err(|_| invalid())?;
         Ok(wire::RemotePairingDto {
             pair_url: pair.url,

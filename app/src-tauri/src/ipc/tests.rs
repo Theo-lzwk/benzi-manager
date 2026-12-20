@@ -181,6 +181,33 @@ fn remote_lifecycle_and_port_conflict() {
         ),
         ErrorCode::InvalidArgument
     );
+    let service = state.service().unwrap();
+    service
+        .db
+        .write(|tx| {
+            benzi_core::db::repo::remote::create_session(
+                tx,
+                [3; 32],
+                "phone",
+                "",
+                None,
+                crate::state::now_ms(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    for revoke in [false, true] {
+        let result: RemoteSettingsResult = call(
+            &window,
+            "remote_pin_regenerate",
+            json!({"args":{"revokeSessions":revoke}}),
+        );
+        let pin = result.generated_pin.unwrap();
+        assert!(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit()));
+        assert!(result.status.running);
+        assert_eq!(result.status.active_sessions, u32::from(!revoke));
+    }
+    drop(service);
     let sessions: Vec<RemoteSessionDto> = call(&window, "remote_sessions_list", json!({}));
     assert!(sessions.is_empty());
     assert_eq!(
@@ -221,6 +248,9 @@ fn invokes_every_command_through_the_registered_handler() {
                 json!({"args":{"enabled":false,"bindMode":"loopback","port":18420,"externalUrl":null,"trustProxy":false,"serverName":"Test","newPassword":null,"revokeSessionsOnPasswordChange":true}})
             }
             Some(args) if args == "RemoteRevokeArgs" => json!({"args":{"sessionId":null}}),
+            Some(args) if args == "RemotePinRegenerateArgs" => {
+                json!({"args":{"revokeSessions":true}})
+            }
             Some(args) if args == "RemotePairingArgs" => {
                 json!({"args":{"baseUrl":"http://localhost"}})
             }
@@ -312,7 +342,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        17
+        18
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -390,7 +420,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        17
+        18
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1656,7 +1686,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        17
+        18
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(

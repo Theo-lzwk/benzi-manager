@@ -191,7 +191,7 @@ impl Client {
     }
 }
 fn pair(a: &App) -> String {
-    let p = network::create(a, "http://127.0.0.1:18420").unwrap();
+    let p = network::create(a, "http://127.0.0.1:18420", true).unwrap();
     assert_eq!(p.qr.modules.len(), (p.qr.size * p.qr.size) as usize);
     assert!((now() + 295000..=now() + 300000).contains(&p.expires_at));
     p.url
@@ -202,6 +202,54 @@ fn pair(a: &App) -> String {
         .next()
         .unwrap()
         .into()
+}
+#[tokio::test]
+async fn same_device_pair_and_login() {
+    let (_, app) = setup();
+    let mut c = Client::new(&app);
+    let base = "http://127.0.0.1:18420";
+    let first = network::create(&app, base, false).unwrap();
+    let reused = network::create(&app, base, false).unwrap();
+    assert_eq!(
+        (first.url, first.expires_at),
+        (reused.url.clone(), reused.expires_at)
+    );
+    app.pair
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .pairing
+        .expires_at = now() + 15_000;
+    let renewed = network::create(&app, base, false).unwrap();
+    assert_ne!(renewed.url, reused.url);
+    let code = pair(&app);
+    let data = c
+        .api(
+            "POST",
+            "auth/pair",
+            json!({"pairToken":code,"deviceId":" abc "}),
+            200,
+        )
+        .await;
+    assert!(app.pair.lock().unwrap().is_none());
+    c.token = data["token"].as_str().unwrap().into();
+    c.api(
+        "POST",
+        "auth/login",
+        json!({"password":"123456","deviceId":"abc"}),
+        200,
+    )
+    .await;
+    c.api("GET", "auth/me", Value::Null, 401).await;
+    assert_eq!(
+        app.backend
+            .db()
+            .read(|db| benzi_core::db::repo::remote::list(db, now()))
+            .unwrap()
+            .len(),
+        1
+    );
 }
 #[tokio::test]
 async fn authentication() {
@@ -237,7 +285,7 @@ async fn authentication() {
     ] {
         c.api(method, path, Value::Null, 401).await;
     }
-    assert!(network::create(&app, "https://bad.invalid").is_err());
+    assert!(network::create(&app, "https://bad.invalid", false).is_err());
     let old = pair(&app);
     let fresh = pair(&app);
     c.api("POST", "auth/pair", json!({"pairToken":old}), 401)
@@ -277,7 +325,13 @@ async fn authentication() {
     c.api("GET", "auth/me", Value::Null, 401).await;
     c.token.clear();
     let expired = pair(&app);
-    app.pair.lock().unwrap().as_mut().unwrap().1 = now() - 1;
+    app.pair
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .pairing
+        .expires_at = now() - 1;
     c.api("POST", "auth/pair", json!({"pairToken":expired}), 401)
         .await;
     for _ in 0..2 {

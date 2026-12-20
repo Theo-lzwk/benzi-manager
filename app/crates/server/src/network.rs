@@ -16,10 +16,17 @@ pub struct Address {
     pub kind: Kind,
     pub recommended: bool,
 }
+#[derive(Clone)]
 pub struct QrMatrix {
     pub size: u32,
     pub modules: String,
 }
+pub(crate) struct PendingPair {
+    pub token: String,
+    base: String,
+    pub pairing: Pairing,
+}
+#[derive(Clone)]
 pub struct Pairing {
     pub url: String,
     pub qr: QrMatrix,
@@ -79,9 +86,16 @@ pub fn addresses(cfg: &Config) -> Vec<Address> {
     items[0].recommended = true;
     items
 }
-pub(crate) fn create(state: &App, base: &str) -> Result<Pairing, ServerError> {
+pub(crate) fn create(state: &App, base: &str, force_refresh: bool) -> Result<Pairing, ServerError> {
     if !addresses(&state.cfg).iter().any(|a| a.url == base) {
         return Err(ServerError::Invalid);
+    }
+    let mut slot = state.pair.lock().map_err(|_| ServerError::Internal)?;
+    if let Some(pending) = slot
+        .as_ref()
+        .filter(|p| !force_refresh && p.base == base && p.pairing.expires_at > now() + 15_000)
+    {
+        return Ok(pending.pairing.clone());
     }
     let token = auth::token()?;
     let url = format!(
@@ -98,10 +112,15 @@ pub(crate) fn create(state: &App, base: &str) -> Result<Pairing, ServerError> {
             .collect(),
     };
     let expires_at = now() + 300_000;
-    *state.pair.lock().map_err(|_| ServerError::Internal)? = Some((token, expires_at));
-    Ok(Pairing {
+    let pairing = Pairing {
         url,
         qr,
         expires_at,
-    })
+    };
+    *slot = Some(PendingPair {
+        token,
+        base: base.into(),
+        pairing: pairing.clone(),
+    });
+    Ok(pairing)
 }

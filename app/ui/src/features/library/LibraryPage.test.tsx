@@ -70,6 +70,54 @@ async function library() {
   return { invoke, nav, grid };
 }
 
+test("多选按钮切换勾选，取消或 Esc 退出", async () => {
+  const { grid } = await library();
+  const mode = screen.getByRole("button", { name: "多选" });
+  const tile = grid.querySelector("#work-2")!;
+  fireEvent.click(mode);
+  expect(tile.querySelector(".selection-check")).toBeTruthy();
+  fireEvent.click(tile);
+  expect(tile.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByText("归入系列")).toBeTruthy();
+  fireEvent.click(tile);
+  expect(tile.getAttribute("aria-selected")).toBe("false");
+  fireEvent.keyDown(grid, { key: "Escape" });
+  expect(mode.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(mode);
+  fireEvent.click(tile);
+  fireEvent.click(screen.getByText("取消选择"));
+  expect(mode.getAttribute("aria-pressed")).toBe("false");
+});
+test.each(["封面墙", "文字列表"])(
+  "%s 长按 450ms 进入多选，移出范围取消",
+  async (view) => {
+    await library();
+    if (view === "文字列表")
+      fireEvent.click(screen.getByRole("button", { name: view }));
+    const tile = (await screen.findByText("サンプル作品 00002")).closest(
+      "[id^=work-]",
+    )!;
+    const mode = screen.getByRole("button", { name: "多选" });
+    vi.useFakeTimers();
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    fireEvent.pointerDown(tile, { button: 0, clientX: 1 });
+    fireEvent.pointerMove(tile, { clientX: 8 });
+    act(() => vi.advanceTimersByTime(500));
+    expect(mode.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.pointerDown(tile, { button: 0, clientX: 1 });
+    fireEvent.blur(window);
+    act(() => vi.advanceTimersByTime(450));
+    expect(mode.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.pointerDown(tile, { button: 0, clientX: 1 });
+    act(() => vi.advanceTimersByTime(449));
+    expect(mode.getAttribute("aria-pressed")).toBe("false");
+    act(() => vi.advanceTimersByTime(1));
+    fireEvent.pointerUp(tile);
+    fireEvent.click(tile);
+    expect(mode.getAttribute("aria-pressed")).toBe("true");
+    expect(tile.getAttribute("aria-selected")).toBe("true");
+  },
+);
 test("跨页保留滚动，双击侧栏资料库立即回顶", async () => {
   const { grid, nav } = await library();
   scroll(grid, 1320);
@@ -88,10 +136,14 @@ test("卡片快捷评分独立于打开操作，键盘半分、清除与滚动�
     within(grid.querySelector<HTMLElement>("#work-2")!).getByRole("button", {
       name: "快捷评分",
     });
-  expect(trigger().querySelector("svg")).toBeTruthy();
+  expect(trigger().title).toBe("快捷评分");
+  expect(trigger().querySelector("path")?.getAttribute("fill")).toBe("none");
+  expect(trigger().querySelector("linearGradient")).toBeNull();
   fireEvent.click(trigger());
   fireEvent.doubleClick(trigger());
   const first = screen.getByRole("button", { name: "1 颗心" });
+  expect(first.title).toContain("左半");
+  expect(screen.getByTitle("清除评分").querySelector("svg")).toBeTruthy();
   fireEvent.keyDown(first, { key: "End" });
   await waitFor(() => expect(trigger().textContent).toBe("10"));
   fireEvent.click(trigger());
@@ -107,7 +159,7 @@ test("卡片快捷评分独立于打开操作，键盘半分、清除与滚动�
   await waitFor(() => expect(trigger().dataset.empty).toBe("true"));
   fireEvent.click(trigger());
   fireEvent.scroll(grid);
-  expect(screen.queryByText("清除评分")).toBeNull();
+  expect(screen.queryByRole("button", { name: "清除评分" })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
@@ -126,10 +178,10 @@ test("列表快捷评分支持点半心，浮层拦截删除并支持 Esc 和外
     false,
   );
   fireEvent.keyDown(document, { key: "Escape" });
-  expect(screen.queryByText("清除评分")).toBeNull();
+  expect(screen.queryByRole("button", { name: "清除评分" })).toBeNull();
   fireEvent.click(trigger);
   fireEvent.click(document.body);
-  expect(screen.queryByText("清除评分")).toBeNull();
+  expect(screen.queryByRole("button", { name: "清除评分" })).toBeNull();
   fireEvent.click(trigger);
   const heart = screen.getByRole("button", { name: "4 颗心" });
   vi.spyOn(heart, "getBoundingClientRect").mockReturnValue(
@@ -212,20 +264,20 @@ test("快捷评分保存中关闭浮层后不能重复提交同一作品", async
   });
   fireEvent.keyDown(document, { key: "Escape" });
   fireEvent.click(trigger());
-  expect(screen.queryByText("清除评分")).toBeNull();
+  expect(screen.queryByRole("button", { name: "清除评分" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "主页" }));
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00002");
   fireEvent.click(trigger());
-  expect(screen.queryByText("清除评分")).toBeNull();
+  expect(screen.queryByRole("button", { name: "清除评分" })).toBeNull();
   expect(
     invoke.mock.calls.filter(([name]) => name === "work_set_rating"),
   ).toHaveLength(1);
   await act(async () => finish?.());
   await waitFor(() => expect(trigger().textContent).toBe("10"));
   fireEvent.click(trigger());
-  expect(screen.getByText("清除评分")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "清除评分" })).toBeTruthy();
 });
 
 function measureFirstRow() {
@@ -282,6 +334,39 @@ test("完整标题删除首行、中部和底部作品时保留上方已测高�
   }
 });
 
+test("退出阅读器只补取当前作品，等待回填时保留墙上原卡片", async () => {
+  const { grid } = await library();
+  const tile = grid.querySelector("#work-2")!;
+  const title = within(grid).getByText("サンプル作品 00002");
+  fireEvent.doubleClick(title);
+  const viewer = within(await screen.findByRole("dialog", { name: "查看器" }));
+  await viewer.findByRole("slider");
+  const original = commands.libraryCards;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fetch = vi
+    .spyOn(commands, "libraryCards")
+    .mockImplementation(async (args) => {
+      await pending;
+      return original(args);
+    });
+  try {
+    fireEvent.click(viewer.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith({ ids: [2] }));
+    expect(tile.contains(title)).toBe(true);
+    expect(
+      fetch.mock.calls.every(
+        ([args]) => args.ids.length === 1 && args.ids[0] === 2,
+      ),
+    ).toBe(true);
+    expect(grid.querySelector(".tile-skeleton")).toBeNull();
+  } finally {
+    release();
+    fetch.mockRestore();
+  }
+});
 test("返回时完整露出的卡片不因底部行距额外滚动", async () => {
   const { grid } = await library();
   const top = 7 * TILE_HEIGHT - 720 - 8;

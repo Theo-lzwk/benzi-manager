@@ -144,7 +144,8 @@ wire_structs! {
     RemoteServerStatus {running:bool,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,has_password:bool,active_sessions:u32,addresses:Vec<RemoteAddressCandidate>,last_error:Option<String>}
     RemoteSettingsArgs {enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,new_password:Option<String>,revoke_sessions_on_password_change:bool}
     RemoteSettingsResult {status:RemoteServerStatus,generated_pin:Option<String>}
-    RemotePairingArgs {base_url:String}
+    RemotePairingArgs {base_url:String,#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] force_refresh:Option<bool>}
+    RemotePinRegenerateArgs {revoke_sessions:bool}
     RemotePairingDto {pair_url:String,#[ts(type="number")] expires_at:i64,ttl_secs:u32,qr:QrMatrixDto}
     QrMatrixDto {size:u32,modules:String}
     RemoteRevokeArgs {#[ts(type="number | null")] session_id:Option<i64>}

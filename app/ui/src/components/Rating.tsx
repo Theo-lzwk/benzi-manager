@@ -31,30 +31,27 @@ export function Heart({
       viewBox="0 0 24 24"
     >
       <defs>
-        <linearGradient id={mask + "-fill"} x2="0" y2="1">
-          <stop stopColor="#ff98ae" />
-          <stop offset=".5" stopColor="var(--heart)" />
-          <stop offset="1" stopColor="#da3264" />
-        </linearGradient>
         <clipPath id={mask}>
           <rect width={fill * 24} height="24" />
         </clipPath>
       </defs>
       <path
         d={heartPath}
-        fill="currentColor"
-        fillOpacity=".13"
+        fill="none"
         stroke="currentColor"
         strokeOpacity=".68"
-        strokeWidth="1.4"
+        strokeWidth="1.65"
       />
-      <path
-        d={heartPath}
-        fill={"url(#" + mask + "-fill)"}
-        stroke="var(--heart)"
-        opacity={preview ? 0.6 : undefined}
-        clipPath={"url(#" + mask + ")"}
-      />
+      {fill > 0 && (
+        <path
+          d={heartPath}
+          fill="var(--heart)"
+          strokeWidth="1.65"
+          stroke="var(--heart)"
+          opacity={preview ? 0.6 : undefined}
+          clipPath={"url(#" + mask + ")"}
+        />
+      )}
     </svg>
   );
 }
@@ -131,6 +128,7 @@ export function Rating({
             key={index}
             data-popover-focus={index === 0 ? true : undefined}
             aria-disabled={disabled}
+            title={`左半 ${index * 2 + 1} 分，右半 ${index * 2 + 2} 分`}
             aria-label={index + 1 + " 颗心"}
             onMouseMove={
               disabled

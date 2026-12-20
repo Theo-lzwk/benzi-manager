@@ -127,15 +127,26 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 /// 只接收令牌摘要。
-pub fn insert(
+pub fn create_session(
     tx: &Transaction<'_>,
     hash: [u8; 32],
     name: &str,
     agent: &str,
+    device_id: Option<&str>,
     now: i64,
 ) -> Result<Session, DbError> {
     cleanup(tx, now)?;
-    Ok(tx.query_row("INSERT INTO remote_sessions(token_hash,device_name,user_agent,created_at,last_seen_at,expires_at) VALUES(?1,?2,?3,?4,?4,?5) RETURNING id,device_name,user_agent,created_at,last_seen_at,expires_at",(hash,name,agent,now,now+TTL),row)?)
+    let device_id = device_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| id.chars().take(128).collect::<String>());
+    if let Some(id) = &device_id {
+        tx.execute("DELETE FROM remote_sessions WHERE device_id=?1", [id])?;
+    }
+    Ok(tx.query_row(
+        "INSERT INTO remote_sessions(token_hash,device_name,user_agent,created_at,last_seen_at,expires_at,device_id)
+         VALUES(?1,?2,?3,?4,?4,?5,?6) RETURNING id,device_name,user_agent,created_at,last_seen_at,expires_at",
+        (hash,name,agent,now,now+TTL,device_id),row)?)
 }
 /// 过期会话不可用于鉴权。
 pub fn lookup(c: &Connection, hash: [u8; 32], now: i64) -> Result<Option<Session>, DbError> {
@@ -182,7 +193,10 @@ fn remote_roundtrip() {
         );
         cfg.port = 80;
         assert!(set(tx, cfg, 2).is_err());
-        let s = insert(tx, [1; 32], "phone", "", 1)?;
+        create_session(tx, [2; 32], "old", "", Some(" phone "), 0)?;
+        let s = create_session(tx, [1; 32], "phone", "", Some("phone"), 1)?;
+        assert!(lookup(tx, [2; 32], 1)?.is_none());
+        assert_eq!(list(tx, 1)?.len(), 1);
         touch(tx, s.id, 50)?;
         assert_eq!(list(tx, 51)?[0].last_seen_at, 1);
         touch(tx, s.id, 300001)?;
@@ -190,6 +204,13 @@ fn remote_roundtrip() {
         assert!(lookup(tx, [1; 32], TTL + 300001)?.is_none());
         cleanup(tx, TTL + 300001)?;
         assert_eq!(revoke(tx, None)?, 0);
+        create_session(tx, [3; 32], "a", "", None, 1)?;
+        create_session(tx, [4; 32], "b", "", Some("  "), 1)?;
+        let long = "机".repeat(128);
+        create_session(tx, [5; 32], "c", "", Some(&format!("{long}x")), 1)?;
+        create_session(tx, [6; 32], "d", "", Some(&long), 2)?;
+        assert_eq!(list(tx, 2)?.len(), 3);
+        assert!(lookup(tx, [5; 32], 2)?.is_none());
         Ok(())
     })
     .unwrap()

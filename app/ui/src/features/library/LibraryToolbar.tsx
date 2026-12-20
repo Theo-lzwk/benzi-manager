@@ -17,6 +17,8 @@ export const sortLabels: Record<SortKey, string> = {
 export type LibraryView = "grid" | "list";
 
 export function LibraryToolbar({
+  selectMode,
+  toggleSelectMode,
   query,
   search,
   assist,
@@ -29,6 +31,8 @@ export function LibraryToolbar({
   filterId,
   toggleFilters,
 }: {
+  selectMode: boolean;
+  toggleSelectMode: () => void;
   query: LibraryQuery;
   search: string;
   assist?: SearchAssist;
@@ -43,6 +47,14 @@ export function LibraryToolbar({
 }) {
   return (
     <div className="library-toolbar" role="group" aria-label="资料库工具栏">
+      <button
+        type="button"
+        aria-pressed={selectMode}
+        title="进入或退出多选模式（也可按住 Ctrl/Shift 选择）"
+        onClick={toggleSelectMode}
+      >
+        多选
+      </button>
       <LibrarySearch assist={assist} value={search} onChange={setSearch} />
       <button
         type="button"

@@ -65,13 +65,20 @@ test("首次启用显示 PIN，保存外部地址与密码，刷新配对并停�
   await waitFor(() =>
     expect(pair).toHaveBeenLastCalledWith({
       baseUrl: "https://example.invalid",
+      forceRefresh: false,
     }),
   );
   const calls = pair.mock.calls.length;
   fireEvent.click(screen.getByText("刷新二维码"));
   await waitFor(() => expect(pair.mock.calls.length).toBeGreaterThan(calls));
+  expect(pair.mock.calls.at(-1)?.[0].forceRefresh).toBe(true);
+  const regenerate = vi.spyOn(commands, "remotePinRegenerate");
+  fireEvent.click(screen.getByText("随机刷新 6 位 PIN"));
+  await screen.findByText("654321");
+  expect(regenerate).toHaveBeenCalledWith({ revokeSessions: true });
   fireEvent.click(toggle);
   await screen.findByText("已停止");
+  expect(screen.queryByText("654321")).toBeNull();
   expect(screen.queryByRole("img")).toBeNull();
 });
 test("刷新时等待在途配对请求，避免旧码覆盖新码", async () => {

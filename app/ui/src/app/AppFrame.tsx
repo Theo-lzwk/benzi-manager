@@ -44,16 +44,23 @@ import {
   type LibraryChanged,
   type ScanProgress,
   type ServicesStatus,
+  type WorkCard,
   type WorkId,
   syncCaption,
 } from "../ipc";
 import { FeedbackContext, useFeedback } from "../state/feedback";
 import { LibraryStore } from "../state/libraryStore";
-import { useUiPref, useSidebarGroup, writeUiPref } from "../state/uiPrefs";
+import {
+  expandSettingsGroups,
+  useUiPref,
+  useSidebarGroup,
+  writeUiPref,
+} from "../state/uiPrefs";
 import { refreshGloss } from "../components/GlossTitle";
 import { useIpcEvent } from "../state/useIpcEvent";
 import { useResource } from "../state/useResource";
 import { IndexCopyPrompt } from "./IndexCopyPrompt";
+import { RemoteQuickPopover } from "./RemoteQuickPopover";
 import { SettingsPage } from "./SettingsPage";
 import { StatusBar } from "./StatusBar";
 import { WindowClose } from "./WindowClose";
@@ -389,9 +396,35 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     };
   }, []);
 
+  // 保存进度的更新事件和关闭回调可能先后抵达，重复失效时保留第一份可见卡片。
+  const [previousCard, setPreviousCard] = useState<WorkCard>();
+  useEffect(
+    () =>
+      store.subscribe(() => {
+        setPreviousCard((previous) =>
+          previous && store.getCard(previous.id) !== undefined
+            ? undefined
+            : previous,
+        );
+      }),
+    [store],
+  );
+  function invalidateCards(change: LibraryChanged) {
+    const id =
+      change.updated.length === 1 && !change.reset
+        ? change.updated[0]
+        : undefined;
+    if (id !== undefined && !change.removed.includes(id)) {
+      const cached = store.getCard(id);
+      setPreviousCard(
+        (previous) => cached ?? (previous?.id === id ? previous : undefined),
+      );
+    } else setPreviousCard(undefined);
+    store.invalidate(change);
+  }
   function changeLibrary(change: LibraryChanged) {
     if (change.reset) roots.reload();
-    store.invalidate(change);
+    invalidateCards(change);
     setLibraryRefresh((revision) => revision + 1);
     if (change.reset || change.removed.length > 0) refreshSuggestions();
     if (detail !== undefined && change.removed.includes(detail))
@@ -775,6 +808,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             >
               <Icon name={theme === "dark" ? "light" : "dark"} />
             </button>
+            {startup?.state === "ready" && (
+              <RemoteQuickPopover
+                openSettings={() => {
+                  expandSettingsGroups(["remote"]);
+                  setPage("settings");
+                  requestAnimationFrame(() =>
+                    document
+                      .querySelector(".settings-page .remote-heading")
+                      ?.closest(".settings-group")
+                      ?.scrollIntoView?.({ block: "start" }),
+                  );
+                }}
+              />
+            )}
             <button
               type="button"
               className="nav-settings"
@@ -847,6 +894,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                     pendingRatings={pendingRatings}
                     reading={readingActive}
                     topRequest={topRequest}
+                    previousCard={previousCard}
                     revealWorkId={revealWorkId}
                     cancelReveal={cancelReveal}
                     restorePosition={restorePosition}
@@ -1021,7 +1069,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   ? { ...pending, ready: true }
                   : pending,
               );
-              store.invalidate(resetLibrary);
+              if (reading.workId !== undefined) {
+                invalidateCards({
+                  ...resetLibrary,
+                  reset: false,
+                  updated: [reading.workId],
+                });
+                store.ensure([reading.workId]);
+              }
               setLibraryRefresh((revision) => revision + 1);
               setDetailRefresh((revision) => revision + 1);
               setHistoryRefresh((revision) => revision + 1);

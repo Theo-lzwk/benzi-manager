@@ -90,7 +90,7 @@ function RatingCaption({
     <button
       type="button"
       className="quick-trigger"
-      title="点击快捷评分"
+      title="快捷评分"
       aria-label="快捷评分"
       data-empty={card.rating === null}
       aria-expanded={actions.active === card.id}
@@ -187,8 +187,15 @@ function QuickRating({
         value={card.rating}
         onChange={(value) => void save(value)}
       />
-      <button type="button" disabled={busy} onClick={() => void save(null)}>
-        清除评分
+      <button
+        type="button"
+        className="icon-action"
+        title="清除评分"
+        aria-label="清除评分"
+        disabled={busy}
+        onClick={() => void save(null)}
+      >
+        <Icon name="broom" />
       </button>
     </div>,
     document.body,
@@ -240,6 +247,7 @@ export function LibraryPage({
   restorePosition,
   reading,
   topRequest,
+  previousCard,
   revealWorkId,
   cancelReveal,
   store,
@@ -259,7 +267,12 @@ export function LibraryPage({
   restorePosition?: LibraryPosition;
   reading?: boolean;
   topRequest?: number;
-  revealWorkId?: { id: WorkId; nonce: number; ready: boolean };
+  previousCard?: WorkCard;
+  revealWorkId?: {
+    id: WorkId;
+    nonce: number;
+    ready: boolean;
+  };
   cancelReveal?: () => void;
   store: LibraryStore;
   refresh: number;
@@ -387,6 +400,7 @@ export function LibraryPage({
   const ids = stable.ids;
   const trash = useEditionTrash(result.reload);
   const currentResults = result.value?.query === request;
+  const [selectMode, setSelectMode] = useState(false);
   const [selection, setSelection] = useState({
     resultIds: ids,
     selected: noSelection,
@@ -410,11 +424,12 @@ export function LibraryPage({
   const workIds = useMemo(() => [...selection.selected], [selection.selected]);
 
   function clearSelection(anchor?: WorkId) {
+    setSelectMode(false);
     setSelection({ resultIds: ids, selected: noSelection, anchor });
   }
 
   function activate(id: WorkId, event: MouseEvent) {
-    if (!event.ctrlKey && !event.shiftKey) {
+    if (!selectMode && !event.ctrlKey && !event.shiftKey) {
       clearSelection(id);
       return;
     }
@@ -432,9 +447,10 @@ export function LibraryPage({
           ),
         };
       }
-      const selected = event.ctrlKey
-        ? new Set(current.selected)
-        : new Set<WorkId>();
+      const selected =
+        selectMode || event.ctrlKey
+          ? new Set(current.selected)
+          : new Set<WorkId>();
       if (selected.has(id)) selected.delete(id);
       else selected.add(id);
       return { resultIds: ids, selected, anchor: id };
@@ -443,7 +459,8 @@ export function LibraryPage({
 
   function selectionKeys(event: KeyboardEvent<HTMLElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-    if (event.key === "Escape" && workIds.length) {
+    if (event.key === "Escape" && (selectMode || workIds.length)) {
+      cancelPress();
       cancelClick();
       clearSelection();
       window.focus();
@@ -465,13 +482,78 @@ export function LibraryPage({
       event.preventDefault();
     }
   }
-  const clicks = useWorkClicks({
+  const normalClicks = useWorkClicks({
     open: openDetail,
     read: (id: WorkId) => void read(id),
     activate,
     dismiss: () => open(undefined),
   });
-  const { cancel: cancelClick } = clicks;
+  const { cancel: cancelClick } = normalClicks;
+  const clicks = selectMode
+    ? {
+        ...normalClicks,
+        click: (event: MouseEvent, id: WorkId) => activate(id, event),
+        doubleClick: cancelClick,
+      }
+    : normalClicks;
+  const press = useRef<
+    | {
+        timer: ReturnType<typeof setTimeout>;
+        x: number;
+        y: number;
+        pointer: number;
+      }
+    | undefined
+  >(undefined);
+  const held = useRef<Element | null>(null);
+  const cancelPress = useCallback(() => {
+    clearTimeout(press.current?.timer);
+    press.current = undefined;
+  }, []);
+  useLayoutEffect(() => cancelPress, [cancelPress, ids, view, reading]);
+  useEffect(() => {
+    globalThis.window.addEventListener("blur", cancelPress);
+    return () => globalThis.window.removeEventListener("blur", cancelPress);
+  }, [cancelPress]);
+  function beginPress(event: PointerEvent<HTMLElement>) {
+    stopPositioning();
+    cancelPress();
+    held.current = null;
+    if (
+      selectMode ||
+      !currentResults ||
+      event.button !== 0 ||
+      event.isPrimary === false ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      !(event.target instanceof Element) ||
+      event.target.closest(".quick-trigger")
+    )
+      return;
+    const tile = event.target.closest<HTMLElement>(
+      ".cover-tile[id],.work-row[id]",
+    );
+    if (!tile) return;
+    const id = Number(tile.id.slice(5));
+    press.current = {
+      x: event.clientX,
+      y: event.clientY,
+      pointer: event.pointerId,
+      timer: setTimeout(() => {
+        if (!tile.isConnected) return;
+        cancelClick();
+        pendingOpen.current = undefined;
+        held.current = tile;
+        setSelectMode(true);
+        setSelection((current) => ({
+          resultIds: ids,
+          selected: new Set([...current.selected, id]),
+          anchor: id,
+        }));
+        window.focus();
+      }, 450),
+    };
+  }
   useLayoutEffect(() => cancelClick, [cancelClick, ids, query, view]);
   const [quick, setQuick] = useState<
     Quick & { ids: WorkId[]; view: LibraryView }
@@ -699,6 +781,10 @@ export function LibraryPage({
     () => (revealWorkId ? ids.indexOf(revealWorkId.id) : -1),
     [ids, revealWorkId],
   );
+  function displayCard(id: WorkId) {
+    const card = store.getCard(id);
+    return card === undefined && previousCard?.id === id ? previousCard : card;
+  }
   const revealCard = revealWorkId && store.getCard(revealWorkId.id);
   const cardReady = !!revealCard;
   const cardMissing = revealCard === null;
@@ -819,7 +905,7 @@ export function LibraryPage({
     ? ids
         .slice(visibleStart, visibleEnd)
         .flatMap((id) => {
-          const card = store.getCard(id);
+          const card = displayCard(id);
           return card ? [card.primaryEditionId] : [];
         })
         .join(",")
@@ -842,7 +928,18 @@ export function LibraryPage({
   return (
     <section
       ref={section}
+      data-select-mode={selectMode}
       onClickCapture={(event) => {
+        if (
+          held.current &&
+          event.target instanceof Node &&
+          held.current.contains(event.target)
+        ) {
+          held.current = null;
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (
           event.target instanceof Element &&
           event.target.closest(".quick-trigger")
@@ -852,7 +949,28 @@ export function LibraryPage({
         }
       }}
       onPointerOver={trackHover}
-      onPointerMove={trackHover}
+      onPointerMove={(event) => {
+        const start = press.current;
+        if (
+          start &&
+          (start.pointer !== event.pointerId ||
+            Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6)
+        )
+          cancelPress();
+        trackHover(event);
+      }}
+      onPointerUpCapture={cancelPress}
+      onPointerCancel={cancelPress}
+      onContextMenuCapture={(event) => {
+        if (
+          held.current &&
+          event.target instanceof Node &&
+          held.current.contains(event.target)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onPointerOut={(event) => {
         if (
           !(event.relatedTarget instanceof Node) ||
@@ -861,11 +979,13 @@ export function LibraryPage({
           hovered.current = null;
       }}
       onPointerLeave={() => {
+        cancelPress();
         hovered.current = null;
       }}
       onWheelCapture={stopPositioning}
-      onPointerDownCapture={stopPositioning}
+      onPointerDownCapture={beginPress}
       onScrollCapture={(event) => {
+        cancelPress();
         if (
           event.target instanceof HTMLElement &&
           event.target.matches(".virtual-scroll")
@@ -918,6 +1038,13 @@ export function LibraryPage({
       </div>
       {ready && (
         <LibraryToolbar
+          selectMode={selectMode}
+          toggleSelectMode={() => {
+            cancelClick();
+            pendingOpen.current = undefined;
+            if (selectMode) clearSelection();
+            else setSelectMode(true);
+          }}
           query={query}
           assist={assist}
           search={search}
@@ -974,6 +1101,8 @@ export function LibraryPage({
       {ids.length > 0 &&
         (grid ? (
           <VirtualGrid
+            selectMode={selectMode}
+            cardVersion={cardVersion}
             window={window}
             ids={ids}
             active={Math.min(active, ids.length - 1)}
@@ -987,7 +1116,7 @@ export function LibraryPage({
             renderTile={(id) => (
               <Tile
                 actions={actions}
-                card={store.getCard(id)}
+                card={displayCard(id)}
                 store={store}
                 preview={preview}
               />
@@ -1013,7 +1142,7 @@ export function LibraryPage({
               />
             }
             renderRow={(id) => {
-              const card = store.getCard(id);
+              const card = displayCard(id);
               if (!card)
                 return (
                   <div
