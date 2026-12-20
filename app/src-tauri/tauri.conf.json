@@ -4,7 +4,7 @@
   "identifier": "com.benzi.manager",
   "build": {
     "beforeDevCommand": "pnpm dev",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm build && pnpm build:mobile",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../ui/dist"
   },

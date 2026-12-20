@@ -1,0 +1,288 @@
+export type Quality = "original" | "high" | "medium" | "data_saver";
+type Server = { serverId: string; serverName: string };
+type Info = Server & {
+  appVersion: string;
+  apiVersion: 1;
+  capabilities: string[];
+};
+type Session = Server & {
+  sessionId: string;
+  deviceName: string;
+  expiresAt: number;
+};
+type Tag = { id: number; namespace: string; name: string };
+type Progress = { page: number; pageCount: number; updatedAt: number };
+type Book = {
+  workId: number;
+  title: string;
+  kind: string;
+  tags: Tag[];
+  rating: number | null;
+};
+type Version = {
+  coverRev: string | null;
+  available: boolean;
+  format: string;
+  pageCount: number;
+  progress: Progress | null;
+  mediaProgress: ({ kind: string } & Record<string, unknown>) | null;
+};
+export type Card = Book & Version & { editionId: number; addedAt: number };
+export type Detail = Book & {
+  notes: string | null;
+  notesUpdatedAt: number | null;
+  ratingSource: string | null;
+  acquiredAt: number | null;
+  series: { id: number; name: string; ordinal: number | null }[];
+  editions: (Version & {
+    id: number;
+    name: string;
+    sizeBytes: number;
+    unavailableReason: string | null;
+  })[];
+};
+type Item = {
+  workId: number;
+  editionId: number;
+  title: string;
+  coverRev: string | null;
+  available: boolean;
+};
+type Favorite = { id: number; pageIndex: number; pageName: string };
+export type Comic = {
+  editionId: number;
+  workId: number;
+  kind: "comic";
+  title: string;
+  pageCount: number;
+  rev: string;
+  currentPage: number;
+  progressUpdatedAt: number | null;
+  adPages: number[];
+  favoritePages: Favorite[];
+};
+export type Cursor = { endedAt: number; id: number };
+export type Segment = { text: string; gloss: string | null };
+export type Filters = {
+  q?: string;
+  sort?: string;
+  desc?: boolean;
+  randomSeed?: number;
+  includeTags?: number[];
+  excludeTags?: number[];
+  ratingMin?: number;
+  ratingMax?: number;
+  unrated?: boolean;
+  seriesId?: number;
+  collectionId?: number;
+  kind?: string;
+  status?: "ok" | "all" | "missing";
+  expandAliases?: boolean;
+  offset?: number;
+  limit?: number;
+};
+type List<T> = { items: T[] };
+type Page<T> = List<T> & { total: number };
+function query(params: Record<string, unknown>) {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(params))
+    if (value != null && String(value) !== "") q.set(key, String(value));
+  return q.size ? "?" + q : "";
+}
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public retryAfterSec: number,
+  ) {
+    super(message);
+  }
+}
+const root = "/api/v1";
+const edition = (id: number) => "/comic/editions/" + id;
+export function createApi(onUnauthorized: () => void = () => {}) {
+  let sessionRevision = 0;
+  const workWrites = new Map<number, Promise<void>>();
+  async function request<T>(
+    path: string,
+    method = "GET",
+    data?: unknown,
+  ): Promise<T> {
+    const revision = sessionRevision;
+    const res = await fetch(root + path, {
+      method,
+      credentials: "same-origin",
+      keepalive: path.endsWith("/progress"),
+      ...(data === undefined
+        ? {}
+        : {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(data),
+          }),
+    });
+    if (!res.ok) {
+      if (
+        res.status === 401 &&
+        revision === sessionRevision &&
+        path !== "/auth/login" &&
+        path !== "/auth/pair"
+      ) {
+        sessionRevision++;
+        onUnauthorized();
+      }
+      const body: unknown = await res.json().catch(() => null);
+      const error =
+        body && typeof body === "object" && "error" in body ? body.error : null;
+      const fields =
+        error && typeof error === "object"
+          ? (error as Record<string, unknown>)
+          : {};
+      const retryAfter = fields.retryAfterSec ?? res.headers.get("Retry-After");
+      const retry =
+        typeof retryAfter === "number" || typeof retryAfter === "string"
+          ? Number(retryAfter)
+          : 0;
+      throw new ApiError(
+        res.status,
+        typeof fields.code === "string" ? fields.code : "http",
+        typeof fields.message === "string"
+          ? fields.message
+          : "请求失败 " + res.status,
+        Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : 0,
+      );
+    }
+    const result: T = res.status === 204 ? (undefined as T) : await res.json();
+    if (
+      path === "/auth/login" ||
+      path === "/auth/pair" ||
+      path === "/auth/logout"
+    )
+      sessionRevision++;
+    return result;
+  }
+  // 同一作品的评分与笔记写入按顺序发出，详情重新加载也等待已排队的写入。
+  function afterWorkWrites<T>(id: number, run: () => Promise<T>): Promise<T> {
+    const revision = sessionRevision;
+    const execute = () => {
+      if (revision !== sessionRevision)
+        return Promise.reject(
+          new ApiError(401, "unauthorized", "会话已变更，请重新操作", 0),
+        );
+      return run();
+    };
+    const pending = workWrites.get(id);
+    return pending ? pending.then(execute) : execute();
+  }
+  function writeWork<T>(id: number, field: "rating" | "notes", body: unknown) {
+    const result = afterWorkWrites(id, () =>
+      request<T>("/works/" + id + "/" + field, "PUT", body),
+    );
+    const settled = result.then(
+      () => {},
+      () => {},
+    );
+    workWrites.set(id, settled);
+    void settled.then(() => {
+      if (workWrites.get(id) === settled) workWrites.delete(id);
+    });
+    return result;
+  }
+  return {
+    health: () => request<Info & { ok: boolean }>("/health"),
+    pair: (pairToken: string, deviceName: string) =>
+      request<Session & { token: string }>("/auth/pair", "POST", {
+        pairToken,
+        deviceName,
+      }),
+    login: (password: string, deviceName: string) =>
+      request<Session & { token: string }>("/auth/login", "POST", {
+        password,
+        deviceName,
+      }),
+    logout: () => request<void>("/auth/logout", "POST"),
+    me: () => request<Session & Info>("/auth/me"),
+    listWorks: (params: Filters = {}) =>
+      request<Page<Card>>("/library/works" + query(params)),
+    getFacets: (params: Filters = {}) =>
+      request<Record<string, unknown>>("/library/facets" + query(params)),
+    listCollections: () =>
+      request<
+        List<{
+          id: number;
+          name: string;
+          query: unknown;
+          tags: unknown;
+          seriesName: string | null;
+        }>
+      >("/library/collections"),
+    listTags: (
+      params: { q?: string; namespace?: string; limit?: number } = {},
+    ) =>
+      request<List<Tag & { workCount: number }>>(
+        "/library/tags" + query(params),
+      ),
+    listHistory: (
+      params: {
+        beforeEndedAt?: number;
+        beforeId?: number;
+        limit?: number;
+      } = {},
+    ) =>
+      request<{
+        entries: (Item & {
+          endedAt: number;
+          endPage: number;
+          pageCount: number;
+        })[];
+        next: Cursor | null;
+      }>("/library/history" + query(params)),
+    listFavorites: (params: { offset?: number; limit?: number } = {}) =>
+      request<Page<Item & Favorite & { createdAt: number }>>(
+        "/library/favorites" + query(params),
+      ),
+    glossTexts: (texts: string[]) =>
+      request<List<Segment[]>>("/library/gloss", "POST", { texts }),
+    getWorkDetail: (id: number) =>
+      afterWorkWrites(id, () => request<Detail>("/works/" + id)),
+    setWorkRating: (id: number, rating: number | null) =>
+      writeWork<Pick<Book, "workId" | "rating">>(id, "rating", { rating }),
+    setWorkNotes: (id: number, notes: string | null) =>
+      writeWork<Pick<Detail, "notes" | "notesUpdatedAt">>(id, "notes", {
+        notes,
+      }),
+    comicPages: (id: number, preview = false) =>
+      request<Comic>(edition(id) + "/pages" + (preview ? "?preview=1" : "")),
+    comicPageUrl: (id: number, index: number, v: string, quality: Quality) =>
+      root + edition(id) + "/pages/" + index + query({ v, quality }),
+    comicCoverUrl: (id: number, v: string | null) =>
+      root + edition(id) + "/cover" + query({ v }),
+    comicThumbUrl: (
+      id: number,
+      index: number,
+      v: string | null,
+      w: 128 | 192 | 256 | 384 | 512,
+    ) => root + edition(id) + "/thumb/" + index + query({ v, w }),
+    comicSetProgress: (
+      id: number,
+      body: {
+        page: number;
+        pageCount?: number;
+        clientUpdatedAt?: number;
+        force?: boolean;
+      },
+    ) =>
+      request<Progress & { applied: boolean }>(
+        edition(id) + "/progress",
+        "PUT",
+        body,
+      ),
+    comicAddFavorite: (id: number, page: number) =>
+      request<
+        Favorite & { workId: number; editionId: number; createdAt: number }
+      >(edition(id) + "/favorites", "POST", { page }),
+    comicRemoveFavorite: (id: number) =>
+      request<void>("/comic/favorites/" + id, "DELETE"),
+  };
+}
+export type Api = ReturnType<typeof createApi>;
