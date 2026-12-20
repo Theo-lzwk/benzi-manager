@@ -23,10 +23,13 @@ use benzi_server::{
 };
 use std::{
     path::PathBuf,
-    sync::{Arc, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, MutexGuard,
+    },
 };
 
-struct TauriServerBackend(Arc<Service>);
+struct TauriServerBackend(Arc<Service>, Arc<AtomicBool>);
 impl ServerBackend for TauriServerBackend {
     fn db(&self) -> Arc<LibraryDb> {
         self.0.db.clone()
@@ -50,6 +53,9 @@ impl ServerBackend for TauriServerBackend {
         let mut trashed = 0;
         let mut failed = 0;
         for work in work_ids {
+            if !self.1.load(Ordering::Acquire) {
+                return Err(ErrorCode::Cancelled);
+            }
             let ids = self.0.db.read(|c| {
                 let mut stmt =
                     c.prepare("SELECT id FROM editions WHERE work_id=? AND status='ok'")?;
@@ -66,6 +72,9 @@ impl ServerBackend for TauriServerBackend {
                 failed += 1
             }
             for id in ids {
+                if !self.1.load(Ordering::Acquire) {
+                    return Err(ErrorCode::Cancelled);
+                }
                 if self
                     .0
                     .edition_trash_for(
@@ -94,19 +103,33 @@ impl ServerBackend for TauriServerBackend {
 #[derive(Default)]
 pub(crate) struct RemoteServerManager {
     handle: Option<RemoteServerHandle>,
+    active: Option<Arc<AtomicBool>>,
     last_error: Option<String>,
     closed: bool,
     ready: bool,
     pin: Option<String>,
 }
 impl RemoteServerManager {
+    fn stop_handle(&mut self) {
+        if let Some(flag) = self.active.take() {
+            flag.store(false, Ordering::Release);
+        }
+        self.handle.take();
+    }
     fn launch(&mut self, service: &Arc<Service>, cfg: Config) {
         self.last_error = None;
         if self.closed || !self.ready || !cfg.enabled {
             return;
         }
-        match RemoteServerHandle::start(cfg, Arc::new(TauriServerBackend(service.clone()))) {
-            Ok(h) => self.handle = Some(h),
+        let flag = Arc::new(AtomicBool::new(true));
+        match RemoteServerHandle::start(
+            cfg,
+            Arc::new(TauriServerBackend(service.clone(), flag.clone())),
+        ) {
+            Ok(h) => {
+                self.active = Some(flag);
+                self.handle = Some(h);
+            }
             Err(e) => self.last_error = Some(e.to_string()),
         }
     }
@@ -240,7 +263,7 @@ impl Service {
     pub(crate) fn stop_remote(&self) {
         if let Ok(mut m) = self.manager() {
             m.closed = true;
-            m.handle.take();
+            m.stop_handle();
         }
     }
     pub(crate) fn remote_status(&self) -> Result<RemoteServerStatus, IpcError> {
@@ -321,8 +344,8 @@ impl Service {
         revoke: bool,
         changed: bool,
     ) -> Result<RemoteSettingsResult, IpcError> {
-        // 先等旧口令请求结束，再原子写入新口令和注销会话。
-        m.handle.take();
+        // 先发取消信号并等旧口令请求结束，再原子写入新口令和注销会话。
+        m.stop_handle();
         let saved = cfg.clone();
         if let Err(e) = self.db.write(move |tx| {
             if !saved.guest_enabled {
