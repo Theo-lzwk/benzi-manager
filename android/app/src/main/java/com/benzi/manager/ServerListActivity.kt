@@ -2,6 +2,7 @@ package com.benzi.manager
 
 import android.app.ActivityOptions
 import android.content.Intent
+import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -13,10 +14,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
-
-internal fun qrOptions() = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-    .setPrompt("扫描电脑端的配对二维码").setBeepEnabled(false)
 
 internal fun AppCompatActivity.fadeTo(intent: Intent) {
     val options = ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out)
@@ -47,11 +44,6 @@ class ServerListActivity : AppCompatActivity() {
         store.read().entries.find { it.baseUrl == pair.baseUrl }?.name ?: pair.baseUrl
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun button(label: String, action: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        setOnClickListener { action() }
-    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -62,16 +54,14 @@ class ServerListActivity : AppCompatActivity() {
                 return
             }
         }
-        val gap = (20 * resources.displayMetrics.density).toInt()
         rows = column()
-        val content = column().apply {
-            setPadding(gap, gap, gap, gap)
-            addView(TextView(context).apply { text = "我的服务器"; textSize = 26f })
-            addView(button("扫码配对") { scanner.launch(qrOptions()) })
-            addView(button("手动添加服务器") { edit(null) })
-            addView(rows)
-        }
-        setContentView(ScrollView(this).apply { safeInsets(); addView(content) })
+        setContentView(serverPage {
+            append(label("我的服务器", 28f).apply { setTypeface(typeface, Typeface.BOLD) })
+            append(label("在电脑端打开「设置 → 跨端访问」，扫码连接书库。", 15f, R.color.secondary_text), 8)
+            append(action("扫码配对", true) { scanner.launch(qrOptions()) }, 24)
+            append(action("手动添加服务器") { edit(null) }, 12)
+            append(rows, 24)
+        })
     }
 
     override fun onResume() {
@@ -81,12 +71,31 @@ class ServerListActivity : AppCompatActivity() {
 
     private fun render() {
         rows.removeAllViews()
-        for (server in store.read().entries) {
-            val row = LinearLayout(this)
-            row.addView(button(server.name + "\n" + server.baseUrl) {
-                connect(Pairing(server.baseUrl, null, null), server.name)
+        val saved = store.read()
+        if (saved.entries.isEmpty()) return
+        rows.append(label("已保存的服务器", 16f, R.color.secondary_text))
+        val recent = saved.active
+        for (server in saved.entries) {
+            val row = LinearLayout(this).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                background = rounded(getColor(R.color.card_surface), 16)
+                setPadding(dp(16), dp(8), dp(12), dp(8))
+            }
+            row.addView(column().apply {
+                setPadding(0, dp(8), dp(12), dp(8))
+                append(label(if (server == recent) "上次使用" else "已保存", 13f,
+                    if (server == recent) R.color.app_accent else R.color.secondary_text).apply {
+                    val icon = if (server == recent) R.drawable.ic_recent else R.drawable.ic_server
+                    setCompoundDrawablesWithIntrinsicBounds(icon, 0, 0, 0)
+                    compoundDrawablePadding = dp(6)
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                })
+                append(label(server.name, 18f).apply { setTypeface(typeface, Typeface.BOLD) }, 6)
+                if (server.name != server.baseUrl) append(label(server.baseUrl, 14f, R.color.secondary_text), 4)
+                contentDescription = "连接 ${server.name}，${server.baseUrl}"
+                setOnClickListener { connect(Pairing(server.baseUrl, null, null), server.name) }
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(button("管理") {
+            row.addView(action("管理") {
                 AlertDialog.Builder(this).setTitle(server.name)
                     .setItems(arrayOf("编辑", "删除")) { _, index ->
                         if (index == 0) edit(server)
@@ -98,7 +107,7 @@ class ServerListActivity : AppCompatActivity() {
                             }.show()
                     }.show()
             })
-            rows.addView(row)
+            rows.append(row, 12)
         }
     }
 
@@ -111,7 +120,11 @@ class ServerListActivity : AppCompatActivity() {
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (server == null) "添加服务器" else "编辑服务器")
-            .setView(column().apply { addView(name); addView(url) })
+            .setView(column().apply {
+                setPadding(dp(20), dp(8), dp(20), 0)
+                append(name)
+                append(url, 8)
+            })
             .setNegativeButton("取消", null)
             .setPositiveButton(if (server == null) "连接" else "保存") { _, _ ->
                 val pair = PairingParser.parse(url.text.toString()) ?: return@setPositiveButton
