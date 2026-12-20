@@ -105,7 +105,10 @@ export class ApiError extends Error {
 }
 const root = "/api/v1";
 const edition = (id: number) => "/comic/editions/" + id;
-export function createApi(onUnauthorized: () => void = () => {}) {
+export function createApi(
+  onUnauthorized: () => void = () => {},
+  onReachability?: (reachable: boolean) => void,
+) {
   let sessionRevision = 0;
   const workWrites = new Map<number, Promise<void>>();
   async function request<T>(
@@ -114,17 +117,24 @@ export function createApi(onUnauthorized: () => void = () => {}) {
     data?: unknown,
   ): Promise<T> {
     const revision = sessionRevision;
-    const res = await fetch(root + path, {
-      method,
-      credentials: "same-origin",
-      keepalive: path.endsWith("/progress"),
-      ...(data === undefined
-        ? {}
-        : {
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(data),
-          }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(root + path, {
+        method,
+        credentials: "same-origin",
+        keepalive: path.endsWith("/progress"),
+        ...(data === undefined
+          ? {}
+          : {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(data),
+            }),
+      });
+    } catch (e) {
+      onReachability?.(false);
+      throw e;
+    }
+    onReachability?.(res.status < 500);
     if (!res.ok) {
       if (
         res.status === 401 &&

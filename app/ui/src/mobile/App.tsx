@@ -176,6 +176,7 @@ export default function App() {
   const [now, setNow] = useState(Date.now);
   const seconds = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
   const [busy, setBusy] = useState(false);
+  const [reachable, setReachable] = useState(true);
   function reset() {
     remember({});
     setPanel(false);
@@ -186,7 +187,7 @@ export default function App() {
     setTab(0);
     filterBy({});
   }
-  const [api] = useState(() => createApi(reset));
+  const [api] = useState(() => createApi(reset, setReachable));
   function fail(e: unknown) {
     setLogged(false);
     if (e instanceof ApiError && e.status === 429) {
@@ -329,7 +330,11 @@ export default function App() {
             }
             detail={online && detail !== undefined}
             status={
-              !online || error || seconds ? "异常" : logged ? "连接" : "离线"
+              !online || !reachable || error || seconds
+                ? "异常"
+                : logged
+                  ? "连接"
+                  : "离线"
             }
             tab={online ? tab : 0}
             select={(n) => {
