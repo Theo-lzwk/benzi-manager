@@ -1,0 +1,4 @@
+<network-security-config>
+    <!-- 局域网和 Tailscale 地址由用户动态添加，WebView 逐次限制到所选源。 -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
