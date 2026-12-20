@@ -28,13 +28,13 @@ class WebViewActivity : AppCompatActivity() {
     private val tracker by lazy { FoldTracker(this, web) }
     private val bridge by lazy { BenziBridge(this, store.deviceId, tracker.current()) }
     private lateinit var web: WebView
-    private lateinit var offline: LinearLayout
+    private lateinit var offline: FrameLayout
     private lateinit var base: String
     private lateinit var entry: String
     private lateinit var cover: ImageView
     private val reveal = Runnable { revealPage() }
     private var revealing = false
-    private var statusHeight = 0f
+    private var safeArea: SafeInsets? = null
     private var pageDark: Boolean? = null
     private var exitGuard = BackExitGuard()
     private var exitToast: Toast? = null
@@ -76,6 +76,7 @@ class WebViewActivity : AppCompatActivity() {
             return
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        configureCutout(false)
         web = WebView(this)
         web.setBackgroundColor(getColor(R.color.window_background))
         if (Build.VERSION.SDK_INT >= 29) {
@@ -97,15 +98,7 @@ class WebViewActivity : AppCompatActivity() {
         }
         web.addJavascriptInterface(bridge, "__BenziAndroidBridge")
         web.webViewClient = Client()
-        offline = LinearLayout(this).apply {
-            safeInsets()
-            orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
-            visibility = View.GONE
-            addView(TextView(context).apply { text = "无法连接服务器，请检查网络或电脑端服务。" })
-            addView(Button(context).apply { text = "重试"; setOnClickListener { connect() } })
-            addView(Button(context).apply { text = "切换服务器"; setOnClickListener { manage() } })
-        }
+        offline = FrameLayout(this).apply { visibility = View.GONE }
         cover = ImageView(this).apply {
             setBackgroundColor(getColor(R.color.window_background))
             setImageResource(R.mipmap.ic_launcher)
@@ -114,10 +107,13 @@ class WebViewActivity : AppCompatActivity() {
         }
         setContentView(FrameLayout(this).apply {
             ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-                val top = insets.getInsets(WindowInsetsCompat.Type.statusBars() or
-                    WindowInsetsCompat.Type.displayCutout()).top
-                statusHeight = top / resources.displayMetrics.density
-                updateStatusHeight()
+                fun edges(types: Int) = insets.getInsets(types).run { Edges(top, right, bottom, left) }
+                safeArea = SafeInsets.fromPixels(
+                    edges(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()),
+                    edges(WindowInsetsCompat.Type.navigationBars()),
+                    resources.displayMetrics.density
+                )
+                updateSafeArea()
                 insets
             }
             addView(web)
@@ -181,6 +177,7 @@ class WebViewActivity : AppCompatActivity() {
 
     private fun connect() {
         offline.visibility = View.GONE
+        offline.removeAllViews()
         web.visibility = View.VISIBLE
         armTimeout()
         web.loadUrl(entry)
@@ -205,12 +202,18 @@ class WebViewActivity : AppCompatActivity() {
         exitToast = null
     }
 
+    private fun renderOffline() {
+        offline.removeAllViews()
+        offline.addView(offlinePage(::connect, ::manage))
+        offline.requestApplyInsets()
+    }
+
     private fun fail() {
         revealPage()
         applyThemeStyle(null)
         web.removeCallbacks(timeout)
         offline.visibility = View.VISIBLE
-        offline.requestApplyInsets()
+        renderOffline()
         web.visibility = View.GONE
         resetReader()
         web.stopLoading()
@@ -260,18 +263,16 @@ class WebViewActivity : AppCompatActivity() {
     private fun inject() {
         if (trusted()) {
             bridge.fold = tracker.current()
-            updateStatusHeight()
+            updateSafeArea()
+            window.decorView.requestApplyInsets()
             web.evaluateJavascript(bridge.script(base), null)
         }
     }
 
-    private fun updateStatusHeight() {
+    private fun updateSafeArea() {
+        val area = safeArea ?: return
         if (bridge.document.isEmpty() || !trusted()) return
-        web.evaluateJavascript("""
-            if (window === window.top && window.location.origin === ${JSONObject.quote(base)} && document.documentElement) {
-              document.documentElement.style.setProperty('--benzi-status-bar-height', '${statusHeight}px');
-            }
-        """.trimIndent(), null)
+        web.evaluateJavascript(area.script(JSONObject.quote(base)), null)
     }
 
     internal fun applyThemeStyle(dark: Boolean?) {
@@ -302,6 +303,7 @@ class WebViewActivity : AppCompatActivity() {
     override fun onConfigurationChanged(config: Configuration) {
         super.onConfigurationChanged(config)
         if (!::web.isInitialized) return
+        if (offline.visibility == View.VISIBLE) renderOffline()
         applyThemeStyle(pageDark)
         window.decorView.requestApplyInsets()
         window.decorView.doOnPreDraw { sendFold() }
@@ -312,13 +314,20 @@ class WebViewActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    internal fun immersive(enabled: Boolean) {
+    private fun configureCutout(immersive: Boolean) {
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = if (enabled) LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    else LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                layoutInDisplayCutoutMode = when {
+                    Build.VERSION.SDK_INT >= 30 -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    immersive -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    else -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
             }
         }
+    }
+
+    internal fun immersive(enabled: Boolean) {
+        configureCutout(enabled)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (enabled) controller.hide(WindowInsetsCompat.Type.systemBars())
