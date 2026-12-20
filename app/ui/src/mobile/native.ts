@@ -21,6 +21,7 @@ export const setKeepScreenOn = (value: boolean) =>
   native((b) => b.display.setKeepScreenOn(value));
 export const setVolumePageTurn = (value: boolean) =>
   native((b) => b.input.setVolumePageTurn(value));
+export const scanQr = () => native((b) => b.server.scanQr());
 export const openServerManager = () =>
   native((b) => b.server.openServerManager());
 export const savePairing = (url: string, name: string) =>

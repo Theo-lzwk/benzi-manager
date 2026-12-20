@@ -5,11 +5,13 @@ type Info = Server & {
   apiVersion: 1;
   capabilities: string[];
 };
-type Session = Server & {
-  sessionId: string;
-  deviceName: string;
-  expiresAt: number;
-};
+export type Identity = { role?: "admin" | "reader"; userId?: number };
+type Session = Server &
+  Identity & {
+    sessionId: string;
+    deviceName: string;
+    expiresAt: number;
+  };
 type Tag = { id: number; namespace: string; name: string };
 type Progress = { page: number; pageCount: number; updatedAt: number };
 type Book = {
@@ -29,6 +31,8 @@ type Version = {
 };
 export type Card = Book & Version & { editionId: number; addedAt: number };
 export type Detail = Book & {
+  addedAt?: number;
+  lastReadAt?: number | null;
   notes: string | null;
   notesUpdatedAt: number | null;
   ratingSource: string | null;
@@ -204,6 +208,20 @@ export function createApi(onUnauthorized: () => void = () => {}) {
       }),
     logout: () => request<void>("/auth/logout", "POST"),
     me: () => request<Session & Info>("/auth/me"),
+    listSeries: (q = "") =>
+      request<List<{ seriesId: number; name: string; workCount: number }>>(
+        "/library/series" + query({ q, limit: 100 }),
+      ),
+    assignSeries: (workIds: number[], name: string) =>
+      request<{ seriesId: number; name: string; assigned: number }>(
+        "/works/series",
+        "POST",
+        { workIds, name },
+      ),
+    trashWorks: (workIds: number[]) =>
+      request<{ trashed: number; failed: number }>("/works/trash", "POST", {
+        workIds,
+      }),
     listWorks: (params: Filters = {}) =>
       request<Page<Card>>("/library/works" + query(params)),
     getFacets: (params: Filters = {}) =>

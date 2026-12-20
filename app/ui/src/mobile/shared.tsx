@@ -20,7 +20,8 @@ export const layouts = {
   strip: "长图条漫",
 };
 export const switches = {
-  rtl: "日漫右开 RTL",
+  rtl: "从右到左（日漫）",
+  fillHeight: "填满高度",
   coverAlone: "封面单独成页",
   hideAds: "隐藏广告页",
   keep: "屏幕常亮",
@@ -31,6 +32,7 @@ export const defaults = {
   quality: "medium" as Quality,
   layoutMode: "auto" as keyof typeof layouts,
   rtl: true,
+  fillHeight: false,
   coverAlone: true,
   hideAds: true,
   keep: true,
@@ -42,6 +44,7 @@ export type Settings = typeof defaults;
 export type Target = { workId: number; editionId?: number; page?: number };
 export type BackLayer = "menu" | "drawer" | "settings" | "library";
 export const Context = createContext<{
+  identity?: import("./api").Identity;
   backLayers?: Map<BackLayer, () => void>;
   api: Api;
   settings: Settings;
@@ -50,6 +53,18 @@ export const Context = createContext<{
 } | null>(null);
 export function useMobile() {
   return useContext(Context)!;
+}
+
+export function useModalDialog(open: boolean) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const node = dialog.current;
+    if (node?.showModal) node.showModal();
+    else node?.setAttribute("open", "");
+    return () => node?.close?.();
+  }, [open]);
+  return dialog;
 }
 export function Choice<T extends string>({
   label,
@@ -214,4 +229,27 @@ export function useBackLayer(layer: BackLayer, close?: () => void) {
       backLayers.delete(layer);
     };
   }, [backLayers, layer, close]);
+}
+
+export function Search({
+  apply,
+  label,
+}: {
+  apply: (q: string) => void;
+  label: string;
+}) {
+  const [text, set] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => apply(text.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [text, apply]);
+  return (
+    <input
+      type="search"
+      aria-label={label}
+      placeholder={label}
+      value={text}
+      onChange={(e) => set(e.target.value)}
+    />
+  );
 }

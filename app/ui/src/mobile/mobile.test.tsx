@@ -79,7 +79,11 @@ function bridge() {
   const b = {
     apiVersion: 1,
     platform: "android",
-    server: { savePairing: vi.fn(), openServerManager: vi.fn() },
+    server: {
+      scanQr: vi.fn(),
+      savePairing: vi.fn(),
+      openServerManager: vi.fn(),
+    },
     display: { setImmersive: vi.fn(), setKeepScreenOn: vi.fn() },
     input: { setVolumePageTurn: vi.fn() },
   };
@@ -149,12 +153,14 @@ it("配对成功清除 URL 参数、原生保存服务器，后续请求使用�
   history.replaceState(null, "", "/mobile/?pair=sample&name=测试机#home");
   const fetcher = vi.fn(async (path: string, init: RequestInit) => {
     expect(init.credentials).toBe("same-origin");
-    if (path.endsWith("pair")) return json(server);
+    if (path.endsWith("pair"))
+      return json({ ...server, role: "reader", userId: 1 });
     return json({ total: 0, items: [] });
   });
   vi.stubGlobal("fetch", fetcher);
   render(<App />);
   await screen.findByText("共 0 部");
+  expect(screen.queryByLabelText("多选")).toBeNull();
   expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toEqual({
     pairToken: "sample",
     deviceName: "Android",
@@ -165,11 +171,13 @@ it("配对成功清除 URL 参数、原生保存服务器，后续请求使用�
   expect(b.server.savePairing).toHaveBeenCalledWith(location.origin, "测试机");
   fireEvent.click(screen.getByLabelText("设置"));
   fireEvent.click(screen.getByText("浅色"));
+  expect(document.documentElement.style.colorScheme).toBe("light");
   expect(JSON.parse(localStorage.getItem("mobile.settings")!).theme).toBe(
     "light",
   );
 });
 it("401 回到登录页，429 倒计时结束可再次登录", async () => {
+  const native = bridge();
   const identities: string[] = [];
   let attempts = 0;
   vi.stubGlobal(
@@ -182,11 +190,16 @@ it("401 回到登录页，429 倒计时结束可再次登录", async () => {
       if (path.endsWith("/login") && !attempts++)
         return json({ error: { retryAfterSec: 2 } }, 429);
       if (path.includes("works")) return json({ items: [], total: 0 });
+      if (path.endsWith("/login"))
+        return json({ ...server, role: "reader", userId: 1 });
       return json(server);
     }),
   );
   render(<App />);
   await screen.findByText(server.serverName);
+  expect(screen.getByLabelText("未连接")).toBeTruthy();
+  fireEvent.click(screen.getByText("扫码连接"));
+  expect(native.server.scanQr).toHaveBeenCalledOnce();
   fireEvent.change(screen.getByLabelText("密码或 PIN"), {
     target: { value: "123456" },
   });
@@ -201,7 +214,8 @@ it("401 回到登录页，429 倒计时结束可再次登录", async () => {
     { timeout: 3500 },
   );
   fireEvent.click(screen.getByText("登录"));
-  await screen.findByRole("heading", { name: "书架" });
+  await screen.findByText("共 0 部");
+  expect(screen.queryByLabelText("多选")).toBeNull();
   expect(identities).toEqual([
     deviceIdentity().deviceId,
     deviceIdentity().deviceId,
@@ -257,7 +271,7 @@ it("保持物理页锚点，RTL、LTR、封面、横图重排、跳广告与原�
     screen.getAllByRole("img").map((i) => i.getAttribute("alt"));
   fold(840);
   expect(pages()).toEqual(["第 1 页"]);
-  expect(decode).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(decode).toHaveBeenCalledTimes(3));
   fold(390);
   volume("down");
   volume("down");
@@ -274,7 +288,7 @@ it("保持物理页锚点，RTL、LTR、封面、横图重排、跳广告与原�
   expect(sessionStorage.getItem("comic:3")).toBe("2");
   fold(840);
   fireEvent.click(screen.getByLabelText("阅读方向"));
-  fireEvent.click(screen.getByText("左开 LTR"));
+  fireEvent.click(screen.getByText("从左到右"));
   expect(pages()).toEqual(["第 2 页", "第 3 页"]);
   fireEvent.click(screen.getByLabelText("画质"));
   fireEvent.click(screen.getByText("高清 WebP"));
@@ -326,7 +340,11 @@ it("翻页防抖、收藏与临时显示广告", async () => {
       <MediaViewerRouter work={work} target={{ workId: 2 }} exit={vi.fn()} />
     </Wrapper>,
   );
-  await screen.findByLabelText("收藏");
+  expect(
+    (await screen.findByLabelText("收藏")).querySelector(
+      '[data-icon="bookmark"]',
+    ),
+  ).toBeTruthy();
   vi.useFakeTimers();
   volume("down");
   act(() => vi.advanceTimersByTime(599));
@@ -337,9 +355,25 @@ it("翻页防抖、收藏与临时显示广告", async () => {
     fireEvent.click(screen.getByLabelText("收藏"));
   });
   expect(add).toHaveBeenCalledWith(3, 1);
+  expect(
+    screen
+      .getByLabelText("取消收藏")
+      .querySelector('[data-icon="bookmarkFilled"]'),
+  ).toBeTruthy();
+  const slider = screen.getByLabelText("页码") as HTMLInputElement;
+  expect([slider.min, slider.max, slider.value]).toEqual(["0", "8", "1"]);
+  fireEvent.change(slider, { target: { value: "5" } });
+  expect(screen.getByText("6/9")).toBeTruthy();
+  expect(screen.getByAltText("第 7 页")).toBeTruthy();
+  expect(screen.queryByLabelText("临时显示广告页")).toBeNull();
+  fireEvent.click(screen.getByLabelText("设置"));
   fireEvent.click(screen.getByLabelText("临时显示广告页"));
+  expect(slider.max).toBe("9");
   fireEvent.change(screen.getByLabelText("页码"), { target: { value: "5" } });
   expect(screen.getByAltText("第 6 页")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("临时显示广告页"));
+  expect(slider.value).toBe("5");
+  expect(screen.getByAltText("第 7 页")).toBeTruthy();
 });
 it("左右热区按 RTL 翻页，双击缩放后拦截误触，中区切换 HUD", async () => {
   const { Wrapper } = fixture();
@@ -411,12 +445,24 @@ it("详情注音、半星、失焦保存与清空、标签跳转", async () => {
     key: "ArrowRight",
   });
   expect(rate).toHaveBeenCalledWith(2, 1);
+  expect(screen.queryByLabelText("感想与笔记")).toBeNull();
+  fireEvent.click(screen.getByText("添加你的想法"));
   const area = screen.getByLabelText("感想与笔记");
   fireEvent.change(area, { target: { value: "记录" } });
   fireEvent.blur(area);
   await screen.findByText("已保存");
   expect(save).toHaveBeenCalledWith(2, "记录");
-  fireEvent.click(screen.getByText("清空"));
+  save.mockRejectedValueOnce(new Error("连接中断"));
+  fireEvent.change(area, { target: { value: "待保存" } });
+  fireEvent.blur(area);
+  fireEvent.click(screen.getByRole("button", { name: "待保存" }));
+  expect(screen.queryByLabelText("感想与笔记")).toBeNull();
+  await screen.findByText("保存失败，请重试");
+  fireEvent.click(screen.getByRole("button", { name: "待保存" }));
+  fireEvent.click(screen.getByLabelText("保存"));
+  await screen.findByText("已保存");
+  expect(save).toHaveBeenLastCalledWith(2, "待保存");
+  fireEvent.click(screen.getByLabelText("清空"));
   await waitFor(() => expect(save).toHaveBeenCalledWith(2, null));
   fireEvent.click(screen.getByText("样例"));
   expect(tag).toHaveBeenCalledWith(work.tags[0]);
@@ -457,11 +503,14 @@ it("合集书架、历史和单页收藏导航", async () => {
     entries: [{ ...item, endPage: 4, pageCount: 10, endedAt: 10 }],
     next: null,
   });
+  vi.spyOn(api, "listSeries").mockResolvedValue({
+    items: [{ name: "新系列", seriesId: 3, workCount: 1 }],
+  });
   const choose = vi.fn(),
     detail = vi.fn();
   render(
     <Wrapper>
-      <CollectionsView choose={choose} />
+      <CollectionsView series={choose} choose={choose} />
       <LibraryView
         initial={{ collectionId: 4 }}
         clear={vi.fn()}
@@ -473,6 +522,8 @@ it("合集书架、历史和单页收藏导航", async () => {
   );
   fireEvent.click(await screen.findByText("短篇"));
   expect(choose).toHaveBeenCalledOnce();
+  fireEvent.click(await screen.findByText("新系列"));
+  expect(choose).toHaveBeenCalledWith(3, "新系列");
   const score = await screen.findByText("8.5");
   expect(score.querySelector("svg.heart")).toBeTruthy();
   fireEvent.click(score);
@@ -646,8 +697,11 @@ it("待处理轻触遇到捏合时取消翻页，缩放保持在上限内", asyn
   expect(
     (container.querySelector(".pages") as HTMLElement).style.transform,
   ).toContain("scale(3.5)");
+  const pages = container.querySelector<HTMLElement>(".pages")!;
+  expect(pages.style.transition).toBe("none");
   fireEvent.pointerUp(canvas, left);
   fireEvent.pointerUp(canvas, { pointerId: 2, clientX: 500, clientY: 40 });
+  expect(pages.style.transition).toContain("220ms");
 });
 
 it("折叠桥异常时回退浏览器尺寸，解绑后不再接收事件", () => {
@@ -864,11 +918,15 @@ it("跟随系统通知原生，设置搜索与两种返回入口保留书架", a
   const search = screen.getByLabelText("搜索作品");
   fireEvent.click(screen.getByLabelText("设置"));
   expect(screen.getByText("服务端 1.2.3")).toBeTruthy();
+  expect(screen.getByRole("dialog").querySelector(".sheet")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("搜索设置"), {
     target: { value: "常亮" },
   });
   fireEvent.click(screen.getByText("阅读习惯", { selector: "button" }));
   expect(screen.getByText("屏幕常亮")).toBeTruthy();
+  const keep = screen.getByRole("checkbox", { name: /屏幕常亮/ });
+  fireEvent.click(keep);
+  expect((keep as HTMLInputElement).checked).toBe(false);
   const event = new Event("benzi:backPressed", { cancelable: true });
   act(() => {
     window.dispatchEvent(event);
@@ -878,7 +936,7 @@ it("跟随系统通知原生，设置搜索与两种返回入口保留书架", a
   act(() => {
     expect(window.__BenziHandleBack?.()).toBe(true);
   });
-  expect(screen.queryByLabelText("搜索设置")).toBeNull();
+  await waitFor(() => expect(screen.queryByLabelText("搜索设置")).toBeNull());
   expect(screen.getByLabelText("搜索作品")).toBe(search);
   expect(window.__BenziHandleBack?.()).toBe(false);
 });
@@ -902,9 +960,9 @@ it("滑动按方向映射且工具菜单可以再次点击收起", async () => {
   expect(screen.getByAltText("第 2 页")).toBeTruthy();
   const button = screen.getByLabelText("阅读方向");
   fireEvent.click(button);
-  fireEvent.click(screen.getByText("左开 LTR"));
+  fireEvent.click(screen.getByText("从左到右"));
   fireEvent.click(button);
-  expect(screen.queryByText("左开 LTR")).toBeNull();
+  expect(screen.queryByText("从左到右")).toBeNull();
   swipe(60);
   expect(screen.getByAltText("第 3 页")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("画质"));
@@ -1048,6 +1106,10 @@ it("详情中文标签、半心点选与清除、展开预览后直达物理页"
     </Wrapper>,
   );
   await screen.findByText("原作");
+  expect(screen.queryByText("版本")).toBeNull();
+  expect(screen.getByAltText("第 1 页").nextElementSibling?.className).toBe(
+    "pageBadge",
+  );
   expect(screen.getAllByLabelText(/^[1-5] 颗心$/)).toHaveLength(5);
   const heart = screen.getByLabelText("5 颗心");
   vi.spyOn(heart, "getBoundingClientRect").mockReturnValue({
@@ -1099,4 +1161,228 @@ it("原生返回依次关闭菜单、阅读器、详情和筛选，根页放行"
   back();
   expect(screen.queryByText("取消")).toBeNull();
   expect(window.__BenziHandleBack?.()).toBe(false);
+});
+
+const card = {
+  ...work,
+  ...work.editions[0],
+  editionId: 3,
+  addedAt: 1,
+  title: "示例 第1卷",
+  rating: 10,
+};
+it("追加加载去重且按服务端行数翻页，已断开的观察器不会回退偏移", async () => {
+  const callbacks: (() => void)[] = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+        callbacks.push(() => cb([{ isIntersecting: true }]));
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const { Wrapper, api } = fixture();
+  const list = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValueOnce({ total: 3, items: [card] })
+    .mockResolvedValueOnce({ total: 3, items: [card] })
+    .mockResolvedValueOnce({
+      total: 3,
+      items: [{ ...card, workId: 4, title: "追加末卷" }],
+    });
+  render(
+    <Wrapper>
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  act(() => callbacks[0]());
+  await waitFor(() => expect(callbacks).toHaveLength(2));
+  expect(screen.getAllByText(card.title)).toHaveLength(1);
+  act(() => callbacks[1]());
+  await screen.findByText("追加末卷");
+  expect(screen.getByText("已加载全部")).toBeTruthy();
+  act(() => callbacks[0]());
+  expect(list.mock.calls.map(([params]) => params?.offset)).toEqual([0, 1, 2]);
+});
+it("访客只读，筛选遮罩阻断搜索，列表和极简模式保留追加结果", async () => {
+  let reach = () => {};
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+        reach = () => cb([{ isIntersecting: true }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me"))
+        return json({ ...server, role: "reader", userId: 1 });
+      if (path.includes("facets")) return json({ tags: [] });
+      return json({
+        total: 2,
+        items: [
+          path.includes("offset=1")
+            ? { ...card, workId: 4, title: "末卷" }
+            : card,
+        ],
+      });
+    }),
+  );
+  render(<App />);
+  await screen.findByText(card.title);
+  expect(screen.queryByLabelText("多选")).toBeNull();
+  expect(
+    screen.getByLabelText("书架").querySelector('[data-icon="libraryFilled"]'),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByLabelText("切换主题 · 跟随系统")
+      .querySelector('[data-icon="system"]'),
+  ).toBeTruthy();
+  act(() => reach());
+  await screen.findByText("末卷");
+  expect(screen.getByText("已加载全部")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("列表"));
+  expect(screen.getAllByText(/10 页 · 未读 · 5 分/)).toHaveLength(2);
+  fireEvent.click(screen.getByLabelText("仅显示标题"));
+  expect(screen.queryByText(/未读/)).toBeNull();
+  const search = screen.getByLabelText("搜索作品");
+  const clicked = vi.fn();
+  search.addEventListener("click", clicked);
+  fireEvent.click(screen.getByText("筛选"));
+  const drawer = screen.getByRole("dialog");
+  expect((drawer as HTMLDialogElement).open).toBe(true);
+  await screen.findByText("暂无匹配标签");
+  fireEvent.click(drawer.closest(".scrim")!);
+  expect(clicked).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText(card.title)).toBeTruthy();
+});
+it("旧会话默认管理员，共同前缀归入系列，二次确认后才移入回收站", async () => {
+  const writes = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      if (path.endsWith("/me")) return json(server);
+      if (init.method === "POST") {
+        writes(path, JSON.parse(String(init.body)));
+        return json({ assigned: 2, trashed: 1, failed: 0 });
+      }
+      if (path.includes("library/series")) return json({ items: [] });
+      return json({
+        total: 2,
+        items: [
+          { ...card, title: "示例😀" },
+          { ...card, workId: 4, title: "示例😁" },
+        ],
+      });
+    }),
+  );
+  render(<App />);
+  await screen.findByText("示例😀");
+  fireEvent.click(screen.getByLabelText("多选"));
+  fireEvent.click(screen.getByText("示例😀"));
+  fireEvent.click(screen.getByText("示例😁"));
+  fireEvent.click(screen.getByText("归入系列"));
+  await screen.findByLabelText("已有系列");
+  expect((screen.getByLabelText("系列名") as HTMLInputElement).value).toBe(
+    "示例",
+  );
+  fireEvent.click(screen.getByText("确认归入系列"));
+  await screen.findByText("示例😀");
+  await waitFor(() =>
+    expect(writes).toHaveBeenCalledWith("/api/v1/works/series", {
+      workIds: [2, 4],
+      name: "示例",
+    }),
+  );
+  await screen.findByText("已归入 2 部");
+  const target = await screen.findByText("示例😀");
+  vi.useFakeTimers();
+  fireEvent.pointerDown(target, {
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+  });
+  fireEvent.pointerMove(target, { pointerId: 1, clientX: 0, clientY: 20 });
+  act(() => vi.advanceTimersByTime(451));
+  expect(screen.queryByText("归入系列")).toBeNull();
+  fireEvent.pointerCancel(target, { pointerId: 1 });
+  fireEvent.pointerDown(target, { pointerId: 1, isPrimary: true, button: 0 });
+  act(() => vi.advanceTimersByTime(451));
+  fireEvent.pointerUp(target, { pointerId: 1 });
+  fireEvent.click(target);
+  vi.useRealTimers();
+  fireEvent.click(screen.getByText("移入回收站"));
+  expect((screen.getByRole("dialog") as HTMLDialogElement).open).toBe(true);
+  expect(screen.getByText(/可在电脑回收站恢复/)).toBeTruthy();
+  expect(writes).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText("确认移入回收站"));
+  await waitFor(() =>
+    expect(writes).toHaveBeenCalledWith("/api/v1/works/trash", {
+      workIds: [2],
+    }),
+  );
+});
+
+it("回收站请求断线后刷新书架，退出确认以避免盲目重试", async () => {
+  let reads = 0;
+  const trash = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json({ ...server, role: "admin" });
+      if (path.endsWith("/works/trash")) {
+        trash();
+        throw new TypeError("连接中断");
+      }
+      reads++;
+      return json({ total: 1, items: [card] });
+    }),
+  );
+  render(<App />);
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByLabelText("多选"));
+  fireEvent.click(screen.getByText(card.title));
+  fireEvent.click(screen.getByText("移入回收站"));
+  fireEvent.click(screen.getByText("确认移入回收站"));
+  await screen.findByText(/回收站操作结果未知/);
+  await screen.findByText(card.title);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText("确认移入回收站")).toBeNull();
+  expect(trash).toHaveBeenCalledOnce();
+  expect(reads).toBe(2);
+});
+
+it("全部为广告时不显示虚假总页数，临时显示后可切换高度与封面", async () => {
+  const { Wrapper, api } = fixture();
+  vi.mocked(api.comicPages).mockResolvedValue({
+    ...comic,
+    pageCount: 1,
+    adPages: [0],
+  });
+  const { container } = render(
+    <Wrapper>
+      <MediaViewerRouter work={work} target={{ workId: 2 }} exit={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText("全部页面均已标为广告，暂无可读页面");
+  expect(screen.queryByLabelText("页码")).toBeNull();
+  fireEvent.click(screen.getByText("临时显示广告页"));
+  expect(screen.getByText("1/1")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("布局"));
+  fireEvent.click(screen.getByText("填满高度"));
+  expect(container.querySelector(".reader")?.getAttribute("data-fit")).toBe(
+    "height",
+  );
+  expect(screen.getByRole("checkbox", { name: /封面单独成页/ })).toBeTruthy();
 });

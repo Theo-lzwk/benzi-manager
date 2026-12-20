@@ -44,6 +44,16 @@ export function useGestures(
       return;
     }
     move(false);
+    if (dragged.current) {
+      const scale = view.scale < 1.06 ? 1 : view.scale;
+      const bound = (v: number, size: number) =>
+        Math.sign(v) * Math.min(Math.abs(v), (size * (scale - 1)) / 2);
+      set({
+        scale,
+        x: bound(view.x, e.currentTarget.clientWidth),
+        y: bound(view.y, e.currentTarget.clientHeight),
+      });
+    }
     const dx = e.clientX - base.current.x,
       dy = e.clientY - base.current.y;
     if (
@@ -79,7 +89,9 @@ export function useGestures(
   return {
     style: {
       transform: `translate3d(${view.x}px,${view.y}px,0) scale(${view.scale})`,
-      transition: moving ? "none" : "transform .2s ease",
+      transition: moving
+        ? "none"
+        : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
     },
     handlers: {
       onPointerDown(e: PointerEvent<HTMLDivElement>) {
@@ -101,15 +113,30 @@ export function useGestures(
         cancelTap();
         move(true);
         const scale = Math.max(
-          1,
+          0.88,
           Math.min(3.5, a.size ? (a.scale * b.size) / a.size : a.scale),
         );
-        const clamp = (n: number, size: number) =>
-          Math.sign(n) * Math.min(Math.abs(n), (size * (scale - 1)) / 2);
+        const clamp = (n: number, size: number) => {
+          const limit = (size * Math.max(0, scale - 1)) / 2;
+          return (
+            Math.sign(n) *
+            (Math.min(Math.abs(n), limit) +
+              Math.max(0, Math.abs(n) - limit) * 0.18)
+          );
+        };
+        const box = e.currentTarget.getBoundingClientRect();
+        const pan = (start: number, from: number, to: number, center: number) =>
+          start + to - from + (from - center - start) * (1 - scale / a.scale);
         set({
           scale,
-          x: clamp(initial.current.x + b.x - a.x, e.currentTarget.clientWidth),
-          y: clamp(initial.current.y + b.y - a.y, e.currentTarget.clientHeight),
+          x: clamp(
+            pan(initial.current.x, a.x, b.x, box.left + box.width / 2),
+            e.currentTarget.clientWidth,
+          ),
+          y: clamp(
+            pan(initial.current.y, a.y, b.y, box.top + box.height / 2),
+            e.currentTarget.clientHeight,
+          ),
         });
       },
       onPointerUp: finish,
