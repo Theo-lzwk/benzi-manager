@@ -21,7 +21,15 @@ type Book = {
   tags: Tag[];
   rating: number | null;
 };
+export type Series = {
+  seriesId: number;
+  name: string;
+  workCount: number;
+  coverEditionId?: number | null;
+  coverRev?: string | null;
+};
 type Version = {
+  adPages?: number[];
   coverRev: string | null;
   available: boolean;
   format: string;
@@ -31,6 +39,7 @@ type Version = {
 };
 export type Card = Book & Version & { editionId: number; addedAt: number };
 export type Detail = Book & {
+  suggestions?: Tag[];
   addedAt?: number;
   lastReadAt?: number | null;
   notes: string | null;
@@ -115,6 +124,7 @@ export function createApi(
     path: string,
     method = "GET",
     data?: unknown,
+    signal?: AbortSignal,
   ): Promise<T> {
     const revision = sessionRevision;
     let res: Response;
@@ -123,6 +133,7 @@ export function createApi(
         method,
         credentials: "same-origin",
         keepalive: path.endsWith("/progress"),
+        ...(signal ? { signal } : {}),
         ...(data === undefined
           ? {}
           : {
@@ -131,9 +142,10 @@ export function createApi(
             }),
       });
     } catch (e) {
-      onReachability?.(false);
+      if (!signal?.aborted) onReachability?.(false);
       throw e;
     }
+    signal?.throwIfAborted();
     onReachability?.(res.status < 500);
     if (!res.ok) {
       if (
@@ -219,8 +231,12 @@ export function createApi(
     logout: () => request<void>("/auth/logout", "POST"),
     me: () => request<Session & Info>("/auth/me"),
     listSeries: (q = "") =>
-      request<List<{ seriesId: number; name: string; workCount: number }>>(
-        "/library/series" + query({ q, limit: 100 }),
+      request<List<Series>>("/library/series" + query({ q, limit: 100 })),
+    renameSeries: (id: number, name: string) =>
+      request<Pick<Series, "seriesId" | "name">>(
+        "/library/series/" + id,
+        "PATCH",
+        { name },
       ),
     assignSeries: (workIds: number[], name: string) =>
       request<{ seriesId: number; name: string; assigned: number }>(
@@ -232,8 +248,13 @@ export function createApi(
       request<{ trashed: number; failed: number }>("/works/trash", "POST", {
         workIds,
       }),
-    listWorks: (params: Filters = {}) =>
-      request<Page<Card>>("/library/works" + query(params)),
+    listWorks: (params: Filters = {}, signal?: AbortSignal) =>
+      request<Page<Card>>(
+        "/library/works" + query(params),
+        "GET",
+        undefined,
+        signal,
+      ),
     getFacets: (params: Filters = {}) =>
       request<{ tags: (Tag & { count: number })[] }>(
         "/library/facets" + query(params),
@@ -275,8 +296,10 @@ export function createApi(
       ),
     glossTexts: (texts: string[]) =>
       request<List<Segment[]>>("/library/gloss", "POST", { texts }),
-    getWorkDetail: (id: number) =>
-      afterWorkWrites(id, () => request<Detail>("/works/" + id)),
+    getWorkDetail: (id: number, signal?: AbortSignal) =>
+      afterWorkWrites(id, () =>
+        request<Detail>("/works/" + id, "GET", undefined, signal),
+      ),
     setWorkRating: (id: number, rating: number | null) =>
       writeWork<Pick<Book, "workId" | "rating">>(id, "rating", { rating }),
     setWorkNotes: (id: number, notes: string | null) =>

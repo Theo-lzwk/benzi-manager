@@ -3,7 +3,18 @@ import {
   materialIconPaths,
   type MaterialIconName,
 } from "../components/materialIcons";
+const icons = {
+  ...materialIconPaths,
+  person:
+    "M12 12a5 5 0 1 0 0-10 5 5 0 1 0 0 10M12 10a3 3 0 1 0 0-6 3 3 0 1 0 0 6M2 22v-2c0-8 20-8 20 0v2zM4 20h16c0-5.3-16-5.3-16 0",
+  personFilled: "M12 12a5 5 0 1 0 0-10 5 5 0 1 0 0 10M2 22v-2c0-8 20-8 20 0v2z",
+};
+type IconName = MaterialIconName | "person" | "personFilled";
 const paths = {
+  我的: "person",
+  搜索: "search",
+  重命名系列: "edit",
+  净化标题: "broom",
   书架: "library",
   合集: "collections",
   历史: "history",
@@ -34,8 +45,9 @@ const paths = {
   连接: "lan",
   离线: "offline",
   异常: "alert",
-} as const satisfies Record<string, MaterialIconName>;
-const filled: Partial<Record<keyof typeof paths, MaterialIconName>> = {
+} as const satisfies Record<string, IconName>;
+const filled: Partial<Record<keyof typeof paths, IconName>> = {
+  我的: "personFilled",
   书架: "libraryFilled",
   合集: "collectionsFilled",
   收藏: "bookmarkFilled",
@@ -56,7 +68,10 @@ export function Glyph({
           d={materialIconPaths.history + " M13 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14"}
         />
       ) : (
-        <path d={materialIconPaths[name]} />
+        <path
+          fillRule={icon === "我的" ? "evenodd" : undefined}
+          d={icons[name]}
+        />
       )}
     </svg>
   );

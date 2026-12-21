@@ -1,6 +1,7 @@
 import {
   useRef,
   useState,
+  useCallback,
   useEffect,
   useLayoutEffect,
   type PointerEvent,
@@ -24,6 +25,13 @@ export function useGestures(
   const started = useRef(0);
   const dragged = useRef(false);
   const timer = useRef<number | undefined>(undefined);
+  const lastRatio = useRef(0);
+  const resetView = useCallback(() => {
+    points.current.clear();
+    // 新帧直接以原始比例显示，避免继承上一帧的缩放动画。
+    move(true);
+    set(origin);
+  }, []);
   const tapRef = useRef(tap);
   useLayoutEffect(() => {
     tapRef.current = tap;
@@ -73,20 +81,22 @@ export function useGestures(
       cancelTap();
       return;
     }
+    const box = e.currentTarget.getBoundingClientRect();
+    const ratio = (e.clientX - box.left) / (box.width || window.innerWidth);
+    if (view.scale > 1.02 && (ratio < 0.3 || ratio > 0.7)) return;
+    // 仅保留短暂的捏合判定窗口。快速连点时先提交前一次轻触。
     if (timer.current !== undefined) {
       cancelTap();
-      set(view.scale > 1.02 ? origin : { ...origin, scale: 2 });
-    } else {
-      const box = e.currentTarget.getBoundingClientRect();
-      const ratio = (e.clientX - box.left) / (box.width || window.innerWidth);
-      timer.current = window.setTimeout(() => {
-        timer.current = undefined;
-        if (view.scale <= 1.02 || (ratio >= 0.3 && ratio <= 0.7))
-          tapRef.current(ratio);
-      }, 240);
+      tapRef.current(lastRatio.current);
     }
+    lastRatio.current = ratio;
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      tapRef.current(ratio);
+    }, 60);
   }
   return {
+    resetView,
     style: {
       transform: `translate3d(${view.x}px,${view.y}px,0) scale(${view.scale})`,
       transition: moving

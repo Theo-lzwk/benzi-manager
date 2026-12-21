@@ -1,4 +1,5 @@
 import {
+  useMemo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -128,7 +129,7 @@ function Reader({
     画质: ["quality"],
     布局: ["layoutMode", "coverAlone", "fillHeight"],
     阅读方向: ["rtl"],
-    设置: ["hideAds", "keep", "volume"],
+    设置: ["background", "hideAds", "keep", "volume"],
     目录: [],
   } as const;
   type Menu = keyof typeof menus;
@@ -182,11 +183,13 @@ function Reader({
   const screen = screenAt(index, visible.length, double, s.coverAlone, mapped);
   const group = pagesIn(screen).map((i) => visible[i]);
   const warning = useProgress(api, comic, anchor);
-  const url = (p: number) =>
-    api.comicPageUrl(editionId, p, comic.rev, s.quality);
-  usePagePreloader(
-    [1, 2, 3, -1]
-      .map((d) => visible[(d < 0 ? screen.first : screen.last) + d])
+  const url = useCallback(
+    (p: number) => api.comicPageUrl(editionId, p, comic.rev, s.quality),
+    [api, editionId, comic.rev, s.quality],
+  );
+  const cache = usePagePreloader(
+    visible
+      .slice(Math.max(0, screen.first - 2), screen.last + 6)
       .filter((p) => p != null)
       .map(url),
   );
@@ -239,10 +242,25 @@ function Reader({
       setBusy(false);
     }
   }
-  const order = strip ? visible : s.rtl ? group.reverse() : group;
+  const landscape = useCallback(
+    (page: number) =>
+      mark((prev) => (prev.has(page) ? prev : new Set(prev).add(page))),
+    [],
+  );
+  const [first, second] = s.rtl ? group.reverse() : group;
+  const target = useMemo(
+    () =>
+      strip
+        ? undefined
+        : [first, second]
+            .filter((page) => page != null)
+            .map((page) => ({ page, url: url(page) })),
+    [strip, first, second, url],
+  );
   return (
     <div
       className="reader"
+      data-background={s.background}
       data-fit={s.fillHeight ? "height" : "contain"}
       onClick={(e) => {
         if (!(e.target as Element).closest("button,.options,input"))
@@ -251,8 +269,9 @@ function Reader({
       style={{ "--benzi-hinge-gap": fold.hingeWidthPx + "px" } as CSSProperties}
     >
       <Canvas
-        key={strip ? "strip" + hidden : anchor}
-        pair={!strip && order.length === 2 ? order.map(url).join("|") : ""}
+        cache={cache}
+        landscape={landscape}
+        target={target}
         onDecoded={imageDecoded}
         swipe={(right) => {
           if (menu) toggle(undefined);
@@ -268,28 +287,28 @@ function Reader({
           else show((h) => !h);
         }}
         strip={strip}
+        hidden={hidden}
         roll={roll}
         index={index}
         onScrollPage={(i) => go(visible[i])}
       >
-        {order.map((p) => (
-          <img
-            draggable={false}
-            key={url(p)}
-            loading={strip ? "lazy" : "eager"}
-            src={url(p)}
-            alt={"第 " + (p + 1) + " 页"}
-            onError={() => imageDecoded(false)}
-            onLoad={(e) => {
-              e.currentTarget.classList.add("loaded");
-              if (order.length === 1 || (strip && p === anchor))
-                imageDecoded(true);
-              const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
-              if (w > h * 1.05)
-                mark((prev) => (prev.has(p) ? prev : new Set(prev).add(p)));
-            }}
-          />
-        ))}
+        {strip &&
+          visible.map((p) => (
+            <img
+              draggable={false}
+              key={url(p)}
+              loading="lazy"
+              src={url(p)}
+              alt={"第 " + (p + 1) + " 页"}
+              onError={() => imageDecoded(false)}
+              onLoad={(e) => {
+                e.currentTarget.classList.add("loaded");
+                if (p === anchor) imageDecoded(true);
+                const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+                if (w > h * 1.05) landscape(p);
+              }}
+            />
+          ))}
       </Canvas>
       {menu && (
         <button
@@ -393,54 +412,131 @@ function Reader({
   );
 }
 function Canvas({
-  pair,
+  cache,
+  landscape,
+  target,
   onDecoded,
   swipe,
   tap,
   children,
   strip,
+  hidden,
   roll,
   index,
   onScrollPage,
 }: {
-  pair: string;
+  cache: ReturnType<typeof usePagePreloader>;
+  landscape: (page: number) => void;
+  target?: { page: number; url: string }[];
   onDecoded: (success: boolean) => void;
   swipe: (right: boolean) => void;
   tap: (x: number) => void;
   children: React.ReactNode;
   strip: boolean;
+  hidden: boolean;
   roll: React.RefObject<HTMLDivElement | null>;
   index: number;
   onScrollPage: (i: number) => void;
 }) {
-  const { style, handlers } = useGestures(tap, swipe);
-  useSpreadDecode(roll, pair, onDecoded);
-  const [initial] = useState(index);
+  const { style, handlers, resetView } = useGestures(tap, swipe);
+  const entering = useRef<HTMLDivElement>(null);
+  const front = useRef<HTMLDivElement>(null);
+  const group = useRef<HTMLImageElement[]>([]);
+  // React 管理两个空容器，图片节点由缓存持有。命中时直接移动原节点，
+  // 不重新设置 src。重排时与前帧共用的页要留在原处直到整组就绪。
   useLayoutEffect(() => {
-    if (strip)
-      roll.current?.children[initial]?.scrollIntoView({ block: "start" });
-  }, [strip, roll, initial]);
+    const layer = entering.current;
+    if (!target || !layer) return;
+    group.current = target.map(({ page, url }) => {
+      let img = cache.images.get(url);
+      if (!img) {
+        img = new Image();
+        img.src = url;
+        cache.images.set(url, img);
+      }
+      img.alt = "第 " + (page + 1) + " 页";
+      img.draggable = false;
+      const check = () => {
+        if (img.naturalWidth > img.naturalHeight * 1.05) landscape(page);
+      };
+      img.onload = check;
+      if (img.complete) check();
+      return img;
+    });
+    layer.replaceChildren(
+      ...group.current.filter((img) => img.parentNode !== front.current),
+    );
+    return () => {
+      layer.replaceChildren();
+      group.current.forEach((img) => {
+        img.onload = null;
+      });
+      group.current = [];
+    };
+  }, [target, cache, landscape]);
+  const ready = useCallback(
+    (success: boolean) => {
+      const frame = front.current;
+      if (success && frame) {
+        if (frame.childElementCount) resetView();
+        frame.replaceChildren(...group.current);
+        frame.classList.toggle("spread", group.current.length === 2);
+        frame.classList.add("decoded");
+      }
+      if (!success) {
+        for (const img of group.current) {
+          const url = img.getAttribute("src");
+          if (url && !cache.decoded.has(url)) cache.images.delete(url);
+        }
+      }
+      onDecoded(success);
+    },
+    [onDecoded, cache, resetView],
+  );
+  useSpreadDecode(
+    entering,
+    target?.map((page) => page.url).join("|") ?? "",
+    ready,
+    cache.decoded,
+  );
+  const previousLayout = useRef({ strip: false, hidden });
+  useLayoutEffect(() => {
+    const previous = previousLayout.current;
+    if (strip !== previous.strip) resetView();
+    if (strip && (!previous.strip || hidden !== previous.hidden)) {
+      roll.current?.children[index]?.scrollIntoView({ block: "start" });
+    }
+    previousLayout.current = { strip, hidden };
+  }, [strip, hidden, roll, index, resetView]);
   return (
     <div className={strip ? "canvas strip" : "canvas"} {...handlers}>
-      <div
-        className={pair ? "pages spread" : "pages"}
-        ref={roll}
-        style={style}
-        onScroll={(e) => {
-          if (!strip) return;
-          const el = e.currentTarget;
-          const pos = el.scrollTop + el.clientHeight * 0.35;
-          let i = 0;
-          while (
-            i + 1 < el.children.length &&
-            (el.children[i + 1] as HTMLElement).offsetTop <= pos
-          )
-            i++;
-          onScrollPage(i);
-        }}
-      >
-        {children}
-      </div>
+      {!strip && (
+        <>
+          <div ref={front} className="pages" style={style} />
+          <div ref={entering} className="pages staging" aria-hidden="true" />
+        </>
+      )}
+      {strip && (
+        <div
+          className="pages"
+          ref={roll}
+          style={style}
+          onScroll={(e) => {
+            if (!strip) return;
+            const el = e.currentTarget;
+            const pos = el.scrollTop + el.clientHeight * 0.35;
+            let i = 0;
+            while (
+              i + 1 < el.children.length &&
+              (el.children[i + 1] as HTMLElement).offsetTop <= pos
+            )
+              i++;
+            onScrollPage(i);
+          }}
+        >
+          {children}
+        </div>
+      )}
     </div>
   );
 }

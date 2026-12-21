@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useState, useRef } from "react";
 import type { Detail } from "./api";
 import { Title, Resource, useMobile } from "./shared";
@@ -83,7 +84,7 @@ function Details({
   }
   const progress = version?.progress;
   const [writing, expand] = useState(false);
-  const [list, layout] = useState(false);
+  const note = useRef<HTMLTextAreaElement>(null);
   const groups = groupTags(w.tags);
   const percent =
     progress && progress.pageCount > 0
@@ -187,16 +188,30 @@ function Details({
               </div>
             </div>
           ))}
+          {!!w.suggestions?.length && (
+            <section>
+              <h3>推荐标签</h3>
+              {w.suggestions.map((t) => (
+                <button key={t.id} className="chip" onClick={() => tag(t)}>
+                  {t.name}
+                </button>
+              ))}
+            </section>
+          )}
           <button
             className="thought"
             aria-expanded={writing}
-            onClick={() => expand(!writing)}
+            onClick={() => {
+              flushSync(() => expand(!writing));
+              note.current?.focus();
+            }}
           >
             {notes.trim() || "添加你的想法"}
           </button>
           {writing && (
             <>
               <textarea
+                ref={note}
                 aria-label="感想与笔记"
                 maxLength={20000}
                 rows={6}
@@ -228,12 +243,6 @@ function Details({
         </div>
         <div className="previewPane">
           <div className="line readingActions">
-            {version?.available && w.kind === "comic" && (
-              <IconButton
-                icon={list ? "宫格" : "列表"}
-                onClick={() => layout(!list)}
-              />
-            )}{" "}
             <button
               className="primary"
               disabled={w.kind === "comic" && !version?.available}
@@ -245,12 +254,7 @@ function Details({
           {version?.available &&
             w.kind === "comic" &&
             version.pageCount > 0 && (
-              <Preview
-                list={list}
-                key={version.id}
-                workId={w.workId}
-                version={version}
-              />
+              <Preview key={version.id} workId={w.workId} version={version} />
             )}
         </div>
       </section>
@@ -259,42 +263,63 @@ function Details({
 }
 
 function Preview({
-  list,
   version,
   workId,
 }: {
-  list: boolean;
   version: Detail["editions"][number];
   workId: number;
 }) {
-  const { api, open } = useMobile();
+  const { api, settings } = useMobile();
+  // 旧服务端版本详情没有广告索引，只取预览清单，不启动阅读会话。
+  if (settings.hideAds && version.adPages == null)
+    return (
+      <Resource load={() => api.comicPages(version.id, true)}>
+        {(manifest) => (
+          <Thumbnails
+            workId={workId}
+            version={{
+              ...version,
+              adPages: manifest.adPages,
+              pageCount: manifest.pageCount,
+            }}
+          />
+        )}
+      </Resource>
+    );
+  return <Thumbnails workId={workId} version={version} />;
+}
+function Thumbnails({
+  version,
+  workId,
+}: {
+  version: Detail["editions"][number];
+  workId: number;
+}) {
+  const { api, open, settings } = useMobile();
+  const ads = new Set(version.adPages);
+  const pages = Array.from({ length: version.pageCount }, (_, i) => i).filter(
+    (i) => !settings.hideAds || !ads.has(i),
+  );
   const [expanded, expand] = useState(false);
   return (
     <section className="previewBlock">
-      <h3>页面预览 · {version.pageCount}</h3>
-      <div className={list ? "preview linear" : "preview"}>
-        {Array.from(
-          {
-            length: expanded
-              ? version.pageCount
-              : Math.min(18, version.pageCount),
-          },
-          (_, page) => (
-            <button
-              key={page}
-              onClick={() => open({ workId, editionId: version.id, page })}
-            >
-              <img
-                loading="lazy"
-                alt={"第 " + (page + 1) + " 页"}
-                src={api.comicThumbUrl(version.id, page, version.coverRev, 192)}
-              />
-              <span className="pageBadge">{page + 1}</span>
-            </button>
-          ),
-        )}
+      <h3>缩略图 · {pages.length}</h3>
+      <div className="preview">
+        {pages.slice(0, expanded ? pages.length : 18).map((page, i) => (
+          <button
+            key={page}
+            onClick={() => open({ workId, editionId: version.id, page })}
+          >
+            <img
+              loading="lazy"
+              alt={"第 " + (i + 1) + " 页"}
+              src={api.comicThumbUrl(version.id, page, version.coverRev, 192)}
+            />
+            <span className="pageBadge">{i + 1}</span>
+          </button>
+        ))}
       </div>
-      {!expanded && version.pageCount > 18 && (
+      {!expanded && pages.length > 18 && (
         <button onClick={() => expand(true)}>展开全部页面</button>
       )}
     </section>
