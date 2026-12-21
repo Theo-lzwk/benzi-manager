@@ -1,18 +1,22 @@
 package com.benzi.manager
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager.LayoutParams
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -33,6 +37,7 @@ internal fun qrOptions() = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR
 class QrScanActivity : AppCompatActivity() {
     private lateinit var scanner: DecoratedBarcodeView
     private lateinit var capture: CaptureManager
+    private lateinit var scanMask: ScanMask
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -109,10 +114,11 @@ class QrScanActivity : AppCompatActivity() {
                 scanner.resume()
             }
         }
+        scanMask = ScanMask(this, scanner.barcodeView)
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(scanner)
-            addView(ScanMask(context, scanner.barcodeView))
+            addView(scanMask)
             addView(controls)
         })
         capture = CaptureManager(this, scanner)
@@ -132,14 +138,17 @@ class QrScanActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         capture.onResume()
+        scanMask.setResumed(true)
     }
 
     override fun onPause() {
+        scanMask.setResumed(false)
         capture.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
+        scanMask.setResumed(false)
         capture.onDestroy()
         super.onDestroy()
     }
@@ -158,30 +167,110 @@ class QrScanActivity : AppCompatActivity() {
 private class ScanMask(context: Context, private val preview: CameraPreview) : View(context), CameraPreview.StateListener {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val mask = Path()
+    private val opening = Path()
     private val frame = RectF()
+    private val radius = context.dp(24).toFloat()
+    private val core = gradientPaint(ScanLine.coreColors)
+    private val glow = gradientPaint(ScanLine.glowColors)
+    private var line: ScanLine? = null
+    private var animator: ValueAnimator? = null
+    private var resumed = false
+    private var visible = false
+    private var progress = 0f
 
     init {
         preview.addStateListener(this)
     }
 
-    override fun previewSized() = invalidate()
-    override fun previewStarted() = invalidate()
-    override fun previewStopped() = invalidate()
-    override fun cameraError(error: Exception) = invalidate()
-    override fun cameraClosed() = invalidate()
+    private fun gradientPaint(colors: IntArray) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(0f, 0f, 1f, colors, null, Shader.TileMode.CLAMP)
+    }
 
-    override fun onDraw(canvas: Canvas) {
-        if (!preview.isPreviewActive) return
-        val actualFrame = preview.framingRect ?: return
-        frame.set(actualFrame)
-        val radius = context.dp(24).toFloat()
+    fun setResumed(value: Boolean) {
+        resumed = value
+        updateScan()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visible = isVisible
+        updateScan()
+    }
+
+    override fun onDetachedFromWindow() {
+        visible = false
+        stopScan()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateScan()
+    }
+
+    override fun previewSized() = updateScan()
+    override fun previewStarted() = updateScan()
+    override fun previewStopped() = stopScan()
+    override fun cameraError(error: Exception) = stopScan()
+    override fun cameraClosed() = updateScan()
+
+    private fun stopScan() {
+        animator?.removeAllUpdateListeners()
+        animator?.cancel()
+        animator = null
+        line = null
+        invalidate()
+    }
+
+    private fun updateScan() {
+        val rect = preview.framingRect
+        if (!resumed || !visible || width <= 0 || height <= 0 ||
+            !preview.isPreviewActive || rect == null || rect.isEmpty
+        ) {
+            stopScan()
+            return
+        }
+        frame.set(rect)
+        opening.rewind()
+        opening.addRoundRect(frame, radius, radius, Path.Direction.CW)
         mask.rewind()
         mask.fillType = Path.FillType.EVEN_ODD
         mask.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
-        mask.addRoundRect(frame, radius, radius, Path.Direction.CW)
+        mask.addPath(opening)
+        line = ScanLine(frame.width(), frame.height(), resources.displayMetrics.density)
+        invalidate()
+        if (animator != null) return
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1100L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                progress = it.animatedFraction
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun drawLayer(canvas: Canvas, halfWidth: Float, radius: Float, layer: Paint) {
+        canvas.save()
+        canvas.scale(halfWidth, radius)
+        canvas.drawCircle(0f, 0f, 1f, layer)
+        canvas.restore()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val scan = line ?: return
         paint.style = Paint.Style.FILL
         paint.color = 0x66000000
         canvas.drawPath(mask, paint)
+        canvas.save()
+        canvas.clipPath(opening)
+        canvas.translate(frame.centerX(), frame.top + scan.centerY(progress))
+        drawLayer(canvas, scan.halfWidth, scan.glowRadius, glow)
+        drawLayer(canvas, scan.halfWidth, scan.coreRadius, core)
+        canvas.restore()
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = context.dp(3).toFloat()
         paint.color = Color.WHITE
