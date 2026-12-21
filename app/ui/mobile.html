@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0d0e12" />
+    <meta name="theme-color" content="#1c1d1f" />
     <script>
       // 在应用脚本与样式加载前使用已保存的主题，同时兼容旧版 light 设置。
       let dark =
@@ -20,7 +20,7 @@
       } catch {
         // 存储不可用时沿用系统主题。
       }
-      const background = dark ? "#0d0e12" : "#f7f8fa";
+      const background = dark ? "#1c1d1f" : "#e9e9e6";
       document.documentElement.style.backgroundColor = background;
       document.documentElement.style.colorScheme = dark ? "dark" : "light";
       document.querySelector('meta[name="theme-color"]').content = background;

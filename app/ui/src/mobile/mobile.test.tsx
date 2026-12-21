@@ -9,10 +9,16 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useContext, useState } from "react";
+
 import App, { MobileShell } from "./App";
 import { createApi, ApiError, type Detail, type Comic } from "./api";
 import { Context, defaults, Title, type Settings } from "./shared";
-import { deviceIdentity, getFoldState, subscribeFoldState } from "./native";
+import {
+  deviceIdentity,
+  getFoldState,
+  openRelease,
+  subscribeFoldState,
+} from "./native";
 import { MediaViewerRouter } from "./media/MediaViewerRouter";
 import {
   MediaPlayerContext,
@@ -316,12 +322,14 @@ it("保持物理页锚点，RTL、LTR、封面、横图重排、跳广告与原�
   expect(progress).toHaveBeenLastCalledWith(
     3,
     expect.objectContaining({ page: 4, clientUpdatedAt: expect.any(Number) }),
+    2,
   );
   volume("down");
   unmount();
   expect(progress).toHaveBeenLastCalledWith(
     3,
     expect.objectContaining({ page: 6 }),
+    2,
   );
   for (const fn of [
     b.display.setImmersive,
@@ -510,7 +518,7 @@ it("合集书架、历史和单页收藏导航", async () => {
   render(
     <Wrapper>
       <CollectionsView
-        segment={2}
+        segment={0}
         select={vi.fn()}
         change={vi.fn()}
         detail={detail}
@@ -530,9 +538,14 @@ it("合集书架、历史和单页收藏导航", async () => {
   const score = await screen.findByText("8.5");
   expect(score.querySelector("svg.heart")).toBeTruthy();
   fireEvent.click(score);
-  expect(detail).toHaveBeenCalledWith(2);
+  expect(detail).toHaveBeenCalledWith(
+    2,
+    expect.objectContaining({ workId: 2 }),
+    expect.any(Function),
+  );
   expect(api.listWorks).toHaveBeenCalledWith(
     expect.objectContaining({ collectionId: 4 }),
+    expect.any(AbortSignal),
   );
   const cover = screen.getByAltText(work.title + " 的封面");
   expect(cover.getAttribute("src")).toBe(api.comicCoverUrl(3, "v"));
@@ -753,6 +766,7 @@ it("标签与评分筛选重置保留当前合集，拒绝逆序评分区间", a
   await waitFor(() =>
     expect(list).toHaveBeenLastCalledWith(
       expect.objectContaining({ q: "合成搜索" }),
+      expect.any(AbortSignal),
     ),
   );
   fireEvent.click(screen.getByLabelText("筛选"));
@@ -770,6 +784,7 @@ it("标签与评分筛选重置保留当前合集，拒绝逆序评分区间", a
   fireEvent.click(screen.getByText("应用"));
   expect(list).toHaveBeenLastCalledWith(
     expect.objectContaining({ collectionId: 4, q: "合成搜索" }),
+    expect.any(AbortSignal),
   );
   expect(screen.getByText("测试合集 ×")).toBeTruthy();
 });
@@ -819,6 +834,34 @@ it("同作品笔记和评分写入跨详情重开保持顺序，详情等待队�
     ["/api/v1/works/2/notes", JSON.stringify({ notes: "新笔记" })],
     ["/api/v1/works/2/rating", JSON.stringify({ rating: 17 })],
     ["/api/v1/works/2", undefined],
+  ]);
+});
+
+it("退出阅读器后的详情读取等待尚未完成的进度同步，取消后不再读取", async () => {
+  const api = createApi();
+  let finish!: (value: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const fetcher = vi
+    .fn()
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(json(work));
+  vi.stubGlobal("fetch", fetcher);
+  const write = api.comicSetProgress(3, { page: 4 }, 2);
+  const controller = new AbortController();
+  const canceled = api.getWorkDetail(2, controller.signal);
+  const error = expect(canceled).rejects.toMatchObject({ name: "AbortError" });
+  controller.abort();
+  const detail = api.getWorkDetail(2);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  finish(json({ page: 4, pageCount: 10, applied: true, updatedAt: 1 }));
+  await write;
+  await error;
+  await expect(detail).resolves.toEqual(work);
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+    "/api/v1/comic/editions/3/progress",
+    "/api/v1/works/2",
   ]);
 });
 
@@ -888,6 +931,20 @@ it("跟随系统通知原生，设置搜索与两种返回入口保留书架", a
   vi.stubGlobal("matchMedia", () => media);
   vi.stubGlobal("innerWidth", 390);
   const native = bridge();
+  const openReleaseUrl = vi.fn();
+  const apkUrl =
+    "https://github.com/Theo-lzwk/benzi-manager/releases/download/v2/app.apk";
+  Object.assign(native, {
+    device: { getAppInfo: () => ({ appVersion: "1.1.0" }) },
+    app: { openReleaseUrl },
+  });
+  const checks = vi.fn(() => ({
+    hasUpdate: true,
+    serverVersion: "1.2.3",
+    latestVersion: "2.0.0",
+    notes: "更新说明",
+    apkUrl,
+  }));
   const setThemeStyle = vi.fn();
   const setStatusBarStyle = vi.fn();
   Object.assign(native.display, { setThemeStyle, setStatusBarStyle });
@@ -897,7 +954,9 @@ it("跟随系统通知原生，设置搜索与两种返回入口保留书架", a
       json(
         path.endsWith("/me")
           ? { ...server, appVersion: "1.2.3" }
-          : { items: [], total: 0 },
+          : path.endsWith("/update/check")
+            ? checks()
+            : { items: [], total: 0 },
       ),
     ),
   );
@@ -924,6 +983,15 @@ it("跟随系统通知原生，设置搜索与两种返回入口保留书架", a
   expect(document.querySelector("dialog")).toBeNull();
   expect(screen.getByText("服务端 1.2.3")).toBeTruthy();
   expect(screen.getByRole("dialog").querySelector(".sheet")).toBeTruthy();
+  expect(checks).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText("版本与更新"));
+  await screen.findByText("手机 App 1.1.0");
+  await screen.findByText("最新版本 2.0.0");
+  fireEvent.click(screen.getByText("下载更新"));
+  expect(openReleaseUrl).toHaveBeenCalledWith(apkUrl);
+  fireEvent.click(screen.getByText("重新检查"));
+  expect(checks).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByLabelText("返回设置分类"));
   fireEvent.change(screen.getByLabelText("搜索设置"), {
     target: { value: "常亮" },
   });
@@ -1172,7 +1240,7 @@ it("原生返回依次关闭菜单、阅读器、详情和筛选，根页放行"
   fireEvent.click(await screen.findByLabelText("筛选"));
   expect(screen.getByText("取消")).toBeTruthy();
   back();
-  expect(screen.queryByText("取消")).toBeNull();
+  await waitFor(() => expect(screen.queryByText("取消")).toBeNull());
   expect(window.__BenziHandleBack?.()).toBe(false);
 });
 
@@ -1263,9 +1331,10 @@ it("访客只读，筛选遮罩阻断搜索，列表和净化标题保留追加�
   await screen.findByText("末卷");
   expect(screen.getByText("已加载全部")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("列表"));
-  expect(screen.getAllByText(/10 页 · 未读 · 5 分/)).toHaveLength(2);
+  expect(document.querySelectorAll(".rows .heart")).toHaveLength(2);
+  expect(screen.getAllByText(/10 页.*5/)).toHaveLength(2);
   fireEvent.click(screen.getByLabelText("净化标题"));
-  expect(screen.getAllByText(/未读/)).toHaveLength(2);
+  expect(screen.queryByText(/未读|已读/)).toBeNull();
   const search = screen.getByLabelText("搜索作品");
   const clicked = vi.fn();
   search.addEventListener("click", clicked);
@@ -1276,7 +1345,7 @@ it("访客只读，筛选遮罩阻断搜索，列表和净化标题保留追加�
   await screen.findByText("暂无匹配标签");
   fireEvent.click(drawer.closest(".scrim")!);
   expect(clicked).not.toHaveBeenCalled();
-  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.getByText(card.title)).toBeTruthy();
 });
 it("旧会话默认管理员，共同前缀归入系列，二次确认后才移入回收站", async () => {
@@ -1303,6 +1372,10 @@ it("旧会话默认管理员，共同前缀归入系列，二次确认后才移�
   await screen.findByText("示例😀");
   fireEvent.click(screen.getByLabelText("多选"));
   fireEvent.click(screen.getByText("示例😀"));
+  expect(document.querySelectorAll(".tick")).toHaveLength(2);
+  expect(document.querySelectorAll(".tick svg")).toHaveLength(1);
+  expect(document.querySelector(".batch strong")?.textContent).toBe("1");
+  expect(document.querySelectorAll(".batchActions svg")).toHaveLength(3);
   fireEvent.click(screen.getByText("示例😁"));
   fireEvent.click(screen.getByText("归入系列"));
   await screen.findByLabelText("已有系列");
@@ -1459,17 +1532,27 @@ it("四姿态导航、外屏搜索同步聚焦、我的与历史", async () => {
 });
 it("收藏三段、系列按卷号排序、管理员改名并回到系列墙", async () => {
   let name = "系列甲";
+  let deleted = false;
+  let coverRev = "a";
   const fetcher = vi.fn(async (path: string, init: RequestInit) => {
     if (path.endsWith("/me")) return json({ ...server, role: "admin" });
+    if (path.endsWith("/series/7/cover")) {
+      coverRev = "b";
+      return json({ seriesId: 7, coverEditionId: 3, coverRev });
+    }
+    if (path.endsWith("/series/7") && init.method === "DELETE") {
+      deleted = true;
+      return new Response(null, { status: 204 });
+    }
     if (path.endsWith("/series/7") && init.method === "PATCH") {
       name = JSON.parse(String(init.body)).name;
       return json({ seriesId: 7, name });
     }
     if (path.includes("/library/series"))
       return json({
-        items: [
-          { seriesId: 7, name, workCount: 2, coverEditionId: 3, coverRev: "a" },
-        ],
+        items: deleted
+          ? []
+          : [{ seriesId: 7, name, workCount: 2, coverEditionId: 3, coverRev }],
       });
     if (path.includes("/library/works"))
       return json({
@@ -1487,6 +1570,14 @@ it("收藏三段、系列按卷号排序、管理员改名并回到系列墙", a
   const { container } = render(<App />);
   await screen.findByText(card.title);
   fireEvent.click(screen.getByLabelText("收藏"));
+  expect(
+    Array.from(container.querySelectorAll(".favorites button"), (el) =>
+      el.textContent?.trim(),
+    ),
+  ).toEqual(["合集", "系列", "单页书签"]);
+  expect(container.querySelector(".favorites svg")).toBeNull();
+  await screen.findByText("暂无智能合集");
+  fireEvent.click(screen.getByText("单页书签"));
   await screen.findByText("暂无单页收藏");
   expect(screen.getByText("单页书签").getAttribute("aria-pressed")).toBe(
     "true",
@@ -1507,6 +1598,34 @@ it("收藏三段、系列按卷号排序、管理员改名并回到系列墙", a
   fireEvent.click(screen.getByLabelText("返回系列"));
   await screen.findByText("新名");
   expect(container.querySelector(".series img")).toBeTruthy();
+  const grid = container.querySelector<HTMLElement>(".series")!;
+  expect(grid.style.gridTemplateColumns).toContain("repeat(5");
+  pinch(grid, 160, 100);
+  expect(grid.style.gridTemplateColumns).toContain("repeat(6");
+  fireEvent.click(screen.getByText("新名"));
+  fireEvent.click(screen.getByLabelText("更换封面"));
+  fireEvent.click(await screen.findByText("先卷"));
+  await waitFor(() => expect(screen.queryByText("恢复默认封面")).toBeNull());
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/v1/library/series/7/cover",
+    expect.objectContaining({
+      method: "PUT",
+      body: JSON.stringify({ editionId: 3 }),
+    }),
+  );
+  fireEvent.click(screen.getByLabelText("返回系列"));
+  await screen.findByText("新名");
+  expect(container.querySelector(".series img")?.getAttribute("src")).toContain(
+    "v=b",
+  );
+  fireEvent.click(screen.getByText("新名"));
+  fireEvent.click(screen.getByLabelText("删除系列"));
+  fireEvent.click(screen.getByText("确认删除系列"));
+  await screen.findByText("暂无系列");
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/v1/library/series/7",
+    expect.objectContaining({ method: "DELETE" }),
+  );
 });
 it("净化标题保留评分，自定义排序选完或点遮罩即收起", async () => {
   const { Wrapper, api } = fixture();
@@ -1522,6 +1641,10 @@ it("净化标题保留评分，自定义排序选完或点遮罩即收起", asyn
   await screen.findByText("共 1 本");
   fireEvent.click(screen.getByLabelText("净化标题"));
   expect(screen.getByText("星海")).toBeTruthy();
+  expect(
+    document.querySelector(".tools > :first-child [data-icon=cleanTitle]"),
+  ).toBeTruthy();
+  expect(localStorage.getItem("mobile.clean")).toBe("true");
   expect(screen.getByText("5")).toBeTruthy();
   const button = screen.getByLabelText("排序");
   expect(button.tagName).toBe("BUTTON");
@@ -1531,6 +1654,7 @@ it("净化标题保留评分，自定义排序选完或点遮罩即收起", asyn
   await waitFor(() =>
     expect(api.listWorks).toHaveBeenCalledWith(
       expect.objectContaining({ sort: "rating" }),
+      expect.any(AbortSignal),
     ),
   );
   fireEvent.click(button);
@@ -1790,4 +1914,208 @@ it("详情滚动顶栏按 120px 连续渐变并限幅", () => {
     fireEvent.scroll(pane, { target: { scrollTop: top } });
     expect(main.style.getPropertyValue("--raised")).toBe(value);
   }
+});
+
+function pinch(grid: HTMLElement, from: number, to: number) {
+  const touches = (x: number) => [
+    { clientX: 0, clientY: 0 },
+    { clientX: x, clientY: 0 },
+  ];
+  fireEvent.touchStart(grid, { touches: touches(from) });
+  fireEvent.touchMove(grid, { touches: touches(to) });
+  fireEvent.touchEnd(grid, { touches: [] });
+}
+
+it("外屏下滑收栏、上滑复现、双击回顶，详情不等网络且返回保留原书架", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 820);
+  let detailSignal: AbortSignal | null | undefined;
+  const list = vi.fn(() =>
+    json({
+      total: 1,
+      items: [{ ...card, progress: { page: 2, pageCount: 10, updatedAt: 1 } }],
+    }),
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      if (path.endsWith("/me")) return json(server);
+      if (path.endsWith("/works/2")) {
+        detailSignal = init.signal;
+        return new Promise<Response>(() => {});
+      }
+      return list();
+    }),
+  );
+  const { container } = render(<App />);
+  const title = await screen.findByText(card.title);
+  const main = title.closest("main")!;
+  fireEvent.scroll(main, { target: { scrollTop: 15 } });
+  expect(main.dataset.collapsed).toBeUndefined();
+  fireEvent.scroll(main, { target: { scrollTop: 27 } });
+  expect(main.dataset.collapsed).toBe("true");
+  fireEvent.scroll(main, { target: { scrollTop: 26 } });
+  expect(main.dataset.collapsed).toBeUndefined();
+  main.scrollTo = vi.fn();
+  fireEvent.doubleClick(screen.getByLabelText("书架"));
+  expect(main.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+  fireEvent.click(title);
+  expect(main.hidden).toBe(true);
+  expect(screen.getByText("继续 · 第 3 页")).toBeTruthy();
+  expect(screen.getByText("阅读进度 · 30%")).toBeTruthy();
+  expect(screen.getByText("样例")).toBeTruthy();
+  expect(container.querySelector(".poster")).toBeTruthy();
+  expect(screen.queryByText("载入中…")).toBeNull();
+  fireEvent.click(screen.getByLabelText("返回书架"));
+  expect(main.hidden).toBe(false);
+  expect(main.scrollTop).toBe(26);
+  expect(screen.getByText(card.title)).toBe(title);
+  expect(detailSignal?.aborted).toBe(true);
+  expect(list).toHaveBeenCalledOnce();
+});
+
+it("详情补全失败保留已有封面、进度和阅读入口，重试成功后补全笔记", async () => {
+  const { api, Wrapper } = fixture();
+  vi.mocked(api.getWorkDetail)
+    .mockRejectedValueOnce(new Error("网络中断"))
+    .mockResolvedValueOnce({ ...work, notes: "合成笔记" });
+  render(
+    <Wrapper>
+      <WorkDetailView
+        id={card.workId}
+        card={{ ...card, progress: { page: 2, pageCount: 10, updatedAt: 1 } }}
+        back={vi.fn()}
+        tag={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByText("网络中断");
+  expect(screen.getByAltText("封面")).toBeTruthy();
+  expect(screen.getByText("继续 · 第 3 页")).toBeTruthy();
+  expect(screen.getByText("阅读进度 · 30%")).toBeTruthy();
+  fireEvent.click(screen.getByText("重试"));
+  await screen.findByText("合成笔记");
+  expect(screen.queryByText("网络中断")).toBeNull();
+});
+
+it("下载只允许规范化后的官方发布地址，旧原生桥返回失败", () => {
+  const native = bridge();
+  const release = "https://github.com/Theo-lzwk/benzi-manager/releases/";
+  expect(openRelease(release + "tag/v2")).toBe(false);
+  const openReleaseUrl = vi.fn();
+  Object.assign(native, { app: { openReleaseUrl } });
+  expect(openRelease(release + "../issues")).toBe(false);
+  expect(openRelease("https://example.com/releases/v2")).toBe(false);
+  expect(openRelease(release + "tag/v2")).toBe(true);
+  expect(openReleaseUrl).toHaveBeenCalledExactlyOnceWith(release + "tag/v2");
+});
+
+it("书架双指阈值、内外屏限幅与独立列数记忆，列表未评分为空心", async () => {
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "listWorks").mockResolvedValue({
+    items: [{ ...card, rating: null }],
+    total: 1,
+  });
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 840);
+  const mount = () =>
+    render(
+      <Wrapper>
+        <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+      </Wrapper>,
+    );
+  const first = mount();
+  await screen.findByText(card.title);
+  const clean = screen.getByLabelText("净化标题");
+  expect(clean.closest(".tools")?.firstElementChild).toBe(clean);
+  expect(clean.querySelector('[data-icon="cleanTitle"]')).toBeTruthy();
+  const grid = () => document.querySelector<HTMLElement>(".wall")!;
+  const count = (n: number) =>
+    expect(grid().style.gridTemplateColumns).toContain("repeat(" + n);
+  pinch(grid(), 130, 90);
+  count(2);
+  pinch(grid(), 160, 100);
+  count(3);
+  pinch(grid(), 160, 100);
+  pinch(grid(), 160, 100);
+  count(4);
+  pinch(grid(), 100, 160);
+  count(3);
+  fireEvent.click(screen.getByLabelText("净化标题"));
+  first.unmount();
+  mount();
+  await screen.findByText(card.title);
+  expect(screen.getByLabelText("净化标题").getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  count(3);
+  vi.stubGlobal("innerWidth", 800);
+  fireEvent.resize(window);
+  count(4);
+  for (let i = 0; i < 5; i++) pinch(grid(), 160, 100);
+  count(7);
+  for (let i = 0; i < 5; i++) pinch(grid(), 100, 160);
+  count(3);
+  fireEvent.click(screen.getByLabelText("列表"));
+  expect(document.querySelectorAll(".rows .heart path")).toHaveLength(1);
+  expect(screen.queryByText(/未评分|未读/)).toBeNull();
+});
+
+it("阅读历史按本地日历分组并按作品去重", async () => {
+  const { Wrapper, api } = fixture();
+  const day = new Date();
+  day.setHours(12, 0, 0, 0);
+  const entries = [0, 0, 1, 5].map((n) => {
+    const date = new Date(day);
+    date.setDate(day.getDate() - n);
+    return {
+      workId: n + 1,
+      editionId: 1,
+      title: "合成" + n,
+      available: true,
+      coverRev: null,
+      endPage: 1,
+      pageCount: 5,
+      endedAt: date.getTime(),
+    };
+  });
+  vi.spyOn(api, "listHistory").mockResolvedValue({ entries, next: null });
+  const { container } = render(
+    <Wrapper>
+      <HistoryView />
+    </Wrapper>,
+  );
+  await screen.findByText("今天");
+  expect(
+    Array.from(container.querySelectorAll("h2"), (el) => el.textContent),
+  ).toEqual(["今天", "昨天", "更早"]);
+  expect(container.querySelectorAll(".history")).toHaveLength(3);
+});
+
+it("日间阅读菜单使用主题玻璃、舒展行距和独立滚动区，多选圆标固定尺寸", async () => {
+  const { Wrapper } = fixture();
+  const { container } = render(
+    <Wrapper initial={{ theme: "light" }}>
+      <div className="mobile" data-theme="light">
+        <MediaViewerRouter work={work} target={{ workId: 2 }} exit={vi.fn()} />
+      </div>
+    </Wrapper>,
+  );
+  fireEvent.click(await screen.findByLabelText("设置"));
+  expect(
+    container.querySelector('[data-theme="light"] footer .options .setting'),
+  ).toBeTruthy();
+  const { readFileSync } = await vi.importActual<{
+    readFileSync: (path: string, encoding: "utf8") => string;
+  }>("node:fs");
+  const css = readFileSync("src/mobile/mobile.css", "utf8");
+  const rules = css.replace(/\s/g, "");
+  expect(rules).toMatch(/data-theme="light"[^}]+--glass:rgb\(255255255/);
+  expect(rules).toMatch(/\.readerfooter\{[^}]*background:var\(--glass\)/);
+  expect(rules).toContain("max-height:min(62dvh,460px)");
+  expect(rules).toContain(".reader.options.setting{padding:12px0");
+  expect(rules).toMatch(
+    /\.tick\{[^}]+z-index:4;width:24px;height:24px;aspect-ratio:1\/1;border-radius:50%;padding:0/,
+  );
+  expect(rules).toMatch(/\.batch\{position:fixed;bottom:/);
 });

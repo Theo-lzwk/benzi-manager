@@ -1,5 +1,17 @@
-import { useLayoutEffect, useEffect, useState, type ReactNode } from "react";
-import { type Identity, ApiError, createApi } from "./api";
+import {
+  useRef,
+  useLayoutEffect,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  type Detail,
+  type Card,
+  type Identity,
+  ApiError,
+  createApi,
+} from "./api";
 import {
   scanQr,
   isNativeAndroid,
@@ -38,6 +50,7 @@ export function MobileShell({
   cycle,
   status = "连接",
   detail = false,
+  shelf,
 }: {
   tab: number;
   select: (n: number) => void;
@@ -45,31 +58,66 @@ export function MobileShell({
   theme?: Settings["theme"];
   status?: "连接" | "离线" | "异常";
   detail?: boolean;
+  shelf?: ReactNode;
   cycle?: () => void;
 }) {
   const posture = usePosture();
+  const shelfRoot = useRef<HTMLElement>(null);
+  const lastTap = useRef(0);
+  const position = useRef({ top: 0, distance: 0 });
+  useEffect(() => {
+    if (tab !== 0) position.current = { top: 0, distance: 0 };
+  }, [tab]);
+  function goTop() {
+    shelfRoot.current?.scrollTo?.({ top: 0, behavior: "smooth" });
+  }
+  function scroll(node: HTMLElement) {
+    const top = Math.max(0, node.scrollTop);
+    const p = position.current;
+    if (top === p.top) return;
+    p.distance = top > p.top ? p.distance + top - p.top : 0;
+    if (top <= 0 || top < p.top) node.removeAttribute("data-collapsed");
+    else if (p.distance >= 24) node.dataset.collapsed = "true";
+    p.top = top;
+  }
   return (
     <div className="shell" data-posture={posture}>
-      <main
-        onScrollCapture={(e) => {
-          if (detail) {
-            const main = e.currentTarget;
-            const top = Math.max(
-              main.scrollTop,
-              ...Array.from(
-                main.querySelectorAll(".detail > div"),
-                (el) => el.scrollTop,
-              ),
-            );
-            main.style.setProperty("--raised", String(Math.min(1, top / 120)));
-          }
-        }}
-        key={detail ? "detail" : tab}
-        className={detail ? "workPage" : undefined}
-      >
-        {!detail && tab !== 0 && <h1>{tabs[tab]}</h1>}
-        {children}
-      </main>
+      {shelf && (
+        <main
+          ref={shelfRoot}
+          hidden={detail}
+          inert={detail}
+          onScroll={(e) => scroll(e.currentTarget)}
+        >
+          {shelf}
+          {!detail && children}
+        </main>
+      )}
+      {(!shelf || detail) && (
+        <main
+          onScrollCapture={(e) => {
+            if (detail) {
+              const main = e.currentTarget;
+              const top = Math.max(
+                main.scrollTop,
+                ...Array.from(
+                  main.querySelectorAll(".detail > div"),
+                  (el) => el.scrollTop,
+                ),
+              );
+              main.style.setProperty(
+                "--raised",
+                String(Math.min(1, top / 120)),
+              );
+            }
+          }}
+          key={detail ? "detail" : tab}
+          className={detail ? "workPage" : undefined}
+        >
+          {!detail && tab !== 0 && <h1>{tabs[tab]}</h1>}
+          {children}
+        </main>
+      )}
       <MiniPlayerSlot />
       <nav>
         <div className="destinations">
@@ -80,10 +128,24 @@ export function MobileShell({
                 className="destination"
                 aria-label={name}
                 aria-current={tab === i ? "page" : undefined}
-                onClick={() => select(i)}
+                onDoubleClick={i === 0 ? goTop : undefined}
+                onClick={(e) => {
+                  if (i === 0) {
+                    const now = Date.now();
+                    if (
+                      lastTap.current &&
+                      now - lastTap.current < 330 &&
+                      e.detail !== 2
+                    )
+                      goTop();
+                    lastTap.current = now;
+                    if (tab === 0 && !detail) return;
+                  } else lastTap.current = 0;
+                  select(i);
+                }}
               >
                 <Glyph icon={name} active={tab === i} />
-                {name}
+                <span>{name}</span>
               </button>
             ),
           )}
@@ -144,7 +206,7 @@ function useTheme(theme: Settings["theme"]) {
   }, [media]);
   const dark = theme === "system" ? systemDark : theme === "dark";
   useLayoutEffect(() => {
-    const background = dark ? "#0d0e12" : "#f7f8fa";
+    const background = dark ? "#1c1d1f" : "#e9e9e6";
     document.documentElement.style.backgroundColor = background;
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
     notifyTheme(dark);
@@ -157,6 +219,22 @@ function useTheme(theme: Settings["theme"]) {
 export default function App() {
   const [settings, setSettings] = useState(preferences);
   const theme = useTheme(settings.theme);
+  useEffect(() => {
+    const root = document.documentElement;
+    function pointer() {
+      root.dataset.pointer = "true";
+    }
+    function keyboard() {
+      delete root.dataset.pointer;
+    }
+    window.addEventListener("pointerdown", pointer, true);
+    window.addEventListener("keydown", keyboard, true);
+    return () => {
+      window.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("keydown", keyboard, true);
+      keyboard();
+    };
+  }, []);
   const [panel, setPanel] = useState(false);
   const [backLayers] = useState(() => new Map<BackLayer, () => void>());
   const [serverVersion, setVersion] = useState("");
@@ -184,6 +262,10 @@ export default function App() {
     label?: string;
   }>({});
   const [detail, setDetail] = useState<number>();
+  const [preview, setPreview] = useState<{
+    card: Card;
+    sync: (work: Detail) => void;
+  }>();
   const [revision, refresh] = useState(0);
   const [reader, open] = useState<Target>();
   const [error, report] = useState("");
@@ -193,6 +275,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [reachable, setReachable] = useState(true);
   function reset() {
+    setPreview(undefined);
     remember({});
     setPanel(false);
     report("");
@@ -346,6 +429,7 @@ export default function App() {
       setPanel(true);
       return;
     }
+    setPreview(undefined);
     setDetail(undefined);
     filterBy({});
     setSeries(undefined);
@@ -369,6 +453,20 @@ export default function App() {
                 })
               }
               detail={online && detail !== undefined}
+              shelf={
+                logged && online && tab === 0 ? (
+                  <LibraryView
+                    key={JSON.stringify(filter)}
+                    initial={filter}
+                    clear={() => filterBy({})}
+                    hidden={detail !== undefined}
+                    detail={(id, card, sync) => {
+                      setPreview({ card, sync });
+                      setDetail(id);
+                    }}
+                  />
+                ) : undefined
+              }
               status={status}
               tab={tab}
               select={(n) => {
@@ -477,6 +575,7 @@ export default function App() {
                     <WorkDetailView
                       key={revision}
                       id={detail}
+                      {...(tab === 0 ? preview : {})}
                       back={() => setDetail(undefined)}
                       series={chooseSeries}
                       tag={(t) => {
@@ -484,14 +583,7 @@ export default function App() {
                         filterBy({ includeTags: [t.id], label: t.name });
                       }}
                     />
-                  ) : tab === 0 ? (
-                    <LibraryView
-                      key={JSON.stringify(filter)}
-                      initial={filter}
-                      clear={() => filterBy({})}
-                      detail={setDetail}
-                    />
-                  ) : tab === 1 ? (
+                  ) : tab === 0 ? null : tab === 1 ? (
                     <CollectionsView
                       segment={segment}
                       change={setSegment}

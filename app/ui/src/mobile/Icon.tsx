@@ -14,7 +14,10 @@ const paths = {
   我的: "person",
   搜索: "search",
   重命名系列: "edit",
-  净化标题: "broom",
+  净化标题: "cleanTitle",
+  归入系列: "series",
+  删除系列: "trash",
+  更换封面: "gridMedium",
   书架: "library",
   合集: "collections",
   历史: "history",
@@ -62,7 +65,21 @@ export function Glyph({
   const name = (active && filled[icon]) || paths[icon];
   return (
     <svg data-icon={name} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-      {active && icon === "历史" ? (
+      {icon === "升序" || icon === "降序" ? (
+        <g
+          stroke="currentColor"
+          strokeWidth="2"
+          fill="none"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path opacity={icon === "升序" ? 1 : 0.28} d="M6 20V4m-4 5 4-5 4 5" />
+          <path
+            opacity={icon === "降序" ? 1 : 0.28}
+            d="M18 4v16m-4-5 4 5 4-5"
+          />
+        </g>
+      ) : active && icon === "历史" ? (
         <path
           fillRule="evenodd"
           d={materialIconPaths.history + " M13 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14"}
