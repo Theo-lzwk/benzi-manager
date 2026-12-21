@@ -5,6 +5,7 @@ import { Title, Resource, useMobile } from "./shared";
 import { Rating } from "../components/Rating";
 import { IconButton } from "./Icon";
 import { groupTags } from "./tags";
+import { cleanWorkTitle } from "../components/cleanTitle";
 type Props = {
   id: number;
   back: () => void;
@@ -108,10 +109,7 @@ function Details({
               src={api.comicCoverUrl(version.id, version.coverRev)}
             />
           )}
-          <strong className="shortTitle">
-            {w.title.split(/[（(【]/)[0].trim() ||
-              Array.from(w.title).slice(0, 24).join("")}
-          </strong>
+          <strong className="shortTitle">{cleanWorkTitle(w.title)}</strong>
           <div className="scores">
             <Rating
               value={rating === null ? null : rating / 2}
