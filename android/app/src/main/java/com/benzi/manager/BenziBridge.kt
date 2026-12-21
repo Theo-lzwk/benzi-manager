@@ -1,7 +1,11 @@
 package com.benzi.manager
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.webkit.JavascriptInterface
+import android.widget.Toast
 import org.json.JSONObject
 
 internal class BenziBridge(
@@ -40,6 +44,17 @@ internal class BenziBridge(
     @JavascriptInterface fun setVolumePageTurn(key: String?, enabled: Boolean) =
         request(key) { volumePageTurnEnabled = enabled }
 
+    @JavascriptInterface fun openReleaseUrl(key: String?, url: String?) = request(key) {
+        if (url == null || !ReleaseUrl.allows(url)) return@request
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "没有可打开发布页的应用", Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "系统不允许打开发布页", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     @JavascriptInterface fun openServerManager(key: String?) = request(key) { manage() }
     @JavascriptInterface fun scanQr(key: String?) = request(key) { scan() }
     @JavascriptInterface fun savePairing(key: String?, baseUrl: String?, name: String?) =
@@ -52,6 +67,7 @@ internal class BenziBridge(
           if (!b) return;
           window.BenziNative = Object.freeze({
             apiVersion: 1, platform: "android",
+            app: { openReleaseUrl: url => b.openReleaseUrl(key, url) },
             device: {
               getFoldState: () => JSON.parse(b.getFoldState()),
               getAppInfo: () => (${getAppInfo()})
@@ -73,6 +89,9 @@ internal class BenziBridge(
               setPlaybackState: stateJson => {}
             }
           });
+          // 主题初始化可能早于桥接注入，补同步首帧已经选定的主题。
+          const scheme = document.documentElement?.style.colorScheme;
+          if (scheme === "dark" || scheme === "light") b.setThemeStyle(key, scheme === "dark");
           window.dispatchEvent(new CustomEvent("benzi:foldState", {detail: JSON.parse(b.getFoldState())}));
         })()
     """.trimIndent()

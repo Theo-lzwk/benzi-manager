@@ -2,7 +2,7 @@
     <color name="window_background">@color/background_dark</color>
     <color name="app_accent">#91CAFF</color>
     <color name="on_accent">#003352</color>
-    <color name="card_surface">#212630</color>
+    <color name="card_surface">#26282B</color>
     <color name="primary_text">#E8EDF5</color>
     <color name="secondary_text">#BAC6D3</color>
     <color name="outline">#8293A3</color>

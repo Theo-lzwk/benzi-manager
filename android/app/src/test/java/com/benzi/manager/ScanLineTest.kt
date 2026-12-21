@@ -5,6 +5,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScanLineTest {
+    @Test fun reverseAnimationTakes3600MillisPerRoundTrip() {
+        assertEquals(3600L, ScanLine.ONE_WAY_MS * 2)
+    }
+
     @Test fun clampsProgressAndCentersTravel() {
         val line = ScanLine(640f, 640f, 2f)
         assertEquals(56f, line.centerY(-1f), 0f)
