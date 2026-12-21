@@ -1,5 +1,8 @@
 import { SettingsSwitch } from "../../components/SettingsCards";
-import { useId } from "react";
+import { commands } from "../../ipc";
+import { refreshGloss } from "../../components/GlossTitle";
+import { useFeedback } from "../../state/feedback";
+import { useId, useState } from "react";
 import { Icon } from "../../components/Icon";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
 import { useUiPref } from "../../state/uiPrefs";
@@ -20,6 +23,23 @@ export function DisplayOptions() {
   const [density, setDensity] = useUiPref("gridDensity");
   const [fit, setFit] = useUiPref("coverFit");
   const [titleOnly, setTitleOnly] = useUiPref("display.titleOnly");
+  const [gloss, setGloss] = useUiPref("display.katakanaGloss");
+  const { report } = useFeedback();
+  const [busy, setBusy] = useState(false);
+  async function toggleGloss(enabled: boolean) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { source } = await commands.glossSettingsGet();
+      const saved = await commands.glossSettingsSet({ enabled, source });
+      setGloss(saved.enabled ? "true" : "false");
+      refreshGloss();
+    } catch (e) {
+      report(e);
+    } finally {
+      setBusy(false);
+    }
+  }
   const id = useId();
 
   return (
@@ -37,6 +57,14 @@ export function DisplayOptions() {
               label="净化标题（隐藏括号内标签）"
               checked={titleOnly === "true"}
               onChange={(v) => setTitleOnly(v ? "true" : "false")}
+            />
+          </div>
+          <div>
+            片假名终结者{" "}
+            <SettingsSwitch
+              label="片假名终结者"
+              checked={gloss === "true"}
+              onChange={(v) => void toggleGloss(v)}
             />
           </div>
           <fieldset>

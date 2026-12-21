@@ -685,12 +685,13 @@
   width: 100%;
 }
 .remote-quick button.remote-link {
+  text-decoration: none;
   color: var(--text);
   background: transparent;
 }
 .remote-quick button.remote-link:hover:enabled {
   background: var(--raised);
-  text-decoration: underline;
+  text-decoration: none;
 }
 .startup-blocked {
   max-height: 100%;

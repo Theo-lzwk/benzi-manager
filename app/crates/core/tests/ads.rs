@@ -913,6 +913,38 @@ fn stopped_probe_stays_stopped_after_decode_error() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn cover_refresh_queues_followup_if_cover_is_running() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let folder = root.join("book");
+    fs::create_dir_all(&folder).unwrap();
+    for page in 0..2 {
+        fs::write(
+            folder.join(format!("{page}.png")),
+            picture(false, page, false),
+        )
+        .unwrap();
+    }
+    let db = LibraryDb::open(temp.path().join("db")).unwrap();
+    let root_id = insert_root(&db);
+    scan_library(&db, root_id, &root);
+    let id = ids(&db)[0];
+    db.write(move |tx| {
+        let volume = roots::get(tx, root_id)?.unwrap().volume_id;
+        benzi_core::thumbs::enqueue_covers(tx, &[id], volume)?;
+        assert_eq!(tx.execute("UPDATE jobs SET state='running' WHERE kind='cover' AND target_id=? AND state='queued'", [id])?, 1);
+        let queued = || tx.query_row("SELECT count(*) FROM jobs WHERE kind='cover' AND target_id=? AND state='queued'", [id], |r| r.get::<_, i64>(0));
+        ads::mark(tx, id, 0, 0, "0.png", "synthetic")?;
+        assert_eq!(queued()?, 1);
+        assert_eq!(benzi_core::thumbs::cover_page(tx, id, 2)?, 1);
+        ads::unmark(tx, id, 0)?;
+        assert_eq!(queued()?, 1);
+        assert_eq!(benzi_core::thumbs::cover_page(tx, id, 2)?, 0);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn verify_queues_changed_edition_only() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("library");

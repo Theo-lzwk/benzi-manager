@@ -29,8 +29,16 @@ use std::{
     },
 };
 
-struct TauriServerBackend(Arc<Service>, Arc<AtomicBool>);
+struct TauriServerBackend(Arc<Service>, Arc<AtomicBool>, Option<tauri::AppHandle>);
 impl ServerBackend for TauriServerBackend {
+    fn check_update(&self) -> Option<serde_json::Value> {
+        if !self.1.load(Ordering::Acquire) {
+            return None;
+        }
+        // 停服会持有 manager 锁等待请求结束，请求不能再获取该锁。
+        let app = self.2.as_ref()?;
+        tauri::async_runtime::block_on(crate::updater::remote_check(app)).ok()
+    }
     fn db(&self) -> Arc<LibraryDb> {
         self.0.db.clone()
     }
@@ -102,6 +110,7 @@ impl ServerBackend for TauriServerBackend {
 }
 #[derive(Default)]
 pub(crate) struct RemoteServerManager {
+    app: Option<tauri::AppHandle>,
     handle: Option<RemoteServerHandle>,
     active: Option<Arc<AtomicBool>>,
     last_error: Option<String>,
@@ -124,7 +133,11 @@ impl RemoteServerManager {
         let flag = Arc::new(AtomicBool::new(true));
         match RemoteServerHandle::start(
             cfg,
-            Arc::new(TauriServerBackend(service.clone(), flag.clone())),
+            Arc::new(TauriServerBackend(
+                service.clone(),
+                flag.clone(),
+                self.app.clone(),
+            )),
         ) {
             Ok(h) => {
                 self.active = Some(flag);
@@ -233,6 +246,11 @@ impl Service {
     fn manager(&self) -> Result<MutexGuard<'_, RemoteServerManager>, IpcError> {
         self.remote.lock().map_err(|_| error(ErrorCode::Internal))
     }
+    pub(crate) fn attach_updater(&self, app: tauri::AppHandle) {
+        if let Ok(mut m) = self.manager() {
+            m.app = Some(app);
+        }
+    }
     pub(crate) fn start_remote(self: &Arc<Self>) {
         if let Ok(mut m) = self.manager() {
             if m.closed {
@@ -263,6 +281,7 @@ impl Service {
     pub(crate) fn stop_remote(&self) {
         if let Ok(mut m) = self.manager() {
             m.closed = true;
+            m.app = None;
             m.stop_handle();
         }
     }

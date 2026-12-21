@@ -71,6 +71,9 @@ fn main() -> anyhow::Result<()> {
             let directory = state.webview_data_dir();
             app.manage(state);
             let state = app.state::<AppState>();
+            if let Ok(service) = state.service() {
+                service.attach_updater(app.handle().clone());
+            }
             let create_window = |directory| {
                 let window = app.config().app.windows.first().ok_or_else(|| {
                     crate::error::error(benzi_core::error::ErrorCode::Internal)

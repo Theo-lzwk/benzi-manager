@@ -267,6 +267,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   }));
   const [store] = useState(() => new LibraryStore(report));
   const pendingRatings = useRef(new Set<WorkId>());
+  const [seriesId, selectSeries] = useState<number>();
   const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
   const [sharpCorners] = useUiPref("sharpCorners");
@@ -576,6 +577,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     { queryKey: string; position: LibraryPosition } | undefined
   >(undefined);
   type Entry = {
+    seriesId?: number;
     page: Page;
     snapshot: typeof filters.snapshot;
     position?: LibraryPosition;
@@ -586,6 +588,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     cancelReveal();
     return {
       page,
+      seriesId,
       snapshot: filters.snapshot,
       position,
     };
@@ -604,7 +607,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   }
 
   function setPage(next: Page, force = false) {
-    if (next === page && !force) return;
+    if (next === page && !force && seriesId === undefined) return;
     back.current.push(currentEntry());
     const last = lastLibraryPosition.current;
     setRestorePosition(
@@ -614,6 +617,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     );
     if (back.current.length > 20) back.current.shift();
     forward.current = [];
+    selectSeries(undefined);
     changePage(next);
   }
 
@@ -632,6 +636,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     setDetail(undefined);
     filters.restoreSnapshot(entry.snapshot);
     setJump((value) => value + 1);
+    selectSeries(entry.seriesId);
     changePage(entry.page);
   }
   const navigateFromMouse = useEffectEvent(navigate);
@@ -914,6 +919,25 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {page === "series" && (
                 <SeriesPage
+                  selected={seriesId}
+                  deleted={(id) => {
+                    for (const stack of [back, forward])
+                      stack.current = stack.current.filter(
+                        (entry) => entry.seriesId !== id,
+                      );
+                    if (seriesId === id) {
+                      if (back.current.at(-1)?.page === "series")
+                        back.current.pop();
+                      selectSeries(undefined);
+                    }
+                  }}
+                  select={(id) => {
+                    if (id === undefined) navigate(3);
+                    else {
+                      setPage("series", true);
+                      selectSeries(id);
+                    }
+                  }}
                   store={store}
                   pendingRatings={pendingRatings}
                   refresh={libraryRefresh}

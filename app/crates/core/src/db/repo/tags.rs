@@ -521,6 +521,37 @@ pub fn rename_series(
     series_members(tx, id)
 }
 
+/// 仅解散逻辑系列，返回原成员供刷新。
+pub fn series_delete(tx: &Transaction<'_>, id: SeriesId) -> Result<Vec<WorkId>, DbError> {
+    let ids = series_members(tx, id)?;
+    tx.execute("DELETE FROM work_series WHERE series_id=?", [id])?;
+    if tx.execute("DELETE FROM series WHERE id=?", [id])? == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(ids)
+}
+
+/// 指定有效成员版本，或恢复按序选择封面。
+pub fn series_set_cover(
+    tx: &Transaction<'_>,
+    id: SeriesId,
+    edition: Option<super::EditionId>,
+) -> Result<SeriesSummary, DbError> {
+    if let Some(e) = edition {
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_series ws JOIN editions e ON e.work_id=ws.work_id WHERE ws.series_id=? AND e.id=? AND e.status='ok')",params![id,e],|r|r.get::<_,bool>(0))? {
+            return Err(DbError::InvalidArgument("请选择系列内的有效版本"));
+        }
+    }
+    if tx.execute(
+        "UPDATE series SET cover_edition_id=? WHERE id=?",
+        params![edition, id],
+    )? == 0
+    {
+        return Err(DbError::NotFound);
+    }
+    series_summary(tx, id)
+}
+
 /// 系列联想项及关联作品数。
 #[derive(Debug, PartialEq)]
 pub struct SeriesSummary {
@@ -533,25 +564,33 @@ pub struct SeriesSummary {
 
 const SERIES_QUERY: &str = "SELECT s.id,s.name,
     (SELECT count(*) FROM work_series WHERE series_id=s.id) AS work_count,
-    cover.id,cover.size_bytes,cover.mtime_ns,cover.fp,cover.fp_algo
-    FROM series s LEFT JOIN editions cover ON cover.id=(
-        SELECT e.id FROM work_series ws JOIN editions e ON e.work_id=ws.work_id
+    cover.id,cover.size_bytes,cover.mtime_ns,cover.fp,cover.fp_algo,cover.page_count
+    FROM series s LEFT JOIN editions cover ON cover.id=coalesce(
+        (SELECT e.id FROM editions e JOIN work_series ws ON ws.work_id=e.work_id
+         WHERE e.id=s.cover_edition_id AND e.status='ok' AND ws.series_id=s.id),
+        (SELECT e.id FROM work_series ws JOIN editions e ON e.work_id=ws.work_id
         WHERE ws.series_id=s.id AND e.status='ok'
-        ORDER BY ws.ordinal ASC NULLS LAST,ws.work_id,e.id LIMIT 1
-    )";
+        ORDER BY (e.page_count>0 AND (SELECT count(*) FROM page_marks m
+            WHERE m.edition_id=e.id AND m.kind='ad' AND m.page_index<e.page_count)=e.page_count),
+            ws.ordinal ASC NULLS LAST,ws.work_id,e.id LIMIT 1
+    ))";
 
 fn series_row(
+    conn: &Connection,
     row: &rusqlite::Row<'_>,
     opts: &super::settings::Settings,
 ) -> rusqlite::Result<SeriesSummary> {
     let cover_edition_id = row.get::<_, Option<super::EditionId>>(3)?;
-    let cover_rev = if cover_edition_id.is_some() {
-        Some(crate::thumbs::cover_rev(
-            super::editions::fingerprint(row, 6, 7)?,
-            row.get(4)?,
-            row.get(5)?,
-            opts.thumb_size,
-            opts.thumb_quality as u8,
+    let cover_rev = if let Some(id) = cover_edition_id {
+        Some(crate::thumbs::page_cover_rev(
+            crate::thumbs::cover_rev(
+                super::editions::fingerprint(row, 6, 7)?,
+                row.get(4)?,
+                row.get(5)?,
+                opts.thumb_size,
+                opts.thumb_quality as u8,
+            ),
+            crate::thumbs::cover_page(conn, id, row.get(8)?)?,
         ))
     } else {
         None
@@ -569,7 +608,7 @@ pub(super) fn series_summary(conn: &Connection, id: SeriesId) -> Result<SeriesSu
     let opts = super::settings::get(conn)?;
     Ok(
         conn.query_row(&format!("{SERIES_QUERY} WHERE s.id=?1"), [id], |row| {
-            series_row(row, &opts)
+            series_row(conn, row, &opts)
         })?,
     )
 }
@@ -589,7 +628,7 @@ pub fn list_series(
     let rows = stmt
         .query_map(
             params![normalize(query), search_fold(query), limit.max(1)],
-            |row| series_row(row, &opts),
+            |row| series_row(conn, row, &opts),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)

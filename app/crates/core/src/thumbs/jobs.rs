@@ -80,10 +80,46 @@ pub struct CoverJobHandler {
 
 #[derive(PartialEq, Eq)]
 struct CoverSource {
+    page: u32,
     source: EditionSource,
     rev: String,
     size: u32,
     quality: u8,
+}
+
+/// 只在非零页派生新修订号，保留普通封面的既有缓存。
+pub fn page_cover_rev(base: String, page: u32) -> String {
+    if page == 0 {
+        return base;
+    }
+    let mut hash = XxHash3_64::new();
+    hash.write(base.as_bytes());
+    hash.write(&page.to_le_bytes());
+    format!("{:016x}", hash.finish())
+}
+
+/// 取已标记广告的连续前缀之后的首页，全广告则回退第零页。
+pub fn cover_page(conn: &rusqlite::Connection, id: EditionId, count: i64) -> rusqlite::Result<u32> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT page_index FROM page_marks WHERE edition_id=? AND kind='ad' ORDER BY page_index",
+    )?;
+    let pages = stmt
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<u32>>>()?;
+    Ok(first_content(&pages, count))
+}
+pub(crate) fn first_content(marked: &[u32], count: i64) -> u32 {
+    let first = marked
+        .iter()
+        .copied()
+        .zip(0..)
+        .take_while(|(page, index)| page == index)
+        .count() as u32;
+    if i64::from(first) < count {
+        first
+    } else {
+        0
+    }
 }
 
 fn cover_source(library: &LibraryDb, id: EditionId) -> Result<Option<CoverSource>, DbError> {
@@ -97,19 +133,24 @@ fn cover_source(library: &LibraryDb, id: EditionId) -> Result<Option<CoverSource
         let opts = settings::get(conn)?;
         let quality = u8::try_from(opts.thumb_quality)
             .map_err(|_| DbError::InvalidArgument("封面质量超出范围"))?;
+        let page = cover_page(conn, id, edition.file.page_count)?;
         Ok(Some(CoverSource {
+            page,
             source: EditionSource {
                 volume_id: root.volume_id,
                 root_rel_path: root.rel_path,
                 edition_rel_path: edition.location.rel_path,
                 format: edition.format,
             },
-            rev: cover_rev(
-                edition.fingerprint,
-                edition.file.size_bytes,
-                edition.file.mtime_ns,
-                opts.thumb_size,
-                quality,
+            rev: page_cover_rev(
+                cover_rev(
+                    edition.fingerprint,
+                    edition.file.size_bytes,
+                    edition.file.mtime_ns,
+                    opts.thumb_size,
+                    quality,
+                ),
+                page,
             ),
             size: opts.thumb_size,
             quality,
@@ -188,7 +229,7 @@ impl CoverJobHandler {
 
     fn render(&self, source: &CoverSource, mount: &Path) -> Result<RenderedCover, ErrorCode> {
         let location = source.source.resolve(mount).map_err(|e| e.code())?;
-        let page = read_page(&location, 0).map_err(|e| e.code())?;
+        let page = read_page(&location, source.page).map_err(|e| e.code())?;
         render_cover(&page.bytes, source.size, source.quality).map_err(|e| e.code())
     }
 }
@@ -206,10 +247,11 @@ impl JobHandler for CoverJobHandler {
             return Ok(JobOutcome::Done);
         };
         if self.thumbs.read(|conn| {
-            Ok(
-                thumbs::get_rev(conn, id)?.as_deref() == Some(source.rev.as_str())
-                    || thumbs::get_failure(conn, id, &source.rev)?.is_some(),
-            )
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM covers WHERE edition_id=? AND rev=? AND page_index=?)",
+                rusqlite::params![id, source.rev, source.page],
+                |r| r.get::<_, bool>(0),
+            )? || thumbs::get_failure(conn, id, &source.rev)?.is_some())
         })? {
             return Ok(JobOutcome::Done);
         }
@@ -248,7 +290,7 @@ impl JobHandler for CoverJobHandler {
                                 rev: source.rev,
                                 bytes: cover.bytes,
                             },
-                            page_index: 0,
+                            page_index: i64::from(source.page),
                             width: i64::from(cover.width),
                             height: i64::from(cover.height),
                             created_at: now,
@@ -348,4 +390,11 @@ impl JobHandler for ThumbsGcHandler {
         }
         Ok(JobOutcome::Done)
     }
+}
+
+#[test]
+fn cover_skips_ad_prefix() {
+    assert_eq!(first_content(&[0, 1, 3], 4), 2);
+    assert_eq!(first_content(&[1], 3), 0);
+    assert_eq!(first_content(&[0, 1], 2), 0);
 }

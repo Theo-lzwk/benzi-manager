@@ -292,7 +292,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 133);
+    assert_eq!(COMMANDS.len(), 135);
     assert_eq!(EVENTS.len(), 12);
     let mut names = HashSet::new();
     for command in COMMANDS {

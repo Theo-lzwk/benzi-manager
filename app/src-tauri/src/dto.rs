@@ -80,7 +80,10 @@ pub(crate) fn card(
         format: enum_value(row.format.as_str())?,
         page_count: row.file.page_count as u32,
         status: edition_status(row.status, online),
-        cover_rev: rev(&row.file, row.fingerprint, settings),
+        cover_rev: thumbs::page_cover_rev(
+            rev(&row.file, row.fingerprint, settings),
+            row.cover_page,
+        ),
         tags: row
             .tags
             .into_iter()

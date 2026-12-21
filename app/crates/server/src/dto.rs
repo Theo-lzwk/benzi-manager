@@ -78,7 +78,7 @@ fn card(app: &App, c: editions::CardFields, s: &settings::Settings) -> Value {
     "pageCount": c.file.page_count,
     "format": c.format.as_str(),
     "available": c.status==EditionStatus::Ok&&app.backend.volume_mount(c.volume_id).is_some(),
-    "coverRev": rev(&c.file,c.fingerprint,s),
+    "coverRev": benzi_core::thumbs::page_cover_rev(rev(&c.file,c.fingerprint,s),c.cover_page),
     "addedAt": c.added_at,
     "progress": progress(c.progress),
     "mediaProgress": media(c.progress,&c.kind),
@@ -260,6 +260,35 @@ fn counts(c: &Connection, ids: &[WorkId]) -> Result<Value, DbError> {
     )?;
     Ok(json!({"total":ids.len(),"tags":tags,"series":series,"ratings":ratings}))
 }
+pub(super) fn delete_series(app: &App, id: i64) -> Result<(), ApiError> {
+    let ids = app
+        .backend
+        .db()
+        .write(move |tx| tags::series_delete(tx, SeriesId(id)))?;
+    for work in ids {
+        app.backend.notify_work_updated(work);
+    }
+    Ok(())
+}
+pub(super) fn series_cover(app: &App, id: i64, data: Value) -> ResultValue {
+    let edition = match data.get("editionId").ok_or(ApiError::Bad)? {
+        Value::Null => None,
+        n => Some(EditionId(n.as_i64().ok_or(ApiError::Bad)?)),
+    };
+    let (row, ids) = app.backend.db().write(move |tx| {
+        let series = SeriesId(id);
+        Ok((
+            tags::series_set_cover(tx, series, edition)?,
+            tags::series_members(tx, series)?,
+        ))
+    })?;
+    for work in ids {
+        app.backend.notify_work_updated(work);
+    }
+    Ok(
+        json!({"seriesId":id,"coverEditionId":row.cover_edition_id.map(|e|e.0),"coverRev":row.cover_rev}),
+    )
+}
 pub(super) fn rename_series(app: &App, id: i64, data: Value) -> ResultValue {
     let name = data["name"]
         .as_str()
@@ -368,7 +397,7 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
                     "pageName": filename(&f.name),
                     "createdAt": f.created,
                     "available": available,
-                    "coverRev": card.map(|x|rev(&x.file,x.fingerprint,&settings))
+                    "coverRev": card.map(|x|benzi_core::thumbs::page_cover_rev(rev(&x.file,x.fingerprint,&settings),x.cover_page))
                     }));
                 }
                 Ok(json!({"total":total,"items":out}))
@@ -459,7 +488,7 @@ let last_read:Option<i64>=tx.query_row("SELECT max(p.updated_at) FROM progress p
                     "sizeBytes": e.file.size_bytes,
                     "available": reason.is_none(),
                     "unavailableReason": reason,
-                    "coverRev": rev(&e.file,e.fingerprint,&s),
+                    "coverRev": benzi_core::thumbs::page_cover_rev(rev(&e.file,e.fingerprint,&s),benzi_core::thumbs::cover_page(&tx,e.id,e.file.page_count)?),
                     "progress": progress(p),
                     "mediaProgress": media(p,&d.kind)
                     }))

@@ -1318,10 +1318,20 @@ test("系列页按卷进入并重命名，不修改资料库筛选", async () =>
   fireEvent.click(button("取消"));
   fireEvent.click(screen.getByText("示例系列"));
   await screen.findByText(sample(2));
-  expect(screen.getAllByRole("option").map((x) => x.id)).toEqual([
-    "work-2",
-    "work-1",
-  ]);
+  expect(
+    within(screen.getByRole("listbox", { name: "封面墙" }))
+      .getAllByRole("option")
+      .map((x) => x.id),
+  ).toEqual(["work-2", "work-1"]);
+  fireEvent.contextMenu(document.querySelector("#work-2")!);
+  fireEvent.click(screen.getByRole("menuitem", { name: "作品详情" }));
+  await screen.findByRole("region", { name: "作品详情" });
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByText(sample(2));
+  fireEvent.mouseDown(window, { button: 3 });
+  expect(screen.getByLabelText("搜索系列")).toBeTruthy();
+  fireEvent.click(await screen.findByText("示例系列"));
+  await screen.findByText(sample(2));
   fireEvent.click(button("重命名"));
   fireEvent.change(screen.getByLabelText("系列名"), {
     target: { value: "新名称" },
@@ -1332,6 +1342,123 @@ test("系列页按卷进入并重命名，不修改资料库筛选", async () =>
   expect(
     sent<LibraryQuery>("library_query").some((q) => q.seriesId === 1),
   ).toBe(false);
+});
+
+test("系列右键换封面、恢复默认与确认解散", async () => {
+  let cover = 1;
+  let deleted = false;
+  const { sent } = setup({
+    invoke: (name) => {
+      if (name === "series_list")
+        return deleted
+          ? []
+          : [
+              {
+                seriesId: 7,
+                name: "合成书架",
+                workCount: 2,
+                coverEditionId: cover,
+                coverRev: "1",
+              },
+            ];
+      if (name === "series_members") return [1, 2];
+      if (name === "series_set_cover") {
+        cover = cover === 1 ? 2 : 1;
+        return Promise.resolve(null);
+      }
+      if (name === "series_delete") {
+        deleted = true;
+        return Promise.resolve(null);
+      }
+    },
+  });
+  fireEvent.click(button("系列"));
+  const manage = async (name: string) => {
+    fireEvent.contextMenu(await screen.findByText("合成书架"));
+    fireEvent.click(screen.getByRole("menuitem", { name }));
+  };
+  await manage("更换封面");
+  fireEvent.click(await screen.findByText(sample(2)));
+  await waitFor(() =>
+    expect(sent("series_set_cover")).toEqual([{ seriesId: 7, editionId: 2 }]),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector<HTMLImageElement>(".series-book img")?.src,
+    ).toContain("/cover/2?"),
+  );
+  await manage("更换封面");
+  fireEvent.click(button("恢复默认"));
+  await waitFor(() =>
+    expect(sent("series_set_cover").at(-1)).toEqual({
+      seriesId: 7,
+      editionId: null,
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector<HTMLImageElement>(".series-book img")?.src,
+    ).toContain("/cover/1?"),
+  );
+  await manage("删除系列");
+  expect(sent("series_delete")).toHaveLength(0);
+  fireEvent.click(button("确认删除"));
+  await waitFor(() => expect(sent("series_delete")).toEqual([{ seriesId: 7 }]));
+  await screen.findByText("暂无系列");
+});
+
+test("系列成员多选移出、设封面与详情内解散", async () => {
+  let members = [1, 2, 3];
+  let failed = false;
+  const { sent } = setup({
+    invoke: (name, payload) => {
+      if (name === "series_list")
+        return members.length
+          ? [{ seriesId: 7, name: "合成书架", workCount: members.length }]
+          : [];
+      if (name === "series_members") return members;
+      if (name === "work_remove_series") {
+        const { workId } = (payload as { args: { workId: number } }).args;
+        if (workId === 2 && !failed) {
+          failed = true;
+          return Promise.reject({ code: "internal", message: "合成错误" });
+        }
+        members = members.filter((id) => id !== workId);
+        return Promise.resolve(null);
+      }
+      if (name === "series_delete") members = [];
+      if (["series_set_cover", "series_delete"].includes(name))
+        return Promise.resolve(null);
+    },
+  });
+  fireEvent.click(button("系列"));
+  fireEvent.click(await screen.findByText("合成书架"));
+  await screen.findByText(sample(1));
+  fireEvent.contextMenu(screen.getByText(sample(3)));
+  fireEvent.click(screen.getByRole("menuitem", { name: "设为系列封面" }));
+  await waitFor(() =>
+    expect(sent("series_set_cover")).toEqual([{ seriesId: 7, editionId: 3 }]),
+  );
+  fireEvent.click(button("多选"));
+  for (const id of [1, 2]) fireEvent.click(screen.getByText(sample(id)));
+  fireEvent.contextMenu(screen.getByText(sample(1)));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移出系列" }));
+  await waitFor(() =>
+    expect(sent("work_remove_series")).toEqual([
+      { seriesId: 7, workId: 1 },
+      { seriesId: 7, workId: 2 },
+    ]),
+  );
+  await waitFor(() => expect(screen.queryByText(sample(1))).toBeNull());
+  fireEvent.contextMenu(await screen.findByText(sample(2)));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移出系列" }));
+  await waitFor(() => expect(screen.queryByText(sample(2))).toBeNull());
+  expect(sent("work_remove_series").at(-1)).toEqual({ seriesId: 7, workId: 2 });
+  fireEvent.click(button("删除系列"));
+  fireEvent.click(button("确认删除"));
+  await screen.findByLabelText("搜索系列");
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByRole("combobox", { name: "搜索作品" });
 });
 
 test("系列页评分进行中关闭、切换作品和滚动时正确处理浮层", async () => {
@@ -1359,7 +1486,7 @@ test("系列页评分进行中关闭、切换作品和滚动时正确处理浮�
   expect(screen.queryByRole("group", { name: "快捷评分" })).toBeNull();
   expect(sent("work_set_rating")).toEqual([{ workId: 2, rating: 10 }]);
 
-  fireEvent.click(button("← 系列"));
+  fireEvent.click(button("返回"));
   fireEvent.click(await screen.findByText("示例系列"));
   await screen.findByText(sample(2));
   grid = screen.getByRole("listbox", { name: "封面墙" });

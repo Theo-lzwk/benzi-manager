@@ -105,7 +105,12 @@ pub(super) fn router(app: App) -> Router {
         .route("/auth/me", get(dispatch))
         .route("/auth/logout", post(dispatch))
         .route("/library/series", get(dispatch))
-        .route("/library/series/{id}", axum::routing::patch(dispatch))
+        .route(
+            "/library/series/{id}",
+            axum::routing::patch(dispatch).delete(dispatch),
+        )
+        .route("/library/series/{id}/cover", axum::routing::put(dispatch))
+        .route("/update/check", get(dispatch))
         .route("/works/series", post(dispatch))
         .route("/works/trash", post(dispatch))
         .route("/library/works", get(dispatch))
@@ -278,9 +283,20 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
                     .into_response());
             }
             ["audio" | "novel", ..] => return Err(ApiError::Reserved),
+            ["update", "check"] => app.backend.check_update().ok_or(ApiError::Internal)?,
+            ["library", "series", id, "cover"] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::series_cover(&app, parse(id)?, data)?
+            }
             ["library", "series", id] => {
                 if s.role != "admin" {
                     return Err(ApiError::Forbidden);
+                }
+                if parts.method == http::Method::DELETE {
+                    dto::delete_series(&app, parse(id)?)?;
+                    return Ok(StatusCode::NO_CONTENT.into_response());
                 }
                 dto::rename_series(&app, parse(id)?, data)?
             }

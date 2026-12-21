@@ -30,6 +30,11 @@ struct Host {
     dir: tempfile::TempDir,
 }
 impl ServerBackend for Host {
+    fn check_update(&self) -> Option<Value> {
+        Some(
+            json!({"serverVersion":"1","latestVersion":"2","hasUpdate":true,"releaseUrl":"https://example.org","apkUrl":null,"notes":"test"}),
+        )
+    }
     fn db(&self) -> Arc<LibraryDb> {
         self.db.clone()
     }
@@ -53,7 +58,7 @@ impl ServerBackend for Host {
         Ok((1, 0))
     }
     fn notify_work_updated(&self, id: WorkId) {
-        assert_eq!(id.0, 1);
+        assert!((1..=3).contains(&id.0));
         self.updated.fetch_add(1, Ordering::Relaxed);
     }
     fn notify_favorites_changed(&self) {
@@ -788,7 +793,11 @@ Ok(())
         c.token = result["token"].as_str().unwrap().into();
         assert_eq!(c.get("auth/me").await["role"], role);
         let body = json!({"workIds":[1],"name":"示例"});
+        assert_eq!(c.get("update/check").await["latestVersion"], "2");
         if role == "reader" {
+            c.api("DELETE", "library/series/1", Value::Null, 403).await;
+            c.api("PUT", "library/series/1/cover", json!({"editionId":1}), 403)
+                .await;
             c.api("PATCH", "library/series/1", json!({"name":"拒绝"}), 403)
                 .await;
             for op in ["series", "trash"] {
@@ -857,6 +866,41 @@ Ok(())
             .await;
             c.api("POST", "works/trash", json!({"workIds":vec![1;101]}), 400)
                 .await;
+            host.db.write(|tx|{
+                tx.execute_batch("WITH RECURSIVE pages(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM pages WHERE n<7)
+                    INSERT INTO page_marks(edition_id,page_index,kind,source,created_at) SELECT 2,n,'ad','auto',1 FROM pages;")?;
+                Ok(())
+            }).unwrap();
+            assert_eq!(
+                c.get("library/series").await["items"][0]["coverEditionId"],
+                1
+            );
+            host.db
+                .write(|tx| {
+                    tx.execute("DELETE FROM page_marks WHERE edition_id=2", [])?;
+                    Ok(())
+                })
+                .unwrap();
+            let cover = format!("{url}/cover");
+            c.api("PUT", &cover, json!({"editionId":3}), 400).await;
+            c.api("PUT", &cover, json!({"editionId":999}), 400).await;
+            assert_eq!(
+                c.api("PUT", &cover, json!({"editionId":1}), 200).await["coverEditionId"],
+                1
+            );
+            assert_eq!(
+                c.api("PUT", &cover, json!({"editionId":null}), 200).await["coverEditionId"],
+                2
+            );
+            c.api("DELETE", &url, Value::Null, 204).await;
+            assert_eq!(
+                c.get("library/series").await["items"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            c.get("works/1").await;
             c.api("POST", "works/trash", json!({"workIds":[]}), 400)
                 .await;
         }
