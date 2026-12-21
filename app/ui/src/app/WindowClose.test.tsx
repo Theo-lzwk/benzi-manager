@@ -178,6 +178,42 @@ test("设置页可更改关窗偏好，随后收到关窗事件时使用新值",
   });
 });
 
+test("数据库过新仍可检查升级", async () => {
+  const info = createLibraryMock(0)("app_info") as AppInfo;
+  const invoke = setup((name) => {
+    if (name === "app_info")
+      return {
+        ...info,
+        services: {
+          state: "failed",
+          error: {
+            code: "db_too_new",
+            message: "版本过高",
+            detail: null,
+            retryable: false,
+          },
+        },
+      };
+    if (name === "app_update_install") return true;
+    if (name === "app_update_check")
+      return {
+        status: "available",
+        version: "1.2.3",
+        currentVersion: "1.0.0",
+        installMode: "installed",
+      };
+  });
+  fireEvent.click(await screen.findByText("立即检查更新并升级"));
+  await screen.findByText("发现新版本 v1.2.3");
+  fireEvent.click(screen.getByText("下载并安装"));
+  expect(
+    invoke.mock.calls.some(([name]) => name === "app_update_install"),
+  ).toBe(true);
+  expect(invoke.mock.calls.some(([name]) => name === "app_update_check")).toBe(
+    true,
+  );
+});
+
 test.each([null, "roots.json 里有无法识别的根目录记录：合成  路径"])(
   "启动错误页仅在有详情时显示详情（%s），并提供打开和退出操作",
   async (detail) => {

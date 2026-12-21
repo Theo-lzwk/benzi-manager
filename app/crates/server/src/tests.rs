@@ -750,8 +750,21 @@ async fn remote_roles_and_management() {
     c.token = result["token"].as_str().unwrap().to_owned();
     assert_eq!(c.get("auth/me").await["role"], "reader");
     c.get("library/series?q=&limit=20").await;
+    host.db.write(|tx|{
+        tx.execute_batch("INSERT INTO page_marks(edition_id,page_index,kind,source,created_at)
+            VALUES(1,2,'ad','manual',1),(1,0,'ad','auto',1),(1,1,'not_ad','manual',1);
+            INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at)
+            VALUES(1,'author','示例','示例',0.8,'title','pending',1,1),
+                  (1,'author','忽略','忽略',0.7,'title','rejected',1,1);")?;
+        Ok(())
+    }).unwrap();
     let detail = c.get("works/1").await;
     assert_eq!(detail["addedAt"], 1);
+    assert_eq!(detail["editions"][0]["adPages"], json!([0, 2]));
+    assert_eq!(
+        detail["suggestions"],
+        json!([{"id":1,"namespace":"author","name":"示例","source":"title","confidence":0.8}])
+    );
     assert!(detail.get("lastReadAt").unwrap().is_null());
     host.db.write(|tx|{
 tx.execute_batch("INSERT INTO reading_sessions(edition_id,started_at,ended_at,start_page,end_page,max_page,page_count)
@@ -776,6 +789,8 @@ Ok(())
         assert_eq!(c.get("auth/me").await["role"], role);
         let body = json!({"workIds":[1],"name":"示例"});
         if role == "reader" {
+            c.api("PATCH", "library/series/1", json!({"name":"拒绝"}), 403)
+                .await;
             for op in ["series", "trash"] {
                 assert_eq!(
                     c.api("POST", &format!("works/{op}"), body.clone(), 403)
@@ -790,6 +805,37 @@ Ok(())
             );
             assert_eq!(c.get("library/series").await["items"][0]["workCount"], 1);
             assert_eq!(host.updated.load(Ordering::Relaxed), 1);
+            let item = &c.get("library/series").await["items"][0];
+            assert_eq!(item["coverEditionId"], 1);
+            assert!(item["coverRev"].is_string());
+            let url = format!("library/series/{}", item["seriesId"]);
+            assert_eq!(
+                c.api("PATCH", &url, json!({"name":" 新名 "}), 200).await["name"],
+                "新名"
+            );
+            assert_eq!(host.updated.load(Ordering::Relaxed), 2);
+            c.api(
+                "POST",
+                "works/series",
+                json!({"workIds":[1],"name":"Other"}),
+                200,
+            )
+            .await;
+            c.api("PATCH", &url, json!({"name":" other "}), 409).await;
+            c.api("PATCH", &url, json!({"name":" "}), 400).await;
+            let series_id = item["seriesId"].as_i64().unwrap();
+            host.db.write(move|tx|{
+                tx.execute_batch("INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(2,'b','b',1,1),(3,'c','c',1,1);
+                    INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,page_count,status,added_at,updated_at,seen_scan_id)
+                    VALUES(2,2,1,'b','b','folder',2,1,8,'ok',1,1,1),(3,3,1,'c','c','folder',3,1,8,'missing',1,1,1);")?;
+                tx.execute("UPDATE work_series SET ordinal=NULL WHERE series_id=?1",[series_id])?;
+                tx.execute("INSERT INTO work_series(work_id,series_id,ordinal,source) VALUES(2,?1,2,'manual'),(3,?1,1,'manual')",[series_id])?;
+                Ok(())
+            }).unwrap();
+            assert_eq!(
+                c.get("library/series").await["items"][0]["coverEditionId"],
+                2
+            );
             assert_eq!(
                 c.api("POST", "works/trash", json!({"workIds":[1,1]}), 200)
                     .await,

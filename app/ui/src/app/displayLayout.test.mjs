@@ -70,7 +70,7 @@ test("完整标题的封面墙和列表分别限制为六行和三行", () => {
   // happy-dom 不返回厂商前缀属性，直接核对限定完整标题模式的规则。
   expect(styles).toMatch(/\.tile-title \{[^}]*-webkit-line-clamp: 2/);
   expect(styles).toMatch(
-    /\[data-full-titles="true"\] \.tile-title \{[^}]*-webkit-line-clamp: 6/,
+    /\[data-full-titles="true"\]\s+\.tile-title \{[^}]*-webkit-line-clamp: 6/,
   );
   expect(styles).toMatch(
     /\[data-full-titles="true"\] \.row-title \{[^}]*-webkit-line-clamp: 3/,
@@ -80,7 +80,16 @@ test("完整标题的封面墙和列表分别限制为六行和三行", () => {
 test("主页的进度样式不覆盖卡片标题，注音标题共用资料库行距", () => {
   expect(styles).not.toMatch(/\.recent-grid\s+p\s*\{/);
   expect(styles).toMatch(/\.recent-grid \.recent-progress\s*\{/);
-  expect(styles).toContain(":is(.library-page, .home-page) .tile-title {");
+  expect(styles).toContain(
+    ":is(.library-page, .home-page, .series-page) .tile-title {",
+  );
+});
+
+test("虚拟网格的测量内容高度独立于父行高度", () => {
+  const contentRule = styles.match(/\.tile-content\s*\{[^}]*\}/g)?.join("\n");
+  expect(contentRule).toContain("flex: none");
+  expect(contentRule).toContain("height: max-content");
+  expect(contentRule).not.toMatch(/(?:min-)?height:\s*100%/);
 });
 
 test("重复作品列表与对比栏固定封面尺寸，图片按容器裁剪", () => {

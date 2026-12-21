@@ -1659,7 +1659,7 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
       disconnect() {}
     },
   );
-  const title = "合成标题・長いタイトル".repeat(30);
+  const title = "[作者] " + "合成标题・長いタイトル".repeat(30);
   const mock = createLibraryMock(20, lifetime.signal);
   mockIPC(
     (name, payload) => {
@@ -1704,7 +1704,32 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
   expect(contents[0].parentElement?.style.height).toBe("352px");
   expect(contents[1].parentElement?.style.height).toBe("352px");
   expect(contents[5].parentElement?.style.height).toBe("292px");
-  expect(secondLine()).toBe("translate(0px, 368px)");
+  for (let i = 0; i < 5; i++) {
+    act(() => resizeTiles?.());
+    expect(secondLine()).toBe("translate(0px, 368px)");
+  }
+  for (const value of ["true", "false"] as const) {
+    act(() => writeUiPref("display.titleOnly", value));
+    expect(document.querySelector(".tile-title")?.textContent).toBe(
+      value === "true" ? title.slice(5) : title,
+    );
+    check(".tile-title", true);
+    expect(secondLine()).toBe("translate(0px, 330px)");
+    act(() => resizeTiles?.());
+    expect(secondLine()).toBe("translate(0px, 368px)");
+  }
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  await screen.findByText(title);
+  expect(secondLine()).toBe("translate(0px, 330px)");
+  const restored = document.querySelector("#work-2 .tile-content")!;
+  vi.spyOn(restored, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 178, 350),
+  );
+  for (let i = 0; i < 3; i++) {
+    act(() => resizeTiles?.());
+    expect(secondLine()).toBe("translate(0px, 368px)");
+  }
   act(() => writeUiPref("display.katakanaGloss", "true"));
   expect(secondLine()).toBe("translate(0px, 346px)");
   act(() => writeUiPref("display.katakanaGloss", "false"));
@@ -1715,6 +1740,12 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
   await screen.findByText(title);
   toggle(true);
   check(".row-title", true);
+  act(() => writeUiPref("display.titleOnly", "true"));
+  expect(document.querySelector(".row-title")?.textContent).toBe(
+    title.slice(5),
+  );
+  check(".row-title", true);
+  act(() => writeUiPref("display.titleOnly", "false"));
   expect(space()).toBe("1280px");
   const second = () =>
     document.querySelectorAll<HTMLElement>(".work-row:not(.work-head)")[1];
@@ -1749,14 +1780,16 @@ test("侧栏只保留最近二十次跳转，后退后新跳转清空前进记�
   await screen.findByRole("heading", { name: "日志" });
 });
 
-test("显示选项可切换仅显示标题", async () => {
+test("显示选项可切换净化标题（隐藏括号内标签）", async () => {
   const { grid } = await library();
   const tile = grid.querySelector("#work-2")!;
   expect(tile.querySelector(".tile-meta")).toBeTruthy();
   fireEvent.click(screen.getByTitle("显示选项"));
-  const toggle = screen.getByRole("switch", { name: "仅显示标题" });
+  const toggle = screen.getByRole("switch", {
+    name: "净化标题（隐藏括号内标签）",
+  });
   fireEvent.click(toggle);
-  expect(tile.querySelector(".tile-meta")).toBeNull();
+  expect(tile.querySelector(".tile-meta")).toBeTruthy();
   expect(tile.querySelector(".tile-title")).toBeTruthy();
   fireEvent.click(toggle);
   expect(tile.querySelector(".tile-meta")).toBeTruthy();

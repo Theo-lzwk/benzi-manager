@@ -684,7 +684,35 @@
   min-width: 0;
   width: 100%;
 }
-.remote-quick .remote-link {
-  color: var(--accent);
+.remote-quick button.remote-link {
+  color: var(--text);
   background: transparent;
+}
+.remote-quick button.remote-link:hover:enabled {
+  background: var(--raised);
+  text-decoration: underline;
+}
+.startup-blocked {
+  max-height: 100%;
+  align-content: safe center;
+  margin: auto;
+  max-width: 600px;
+  padding: 32px;
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  background: var(--panel);
+  overflow: auto;
+}
+.startup-blocked .software-update {
+  width: 100%;
+  padding: 18px;
+  background: var(--raised);
+  border-radius: 12px;
+}
+.startup-guide {
+  line-height: 1.7;
+}
+.startup-blocked .update-row button {
+  background: var(--accent);
+  color: var(--on-accent);
 }

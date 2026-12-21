@@ -260,6 +260,22 @@ fn counts(c: &Connection, ids: &[WorkId]) -> Result<Value, DbError> {
     )?;
     Ok(json!({"total":ids.len(),"tags":tags,"series":series,"ratings":ratings}))
 }
+pub(super) fn rename_series(app: &App, id: i64, data: Value) -> ResultValue {
+    let name = data["name"]
+        .as_str()
+        .ok_or(ApiError::Bad)?
+        .trim()
+        .to_owned();
+    let input = name.clone();
+    let ids = app
+        .backend
+        .db()
+        .write(move |tx| tags::rename_series(tx, SeriesId(id), &input))?;
+    for work in ids {
+        app.backend.notify_work_updated(work);
+    }
+    Ok(json!({"seriesId":id,"name":name}))
+}
 pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultValue {
     let db = app.backend.db();
     match what {
@@ -267,7 +283,7 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
             let n = limit(p, 50, 200)?;
             let rows = db.read(|c| tags::list_series(c, p.get("q").map(String::as_str), n))?;
             Ok(
-                json!({"items":rows.iter().map(|r|json!({"seriesId":r.id.0,"name":r.name,"workCount":r.work_count})).collect::<Vec<_>>()}),
+                json!({"items":rows.iter().map(|r|json!({"seriesId":r.id.0,"name":r.name,"workCount":r.work_count,"coverEditionId":r.cover_edition_id.map(|id|id.0),"coverRev":r.cover_rev})).collect::<Vec<_>>()}),
             )
         }
         "works" | "facets" => filtered(app, p, what == "facets"),
@@ -436,6 +452,7 @@ let last_read:Option<i64>=tx.query_row("SELECT max(p.updated_at) FROM progress p
                     };
                     editions.push(json!({
                     "id": e.id.0,
+                    "adPages":benzi_core::ads::pages(&tx,e.id)?,
                     "name": filename(&e.location.name),
                     "format": e.format.as_str(),
                     "pageCount": e.file.page_count,
@@ -456,6 +473,9 @@ let last_read:Option<i64>=tx.query_row("SELECT max(p.updated_at) FROM progress p
                 "acquiredAt": d.acquired_at,
                 "notes": d.notes,
                 "notesUpdatedAt": d.notes_updated_at,
+                "suggestions": suggestions::for_work(&tx,id)?.iter().map(|item|json!({
+                    "id":item.id,"namespace":item.namespace,"name":item.name,"source":item.origin.as_str(),"confidence":item.confidence
+                })).collect::<Vec<_>>(),
                 "editions": editions,
                 "tags": d.tags.iter().map(|t|json!({
                 "id": t.tag.id.0,

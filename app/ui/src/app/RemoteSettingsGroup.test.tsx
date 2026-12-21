@@ -157,6 +157,13 @@ test("单台与全部注销", async () => {
   ]);
 });
 
+test("旧 PIN 无法反查时引导重设", async () => {
+  await mount();
+  vi.spyOn(commands, "remotePinReveal").mockResolvedValue({ pin: null });
+  fireEvent.click(screen.getByTitle("查看当前 PIN"));
+  await screen.findByText(/旧版本设置的密码无法反查，请点「随机刷新」/);
+});
+
 test("停服可刷新、隐藏和重新查看管理员 PIN", async () => {
   await mount();
   const reveal = vi

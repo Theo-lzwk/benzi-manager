@@ -2269,6 +2269,24 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
         )
     };
     assert_eq!(list(), [batch]);
+    let renamed: SeriesRenameArgs = call(
+        &window,
+        "series_rename",
+        json!({"args":{"seriesId":saved.series_id,"name":" 测试系列新名 "}}),
+    );
+    assert_eq!(renamed.name, "测试系列新名");
+    assert_eq!(list()[0].name, renamed.name);
+    let members: Vec<WorkId> = call(
+        &window,
+        "series_members",
+        json!({"args":{"seriesId":saved.series_id}}),
+    );
+    assert_eq!(members.len(), 2);
+    let _: SeriesRenameArgs = call(
+        &window,
+        "series_rename",
+        json!({"args":{"seriesId":saved.series_id,"name":saved.name}}),
+    );
     let mut manual_filter = query_body();
     manual_filter["args"]["seriesId"] = json!(saved.series_id);
     assert_eq!(

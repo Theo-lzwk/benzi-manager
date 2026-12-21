@@ -943,9 +943,8 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
   ).toEqual([
     "主页",
     "资料库",
-    "合集",
     "系列",
-    "示例系列",
+    "合集",
     "阅读历史",
     "收藏",
     "标签",
@@ -1278,18 +1277,103 @@ test.each([true, false])("批量归入系列，续排 %s", async (autoOrdinal) =
   expect(screen.queryByLabelText("系列名")).toBeNull();
 });
 
-test("侧栏系列可独立收起和直接筛选", async () => {
-  const { sent } = setup();
+test("系列页按卷进入并重命名，不修改资料库筛选", async () => {
+  const { sent } = setup({
+    invoke: (name) => {
+      if (name === "series_list")
+        return [
+          {
+            seriesId: 1,
+            name: "示例系列",
+            workCount: 2,
+            coverEditionId: 1,
+            coverRev: "abc",
+          },
+        ];
+      if (name === "series_members") return [2, 1];
+      if (name === "series_rename") return { seriesId: 1, name: "新名称" };
+    },
+  });
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
-  const group = nav.getByRole("button", { name: "系列" });
-  await nav.findByTitle("示例系列");
-  fireEvent.click(group);
+  fireEvent.click(nav.getByRole("button", { name: "系列" }));
   expect(nav.queryByTitle("示例系列")).toBeNull();
-  fireEvent.click(group);
-  fireEvent.click(await nav.findByTitle("示例系列"));
-  await waitFor(() =>
-    expect(sent<LibraryQuery>("library_query").at(-1)?.seriesId).toBe(1),
+  const book = await screen.findByText("示例系列");
+  const seriesCard = book.closest("button")!;
+  const cover = seriesCard.querySelector("img")!;
+  expect(cover.src).toMatch(/\/cover\/1\?v=abc$/u);
+  fireEvent.error(cover);
+  expect(within(seriesCard).getByLabelText("封面暂不可用")).toBeTruthy();
+  await act(() =>
+    emitMockEvent(EVENTS.thumbReady, {
+      items: [{ editionId: 1, rev: "def" }],
+    }),
   );
+  expect(seriesCard.querySelector("img")?.src).toMatch(/\/cover\/1\?v=def$/u);
+  const search = screen.getByLabelText("搜索系列");
+  fireEvent.change(search, { target: { value: "无匹配" } });
+  expect(screen.queryByText("示例系列")).toBeNull();
+  fireEvent.change(search, { target: { value: "示例" } });
+  fireEvent.contextMenu(screen.getByText("示例系列"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "重命名系列" }));
+  fireEvent.click(button("取消"));
+  fireEvent.click(screen.getByText("示例系列"));
+  await screen.findByText(sample(2));
+  expect(screen.getAllByRole("option").map((x) => x.id)).toEqual([
+    "work-2",
+    "work-1",
+  ]);
+  fireEvent.click(button("重命名"));
+  fireEvent.change(screen.getByLabelText("系列名"), {
+    target: { value: "新名称" },
+  });
+  fireEvent.click(button("保存"));
+  await screen.findByText("新名称");
+  expect(sent("series_rename")).toEqual([{ seriesId: 1, name: "新名称" }]);
+  expect(
+    sent<LibraryQuery>("library_query").some((q) => q.seriesId === 1),
+  ).toBe(false);
+});
+
+test("系列页评分进行中关闭、切换作品和滚动时正确处理浮层", async () => {
+  let finish: (() => void) | undefined;
+  const { sent } = setup({
+    invoke: (name) => {
+      if (name === "series_list")
+        return [{ seriesId: 1, name: "示例系列", workCount: 2 }];
+      if (name === "series_members") return [2, 1];
+      if (name === "work_set_rating")
+        return new Promise((resolve) => {
+          finish = () => resolve(null);
+        });
+    },
+  });
+  fireEvent.click(button("系列"));
+  fireEvent.click(await screen.findByText("示例系列"));
+  await screen.findByText(sample(2));
+  let grid = screen.getByRole("listbox", { name: "封面墙" });
+  let triggers = within(grid).getAllByRole("button", { name: "快捷评分" });
+  fireEvent.click(triggers[0]);
+  fireEvent.keyDown(button("1 颗心"), { key: "End" });
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(triggers[0]);
+  expect(screen.queryByRole("group", { name: "快捷评分" })).toBeNull();
+  expect(sent("work_set_rating")).toEqual([{ workId: 2, rating: 10 }]);
+
+  fireEvent.click(button("← 系列"));
+  fireEvent.click(await screen.findByText("示例系列"));
+  await screen.findByText(sample(2));
+  grid = screen.getByRole("listbox", { name: "封面墙" });
+  triggers = within(grid).getAllByRole("button", { name: "快捷评分" });
+  fireEvent.click(triggers[0]);
+  expect(screen.queryByRole("group", { name: "快捷评分" })).toBeNull();
+
+  fireEvent.click(triggers[1]);
+  expect(triggers[1].getAttribute("aria-expanded")).toBe("true");
+  await act(async () => finish?.());
+  expect(triggers[1].getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("group", { name: "快捷评分" })).toBeTruthy();
+  fireEvent.scroll(grid);
+  expect(screen.queryByRole("group", { name: "快捷评分" })).toBeNull();
 });
 
 test("归入系列弹窗在选中作品变化后关闭且不会自行重开", async () => {

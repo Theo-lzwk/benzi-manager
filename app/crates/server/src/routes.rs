@@ -21,6 +21,7 @@ pub(super) enum ApiError {
     Bad,
     Missing,
     Internal,
+    Conflict,
     Forbidden,
     Unauthorized,
     Credentials,
@@ -33,6 +34,7 @@ pub(super) enum ApiError {
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
         match e {
+            DbError::Conflict(_) => Self::Conflict,
             DbError::NotFound => Self::Missing,
             DbError::InvalidArgument(_) => Self::Bad,
             _ => Self::Internal,
@@ -42,6 +44,7 @@ impl From<DbError> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
+            Self::Conflict => (409, "conflict", "系列名称已存在"),
             Self::Bad => (400, "invalid_argument", "请求参数无效"),
             Self::Missing => (404, "not_found", "内容不存在或不可用"),
             Self::Internal => (500, "internal", "服务暂时无法处理请求"),
@@ -102,6 +105,7 @@ pub(super) fn router(app: App) -> Router {
         .route("/auth/me", get(dispatch))
         .route("/auth/logout", post(dispatch))
         .route("/library/series", get(dispatch))
+        .route("/library/series/{id}", axum::routing::patch(dispatch))
         .route("/works/series", post(dispatch))
         .route("/works/trash", post(dispatch))
         .route("/library/works", get(dispatch))
@@ -274,6 +278,12 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
                     .into_response());
             }
             ["audio" | "novel", ..] => return Err(ApiError::Reserved),
+            ["library", "series", id] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::rename_series(&app, parse(id)?, data)?
+            }
             ["library", what] => dto::library(&app, what, &params, data)?,
             ["works", op @ ("series" | "trash")] => {
                 if s.role != "admin" {

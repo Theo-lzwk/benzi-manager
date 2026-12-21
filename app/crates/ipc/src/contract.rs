@@ -40,6 +40,8 @@ macro_rules! ipc_commands {
             async work_set_rating(SetRatingArgs) -> ();
             async work_add_tag(AddTagArgs) -> WorkTagDto;
             async work_remove_tag(RemoveTagArgs) -> ();
+            async series_members(SeriesMembersArgs) -> Vec<WorkId>;
+            async series_rename(SeriesRenameArgs) -> SeriesRenameArgs;
             async series_list(SeriesListArgs) -> Vec<SeriesDto>;
             async work_set_series(WorkSetSeriesArgs) -> WorkSeriesDto;
             async work_remove_series(WorkRemoveSeriesArgs) -> ();
