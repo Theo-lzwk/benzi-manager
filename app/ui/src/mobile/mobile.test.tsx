@@ -676,9 +676,15 @@ it("旧页进度请求失败且新页已经同步时不重传旧页", async () =
     </Wrapper>,
   );
   await screen.findByAltText("第 1 页");
-  volume("down");
-  window.dispatchEvent(new Event("pagehide"));
-  volume("down");
+  act(() => {
+    volume("down");
+  });
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  act(() => {
+    volume("down");
+  });
   await act(async () => {
     window.dispatchEvent(new Event("pagehide"));
   });
