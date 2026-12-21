@@ -241,7 +241,7 @@ private class ScanMask(context: Context, private val preview: CameraPreview) : V
         invalidate()
         if (animator != null) return
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1100L
+            duration = ScanLine.ONE_WAY_MS
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()

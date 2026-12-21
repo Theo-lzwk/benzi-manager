@@ -57,10 +57,16 @@ class ServerListActivity : AppCompatActivity() {
         rows = column()
         setContentView(serverPage {
             append(label("我的服务器", 28f).apply { setTypeface(typeface, Typeface.BOLD) })
-            append(label("在电脑端打开「设置 → 跨端访问」，扫码连接书库。", 15f, R.color.secondary_text), 8)
-            append(action("扫码配对", true) { scanner.launch(qrOptions()) }, 24)
-            append(action("手动添加服务器") { edit(null) }, 12)
             append(rows, 24)
+            append(LinearLayout(this@ServerListActivity).apply {
+                fun addOption(button: Button, gap: Int = 0) {
+                    addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                        marginStart = dp(gap)
+                    })
+                }
+                addOption(action("手动输入地址") { edit(null) })
+                addOption(action("扫码配对") { scanner.launch(qrOptions()) }, 12)
+            }, 20)
         })
     }
 
@@ -72,7 +78,15 @@ class ServerListActivity : AppCompatActivity() {
     private fun render() {
         rows.removeAllViews()
         val saved = store.read()
-        if (saved.entries.isEmpty()) return
+        if (saved.entries.isEmpty()) {
+            rows.append(column().apply {
+                background = rounded(getColor(R.color.card_surface), 16)
+                setPadding(dp(20), dp(20), dp(20), dp(20))
+                append(label("快速连接", 20f).apply { setTypeface(typeface, Typeface.BOLD) })
+                append(label("在电脑端打开「设置 → 跨端访问」，输入显示的地址或扫描配对码。连接后，服务器会保存在这里。", 15f, R.color.secondary_text), 8)
+            })
+            return
+        }
         rows.append(label("已保存的服务器", 16f, R.color.secondary_text))
         val recent = saved.active
         for (server in saved.entries) {

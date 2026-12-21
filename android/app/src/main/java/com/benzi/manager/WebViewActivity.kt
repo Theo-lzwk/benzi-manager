@@ -78,7 +78,8 @@ class WebViewActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         configureCutout()
         web = WebView(this)
-        web.setBackgroundColor(getColor(R.color.window_background))
+        // 页面未绘制时透出窗口底色，切换主题无需重置 WebView 背景。
+        web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         if (Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
@@ -280,8 +281,7 @@ class WebViewActivity : AppCompatActivity() {
         val isDark = dark ?: !resources.getBoolean(R.bool.light_system_bars)
         val color = getColor(if (isDark) R.color.background_dark else R.color.background_light)
         window.setBackgroundDrawable(ColorDrawable(color))
-        web.setBackgroundColor(color)
-        cover.setBackgroundColor(color)
+        // 页面自行绘制主题，避免在切换时重置 WebView 和启动遮罩的背景。
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !isDark
             isAppearanceLightNavigationBars = !isDark

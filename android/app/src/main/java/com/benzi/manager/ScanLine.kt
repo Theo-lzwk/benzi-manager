@@ -13,6 +13,9 @@ internal class ScanLine(width: Float, height: Float, density: Float) {
     fun centerY(progress: Float) = inset + travel * progress.coerceIn(0f, 1f)
 
     companion object {
+        const val ROUND_TRIP_MS = 3600L
+        const val ONE_WAY_MS = ROUND_TRIP_MS / 2
+
         // 径向色标经椭圆缩放后，亮芯和光晕在左右尖端都完全透明。
         val coreColors = intArrayOf(0xFFBDE5FF.toInt(), 0xFF60A5FA.toInt(), 0x003B82F6)
         val glowColors = intArrayOf(0x993B82F6.toInt(), 0x403B82F6, 0x003B82F6)
