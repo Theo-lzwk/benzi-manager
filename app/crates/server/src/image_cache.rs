@@ -231,6 +231,11 @@ pub(super) fn comic(
         }
         _ => return Err(ApiError::Missing),
     };
+    let rev = if mode == "cover" {
+        benzi_core::thumbs::page_cover_rev(rev, c.cover_page)
+    } else {
+        rev
+    };
     let key = format!("\"{}-{rev}-{index}-{mode}\"", id.0);
     let cache = if params.get("v") == Some(&rev) {
         "private, max-age=31536000, immutable"
@@ -256,7 +261,7 @@ pub(super) fn comic(
         let cover = app
             .backend
             .thumbs()
-            .read(|c| thumbs::get(c, id))?
+            .read(|conn| thumbs::get_for_page(conn, id, c.cover_page))?
             .filter(|x| x.rev == rev)
             .ok_or(ApiError::Missing)?;
         webp(cover.bytes.into())

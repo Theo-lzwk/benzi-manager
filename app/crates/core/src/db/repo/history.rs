@@ -127,7 +127,7 @@ macro_rules! list_sql {
             "  ORDER BY ended_at DESC, id DESC LIMIT ?1
              )
              SELECT p.id,p.edition_id,w.id,w.title,p.started_at,p.ended_at,p.start_page,p.end_page,
-                    p.max_page,p.page_count,p.pages_turned,e.status,r.volume_id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,r.id,p.session_count
+                    p.max_page,p.page_count,p.pages_turned,e.status,r.volume_id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,r.id,p.session_count,e.page_count
              FROM page p JOIN editions e ON e.id=p.edition_id
              JOIN works w ON w.id=e.work_id JOIN roots r ON r.id=e.root_id
              ORDER BY p.ended_at DESC, p.id DESC"
@@ -192,12 +192,15 @@ pub fn list_with_availability(
             pages_turned: row.get(10)?,
             available: unavailable.is_none(),
             unavailable,
-            cover_rev: thumbs::cover_rev(
-                editions::fingerprint(row, 15, 16)?,
-                row.get(13)?,
-                row.get(14)?,
-                opts.thumb_size,
-                opts.thumb_quality as u8,
+            cover_rev: crate::thumbs::page_cover_rev(
+                thumbs::cover_rev(
+                    editions::fingerprint(row, 15, 16)?,
+                    row.get(13)?,
+                    row.get(14)?,
+                    opts.thumb_size,
+                    opts.thumb_quality as u8,
+                ),
+                crate::thumbs::cover_page(&view, row.get(1)?, row.get(19)?)?,
             ),
         });
     }

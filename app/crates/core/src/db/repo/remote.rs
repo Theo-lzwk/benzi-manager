@@ -149,7 +149,7 @@ pub fn create_session(
 ) -> Result<Session, DbError> {
     create_role_session(tx, hash, name, agent, device_id, now, "admin")
 }
-/// 按认证结果签发会话，同一设备在同一角色内替换。
+/// 按认证结果签发会话，同一设备跨角色替换，兼容无设备 ID 的旧会话。
 pub fn create_role_session(
     tx: &Transaction<'_>,
     hash: [u8; 32],
@@ -166,8 +166,14 @@ pub fn create_role_session(
         .map(|id| id.chars().take(128).collect::<String>());
     if let Some(id) = &device_id {
         tx.execute(
-            "DELETE FROM remote_sessions WHERE device_id=?1 AND role=?2",
-            (id, role),
+            "DELETE FROM remote_sessions WHERE device_id=?1 OR
+             (device_id IS NULL AND device_name=?2 AND user_agent IS ?3)",
+            (id, name, agent),
+        )?;
+    } else {
+        tx.execute(
+            "DELETE FROM remote_sessions WHERE device_name=?1 AND user_agent IS ?2",
+            (name, agent),
         )?;
     }
     Ok(tx.query_row(
@@ -241,4 +247,28 @@ fn remote_roundtrip() {
         Ok(())
     })
     .unwrap()
+}
+
+#[test]
+fn remote_sessions_replace_across_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::db::LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx| {
+        for device in [Some("phone"), None] {
+            create_role_session(tx, [1; 32], "phone", "agent", device, 1, "admin")?;
+            create_role_session(tx, [2; 32], "phone", "agent", device, 2, "reader")?;
+            assert_eq!(list(tx, 3)?.len(), 1);
+            assert!(lookup(tx, [1; 32], 3)?.is_none());
+            revoke(tx, None)?;
+        }
+        create_role_session(tx, [1; 32], "phone", "agent", None, 1, "admin")?;
+        create_role_session(tx, [2; 32], "phone", "agent", Some("phone"), 2, "reader")?;
+        assert_eq!(list(tx, 3)?.len(), 1);
+        assert!(lookup(tx, [1; 32], 3)?.is_none());
+        create_role_session(tx, [3; 32], "phone", "agent", Some("other"), 3, "admin")?;
+        assert_eq!(list(tx, 4)?.len(), 2);
+        assert!(lookup(tx, [2; 32], 4)?.is_some());
+        Ok(())
+    })
+    .unwrap();
 }

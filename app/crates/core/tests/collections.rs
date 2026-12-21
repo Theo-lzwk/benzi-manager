@@ -9,6 +9,9 @@ fn collection_order_names_and_updates() {
     let tmp = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(tmp.path()).unwrap();
     db.write(|tx| {
+        for preset in list(tx)? {
+            delete(tx, preset.id)?;
+        }
         let q = json!({"includeTags":[],"excludeTags":[],"text":"示例","randomSeed":42});
         let a = create(tx, " A ", q.clone(), 1)?;
         assert!(matches!(
@@ -58,6 +61,7 @@ fn missing_fields_and_deleted_tags() {
     let tmp = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(tmp.path()).unwrap();
     db.write(|tx| {
+        for preset in list(tx)? { delete(tx,preset.id)?; }
         tx.execute_batch("INSERT INTO tags(id,namespace,name,name_norm,created_at)
             VALUES(1,'content','甲','甲',1),(2,'content','乙','乙',1),(3,'content','丙','丙',1)")?;
         create(tx,"示例",json!({"includeTags":[1,2],"excludeTags":[3],"randomSeed":123}),1)?;
@@ -76,4 +80,21 @@ fn missing_fields_and_deleted_tags() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn collection_heart_presets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(tmp.path()).unwrap();
+    let rows = db.read(list).unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, (name, min, max)) in rows.iter().zip([
+        ("3星喜欢", 6, json!(7.5)),
+        ("4星喜欢", 8, json!(9.5)),
+        ("5星喜欢", 10, json!(10)),
+    ]) {
+        assert_eq!(row.name, name);
+        assert_eq!(row.query["ratingMin"], min);
+        assert_eq!(row.query["ratingMax"], max);
+    }
 }

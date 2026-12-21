@@ -378,7 +378,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        19
+        20
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -456,7 +456,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        19
+        20
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -1722,7 +1722,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        19
+        20
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -1761,8 +1761,11 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         json!({"args":{"name":"合成合集","query":query["args"]}}),
     );
     let rows = call::<Vec<SmartCollection>>(&window, "collections_list", json!({}));
-    assert_eq!(rows[0].count, result.total);
-    assert_eq!(rows[0].id, saved.id);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.iter().find(|row| row.id == saved.id).unwrap().count,
+        result.total
+    );
     call::<()>(
         &window,
         "collections_update",
@@ -1799,6 +1802,18 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         fail(&window, "work_set_rating", rating(8.25)),
         benzi_ipc::ErrorCode::InvalidArgument
     );
+    for (score, counts) in [
+        (5.5, [0, 0, 0]),
+        (6.0, [1, 0, 0]),
+        (7.5, [1, 0, 0]),
+        (8.0, [0, 1, 0]),
+        (9.5, [0, 1, 0]),
+        (10.0, [0, 0, 1]),
+    ] {
+        call::<()>(&window, "work_set_rating", rating(score));
+        let rows = call::<Vec<SmartCollection>>(&window, "collections_list", json!({}));
+        assert_eq!(rows.iter().map(|row| row.count).collect::<Vec<_>>(), counts);
+    }
     call::<()>(&window, "work_set_rating", rating(8.5));
     let tag: WorkTagDto = call(
         &window,
@@ -2070,6 +2085,14 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     );
     let cached = protocol::handle(protocol::parse("GET", &cover_url).unwrap(), &context);
     assert_eq!(cached.status, 200);
+    // 模拟迁移时离线版本已有首页广告标记，旧首图缓存不能作为回退封面。
+    service.db.write(move |tx| {
+        tx.execute("UPDATE editions SET page_count=2 WHERE id=?", [core_edition])?;
+        tx.execute("INSERT INTO page_marks (edition_id,page_index,kind,source,created_at) VALUES(?,0,'ad','auto',1)", [core_edition])?;
+        Ok(())
+    }).unwrap();
+    let cached_ad = protocol::handle(protocol::parse("GET", &cover_url).unwrap(), &context);
+    assert_ne!(cached_ad.status, 200);
     assert_eq!(
         call::<LibraryQueryResult>(&window, "library_query", missing).ids,
         [work]
@@ -2293,6 +2316,22 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
         call::<LibraryQueryResult>(&window, "library_query", manual_filter).total,
         2
     );
+    let second_detail: WorkDetail = call(&window, "work_get", json!({"args":{"workId":second}}));
+    let default_cover = list()[0].cover_edition_id;
+    let second_edition = second_detail.card.primary_edition_id;
+    assert_ne!(default_cover, Some(second_edition));
+    call::<()>(
+        &window,
+        "series_set_cover",
+        json!({"args":{"seriesId":saved.series_id,"editionId":second_edition}}),
+    );
+    assert_eq!(list()[0].cover_edition_id, Some(second_edition));
+    call::<()>(
+        &window,
+        "series_set_cover",
+        json!({"args":{"seriesId":saved.series_id,"editionId":null}}),
+    );
+    assert_eq!(list()[0].cover_edition_id, default_cover);
     for (work, ordinal) in [(first, 2.5), (second, 3.0)] {
         let detail: WorkDetail = call(&window, "work_get", json!({"args":{"workId":work}}));
         let series = detail
@@ -2309,6 +2348,31 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
         );
     }
     assert!(list().is_empty());
+    let recreated: SeriesDto = call(
+        &window,
+        "works_add_series",
+        json!({"args":{"workIds":[first,second],"name":saved.name,"autoOrdinal":true}}),
+    );
+    call::<()>(
+        &window,
+        "series_delete",
+        json!({"args":{"seriesId":recreated.series_id}}),
+    );
+    assert!(list().is_empty());
+    for work in [first, second] {
+        let detail: WorkDetail = call(&window, "work_get", json!({"args":{"workId":work}}));
+        assert!(!detail
+            .series
+            .iter()
+            .any(|s| s.series_id == recreated.series_id));
+        assert_eq!(detail.card.status, EditionStatus::Ok);
+        assert!(temp
+            .path()
+            .join("library")
+            .join(&detail.editions[0].rel_path)
+            .join("synthetic.bmp")
+            .is_file());
+    }
     app.state::<AppState>().shutdown();
 }
 

@@ -911,18 +911,15 @@ export function LibraryPage({
     store.ensure(ids.slice(start, end));
   }, [store, ids, start, end, cardVersion, result.value]);
 
-  const visibleEditions = grid
-    ? ids
-        .slice(visibleStart, visibleEnd)
-        .flatMap((id) => {
-          const card = displayCard(id);
-          return card ? [card.primaryEditionId] : [];
-        })
-        .join(",")
-    : "";
+  const visibleEditions = ids
+    .slice(visibleStart, visibleEnd)
+    .flatMap((id) => {
+      const card = displayCard(id);
+      return card ? [card.primaryEditionId] : [];
+    })
+    .join(",");
 
   useEffect(() => {
-    if (!grid) return;
     const timer = setTimeout(() => {
       store.setViewport(
         visibleEditions ? visibleEditions.split(",").map(Number) : [],
@@ -932,8 +929,8 @@ export function LibraryPage({
   }, [grid, store, top, visibleEditions]);
 
   useEffect(() => {
-    if (grid) return () => store.setViewport([]);
-  }, [grid, store]);
+    return () => store.setViewport([]);
+  }, [store]);
 
   return (
     <section
@@ -1165,19 +1162,22 @@ export function LibraryPage({
                 );
               const cells = {
                 title: (
-                  <button
-                    className="row-title"
-                    type="button"
-                    title={card.title}
-                  >
-                    <GlossTitle
-                      text={
-                        titleOnly === "true"
-                          ? cleanWorkTitle(card.title)
-                          : card.title
-                      }
-                    />
-                  </button>
+                  <div className="row-book">
+                    <Cover card={card} store={store} preview={preview} />
+                    <button
+                      className="row-title"
+                      type="button"
+                      title={card.title}
+                    >
+                      <GlossTitle
+                        text={
+                          titleOnly === "true"
+                            ? cleanWorkTitle(card.title)
+                            : card.title
+                        }
+                      />
+                    </button>
+                  </div>
                 ),
                 rating: <RatingCaption card={card} actions={actions} />,
                 page_count: card.pageCount,

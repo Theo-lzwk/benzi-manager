@@ -245,7 +245,7 @@ fn reading(conn: &Connection, offset: i64, local_now: i64) -> Result<Reading, Db
             WHERE s.ended_at-s.started_at>=10000
             GROUP BY e.work_id ORDER BY ms DESC,e.work_id LIMIT 10
          )
-         SELECT w.id,e.id,w.title,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,r.ms,r.sessions
+         SELECT w.id,e.id,w.title,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,r.ms,r.sessions,e.page_count
          FROM ranked r JOIN works w ON w.id=r.work_id JOIN editions e ON e.id=(
              SELECT recent.id FROM editions recent JOIN reading_sessions s ON s.edition_id=recent.id
              WHERE recent.work_id=r.work_id AND s.ended_at-s.started_at>=10000
@@ -257,13 +257,13 @@ fn reading(conn: &Connection, offset: i64, local_now: i64) -> Result<Reading, Db
                 work_id: r.get(0)?,
                 edition_id: r.get(1)?,
                 title: r.get(2)?,
-                cover_rev: thumbs::cover_rev(
+                cover_rev: crate::thumbs::page_cover_rev(thumbs::cover_rev(
                     editions::fingerprint(r, 5, 6)?,
                     r.get(3)?,
                     r.get(4)?,
                     opts.thumb_size,
                     opts.thumb_quality as u8,
-                ),
+                ),crate::thumbs::cover_page(conn,r.get(1)?,r.get(9)?)?),
                 ms: r.get(7)?,
                 sessions: r.get(8)?,
             })

@@ -105,6 +105,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "remote_roles",
         sql: include_str!("../../migrations/library/0019_remote_roles.sql"),
     },
+    Migration {
+        version: 20,
+        name: "series_cover_and_presets",
+        sql: include_str!("../../migrations/library/0020_series_cover_and_presets.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
@@ -268,6 +273,14 @@ pub(super) fn apply(
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![migration.version, migration.name, migration.checksum(), now_ms(), env!("CARGO_PKG_VERSION")],
                 )?;
+            }
+            if kind == Kind::Library && migration.name == "series_cover_and_presets" {
+                let mut marked = tx.prepare(
+                    "SELECT edition_id FROM page_marks WHERE page_index=0 AND kind='ad'",
+                )?;
+                for id in marked.query_map([], |r| r.get(0))? {
+                    crate::ads::enqueue_cover(&tx, id?)?;
+                }
             }
             tx.pragma_update(None, "user_version", migration.version)?;
             tx.commit()?;

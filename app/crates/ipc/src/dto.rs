@@ -397,6 +397,11 @@ wire_structs! {
         #[ts(type = "number")]
         series_id: i64,
     }
+    SeriesCoverArgs {
+        #[ts(type = "number")]
+        series_id: i64,
+        edition_id: Option<EditionId>,
+    }
     SeriesRenameArgs {
         #[ts(type = "number")]
         series_id: i64,

@@ -587,6 +587,26 @@ impl Service {
             .map_err(database)
     }
 
+    pub(crate) fn series_delete(&self, args: wire::SeriesMembersArgs) -> Result<(), IpcError> {
+        let ids = self
+            .db
+            .write(move |tx| tags::series_delete(tx, SeriesId(args.series_id)))
+            .map_err(database)?;
+        self.works_updated(ids);
+        Ok(())
+    }
+    pub(crate) fn series_set_cover(&self, args: wire::SeriesCoverArgs) -> Result<(), IpcError> {
+        let id = SeriesId(args.series_id);
+        let ids = self
+            .db
+            .write(move |tx| {
+                tags::series_set_cover(tx, id, args.edition_id.map(|e| EditionId(e.0)))?;
+                tags::series_members(tx, id)
+            })
+            .map_err(database)?;
+        self.works_updated(ids);
+        Ok(())
+    }
     pub(crate) fn series_rename(
         &self,
         mut args: wire::SeriesRenameArgs,

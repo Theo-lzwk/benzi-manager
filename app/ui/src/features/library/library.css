@@ -375,8 +375,8 @@
   flex-direction: column;
 }
 .tile-content {
-  flex: none;
-  height: max-content;
+  flex: 1;
+  min-height: 0;
 }
 .cover-tile .cover-image,
 .tile-title,
@@ -440,14 +440,16 @@
   font-size: 12px;
   font-weight: 700;
 }
-.library-page[data-select-mode="true"] .selection-check,
+:is(.library-page, .cover-scroll)[data-select-mode="true"] .selection-check,
 .library-page[data-select-mode="true"]
   .work-row[id][aria-selected="false"]::before {
   inset-inline: 6px auto;
   border: 1px solid var(--border);
   border-radius: 5px;
 }
-.library-page[data-select-mode="true"] [aria-selected="false"] .selection-check,
+:is(.library-page, .cover-scroll)[data-select-mode="true"]
+  [aria-selected="false"]
+  .selection-check,
 .library-page[data-select-mode="true"]
   .work-row[id][aria-selected="false"]::before {
   background: var(--panel);
@@ -457,7 +459,7 @@
   position: relative;
   width: 100%;
   aspect-ratio: 180 / 256;
-  background: var(--raised);
+  background: transparent;
   overflow: hidden;
 }
 .cover-picture {
@@ -467,12 +469,12 @@
   display: block;
 }
 .cover-fit-contain {
-  background: var(--raised);
+  background: transparent;
   border-radius: inherit;
 }
 .cover-fit-contain .cover-picture {
   object-fit: contain;
-  object-position: center top;
+  object-position: center;
 }
 .cover-missing .cover-picture,
 .cover-missing .cover-placeholder {
@@ -513,12 +515,14 @@
   height: 34px;
 }
 .tile-label {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   flex: 1;
   padding: 6px 9px;
 }
 .tile-title {
+  flex-shrink: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -767,4 +771,29 @@ dialog.batch-series-dialog {
 }
 .rating-caption .heart {
   margin-right: 0;
+}
+
+.row-book {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.row-book .cover-image {
+  flex: 0 0 36px;
+  height: 50px;
+  border-radius: 6px;
+}
+.row-book .cover-picture {
+  border-radius: 6px;
+}
+.row-book .row-title {
+  min-width: 0;
+}
+.row-book .cover-status,
+.row-book .cover-placeholder span {
+  display: none;
+}
+.row-book .cover-placeholder svg {
+  width: 18px;
 }

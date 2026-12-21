@@ -24,48 +24,53 @@
   padding: 4px;
 }
 .series-wall article {
-  position: relative;
-}
-.series-book {
   display: flex;
-  flex-direction: column;
+  min-width: 0;
+}
+.series-wall .series-book {
+  position: relative;
   width: 100%;
-  align-items: start;
-  gap: 6px;
-  padding: 0 0 10px;
+  padding: 0;
   overflow: hidden;
-  border-radius: 12px;
-  background: var(--panel);
+  text-align: start;
+  white-space: normal;
+}
+.series-book .tile-label {
+  flex: 1 0 auto;
+  width: 100%;
 }
 .series-cover {
-  width: 100%;
-  aspect-ratio: 180/256;
+  flex: none;
   display: grid;
   place-items: center;
-  background: var(--raised);
-  overflow: hidden;
+  min-height: 0;
 }
 .series-cover > .cover-picture {
   min-height: 0;
 }
-.series-book strong,
-.series-book small {
-  margin-inline: 10px;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  text-align: left;
+.series-page .page-heading {
+  flex-wrap: wrap;
 }
-.series-book small {
-  color: var(--text-dim);
+.series-page .page-heading h2 {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.series-edit {
-  position: absolute;
-  right: 8px;
-  top: 8px;
-  background: var(--panel);
-  border-radius: 50%;
+:is(.series-page, .series-picker) .library-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
 }
-.series-page .cover-scroll {
-  flex: 1;
-  min-height: 0;
+dialog.series-picker {
+  width: min(900px, 90vw);
+}
+.series-picker .modal-content {
+  display: flex;
+  flex-direction: column;
+  height: min(680px, 80vh);
+  gap: 14px;
+  padding: 20px;
+  --title-line: 16px;
 }

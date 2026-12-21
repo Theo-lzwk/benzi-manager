@@ -293,6 +293,8 @@ export type Segment = { text: string, gloss: string | null, };
 
 export type SeriesCount = { seriesId: number, name: string, count: number, };
 
+export type SeriesCoverArgs = { seriesId: number, editionId: EditionId | null, };
+
 export type SeriesDto = { coverEditionId?: EditionId | null, coverRev?: string | null, seriesId: number, name: string, workCount: number, };
 
 export type SeriesListArgs = { query: string | null, limit: number | null, };
@@ -487,6 +489,8 @@ export const commands = {
   workAddTag: (args: AddTagArgs): Promise<WorkTagDto> => call("work_add_tag", { args }),
   workRemoveTag: (args: RemoveTagArgs): Promise<null> => call("work_remove_tag", { args }),
   seriesMembers: (args: SeriesMembersArgs): Promise<Array<WorkId>> => call("series_members", { args }),
+  seriesDelete: (args: SeriesMembersArgs): Promise<null> => call("series_delete", { args }),
+  seriesSetCover: (args: SeriesCoverArgs): Promise<null> => call("series_set_cover", { args }),
   seriesRename: (args: SeriesRenameArgs): Promise<SeriesRenameArgs> => call("series_rename", { args }),
   seriesList: (args: SeriesListArgs): Promise<Array<SeriesDto>> => call("series_list", { args }),
   workSetSeries: (args: WorkSetSeriesArgs): Promise<WorkSeriesDto> => call("work_set_series", { args }),

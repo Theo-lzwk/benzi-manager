@@ -303,9 +303,10 @@ function measureFirstRow() {
   );
   return () => {
     const tile = document.querySelector("#work-2 .tile-content")!;
-    vi.spyOn(tile, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 178, 382),
-    );
+    vi.spyOn(
+      tile.querySelector(".cover-image")!,
+      "getBoundingClientRect",
+    ).mockReturnValue(new DOMRect(0, 0, 178, 382));
     act(() => resizeTiles?.());
     expect(
       document.querySelector<HTMLElement>("#work-6")!.style.transform,
@@ -1052,7 +1053,11 @@ test("文字列表虚拟化，列标题排序，搜索防抖后重置滚动", as
     expect(within(table).queryByText("サンプル作品 00001")).toBeNull(),
   );
   expect(within(table).getAllByRole("row").length).toBeLessThan(50);
-  expect(table.querySelector("img")).toBeNull();
+  await waitFor(() =>
+    expect(table.querySelector(".row-book img")?.getAttribute("loading")).toBe(
+      "lazy",
+    ),
+  );
 
   fireEvent.click(within(table).getByRole("button", { name: "页数" }));
   await waitFor(() =>
@@ -1469,8 +1474,13 @@ test("thumb:ready 只重试当前失败的封面并使用事件中的修订号",
   expect(unaffected.src).toMatch(/\/cover\/2\?v=1$/u);
 
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  const listCover = document.querySelector("#work-3 img")!;
+  fireEvent.error(listCover);
   await act(() =>
     emitMockEvent(EVENTS.thumbReady, { items: [{ editionId: 3, rev: "3c" }] }),
+  );
+  expect(document.querySelector<HTMLImageElement>("#work-3 img")?.src).toMatch(
+    /3c$/u,
   );
   fireEvent.click(screen.getByRole("button", { name: "封面墙" }));
   const remounted = screen.getByRole("listbox", { name: "封面墙" });
@@ -1696,9 +1706,10 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
   expect(secondLine()).toBe("translate(0px, 330px)");
   const contents = document.querySelectorAll<HTMLElement>(".tile-content");
   contents.forEach((node, index) => {
-    vi.spyOn(node, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 178, index === 1 ? 350 : 290),
-    );
+    vi.spyOn(
+      node.querySelector(".cover-image")!,
+      "getBoundingClientRect",
+    ).mockReturnValue(new DOMRect(0, 0, 178, index === 1 ? 350 : 290));
   });
   act(() => resizeTiles?.());
   expect(contents[0].parentElement?.style.height).toBe("352px");
@@ -1723,9 +1734,10 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
   await screen.findByText(title);
   expect(secondLine()).toBe("translate(0px, 330px)");
   const restored = document.querySelector("#work-2 .tile-content")!;
-  vi.spyOn(restored, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 178, 350),
-  );
+  vi.spyOn(
+    restored.querySelector(".cover-image")!,
+    "getBoundingClientRect",
+  ).mockReturnValue(new DOMRect(0, 0, 178, 350));
   for (let i = 0; i < 3; i++) {
     act(() => resizeTiles?.());
     expect(secondLine()).toBe("translate(0px, 368px)");

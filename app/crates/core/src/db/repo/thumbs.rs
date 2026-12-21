@@ -81,10 +81,27 @@ pub fn relabel(
 
 /// 在缩略图库读连接上读取封面版本号与编码数据。
 pub fn get(conn: &Connection, edition: EditionId) -> Result<Option<Cover>, DbError> {
+    get_matching_page(conn, edition, None)
+}
+
+/// 读取指定页面的缓存，广告标记改变选页时拒绝旧页面。
+pub fn get_for_page(
+    conn: &Connection,
+    edition: EditionId,
+    page: u32,
+) -> Result<Option<Cover>, DbError> {
+    get_matching_page(conn, edition, Some(page))
+}
+
+fn get_matching_page(
+    conn: &Connection,
+    edition: EditionId,
+    page: Option<u32>,
+) -> Result<Option<Cover>, DbError> {
     Ok(conn
         .query_row(
-            "SELECT rev,bytes FROM covers WHERE edition_id=?1",
-            [edition],
+            "SELECT rev,bytes FROM covers WHERE edition_id=?1 AND (?2 IS NULL OR page_index=?2)",
+            params![edition, page],
             |r| {
                 Ok(Cover {
                     rev: r.get(0)?,

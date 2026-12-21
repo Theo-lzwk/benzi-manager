@@ -85,11 +85,15 @@ test("主页的进度样式不覆盖卡片标题，注音标题共用资料库�
   );
 });
 
-test("虚拟网格的测量内容高度独立于父行高度", () => {
+test("虚拟网格的测量子项保持自然高度，内容容器撑满父行", () => {
   const contentRule = styles.match(/\.tile-content\s*\{[^}]*\}/g)?.join("\n");
-  expect(contentRule).toContain("flex: none");
-  expect(contentRule).toContain("height: max-content");
+  expect(contentRule).toContain("flex: 1");
+  expect(contentRule).toContain("min-height: 0");
   expect(contentRule).not.toMatch(/(?:min-)?height:\s*100%/);
+  expect(styles).toMatch(
+    /\.cover-tile \.cover-image,\s*\.tile-title,\s*\.tile-meta\s*\{[^}]*flex-shrink:\s*0/,
+  );
+  expect(styles).toMatch(/\.tile-meta\s*\{[^}]*margin-top:\s*auto/);
 });
 
 test("重复作品列表与对比栏固定封面尺寸，图片按容器裁剪", () => {

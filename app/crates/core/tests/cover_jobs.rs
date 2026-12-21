@@ -108,7 +108,8 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
     image::codecs::png::PngEncoder::new(&mut pixels)
         .write_image(&[194, 171, 32], 1, 1, image::ColorType::Rgb8)
         .unwrap();
-    fs::write(good.join("1.png"), &pixels).unwrap();
+    fs::write(good.join("1.png"), b"ad").unwrap();
+    fs::write(good.join("2.png"), &pixels).unwrap();
     fs::write(bad.join("1.png"), b"unrecognizable").unwrap();
 
     let db = Arc::new(LibraryDb::open(temp.path().join("db")).unwrap());
@@ -131,6 +132,10 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
         db.read(|conn| editions::get(conn, id)).unwrap().unwrap()
     };
     let good = edition("good");
+    db.write(move|tx|{
+        tx.execute("INSERT INTO page_marks(edition_id,page_index,kind,source,created_at) VALUES(?,0,'ad','auto',1)",[good.id])?;
+        Ok(())
+    }).unwrap();
     let broken = edition("bad");
     let old_rev = cover_rev(
         broken.fingerprint,
@@ -197,6 +202,16 @@ fn cover_job_persists_notifies_requeues_and_suppresses_failed_rev() {
     assert_eq!(id, good.id);
     let cover = cache.read(|c| thumbs::get(c, good.id)).unwrap().unwrap();
     assert_eq!(cover.rev, rev);
+    assert_eq!(
+        cache
+            .read(|c| Ok(c.query_row(
+                "SELECT page_index FROM covers WHERE edition_id=?",
+                [good.id],
+                |r| r.get::<_, i64>(0)
+            )?))
+            .unwrap(),
+        1
+    );
     assert_eq!(ImageMime::detect(&cover.bytes), Some(ImageMime::WebP));
 
     let run = |id| {
