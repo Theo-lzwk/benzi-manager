@@ -94,8 +94,10 @@ export function Choice<T extends string>({
 }
 export function Resource<T>({
   load,
+  fallback,
   children,
 }: {
+  fallback?: ReactNode;
   load: (signal: AbortSignal) => Promise<T>;
   children: (data: T) => ReactNode;
 }) {
@@ -115,20 +117,23 @@ export function Resource<T>({
     );
     return () => request.abort();
   }, [fetchData, retry]);
-  if (!result) return <p role="status">载入中…</p>;
+  if (!result) return fallback ?? <p role="status">载入中…</p>;
   if ("error" in result)
     return (
-      <p role="alert">
-        {result.error}{" "}
-        <button
-          onClick={() => {
-            set(undefined);
-            again(retry + 1);
-          }}
-        >
-          重试
-        </button>
-      </p>
+      <>
+        {fallback}
+        <p role="alert">
+          {result.error}{" "}
+          <button
+            onClick={() => {
+              set(undefined);
+              again(retry + 1);
+            }}
+          >
+            重试
+          </button>
+        </p>
+      </>
     );
   return children(result.data);
 }

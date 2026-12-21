@@ -120,12 +120,14 @@ export function createApi(
 ) {
   let sessionRevision = 0;
   const workWrites = new Map<number, Promise<void>>();
+  const progressWrites = new Map<number, Promise<void>>();
   async function request<T>(
     path: string,
     method = "GET",
     data?: unknown,
     signal?: AbortSignal,
   ): Promise<T> {
+    signal?.throwIfAborted();
     const revision = sessionRevision;
     let res: Response;
     try {
@@ -188,7 +190,11 @@ export function createApi(
     return result;
   }
   // 同一作品的评分与笔记写入按顺序发出，详情重新加载也等待已排队的写入。
-  function afterWorkWrites<T>(id: number, run: () => Promise<T>): Promise<T> {
+  function afterWorkWrites<T>(
+    id: number,
+    run: () => Promise<T>,
+    includeProgress = false,
+  ): Promise<T> {
     const revision = sessionRevision;
     const execute = () => {
       if (revision !== sessionRevision)
@@ -198,6 +204,8 @@ export function createApi(
       return run();
     };
     const pending = workWrites.get(id);
+    const progress = includeProgress && progressWrites.get(id);
+    if (progress) return Promise.all([pending, progress]).then(execute);
     return pending ? pending.then(execute) : execute();
   }
   function writeWork<T>(id: number, field: "rating" | "notes", body: unknown) {
@@ -238,6 +246,23 @@ export function createApi(
         "PATCH",
         { name },
       ),
+    deleteSeries: (id: number) =>
+      request<void>("/library/series/" + id, "DELETE"),
+    setSeriesCover: (id: number, editionId: number | null) =>
+      request<Pick<Series, "seriesId" | "coverEditionId" | "coverRev">>(
+        "/library/series/" + id + "/cover",
+        "PUT",
+        { editionId },
+      ),
+    checkUpdate: (signal?: AbortSignal) =>
+      request<{
+        serverVersion: string;
+        latestVersion: string;
+        hasUpdate: boolean;
+        releaseUrl: string;
+        apkUrl?: string | null;
+        notes?: string | null;
+      }>("/update/check", "GET", undefined, signal),
     assignSeries: (workIds: number[], name: string) =>
       request<{ seriesId: number; name: string; assigned: number }>(
         "/works/series",
@@ -297,8 +322,10 @@ export function createApi(
     glossTexts: (texts: string[]) =>
       request<List<Segment[]>>("/library/gloss", "POST", { texts }),
     getWorkDetail: (id: number, signal?: AbortSignal) =>
-      afterWorkWrites(id, () =>
-        request<Detail>("/works/" + id, "GET", undefined, signal),
+      afterWorkWrites(
+        id,
+        () => request<Detail>("/works/" + id, "GET", undefined, signal),
+        true,
       ),
     setWorkRating: (id: number, rating: number | null) =>
       writeWork<Pick<Book, "workId" | "rating">>(id, "rating", { rating }),
@@ -326,12 +353,31 @@ export function createApi(
         clientUpdatedAt?: number;
         force?: boolean;
       },
-    ) =>
-      request<Progress & { applied: boolean }>(
+      workId?: number,
+    ) => {
+      const result = request<Progress & { applied: boolean }>(
         edition(id) + "/progress",
         "PUT",
         body,
-      ),
+      );
+      if (workId !== undefined) {
+        // 多次进度请求可并发发出，退出阅读器后的详情读取等待这些写入结束。
+        const settled = result.then(
+          () => {},
+          () => {},
+        );
+        const previous = progressWrites.get(workId);
+        const pending = previous
+          ? Promise.all([previous, settled]).then(() => {})
+          : settled;
+        progressWrites.set(workId, pending);
+        void pending.then(() => {
+          if (progressWrites.get(workId) === pending)
+            progressWrites.delete(workId);
+        });
+      }
+      return result;
+    },
     comicAddFavorite: (id: number, page: number) =>
       request<
         Favorite & { workId: number; editionId: number; createdAt: number }

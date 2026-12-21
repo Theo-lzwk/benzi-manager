@@ -1,7 +1,8 @@
 import { useRef, useEffect, useState } from "react";
 import { Search, Resource, useMobile, useBackLayer, Title } from "./shared";
 import { FavoritesView } from "./FavoritesView";
-import { IconButton, Glyph } from "./Icon";
+import { useColumns } from "./useColumns";
+import { IconButton } from "./Icon";
 import type { Api, Card, Series } from "./api";
 
 // 作品列表没有卷号，按批读取详情，全部分页归并后再排序。
@@ -97,6 +98,8 @@ export function CollectionsView({
   change: (i: number) => void;
 }) {
   const { api, identity } = useMobile();
+  const columns = useColumns(true);
+  const [action, manage] = useState<"delete" | "cover">();
   const [query, setQuery] = useState("");
   const [editing, edit] = useState<Series>();
   const [busy, setBusy] = useState(false);
@@ -111,14 +114,23 @@ export function CollectionsView({
 
   useBackLayer(
     "library",
-    editing
+    action
       ? () => {
-          if (!busy) edit(undefined);
+          if (!busy) manage(undefined);
         }
-      : selected
-        ? () => select()
-        : undefined,
+      : editing
+        ? () => {
+            if (!busy) edit(undefined);
+          }
+        : selected
+          ? () => select()
+          : undefined,
   );
+  function leaveSeries() {
+    if (busy) return;
+    if (action) manage(undefined);
+    else select();
+  }
   const rename = (s: Series) =>
     identity?.role === "admin" && (
       <IconButton
@@ -170,26 +182,101 @@ export function CollectionsView({
         </div>
       </form>
     );
+  async function apply(editionId: number | null = null) {
+    if (!selected || busy) return;
+    setBusy(true);
+    try {
+      if (action === "delete") {
+        await api.deleteSeries(selected.seriesId);
+        if (mounted.current) select();
+      } else {
+        const cover = await api.setSeriesCover(selected.seriesId, editionId);
+        if (mounted.current) select({ ...selected, ...cover });
+      }
+      if (mounted.current) manage(undefined);
+    } catch (e) {
+      if (mounted.current) report(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
   if (selected)
     return (
       <>
         <div className="line seriesTitle">
-          <IconButton icon="返回" label="返回系列" onClick={() => select()} />
+          <IconButton
+            icon="返回"
+            label="返回系列"
+            disabled={busy}
+            onClick={leaveSeries}
+          />
           <h2>{selected.name}</h2>
-          {rename(selected)}
+          {!action && rename(selected)}
+          {!action && identity?.role === "admin" && (
+            <>
+              <IconButton
+                icon="更换封面"
+                disabled={busy}
+                onClick={() => {
+                  report("");
+                  manage("cover");
+                }}
+              />
+              <IconButton
+                icon="删除系列"
+                disabled={busy}
+                onClick={() => {
+                  report("");
+                  manage("delete");
+                }}
+              />
+            </>
+          )}
         </div>
+        {action && (
+          <div className="options">
+            {error && <p role="alert">{error}</p>}
+            {action === "delete" ? (
+              <>
+                解散此系列？作品和文件将保留。
+                <button disabled={busy} onClick={() => void apply()}>
+                  确认删除系列
+                </button>
+              </>
+            ) : (
+              <>
+                选择作品作为系列封面
+                <button disabled={busy} onClick={() => void apply()}>
+                  恢复默认封面
+                </button>
+              </>
+            )}
+            <button disabled={busy} onClick={() => manage(undefined)}>
+              取消
+            </button>
+          </div>
+        )}
         <Resource
           key={selected.seriesId}
           load={(signal) => volumes(api, selected.seriesId, signal)}
         >
           {(books) => (
-            <div className="wall">
+            <div className="wall" {...columns}>
               {!books.length && "暂无作品"}
               {books.map((w) => (
                 <button
                   className="card"
                   key={w.workId}
-                  onClick={() => detail(w.workId)}
+                  disabled={
+                    busy ||
+                    action === "delete" ||
+                    (action === "cover" && (!w.available || w.kind !== "comic"))
+                  }
+                  onClick={() =>
+                    action === "cover"
+                      ? void apply(w.editionId)
+                      : detail(w.workId)
+                  }
                 >
                   <div className="cover">
                     {w.available && w.kind === "comic" ? (
@@ -214,29 +301,38 @@ export function CollectionsView({
   return (
     <>
       <div className="segments favorites">
-        {["单页书签", "系列", "合集"].map((name, i) => (
+        {["合集", "系列", "单页书签"].map((name, i) => (
           <button
             key={name}
             aria-pressed={segment === i}
             onClick={() => change(i)}
           >
-            {i === 0 && <Glyph icon="收藏" active={segment === 0} />}
             {name}
           </button>
         ))}
       </div>
-      {segment === 0 ? (
+      {segment === 2 ? (
         <FavoritesView />
       ) : segment === 1 ? (
         <>
           <Search label="搜索系列" apply={setQuery} initial={query} />
           <Resource key={query} load={() => api.listSeries(query)}>
             {({ items }) => (
-              <section className="wall series">
+              <section className="wall series" {...columns}>
                 {items.length
                   ? items.map((s) => (
                       <div key={s.seriesId}>
-                        <button className="card" onClick={() => select(s)}>
+                        <button
+                          className="card"
+                          onContextMenu={(e) => {
+                            if (identity?.role === "admin") {
+                              e.preventDefault();
+                              report("");
+                              edit(s);
+                            }
+                          }}
+                          onClick={() => select(s)}
+                        >
                           <SeriesCover series={s} />
                           {s.name}
                         </button>

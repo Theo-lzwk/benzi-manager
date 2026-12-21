@@ -7,7 +7,12 @@ import {
   useBackLayer,
   themes,
 } from "./shared";
-import { isNativeAndroid, openServerManager } from "./native";
+import {
+  appVersion,
+  openRelease,
+  isNativeAndroid,
+  openServerManager,
+} from "./native";
 import { IconButton } from "./Icon";
 const directions = { rtl: "从右到左（日漫）", ltr: "从左到右" };
 const labels = {
@@ -52,6 +57,7 @@ const groups: { section: string; name: string; keys: Key[] }[] = [
     keys: ["layoutMode", "coverAlone", "fillHeight"],
   },
   { section: "阅读设置", name: "画质与传输", keys: ["quality"] },
+  { section: "系统与连接", name: "版本与更新", keys: [] },
   { section: "系统与连接", name: "服务器与账号", keys: [] },
 ];
 export function ReaderOptions({
@@ -145,6 +151,28 @@ export function MobileSettingsView({
   close: () => void;
   version: string;
 }) {
+  const { api } = useMobile();
+  const signedIn = !!logout;
+  const [result, setResult] =
+    useState<Awaited<ReturnType<typeof api.checkUpdate>>>();
+  const [failed, fail] = useState(false);
+  const [downloadFailed, failDownload] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!signedIn) return;
+    const controller = new AbortController();
+    api.checkUpdate(controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setResult(data);
+      },
+      () => {
+        if (!controller.signal.aborted) fail(true);
+      },
+    );
+    return () => controller.abort();
+  }, [api, attempt, signedIn]);
+  const current = appVersion();
+  const download = result?.apkUrl || result?.releaseUrl;
   const [closing, leave] = useState(false);
   function close() {
     leave(true);
@@ -174,8 +202,12 @@ export function MobileSettingsView({
   const q = query.trim().toLowerCase();
   const matches = groups.flatMap((g) => {
     const summary =
-      g.keys.map((k) => labels[k]).join(" · ") ||
-      name + " · 切换服务器" + (logout ? " · 退出登录" : "");
+      g.name === "版本与更新"
+        ? result?.hasUpdate
+          ? "发现新版本 " + result.latestVersion
+          : "检查 GitHub 更新"
+        : g.keys.map((k) => labels[k]).join(" · ") ||
+          name + " · 切换服务器" + (logout ? " · 退出登录" : "");
     const all = [g.name, g.section, ...(g.keys.length ? [] : [summary])]
       .join("")
       .toLowerCase()
@@ -209,7 +241,12 @@ export function MobileSettingsView({
       <div className="sheet" data-detail={!!selected}>
         <div className="categories">
           <div className="line">
-            <IconButton icon="关闭" label="关闭设置" onClick={close} />
+            <IconButton
+              icon={wide ? "关闭" : "返回"}
+              label="关闭设置"
+              onClick={close}
+            />
+            {!wide && <h2>设置</h2>}
             <input
               type="search"
               aria-label="搜索设置"
@@ -236,7 +273,9 @@ export function MobileSettingsView({
             ))}
             {!active && <p>没有匹配的设置</p>}
           </div>
-          <small>{version}</small>
+          <small>
+            {result?.serverVersion ? "服务端 " + result.serverVersion : version}
+          </small>
         </div>
         {active && (
           <section key={active.name + q} className="settingsBody">
@@ -248,7 +287,58 @@ export function MobileSettingsView({
               />
               <h2>{active.name}</h2>
             </div>
-            {active.keys.length ? (
+            {active.name === "版本与更新" ? (
+              <div className="options">
+                <strong>
+                  {current ? "手机 App " + current : "移动网页版"}
+                </strong>
+                <span>
+                  {result?.serverVersion
+                    ? "服务端 " + result.serverVersion
+                    : version}
+                </span>
+                {!logout ? (
+                  "登录后检查更新"
+                ) : failed ? (
+                  "检查更新失败"
+                ) : !result ? (
+                  "正在检查更新…"
+                ) : result.hasUpdate ? (
+                  <>
+                    <strong>最新版本 {result.latestVersion}</strong>
+                    <p className="releaseNotes">{result.notes}</p>
+                    {download && (
+                      <button
+                        className="primary"
+                        onClick={() => failDownload(!openRelease(download))}
+                      >
+                        下载更新
+                      </button>
+                    )}
+                    {downloadFailed && (
+                      <p role="alert">
+                        无法打开下载链接，请检查 App 版本或更新地址
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  "已是最新版本"
+                )}
+                {logout && (
+                  <button
+                    disabled={!result && !failed}
+                    onClick={() => {
+                      fail(false);
+                      failDownload(false);
+                      setResult(undefined);
+                      retry((n) => n + 1);
+                    }}
+                  >
+                    重新检查
+                  </button>
+                )}
+              </div>
+            ) : active.keys.length ? (
               <ReaderOptions items={active.keys} />
             ) : (
               <div className="options">

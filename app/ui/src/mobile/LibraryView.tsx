@@ -2,6 +2,8 @@ import { flushSync } from "react-dom";
 import { usePosture } from "./posture";
 import { cleanWorkTitle } from "../components/cleanTitle";
 import { IconButton, Glyph } from "./Icon";
+import type { Detail } from "./api";
+import { readPreference, remember, useColumns } from "./useColumns";
 import { useRef, useState, useEffect } from "react";
 import {
   Search,
@@ -33,8 +35,10 @@ const kinds = {
 };
 function Drawer({
   value,
+  closing,
   done,
 }: {
+  closing: boolean;
   value: Filters;
   done: (f?: Filters) => void;
 }) {
@@ -80,6 +84,8 @@ function Drawer({
     <dialog
       ref={dialog}
       aria-label="筛选"
+      data-closing={closing}
+      inert={closing}
       className="shade scrim shelfDialog"
       onCancel={(e) => {
         e.preventDefault();
@@ -222,18 +228,32 @@ function Drawer({
 }
 export function LibraryView({
   initial,
+  hidden,
   clear,
   detail,
 }: {
+  hidden?: boolean;
   initial: Filters & { label?: string };
   clear: () => void;
-  detail: (id: number) => void;
+  detail: (id: number, card: Card, sync: (work: Detail) => void) => void;
 }) {
   const { label, ...params } = initial;
   const [filters, set] = useState<Filters>(params);
   const [q, search] = useState("");
   const [searchKey, resetSearch] = useState(0);
   const [drawer, show] = useState(false);
+  const [closing, leave] = useState(false);
+  function closeDrawer() {
+    leave(true);
+  }
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => {
+      show(false);
+      leave(false);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
   const compact = usePosture() === "outer-portrait";
   const [searching, overlay] = useState(false);
   const [sorting, menu] = useState(false);
@@ -246,18 +266,22 @@ export function LibraryView({
   }
   useBackLayer(
     "drawer",
-    drawer
-      ? () => show(false)
-      : sorting
-        ? () => menu(false)
-        : searching
-          ? closeSearch
-          : undefined,
+    hidden
+      ? undefined
+      : drawer
+        ? closeDrawer
+        : sorting
+          ? () => menu(false)
+          : searching
+            ? closeSearch
+            : undefined,
   );
   const [seed] = useState(() => Math.floor(Math.random() * 10000000));
   const { identity } = useMobile();
   const [list, layout] = useState(false);
-  const [clean, simplify] = useState(false);
+  const [clean, simplify] = useState(
+    () => readPreference("mobile.clean") === "true",
+  );
   const [multi, select] = useState(false);
   const [revision, refresh] = useState(0);
   const [message, notify] = useState("");
@@ -286,11 +310,21 @@ export function LibraryView({
   return (
     <>
       <div ref={surface} className={searching ? "searchLayer" : "shelfSurface"}>
+        {!searching && (
+          <h1>书架 {total != null && <small>共 {total} 本</small>}</h1>
+        )}
         <div className="line tools">
           {searching ? (
             <IconButton icon="返回" label="关闭搜索" onClick={closeSearch} />
           ) : (
-            <h1>书架 {total != null && <small>共 {total} 本</small>}</h1>
+            <IconButton
+              icon="净化标题"
+              aria-pressed={clean}
+              onClick={() => {
+                simplify(!clean);
+                remember("mobile.clean", String(!clean));
+              }}
+            />
           )}
           {compact && !searching ? (
             <IconButton
@@ -310,11 +344,6 @@ export function LibraryView({
           )}
           {!searching && (
             <div className="actions">
-              <IconButton
-                icon="净化标题"
-                aria-pressed={clean}
-                onClick={() => simplify(!clean)}
-              />
               <div className="sort">
                 <button
                   aria-label="排序"
@@ -375,16 +404,19 @@ export function LibraryView({
         {message && <p>{message}</p>}
         {drawer && (
           <Drawer
+            closing={closing}
             value={{ ...filters, q }}
             done={(f) => {
               if (f) set({ ...f, q: undefined });
-              show(false);
+              closeDrawer();
             }}
           />
         )}
 
         <Shelf
-          key={JSON.stringify([request, revision])}
+          key={JSON.stringify(request)}
+          hidden={hidden}
+          revision={revision}
           request={request}
           reportTotal={count}
           list={list}
@@ -403,6 +435,8 @@ export function LibraryView({
   );
 }
 function Shelf({
+  hidden,
+  revision,
   reportTotal,
   request,
   list,
@@ -412,16 +446,19 @@ function Shelf({
   detail,
   reload,
 }: {
+  hidden?: boolean;
+  revision: number;
   reportTotal: (total: number) => void;
   request: Filters;
   list: boolean;
   clean: boolean;
   multi: boolean;
   select: (v: boolean) => void;
-  detail: (id: number) => void;
+  detail: (id: number, card: Card, sync: (work: Detail) => void) => void;
   reload: (msg: string) => void;
 }) {
   const { api, identity } = useMobile();
+  const columns = useColumns();
   const [query] = useState(request);
   const [books, append] = useState<Card[]>([]);
   const [total, count] = useState<number>();
@@ -433,12 +470,40 @@ function Shelf({
   const [chosen, choose] = useState<Card[]>([]);
   const admin = identity?.role === "admin";
   if (!multi && chosen.length) choose([]);
+  const synced = useRef(revision);
+  const refreshFrom = useRef(0);
   useEffect(() => {
-    let active = true;
-    api.listWorks({ ...query, offset }).then(
+    const controller = new AbortController();
+    const { signal } = controller;
+    const replace = synced.current !== revision;
+    const start = replace ? refreshFrom.current : offset;
+    // 保留现有封面和滚动高度，从首个受影响的分页开始更新。
+    async function load() {
+      if (!replace) return api.listWorks({ ...query, offset }, signal);
+      const items: Card[] = [];
+      let total: number;
+      do {
+        const page = await api.listWorks(
+          { ...query, offset: start + items.length },
+          signal,
+        );
+        total = page.total;
+        items.push(...page.items);
+        if (!page.items.length) break;
+      } while (
+        !signal.aborted &&
+        start + items.length <= offset &&
+        start + items.length < total
+      );
+      return { items, total };
+    }
+    load().then(
       (data) => {
-        if (!active) return;
+        if (signal.aborted) return;
+        synced.current = revision;
+        report("");
         append((prev) => {
+          if (replace) prev = prev.slice(0, start);
           const known = new Set(prev.map((w) => w.workId));
           return [
             ...prev,
@@ -449,24 +514,23 @@ function Shelf({
             }),
           ];
         });
-        setReceived(offset + data.items.length);
+        setReceived(start + data.items.length);
         reportTotal(data.total);
-        count(data.items.length ? data.total : offset);
+        count(data.items.length ? data.total : start);
       },
       (e) => {
-        if (active) report(e instanceof Error ? e.message : "加载失败");
+        if (!signal.aborted)
+          report(e instanceof Error ? e.message : "加载失败");
       },
     );
-    return () => {
-      active = false;
-    };
-  }, [api, query, offset, retry, reportTotal]);
+    return () => controller.abort();
+  }, [api, query, offset, retry, reportTotal, revision]);
   const loading = total === undefined || (offset >= received && offset < total);
   const done = total !== undefined && received >= total;
   useEffect(() => {
     const node = end.current,
       root = node?.closest(".searchLayer, main");
-    if (!node || done || loading || error) return;
+    if (!node || hidden || done || loading || error) return;
     let active = true;
     const more = () => {
       if (active) next(received);
@@ -494,7 +558,7 @@ function Shelf({
       root?.removeEventListener("scroll", check);
       window.removeEventListener("resize", check);
     };
-  }, [received, loading, done, error, list, clean]);
+  }, [received, loading, done, error, list, clean, hidden]);
   const timer = useRef<number | undefined>(undefined);
   const held = useRef(false);
   const press = useRef({ x: 0, y: 0 });
@@ -509,7 +573,16 @@ function Shelf({
   }
   return (
     <>
-      <div className={list ? "rows" : "wall"}>
+      <div
+        className={list ? "rows" : "wall"}
+        {...(!list ? columns : {})}
+        onTouchStartCapture={(e) => {
+          if (e.touches.length > 1) {
+            cancel();
+            held.current = true;
+          }
+        }}
+      >
         {books.map((w) => (
           <button
             className="card"
@@ -547,7 +620,25 @@ function Shelf({
                 return;
               }
               if (multi) toggle(w);
-              else detail(w.workId);
+              else
+                detail(w.workId, w, (work) => {
+                  const edition = work.editions.find(
+                    (v) => v.id === w.editionId,
+                  );
+                  append((prev) =>
+                    prev.map((book) =>
+                      book.workId === work.workId
+                        ? {
+                            ...book,
+                            ...edition,
+                            rating: work.rating,
+                            tags: work.tags,
+                            title: work.title,
+                          }
+                        : book,
+                    ),
+                  );
+                });
             }}
           >
             <div className="cover">
@@ -581,17 +672,16 @@ function Shelf({
               <Title text={clean ? cleanWorkTitle(w.title) : w.title} />
               {list && (
                 <small>
-                  {w.pageCount} 页 ·{" "}
-                  {w.progress
-                    ? "读至 " + (w.progress.page + 1) + " 页"
-                    : "未读"}{" "}
-                  · {w.rating == null ? "未评分" : w.rating / 2 + " 分"}
+                  {w.pageCount} 页{" "}
+                  {w.progress && "· 读至 " + (w.progress.page + 1) + " 页"}{" "}
+                  <Heart fill={w.rating == null ? 0 : 1} />{" "}
+                  {w.rating != null && w.rating / 2}
                 </small>
               )}
             </div>
-            {multi && chosen.includes(w) && (
+            {multi && (
               <span className="tick">
-                <Glyph icon="勾选" />
+                {chosen.includes(w) && <Glyph icon="勾选" />}
               </span>
             )}
           </button>
@@ -614,7 +704,16 @@ function Shelf({
         )}
       </p>
       {multi && admin && (
-        <Batch chosen={chosen} cancel={() => select(false)} reload={reload} />
+        <Batch
+          chosen={chosen}
+          cancel={() => select(false)}
+          reload={(msg) => {
+            const first = books.findIndex((w) => chosen.includes(w));
+            const size = query.limit ?? 40;
+            refreshFrom.current = Math.floor(Math.max(0, first) / size) * size;
+            reload(msg);
+          }}
+        />
       )}
     </>
   );
@@ -681,19 +780,25 @@ function Batch({
     <>
       <div className="batch line">
         <strong>{ids.length}</strong>
-        {["归入系列", "移入回收站"].map((a, i) => (
-          <button
-            key={a}
-            disabled={!ids.length || ids.length > (i ? 100 : 200)}
-            onClick={() => {
-              set(a);
-              edit(commonTitle(chosen));
-            }}
-          >
-            {a}
+        <div className="batchActions">
+          {["归入系列", "移入回收站"].map((a, i) => (
+            <button
+              key={a}
+              disabled={!ids.length || ids.length > (i ? 100 : 200)}
+              onClick={() => {
+                set(a);
+                edit(commonTitle(chosen));
+              }}
+            >
+              <Glyph icon={i ? "清空" : "归入系列"} />
+              {a}
+            </button>
+          ))}
+          <button onClick={cancel}>
+            <Glyph icon="关闭" />
+            取消
           </button>
-        ))}
-        <button onClick={cancel}>取消</button>
+        </div>
       </div>
       {action && (
         <dialog

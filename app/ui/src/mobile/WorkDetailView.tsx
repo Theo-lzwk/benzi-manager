@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
-import { useState, useRef } from "react";
-import type { Detail } from "./api";
+import { useEffect, useState, useRef } from "react";
+import type { Card, Detail } from "./api";
 import { Title, Resource, useMobile } from "./shared";
 import { Rating } from "../components/Rating";
 import { IconButton } from "./Icon";
@@ -8,6 +8,8 @@ import { groupTags } from "./tags";
 import { cleanWorkTitle } from "../components/cleanTitle";
 type Props = {
   id: number;
+  card?: Card;
+  sync?: (work: Detail) => void;
   back: () => void;
   series?: (id: number, name: string) => void;
   tag: (t: Detail["tags"][number]) => void;
@@ -17,9 +19,42 @@ export function WorkDetailView(props: Props) {
   return (
     <>
       <IconButton icon="返回" label="返回书架" onClick={props.back} />
-      <Resource load={() => api.getWorkDetail(props.id)}>
+      <Resource
+        load={(signal) => api.getWorkDetail(props.id, signal)}
+        fallback={
+          props.card && (
+            <Details
+              previewing
+              work={{
+                ...props.card,
+                notes: null,
+                notesUpdatedAt: null,
+                ratingSource: null,
+                acquiredAt: null,
+                series: [],
+                editions: [
+                  {
+                    ...props.card,
+                    id: props.card.editionId,
+                    name: "",
+                    sizeBytes: 0,
+                    unavailableReason: null,
+                  },
+                ],
+              }}
+              tag={props.tag}
+              series={props.series}
+            />
+          )
+        }
+      >
         {(work) => (
-          <Details work={work} tag={props.tag} series={props.series} />
+          <Details
+            sync={props.sync}
+            work={work}
+            tag={props.tag}
+            series={props.series}
+          />
         )}
       </Resource>
     </>
@@ -27,25 +62,37 @@ export function WorkDetailView(props: Props) {
 }
 function Details({
   work: w,
+  previewing,
+  sync,
   tag,
   series,
 }: {
   work: Detail;
+  sync?: Props["sync"];
+  previewing?: boolean;
   series: Props["series"];
   tag: Props["tag"];
 }) {
   const { api, open } = useMobile();
-  const [version, select] = useState(
-    w.editions.find((v) => v.available) ?? w.editions[0],
-  );
-  const [rating, rate] = useState(w.rating);
+  const [versionId, select] = useState<number>();
+  const version =
+    w.editions.find((v) => v.id === versionId) ??
+    w.editions.find((v) => v.available) ??
+    w.editions[0];
+  const [editedRating, rate] = useState<number | null>();
+  const rating = editedRating === undefined ? w.rating : editedRating;
   const [saving, setSaving] = useState(false);
   const [error, report] = useState("");
-  const [notes, edit] = useState(w.notes ?? "");
+  const [editedNotes, edit] = useState<string>();
+  const notes = editedNotes ?? w.notes ?? "";
   const [status, show] = useState("");
   const draft = useRef(w.notes ?? "");
   const queued = useRef<string | null>(notes);
   const pending = useRef<Promise<unknown> | null>(null);
+  useEffect(() => {
+    draft.current = queued.current = w.notes ?? "";
+    sync?.(w);
+  }, [w, sync]);
   function save(value: string) {
     if (value === queued.current) {
       if (!pending.current) show("已保存");
@@ -73,10 +120,12 @@ function Details({
     setSaving(true);
     report("");
     try {
-      rate(
-        (await api.setWorkRating(w.workId, score === null ? null : score * 2))
-          .rating,
+      const result = await api.setWorkRating(
+        w.workId,
+        score === null ? null : score * 2,
       );
+      rate(result.rating);
+      sync?.({ ...w, rating: result.rating });
     } catch {
       report("评分失败，请重试");
     } finally {
@@ -113,13 +162,13 @@ function Details({
           <div className="scores">
             <Rating
               value={rating === null ? null : rating / 2}
-              disabled={saving}
+              disabled={previewing || saving}
               onChange={saveRating}
             />
             <IconButton
               icon="清除"
               label="清除评分"
-              disabled={saving || rating === null}
+              disabled={previewing || saving || rating === null}
               onClick={() => saveRating(null)}
             />
           </div>
@@ -131,7 +180,7 @@ function Details({
                 aria-label="切换版本"
                 value={version.id}
                 onChange={(e) =>
-                  select(w.editions[e.currentTarget.selectedIndex])
+                  select(w.editions[e.currentTarget.selectedIndex].id)
                 }
               >
                 {w.editions.map((v) => (
@@ -197,6 +246,7 @@ function Details({
             </section>
           )}
           <button
+            disabled={previewing}
             className="thought"
             aria-expanded={writing}
             onClick={() => {
@@ -249,7 +299,8 @@ function Details({
               {progress ? `继续 · 第 ${progress.page + 1} 页` : "开始阅读"}
             </button>
           </div>
-          {version?.available &&
+          {!previewing &&
+            version?.available &&
             w.kind === "comic" &&
             version.pageCount > 0 && (
               <Preview key={version.id} workId={w.workId} version={version} />

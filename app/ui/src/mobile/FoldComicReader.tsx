@@ -78,7 +78,7 @@ function useProgress(api: Api, comic: Comic, page: number) {
     const send = () => {
       if (pending.current !== send) return;
       pending.current = undefined;
-      api.comicSetProgress(comic.editionId, body).then(
+      api.comicSetProgress(comic.editionId, body, comic.workId).then(
         (result) => {
           if (latest.current === send)
             warn(result.applied ? "" : "电脑端进度更新，未覆盖");

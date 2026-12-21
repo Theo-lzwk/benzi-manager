@@ -14,6 +14,32 @@ function native<T>(fn: (bridge: BenziNativeBridge) => T) {
     /* 原生接口未就绪时按浏览器处理 */
   }
 }
+export const appVersion = () => native((b) => b.device.getAppInfo().appVersion);
+export function openRelease(url: string) {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  if (
+    target.origin !== "https://github.com" ||
+    target.username ||
+    target.password ||
+    !target.pathname.startsWith("/Theo-lzwk/benzi-manager/releases/")
+  )
+    return false;
+  if (isNativeAndroid())
+    return (
+      native((b) => {
+        if (!b.app) return false;
+        b.app.openReleaseUrl(target.href);
+        return true;
+      }) ?? false
+    );
+  window.open(target.href, "_blank", "noopener,noreferrer");
+  return true;
+}
 export const isNativeAndroid = () => native(() => true) ?? false;
 export const setImmersive = (value: boolean) =>
   native((b) => b.display.setImmersive(value));
@@ -97,6 +123,7 @@ export function subscribeVolumeKey(cb: (direction: "up" | "down") => void) {
 export interface BenziNativeBridge {
   readonly apiVersion: 1;
   readonly platform: "android";
+  app?: { openReleaseUrl(url: string): void };
   device: {
     getFoldState(): FoldState;
     getAppInfo(): {
