@@ -29,6 +29,7 @@ export const switches = {
   gloss: "片假名注音",
 };
 export const defaults = {
+  background: "white" as "white" | "black",
   quality: "medium" as Quality,
   layoutMode: "auto" as keyof typeof layouts,
   rtl: true,
@@ -95,7 +96,7 @@ export function Resource<T>({
   load,
   children,
 }: {
-  load: () => Promise<T>;
+  load: (signal: AbortSignal) => Promise<T>;
   children: (data: T) => ReactNode;
 }) {
   // 调用方通过 key 标识请求参数，避免父层主题或阅读设置变化时重复建会话。
@@ -103,18 +104,16 @@ export function Resource<T>({
   const [result, set] = useState<{ data: T } | { error: string }>();
   const [retry, again] = useState(0);
   useEffect(() => {
-    let active = true;
-    fetchData().then(
+    const request = new AbortController();
+    fetchData(request.signal).then(
       (data) => {
-        if (active) set({ data });
+        if (!request.signal.aborted) set({ data });
       },
       (e) => {
-        if (active) set({ error: e.message });
+        if (!request.signal.aborted) set({ error: e.message });
       },
     );
-    return () => {
-      active = false;
-    };
+    return () => request.abort();
   }, [fetchData, retry]);
   if (!result) return <p role="status">载入中…</p>;
   if ("error" in result)
@@ -232,13 +231,15 @@ export function useBackLayer(layer: BackLayer, close?: () => void) {
 }
 
 export function Search({
+  initial = "",
   apply,
   label,
 }: {
+  initial?: string;
   apply: (q: string) => void;
   label: string;
 }) {
-  const [text, set] = useState("");
+  const [text, set] = useState(initial);
   useEffect(() => {
     const timer = setTimeout(() => apply(text.trim()), 300);
     return () => clearTimeout(timer);

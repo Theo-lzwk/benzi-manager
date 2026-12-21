@@ -22,12 +22,14 @@ import { MobileSettingsView, SwitchServer } from "./MobileSettingsView";
 import { LibraryView } from "./LibraryView";
 import { CollectionsView } from "./CollectionsView";
 import { HistoryView } from "./HistoryView";
-import { FavoritesView } from "./FavoritesView";
+import { MineView } from "./MineView";
+import { usePosture } from "./posture";
+import type { Series } from "./api";
 import { WorkDetailView } from "./WorkDetailView";
 
 import { Glyph, IconButton } from "./Icon";
 import { version } from "../../package.json";
-const tabs = ["书架", "合集", "历史", "收藏"] as const;
+const tabs = ["书架", "收藏", "历史", "我的"] as const;
 export function MobileShell({
   tab,
   select,
@@ -45,55 +47,67 @@ export function MobileShell({
   detail?: boolean;
   cycle?: () => void;
 }) {
+  const posture = usePosture();
   return (
-    <div className="shell">
+    <div className="shell" data-posture={posture}>
       <main
         onScrollCapture={(e) => {
           if (detail) {
             const main = e.currentTarget;
-            main.dataset.raised = String(
-              [main, ...main.querySelectorAll(".detail > div")].some(
-                (el) => el.scrollTop > 2,
+            const top = Math.max(
+              main.scrollTop,
+              ...Array.from(
+                main.querySelectorAll(".detail > div"),
+                (el) => el.scrollTop,
               ),
             );
+            main.style.setProperty("--raised", String(Math.min(1, top / 120)));
           }
         }}
         key={detail ? "detail" : tab}
         className={detail ? "workPage" : undefined}
       >
-        {!detail && <h1>{tabs[tab]}</h1>}
+        {!detail && tab !== 0 && <h1>{tabs[tab]}</h1>}
         {children}
       </main>
       <MiniPlayerSlot />
       <nav>
         <div className="destinations">
-          {tabs.map((name, i) => (
+          {tabs.map((name, i) =>
+            i === 2 && posture === "outer-portrait" ? null : (
+              <button
+                key={name}
+                className="destination"
+                aria-label={name}
+                aria-current={tab === i ? "page" : undefined}
+                onClick={() => select(i)}
+              >
+                <Glyph icon={name} active={tab === i} />
+                {name}
+              </button>
+            ),
+          )}
+        </div>
+        {posture.startsWith("inner") && (
+          <div className="utilities">
             <IconButton
-              key={name}
-              icon={name}
-              aria-current={tab === i ? "page" : undefined}
-              onClick={() => select(i)}
+              icon={theme}
+              label={"切换主题 · " + themes[theme]}
+              onClick={cycle}
             />
-          ))}
-        </div>
-        <div className="utilities">
-          <IconButton
-            icon={theme}
-            label={"切换主题 · " + themes[theme]}
-            onClick={cycle}
-          />
-          <IconButton icon="设置" onClick={() => select(4)} />
-          <span
-            role="status"
-            className="connection"
-            data-state={status}
-            aria-label={
-              { 连接: "已连接", 离线: "未连接", 异常: "连接异常" }[status]
-            }
-          >
-            <Glyph icon={status} />
-          </span>
-        </div>
+            <IconButton icon="设置" onClick={() => select(4)} />
+            <span
+              role="status"
+              className="connection"
+              data-state={status}
+              aria-label={
+                { 连接: "已连接", 离线: "未连接", 异常: "连接异常" }[status]
+              }
+            >
+              <Glyph icon={status} />
+            </span>
+          </div>
+        )}
       </nav>
     </div>
   );
@@ -161,9 +175,10 @@ export default function App() {
     };
   }, []);
   const [logged, setLogged] = useState<boolean>();
+  const [series, setSeries] = useState<Series>();
+  const [segment, setSegment] = useState(0);
   const [tab, setTab] = useState(0);
   const [filter, filterBy] = useState<{
-    seriesId?: number;
     collectionId?: number;
     includeTags?: number[];
     label?: string;
@@ -184,6 +199,8 @@ export default function App() {
     setLogged(false);
     setDetail(undefined);
     open(undefined);
+    setSeries(undefined);
+    setSegment(0);
     setTab(0);
     filterBy({});
   }
@@ -286,6 +303,12 @@ export default function App() {
       } else if (backLayers.has("drawer")) backLayers.get("drawer")?.();
       else if (detail !== undefined) setDetail(undefined);
       else if (backLayers.has("library")) backLayers.get("library")?.();
+      else if (
+        tab === 2 &&
+        window.innerWidth < 600 &&
+        window.innerWidth <= window.innerHeight
+      )
+        select(3);
       else if (tab !== 0 || filter.label) select(0);
       else return false;
       return true;
@@ -301,9 +324,23 @@ export default function App() {
     };
   });
   function chooseSeries(seriesId: number, label: string) {
-    select(0);
-    filterBy({ seriesId, label });
+    select(1);
+    setSegment(1);
+    setSeries({ seriesId, name: label, workCount: 0 });
   }
+  function logout() {
+    return api.logout().then(reset, (e) => {
+      setPanel(false);
+      report(e.message);
+    });
+  }
+  const status = !online
+    ? "离线"
+    : !reachable || error || seconds
+      ? "异常"
+      : logged
+        ? "连接"
+        : "离线";
   function select(n: number) {
     if (n === 4) {
       setPanel(true);
@@ -311,6 +348,8 @@ export default function App() {
     }
     setDetail(undefined);
     filterBy({});
+    setSeries(undefined);
+    setSegment(0);
     setTab(n);
   }
   return (
@@ -319,160 +358,166 @@ export default function App() {
         value={{ identity, api, settings, update, open, backLayers }}
       >
         <MediaPlayerProvider>
-          <MobileShell
-            theme={settings.theme}
-            cycle={() =>
-              update({
-                theme: (
-                  { system: "light", light: "dark", dark: "system" } as const
-                )[settings.theme],
-              })
-            }
-            detail={online && detail !== undefined}
-            status={
-              !online || !reachable || error || seconds
-                ? "异常"
-                : logged
-                  ? "连接"
-                  : "离线"
-            }
-            tab={online ? tab : 0}
-            select={(n) => {
-              if ((logged && online) || n === 4) select(n);
-            }}
-          >
-            {logged === undefined ? (
-              <p>正在连接…</p>
-            ) : !logged || !online ? (
-              <form
-                className="login options"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (busy || Date.now() < lockedUntil) return;
-                  const address = String(
-                    new FormData(e.currentTarget).get("address"),
-                  ).trim();
-                  if (address) {
-                    try {
-                      const url = new URL(address);
-                      if (
-                        !["http:", "https:"].includes(url.protocol) ||
-                        url.username ||
-                        url.password
-                      )
-                        throw Error();
-                      if (url.origin !== location.origin) {
-                        location.assign(url.origin + "/mobile/");
+          <div inert={panel || !!reader} style={{ height: "100%" }}>
+            <MobileShell
+              theme={settings.theme}
+              cycle={() =>
+                update({
+                  theme: (
+                    { system: "light", light: "dark", dark: "system" } as const
+                  )[settings.theme],
+                })
+              }
+              detail={online && detail !== undefined}
+              status={status}
+              tab={tab}
+              select={(n) => {
+                if ((logged && (online || n === 3)) || n === 4) select(n);
+              }}
+            >
+              {logged === undefined ? (
+                <p>正在连接…</p>
+              ) : !logged || (!online && tab !== 3) ? (
+                <form
+                  className="login options"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (busy || Date.now() < lockedUntil) return;
+                    const address = String(
+                      new FormData(e.currentTarget).get("address"),
+                    ).trim();
+                    if (address) {
+                      try {
+                        const url = new URL(address);
+                        if (
+                          !["http:", "https:"].includes(url.protocol) ||
+                          url.username ||
+                          url.password
+                        )
+                          throw Error();
+                        if (url.origin !== location.origin) {
+                          location.assign(url.origin + "/mobile/");
+                          return;
+                        }
+                      } catch {
+                        report("请输入有效的 HTTP 或 HTTPS 地址");
                         return;
                       }
-                    } catch {
-                      report("请输入有效的 HTTP 或 HTTPS 地址");
+                    }
+                    const password = String(
+                      new FormData(e.currentTarget).get("password"),
+                    );
+                    if (!online) return;
+                    if (!password) {
+                      report("请输入密码或 PIN");
                       return;
                     }
-                  }
-                  const password = String(
-                    new FormData(e.currentTarget).get("password"),
-                  );
-                  if (!online) return;
-                  if (!password) {
-                    report("请输入密码或 PIN");
-                    return;
-                  }
-                  setBusy(true);
-                  report("");
-                  try {
-                    const identity = deviceIdentity();
-                    const server = await api.login(
-                      password,
-                      identity.deviceName,
-                      identity.deviceId,
-                    );
-                    setName(server.serverName);
-                    remember({
-                      role: server.role === undefined ? "admin" : server.role,
-                      userId: server.userId ?? 1,
-                    });
-                    setLogged(true);
-                  } catch (err) {
-                    fail(err);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <h2>{name}</h2>
-                {!online && (
-                  <p role="alert">网络已断开，请检查连接或切换服务器</p>
-                )}
-                {isNativeAndroid() && (
-                  <button type="button" onClick={scanQr}>
-                    <Glyph icon="扫码" /> 扫码连接
+                    setBusy(true);
+                    report("");
+                    try {
+                      const identity = deviceIdentity();
+                      const server = await api.login(
+                        password,
+                        identity.deviceName,
+                        identity.deviceId,
+                      );
+                      setName(server.serverName);
+                      remember({
+                        role: server.role === undefined ? "admin" : server.role,
+                        userId: server.userId ?? 1,
+                      });
+                      setLogged(true);
+                    } catch (err) {
+                      fail(err);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <h2>{name}</h2>
+                  {!online && (
+                    <p role="alert">网络已断开，请检查连接或切换服务器</p>
+                  )}
+                  {isNativeAndroid() && (
+                    <button type="button" onClick={scanQr}>
+                      <Glyph icon="扫码" /> 扫码连接
+                    </button>
+                  )}
+                  <label>
+                    服务器地址
+                    <input
+                      type="url"
+                      name="address"
+                      defaultValue={location.origin}
+                    />
+                  </label>
+                  <label>
+                    密码或 PIN
+                    <input
+                      name="password"
+                      type="password"
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  {seconds ? (
+                    <p role="alert">{seconds} 秒后可重试</p>
+                  ) : (
+                    error && <p role="alert">{error}</p>
+                  )}
+                  <button className="primary" disabled={busy || seconds > 0}>
+                    登录
                   </button>
-                )}
-                <label>
-                  服务器地址
-                  <input
-                    type="url"
-                    name="address"
-                    defaultValue={location.origin}
-                  />
-                </label>
-                <label>
-                  密码或 PIN
-                  <input
-                    name="password"
-                    type="password"
-                    autoComplete="current-password"
-                  />
-                </label>
-                {seconds ? (
-                  <p role="alert">{seconds} 秒后可重试</p>
-                ) : (
-                  error && <p role="alert">{error}</p>
-                )}
-                <button className="primary" disabled={busy || seconds > 0}>
-                  登录
-                </button>
-                <small>更换地址后将先打开目标服务器，请在那里登录。</small>
-                <SwitchServer />
-              </form>
-            ) : (
-              <>
-                {error && <p role="alert">{error}</p>}
-                {detail !== undefined ? (
-                  <WorkDetailView
-                    key={revision}
-                    id={detail}
-                    back={() => setDetail(undefined)}
-                    series={chooseSeries}
-                    tag={(t) => {
-                      select(0);
-                      filterBy({ includeTags: [t.id], label: t.name });
-                    }}
-                  />
-                ) : tab === 0 ? (
-                  <LibraryView
-                    key={JSON.stringify(filter)}
-                    initial={filter}
-                    clear={() => filterBy({})}
-                    detail={setDetail}
-                  />
-                ) : tab === 1 ? (
-                  <CollectionsView
-                    series={chooseSeries}
-                    choose={(c) => {
-                      select(0);
-                      filterBy({ collectionId: c.id, label: c.name });
-                    }}
-                  />
-                ) : tab === 2 ? (
-                  <HistoryView key={revision} />
-                ) : (
-                  <FavoritesView key={revision} />
-                )}
-              </>
-            )}
-          </MobileShell>
+                  <small>更换地址后将先打开目标服务器，请在那里登录。</small>
+                  <SwitchServer />
+                </form>
+              ) : (
+                <>
+                  {error && <p role="alert">{error}</p>}
+                  {detail !== undefined ? (
+                    <WorkDetailView
+                      key={revision}
+                      id={detail}
+                      back={() => setDetail(undefined)}
+                      series={chooseSeries}
+                      tag={(t) => {
+                        select(0);
+                        filterBy({ includeTags: [t.id], label: t.name });
+                      }}
+                    />
+                  ) : tab === 0 ? (
+                    <LibraryView
+                      key={JSON.stringify(filter)}
+                      initial={filter}
+                      clear={() => filterBy({})}
+                      detail={setDetail}
+                    />
+                  ) : tab === 1 ? (
+                    <CollectionsView
+                      segment={segment}
+                      change={setSegment}
+                      selected={series}
+                      select={setSeries}
+                      detail={setDetail}
+                      choose={(c) => {
+                        select(0);
+                        filterBy({ collectionId: c.id, label: c.name });
+                      }}
+                    />
+                  ) : tab === 2 ? (
+                    <HistoryView key={revision} />
+                  ) : (
+                    <MineView
+                      name={name}
+                      status={status}
+                      history={() => select(2)}
+                      settings={() => select(4)}
+                      logout={logout}
+                    />
+                  )}
+                </>
+              )}
+            </MobileShell>
+          </div>
           {panel && (
             <MobileSettingsView
               name={name}
@@ -480,15 +525,7 @@ export default function App() {
                 serverVersion ? "服务端 " + serverVersion : "应用 " + version
               }
               close={() => setPanel(false)}
-              logout={
-                logged
-                  ? () =>
-                      api.logout().then(reset, (e) => {
-                        setPanel(false);
-                        report(e.message);
-                      })
-                  : undefined
-              }
+              logout={logged ? logout : undefined}
             />
           )}
 

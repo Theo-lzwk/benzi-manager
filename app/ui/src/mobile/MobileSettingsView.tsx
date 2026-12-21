@@ -4,7 +4,6 @@ import {
   layouts,
   switches,
   useMobile,
-  useModalDialog,
   useBackLayer,
   themes,
 } from "./shared";
@@ -13,12 +12,14 @@ import { IconButton } from "./Icon";
 const directions = { rtl: "从右到左（日漫）", ltr: "从左到右" };
 const labels = {
   ...switches,
+  background: "阅读背景",
   rtl: "阅读方向",
   layoutMode: "阅读布局",
   quality: "画质",
   theme: "主题",
 };
 const hints = {
+  background: "切换画布底色",
   rtl: "选择翻页和跨页排列方向",
   fillHeight: "适应屏幕或按画面高度缩放",
   coverAlone: "将第一页作为独立封面",
@@ -31,6 +32,7 @@ const hints = {
   theme: "跟随系统可自动切换浅色与深色",
 };
 const choices = {
+  background: { white: "白底", black: "黑底" },
   rtl: directions,
   layoutMode: layouts,
   quality: qualities,
@@ -42,7 +44,7 @@ const groups: { section: string; name: string; keys: Key[] }[] = [
   {
     section: "阅读设置",
     name: "阅读习惯",
-    keys: ["rtl", "hideAds", "keep", "volume"],
+    keys: ["background", "rtl", "hideAds", "keep", "volume"],
   },
   {
     section: "阅读设置",
@@ -88,6 +90,7 @@ export function ReaderOptions({
           k === "rtl" ||
           k === "layoutMode" ||
           k === "quality" ||
+          k === "background" ||
           k === "theme"
         ) {
           const value = k === "rtl" ? (s.rtl ? "rtl" : "ltr") : s[k];
@@ -154,7 +157,13 @@ export function MobileSettingsView({
   }, [closing, finish]);
   const [query, search] = useState("");
   const [selected, choose] = useState("");
-  const dialog = useModalDialog(true);
+  useEffect(() => {
+    function escape(e: KeyboardEvent) {
+      if (e.key === "Escape") leave(true);
+    }
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, []);
   const [wide, setWide] = useState(window.innerWidth >= 600);
   useEffect(() => {
     const resize = () => setWide(window.innerWidth >= 600);
@@ -186,15 +195,13 @@ export function MobileSettingsView({
   });
   const active = matches.find((g) => g.name === selected) ?? matches[0];
   return (
-    <dialog
-      ref={dialog}
+    <div
+      role="dialog"
+      aria-modal="true"
       aria-label="设置"
       className="shade scrim"
       data-closing={closing}
-      onCancel={(e) => {
-        e.preventDefault();
-        close();
-      }}
+
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
       }}
@@ -254,6 +261,6 @@ export function MobileSettingsView({
           </section>
         )}
       </div>
-    </dialog>
+    </div>
   );
 }

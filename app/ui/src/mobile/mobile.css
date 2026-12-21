@@ -215,9 +215,7 @@ nav [aria-current] {
 .tools input {
   flex: 1;
 }
-.tools select {
-  max-width: 30%;
-}
+
 .wall {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -290,16 +288,32 @@ progress {
   inset: 0 0 0 auto;
   width: min(92%, 410px);
   background: var(--bg);
-  z-index: 2;
-  overscroll-behavior: contain;
-  padding: calc(16px + var(--top)) calc(16px + var(--right))
-    calc(16px + var(--bottom)) max(16px, var(--left));
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
-.drawer > .line:first-child {
-  position: sticky;
-  top: 0;
+.drawer > .line {
+  flex-shrink: 0;
   background: var(--bg);
+  padding: calc(12px + var(--top)) calc(16px + var(--right)) 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.drawerBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px calc(16px + var(--right)) calc(16px + var(--bottom)) 16px;
+}
+.tagRow {
+  gap: 8px;
+}
+.tagRow span {
+  flex: 1;
+  min-width: 0;
+}
+.tagRow button {
+  width: 60px;
 }
 article {
   border-bottom: 1px solid var(--line);
@@ -327,7 +341,7 @@ article {
 .scores button {
   padding: 4px;
 }
-@media (min-width: 600px) {
+@media (min-width: 600px), (orientation: landscape) {
   .shell {
     grid-template-rows: minmax(0, 1fr) auto;
     grid-template-columns: 72px minmax(0, 1fr);
@@ -349,7 +363,7 @@ article {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
-@media (min-width: 820px) {
+@media (min-width: 600px) and (min-height: 600px) and (orientation: landscape) {
   .wall {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
@@ -367,7 +381,7 @@ article {
 }
 .reader,
 .canvas {
-  background: #000000;
+  background: var(--paper, #fafaf9);
   color: #fff;
   overflow: hidden;
   user-select: none;
@@ -388,17 +402,13 @@ article {
   object-fit: contain;
   height: 100%;
 }
-.spread:not(.decoded) {
-  opacity: 0;
+.pages.staging {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
 }
-.spread.decoded,
-.pages:not(.spread) img.loaded {
-  animation: reveal 0.16s ease-out;
-}
-@keyframes reveal {
-  from {
-    opacity: 0.25;
-  }
+.reader[data-background="black"] {
+  --paper: #000;
 }
 .pages img:first-child:not(:only-child) {
   object-position: right center;
@@ -602,14 +612,18 @@ nav .icon[aria-current] {
   place-items: end center;
 }
 .sheet {
-  position: relative;
+  position: fixed;
+  bottom: 0;
+  left: var(--left);
+  right: var(--right);
+  margin-inline: auto;
   display: grid;
   grid-template-columns: 36% 64%;
   grid-template-rows: minmax(0, 1fr);
-  width: min(94vw, 960px, 100%);
+  width: min(960px, 100% - var(--left) - var(--right));
   padding-bottom: var(--bottom);
   animation: rise 0.26s cubic-bezier(0.22, 1, 0.36, 1);
-  height: min(100%, 88dvh);
+  height: min(100dvh - var(--top), 88dvh);
   background: var(--panel);
   border-radius: 28px 28px 0 0;
   box-shadow: 0 18px 64px #0004;
@@ -752,7 +766,6 @@ textarea,
 .cover,
 .tools,
 .metadata,
-.workTitle,
 .login,
 .setting {
   transition:
@@ -781,7 +794,7 @@ nav .icon {
   min-width: 32px;
   align-items: center;
 }
-@media (min-width: 600px) {
+@media (min-width: 600px), (orientation: landscape) {
   nav {
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto minmax(min-content, 1fr);
@@ -802,44 +815,78 @@ nav .icon {
     align-self: end;
   }
 }
-.tools {
-  flex-wrap: wrap;
-  justify-content: start;
-  gap: 5px;
+
+.tools h1 {
+  white-space: nowrap;
+  font-size: 21px;
 }
-.tools > * {
-  height: 44px;
-  border-radius: 16px;
+.tools h1 small {
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
 }
 .tools input {
-  min-width: 130px;
-  border-radius: 18px;
+  min-width: 0;
+  height: 42px;
 }
-.tools button:not(.icon) {
+.actions {
   display: flex;
   align-items: center;
-  gap: 4px;
 }
-.tools select {
-  max-width: none;
+.actions .icon {
+  min-width: 36px;
 }
-@media (max-width: 559px) {
-  .tools input {
-    flex-basis: 100%;
-  }
-  .tools {
-    gap: 2px;
-  }
-  .tools .icon {
-    min-width: 35px;
-  }
-  .tools button:not(.icon) svg {
-    display: none;
-  }
+.sort {
+  position: relative;
 }
-.summary {
-  color: var(--sub);
-  font-size: 14px;
+.sort button {
+  white-space: nowrap;
+  font-size: 13px;
+  border-radius: 24px;
+}
+.sortMask {
+  z-index: 1;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border: 0;
+}
+.sort [role="menu"] {
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel);
+  padding: 6px;
+  width: 130px;
+  border-radius: 20px;
+  box-shadow: 0 6px 28px #0003;
+  max-height: calc(100dvh - 130px - var(--top));
+  overflow: auto;
+}
+.sort [role="menu"] button {
+  width: 100%;
+  border: none;
+}
+.sort [aria-checked="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+.searchLayer {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  overflow: auto;
+  padding: var(--top) calc(12px + var(--right)) var(--bottom)
+    calc(12px + var(--left));
+  background: var(--panel);
+}
+.searchLayer .tools {
+  background: var(--panel);
+  top: 0;
 }
 .scrim {
   position: fixed;
@@ -918,10 +965,10 @@ nav .icon {
   user-select: none;
 }
 .card[aria-pressed] {
-  outline: 1px solid var(--line);
+  box-shadow: 0 0 0 1px var(--line);
 }
 .card[aria-pressed="true"] {
-  outline: 2px solid var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
   background: var(--tint);
   color: inherit;
 }
@@ -961,14 +1008,23 @@ nav .icon {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: color-mix(in srgb, var(--bg) 86%, transparent);
-  backdrop-filter: blur(18px);
-  border-radius: 0;
   margin: 0;
+  background: transparent;
 }
-.workPage[data-raised="true"] > :is(.workTitle, .icon) {
-  background: color-mix(in srgb, var(--panel) 96%, transparent);
-  box-shadow: 0 3px 8px #0002;
+.workPage > .icon {
+  z-index: 2;
+  grid-area: 1/1;
+  align-self: start;
+}
+.workTitle {
+  grid-area: 1/1/2/-1;
+  background: color-mix(
+    in srgb,
+    var(--bg) calc(80% + 20% * var(--raised, 0)),
+    transparent
+  );
+  backdrop-filter: blur(18px);
+  box-shadow: 0 3px 8px rgb(0 0 0 / calc(0.12 * var(--raised, 0)));
 }
 .workPage > .icon svg {
   width: 34px;
@@ -976,7 +1032,7 @@ nav .icon {
 }
 .workTitle {
   font-size: 18px;
-  padding: 12px 12px 12px 0;
+  padding: 12px 12px 12px 48px;
   letter-spacing: 0;
   max-height: 26dvh;
   overflow: auto;
@@ -1034,9 +1090,7 @@ nav .icon {
 .previewBlock .preview {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.previewBlock .linear {
-  grid-template-columns: 1fr;
-}
+
 .previewBlock .preview button {
   position: relative;
   padding: 0;
@@ -1051,11 +1105,12 @@ nav .icon {
   right: 6px;
   display: grid;
   place-items: center;
-  background: #05060ab8;
-  color: white;
-  border-radius: 50%;
-  width: 32px;
-  height: 32px;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(8px);
+  color: #26323a;
+  border-radius: 8px;
+  min-width: 22px;
+  padding: 1px 5px;
   font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
@@ -1078,13 +1133,6 @@ nav .icon {
   }
   .detail > .options > * {
     flex-shrink: 0;
-  }
-  .readingActions {
-    position: sticky;
-    top: -12px;
-    padding-block: 10px;
-    z-index: 1;
-    background: var(--bg);
   }
 }
 .viewer {
@@ -1116,4 +1164,176 @@ nav .icon {
 .reader .dismiss {
   background: #0005;
   opacity: 1;
+}
+
+.mobile :is(button, input, select, textarea, .thought):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+nav,
+nav button {
+  background: var(--bg);
+}
+nav .destination {
+  min-width: 0;
+  border-radius: 24px;
+  padding: 6px;
+  font-size: 11px;
+  align-content: center;
+}
+nav .destination[aria-current] {
+  background: var(--tint);
+}
+.favorites {
+  margin: 14px 0;
+  background: var(--panel);
+  border-radius: 999px;
+  flex-wrap: nowrap;
+}
+.favorites button {
+  border-radius: 999px;
+}
+.favorites svg {
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+}
+.series {
+  margin-top: 14px;
+}
+.series .card {
+  width: 100%;
+}
+.seriesTitle h2 {
+  flex: 1;
+}
+.seriesTitle .icon svg {
+  width: 32px;
+  height: 32px;
+}
+.mine {
+  margin: 16px auto;
+}
+.mine article,
+.mine > button {
+  background: var(--panel);
+  border: none;
+  border-radius: 22px;
+  padding: 18px;
+  text-align: left;
+}
+.mine small {
+  display: inline-block;
+  padding: 4px 10px;
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 18px;
+  margin: 12px 0;
+}
+.mine [data-state="连接"] {
+  color: var(--accent);
+}
+.mine [data-state="异常"] {
+  color: #da8626;
+}
+.mine [data-state="离线"] {
+  color: var(--sub);
+}
+@media (max-width: 599.98px) and (orientation: portrait) {
+  nav {
+    position: fixed;
+    z-index: 2;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(12px + var(--bottom));
+    width: min(88%, 340px);
+    border-radius: 999px;
+    backdrop-filter: blur(22px);
+    background: color-mix(in srgb, var(--panel) 82%, transparent);
+    box-shadow: 0 6px 26px #0002;
+    border: 1px solid var(--line);
+  }
+  nav button {
+    background: transparent;
+  }
+  main,
+  .workPage {
+    padding-bottom: 96px;
+  }
+  .batch {
+    bottom: 88px;
+  }
+  [data-slot]:has(button) {
+    margin-bottom: 86px;
+  }
+  .tools {
+    flex-wrap: wrap;
+  }
+  .actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+@media (max-height: 599.98px) and (orientation: landscape) {
+  .shell {
+    grid-template-columns: 64px minmax(0, 1fr);
+    padding-inline: 0;
+  }
+  nav {
+    padding-inline: 2px;
+    padding-left: min(16px, var(--left));
+  }
+  .tools {
+    padding-right: min(18px, var(--right));
+  }
+}
+@media (orientation: landscape) and (max-width: 740px) {
+  main {
+    padding-inline: 6px;
+  }
+  .tools {
+    gap: 3px;
+  }
+  .tools h1 {
+    font-size: 17px;
+  }
+  .actions .icon {
+    min-width: 30px;
+    padding: 3px;
+  }
+  .sort button {
+    padding-inline: 5px;
+  }
+}
+@media (min-width: 600px) and (orientation: portrait) and (max-width: 760px) {
+  .tools {
+    flex-wrap: wrap;
+  }
+  .actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+@media (min-width: 1100px) and (min-height: 600px) and (orientation: landscape) {
+  .wall {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 599.98px) and (orientation: portrait) {
+  .sort [role="menu"] {
+    left: 0;
+    transform: none;
+  }
+}
+@media (orientation: landscape) and (max-height: 599.98px) {
+  .shell nav {
+    grid-template-rows: 1fr auto 1fr;
+  }
+  .destinations {
+    gap: 1px;
+  }
+  nav .destination {
+    padding-block: 3px;
+  }
 }
