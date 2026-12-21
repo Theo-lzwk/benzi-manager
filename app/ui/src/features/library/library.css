@@ -375,8 +375,8 @@
   flex-direction: column;
 }
 .tile-content {
-  flex-shrink: 0;
-  min-height: 100%;
+  flex: none;
+  height: max-content;
 }
 .cover-tile .cover-image,
 .tile-title,
@@ -467,11 +467,12 @@
   display: block;
 }
 .cover-fit-contain {
-  background: var(--panel);
+  background: var(--raised);
+  border-radius: inherit;
 }
 .cover-fit-contain .cover-picture {
   object-fit: contain;
-  object-position: center;
+  object-position: center top;
 }
 .cover-missing .cover-picture,
 .cover-missing .cover-placeholder {
@@ -579,7 +580,7 @@
   gap: 3px;
   line-height: 14px;
   color: var(--text-dim);
-  font: 11px var(--font-mono);
+  font: 10.5px var(--font-mono);
 }
 .tile-meta > :first-child {
   min-width: 0;
@@ -687,11 +688,12 @@
 .tile-skeleton {
   border-radius: var(--radius);
 }
-:is(.library-page, .home-page) .tile-title {
+:is(.library-page, .home-page, .series-page) .tile-title {
   line-height: 16px;
   min-height: calc(2 * var(--title-line));
 }
-:is(.library-page, .home-page)[data-full-titles="true"] .tile-title {
+:is(.library-page, .home-page, .series-page)[data-full-titles="true"]
+  .tile-title {
   -webkit-line-clamp: 6;
   min-height: 0;
 }
@@ -754,4 +756,15 @@ dialog.batch-series-dialog {
 .tile-meta .quick-trigger,
 .tile-meta .rating-caption {
   font-size: inherit;
+}
+
+.tile-meta .quick-trigger,
+.rating-caption {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  gap: 3px;
+}
+.rating-caption .heart {
+  margin-right: 0;
 }

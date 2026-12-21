@@ -9,6 +9,7 @@ export function useVirtualWindow(
   gap = 0,
   fixedColumns?: number,
   dynamicItems?: readonly number[],
+  titleMode?: string,
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const [node, setNode] = useState<HTMLDivElement | null>(null);
@@ -89,8 +90,8 @@ export function useVirtualWindow(
   const rows = Math.ceil(count / columns);
   // 仅完整标题网格测量已加载行，未加载行暂用普通卡片高度估算。
   const layout = useMemo(
-    () => ({ dynamicItems, columns, columnWidth, lineHeight }),
-    [dynamicItems, columns, columnWidth, lineHeight],
+    () => ({ dynamicItems, columns, columnWidth, lineHeight, titleMode }),
+    [dynamicItems, columns, columnWidth, lineHeight, titleMode],
   );
   const [measured, setMeasured] = useState({
     layout,
@@ -102,6 +103,7 @@ export function useVirtualWindow(
     if (
       dynamicItems &&
       old.dynamicItems &&
+      old.titleMode === titleMode &&
       old.columns === columns &&
       old.columnWidth === columnWidth &&
       old.lineHeight === lineHeight

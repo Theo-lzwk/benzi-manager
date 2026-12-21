@@ -1,0 +1,71 @@
+.series-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 16px;
+  padding: 20px;
+}
+.series-page .page-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.series-page h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.series-wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(164px, 1fr));
+  gap: 18px;
+  overflow: auto;
+  align-content: start;
+  padding: 4px;
+}
+.series-wall article {
+  position: relative;
+}
+.series-book {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  align-items: start;
+  gap: 6px;
+  padding: 0 0 10px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--panel);
+}
+.series-cover {
+  width: 100%;
+  aspect-ratio: 180/256;
+  display: grid;
+  place-items: center;
+  background: var(--raised);
+  overflow: hidden;
+}
+.series-cover > .cover-picture {
+  min-height: 0;
+}
+.series-book strong,
+.series-book small {
+  margin-inline: 10px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.series-book small {
+  color: var(--text-dim);
+}
+.series-edit {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  background: var(--panel);
+  border-radius: 50%;
+}
+.series-page .cover-scroll {
+  flex: 1;
+  min-height: 0;
+}

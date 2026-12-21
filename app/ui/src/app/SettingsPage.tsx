@@ -391,7 +391,7 @@ export function SettingsPage({
           </SettingsRow>
           <PrefSwitch
             name="display.titleOnly"
-            label="仅显示标题"
+            label="净化标题（隐藏括号内标签）"
             description="隐藏资料库与最近看过的封面卡片底栏，保留封面和标题。"
           />
           <PrefSwitch

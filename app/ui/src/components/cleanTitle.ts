@@ -18,7 +18,9 @@ function stripOuterBrackets(input: string): string {
   const openers = new Map(bracketPairs);
   const stack: string[] = [];
   let out = "";
-  for (const ch of input) {
+  let bracketStart = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
     if (stack.length > 0 && ch === stack[stack.length - 1]) {
       stack.pop();
       if (stack.length === 0) out += " ";
@@ -26,11 +28,14 @@ function stripOuterBrackets(input: string): string {
     }
     const closer = openers.get(ch);
     if (closer) {
+      if (stack.length === 0) bracketStart = i;
       stack.push(closer);
       continue;
     }
     if (stack.length === 0) out += ch;
   }
+  // 未闭合的括号不能确认是元数据，保留该段原始标题。
+  if (stack.length > 0) out += input.slice(bracketStart);
   return out;
 }
 

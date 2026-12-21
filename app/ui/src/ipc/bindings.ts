@@ -293,9 +293,13 @@ export type Segment = { text: string, gloss: string | null, };
 
 export type SeriesCount = { seriesId: number, name: string, count: number, };
 
-export type SeriesDto = { seriesId: number, name: string, workCount: number, };
+export type SeriesDto = { coverEditionId?: EditionId | null, coverRev?: string | null, seriesId: number, name: string, workCount: number, };
 
 export type SeriesListArgs = { query: string | null, limit: number | null, };
+
+export type SeriesMembersArgs = { seriesId: number, };
+
+export type SeriesRenameArgs = { seriesId: number, name: string, };
 
 export type SeriesSource = "manual" | "folder" | "rule";
 
@@ -482,6 +486,8 @@ export const commands = {
   workSetRating: (args: SetRatingArgs): Promise<null> => call("work_set_rating", { args }),
   workAddTag: (args: AddTagArgs): Promise<WorkTagDto> => call("work_add_tag", { args }),
   workRemoveTag: (args: RemoveTagArgs): Promise<null> => call("work_remove_tag", { args }),
+  seriesMembers: (args: SeriesMembersArgs): Promise<Array<WorkId>> => call("series_members", { args }),
+  seriesRename: (args: SeriesRenameArgs): Promise<SeriesRenameArgs> => call("series_rename", { args }),
   seriesList: (args: SeriesListArgs): Promise<Array<SeriesDto>> => call("series_list", { args }),
   workSetSeries: (args: WorkSetSeriesArgs): Promise<WorkSeriesDto> => call("work_set_series", { args }),
   workRemoveSeries: (args: WorkRemoveSeriesArgs): Promise<null> => call("work_remove_series", { args }),

@@ -165,18 +165,7 @@ pub fn add_series_batch(
         }
         save_series(tx, work, id, ordinal, now)?;
     }
-    let summary = tx.query_row(
-        "SELECT name,(SELECT count(*) FROM work_series WHERE series_id=?1) FROM series WHERE id=?1",
-        [id],
-        |r| {
-            Ok(tags::SeriesSummary {
-                id,
-                name: r.get(0)?,
-                work_count: r.get(1)?,
-            })
-        },
-    )?;
-    Ok((summary, ids))
+    Ok((tags::series_summary(tx, id)?, ids))
 }
 
 /// 批量添加手动标签并返回标签资料及存在的作品 ID。
@@ -301,6 +290,18 @@ mod tests {
         let (summary, ids) = add_series_batch(tx, &selected, &order, "alpha", true, 3)?;
         assert_eq!(ids, [3, 2, 1].map(WorkId));
         assert_eq!(summary.work_count, 3);
+        assert!(tags::rename_series(tx, id, " ").is_err());
+        assert!(tags::rename_series(tx, id, &"字".repeat(129)).is_err());
+        assert!(matches!(
+            tags::rename_series(tx, id, " beta "),
+            Err(DbError::Conflict(_))
+        ));
+        assert_eq!(
+            tags::rename_series(tx, id, " 新名 ")?,
+            [2, 3, 1].map(WorkId)
+        );
+        assert_eq!(tags::list_series(tx, Some("新名"), 20)?[0].name, "新名");
+        tags::rename_series(tx, id, "Alpha")?;
         assert_eq!(tags::list_series(tx, None, 0)?, [summary]);
         assert_eq!(tags::list_series(tx, Some(" PH "), 20)?[0].id, id);
         assert!(!tags::set_series(

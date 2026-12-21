@@ -168,6 +168,9 @@
     "confidence": 0.75,
     "confirmed": false
   },
+  "SeriesDto": {"seriesId":6,"name":"示例","workCount":1,"coverEditionId":1,"coverRev":"abc"},
+  "SeriesRenameArgs": {"seriesId":6,"name":"新名"},
+  "SeriesMembersArgs": {"seriesId":6},
   "WorkSeriesDto": { "seriesId": 6, "name": "示例", "ordinal": 2.5, "source": "manual" },
   "FolderRuleDto": { "meaning": "personal_tag", "value": "示例", "source": "manual" },
   "FolderNodeDto": {

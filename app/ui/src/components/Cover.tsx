@@ -53,7 +53,7 @@ export function CoverPicture({
   id: EditionId;
   rev: string;
   title: string;
-  format: WorkCard["format"];
+  format?: WorkCard["format"];
   store: LibraryStore;
   preview?: PreviewCover;
   large?: boolean;
@@ -84,7 +84,7 @@ export function CoverPicture({
     return (
       <div className="cover-placeholder" aria-label="封面暂不可用">
         <Icon name={format === "folder" ? "folder" : "file"} />
-        <span>{formatLabels[format]}</span>
+        <span>{format ? formatLabels[format] : "封面暂不可用"}</span>
       </div>
     );
   }

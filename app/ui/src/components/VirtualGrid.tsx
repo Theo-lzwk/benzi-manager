@@ -53,12 +53,8 @@ export function VirtualGrid({
     function resize() {
       const sizes = new Map<number, number>();
       tiles.forEach((tile, i) => {
-        // 扣除底栏自动留白，以自然内容高度计算行高，允许标题变短时整行收缩。
-        const meta = tile.querySelector(".tile-meta");
-        const extra = meta
-          ? parseFloat(getComputedStyle(meta).marginTop) || 0
-          : 0;
-        const h = tile.getBoundingClientRect().height - extra;
+        // 测量独立的自然内容高度，不能让父行的写回高度参与下一次测量。
+        const h = tile.getBoundingClientRect().height;
         if (!h || !tile.querySelector(".tile-label")) return;
         const row = Math.floor((start + i) / columns);
         sizes.set(

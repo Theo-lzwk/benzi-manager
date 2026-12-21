@@ -1,3 +1,4 @@
+import { SeriesPage } from "../features/series/SeriesPage";
 import { UpdateView, useUpdates } from "./UpdateSection";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -244,6 +245,7 @@ type Page =
   | "tags"
   | "roots"
   | "folders"
+  | "series"
   | "favorites"
   | "history"
   | "duplicates"
@@ -550,7 +552,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const databaseError =
     info.error &&
     ["database", "db_too_new", "migration_failed"].includes(info.error.code);
-  const startup = services ?? info.value?.services;
+  const startup =
+    services ??
+    info.value?.services ??
+    (info.error?.code === "db_too_new"
+      ? { state: "failed" as const, error: info.error }
+      : undefined);
   const [automatic] = useUiPref("app.autoCheckUpdate");
   const updates = useUpdates(
     startup?.state === "ready" && automatic === "true",
@@ -742,9 +749,10 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           <nav aria-label="主导航">
             {link("home", "主页", "home")}
             {link("library", "资料库", "library")}
+            {link("series", "系列", "series")}
             {collections.sidebar}
             {link("history", "阅读历史", "history")}
-            {link("favorites", "收藏", "star")}
+            {link("favorites", "收藏", "bookmark")}
             {!collapsed && (
               <button
                 type="button"
@@ -842,9 +850,17 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         </aside>
         <main className="main-area">
           {startup?.state === "failed" && (
-            <section className="empty-state" aria-label="启动错误">
+            <section
+              className="empty-state startup-blocked"
+              aria-label="启动错误"
+            >
               <Icon name="alert" />
-              <h2>无法打开数据目录：{startup.error?.message ?? "未知错误"}</h2>
+              <h2>
+                {startup.error?.code === "db_too_new"
+                  ? "请升级本子管理器"
+                  : "无法打开数据目录：" +
+                    (startup.error?.message ?? "未知错误")}
+              </h2>
               {startup.error?.detail && (
                 <p
                   style={{
@@ -856,6 +872,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   {startup.error.detail}
                 </p>
               )}
+              <div className="startup-guide">
+                {startup.error?.code === "db_too_new"
+                  ? "此数据库由更高版本的程序创建。请升级后重新打开，保留现有数据目录。"
+                  : "请检查数据目录的访问权限，或升级程序后重试。"}
+              </div>
+              <UpdateView {...updates} blocked />
               <div>
                 <button
                   type="button"
@@ -887,6 +909,17 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   showLibrary={() => setPage("library")}
                   showHistory={() => setPage("history")}
                   open={setDetail}
+                  openViewer={openViewer}
+                />
+              )}
+              {page === "series" && (
+                <SeriesPage
+                  store={store}
+                  pendingRatings={pendingRatings}
+                  refresh={libraryRefresh}
+                  preview={preview}
+                  open={setDetail}
+                  openPage={openDetail}
                   openViewer={openViewer}
                 />
               )}

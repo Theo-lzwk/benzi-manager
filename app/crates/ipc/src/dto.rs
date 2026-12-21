@@ -393,7 +393,21 @@ wire_structs! {
         confirmed: bool,
     }
     SeriesListArgs { query: Option<String>, limit: Option<u32> }
+    SeriesMembersArgs {
+        #[ts(type = "number")]
+        series_id: i64,
+    }
+    SeriesRenameArgs {
+        #[ts(type = "number")]
+        series_id: i64,
+        name: String,
+    }
     SeriesDto {
+        // 旧调用方可省略封面，实际响应始终包含值或 null。
+        #[ts(optional = nullable)]
+        cover_edition_id: Option<EditionId>,
+        #[ts(optional = nullable)]
+        cover_rev: Option<String>,
         #[ts(type = "number")]
         series_id: i64,
         name: String,

@@ -1,3 +1,4 @@
+import { cleanWorkTitle } from "../../components/cleanTitle";
 import { createPortal } from "react-dom";
 import { Heart, Rating } from "../../components/Rating";
 import { useTitleLayout } from "./useTitleLayout";
@@ -226,17 +227,19 @@ export const Tile = memo(function Tile({
       <Cover card={card} store={store} preview={preview} />
       <div className="tile-label">
         <span className="tile-title" title={card.title}>
-          <GlossTitle text={card.title} />
+          <GlossTitle
+            text={
+              titleOnly === "true" ? cleanWorkTitle(card.title) : card.title
+            }
+          />
         </span>
-        {titleOnly !== "true" && (
-          <span className="tile-meta">
-            <span>
-              {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
-              {card.pageCount} 页
-            </span>
-            <RatingCaption card={card} actions={actions} />
+        <span className="tile-meta">
+          <span>
+            {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
+            {card.pageCount} 页
           </span>
-        )}
+          <RatingCaption card={card} actions={actions} />
+        </span>
       </div>
     </>
   );
@@ -644,6 +647,7 @@ export function LibraryPage({
   }, []);
   const grid = view === "grid";
   const { full, lineHeight, glossTop, titleProps } = useTitleLayout();
+  const [titleOnly] = useUiPref("display.titleOnly");
   const [density] = useUiPref("gridDensity");
   const [visibleColumns, setColumns] = useListColumns();
   // 网格基准高度含两行 16px 的标题，列表多行时另留上下边距。
@@ -656,6 +660,7 @@ export function LibraryPage({
     TILE_GAP,
     grid && density !== "auto" ? Number(density) : undefined,
     grid && full ? ids : undefined,
+    titleOnly,
   );
   const { start, end, visibleStart, visibleEnd, top, columns, setTop, rowTop } =
     window;
@@ -1165,7 +1170,13 @@ export function LibraryPage({
                     type="button"
                     title={card.title}
                   >
-                    <GlossTitle text={card.title} />
+                    <GlossTitle
+                      text={
+                        titleOnly === "true"
+                          ? cleanWorkTitle(card.title)
+                          : card.title
+                      }
+                    />
                   </button>
                 ),
                 rating: <RatingCaption card={card} actions={actions} />,

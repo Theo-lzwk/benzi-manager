@@ -32,9 +32,9 @@ export function DisplayOptions() {
       {() => (
         <div className="display-options">
           <div>
-            仅显示标题{" "}
+            净化标题（隐藏括号内标签）{" "}
             <SettingsSwitch
-              label="仅显示标题"
+              label="净化标题（隐藏括号内标签）"
               checked={titleOnly === "true"}
               onChange={(v) => setTitleOnly(v ? "true" : "false")}
             />

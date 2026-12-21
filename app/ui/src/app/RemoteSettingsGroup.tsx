@@ -391,7 +391,9 @@ export function RemotePanel({
             void run(async () => {
               const result = await commands.remotePinReveal({ role });
               if (!result.pin) {
-                setMessage("无法查看旧密码，请刷新 PIN 或重新设置密码");
+                setMessage(
+                  "旧版本设置的密码无法反查，请点「随机刷新」或重设密码后即可随时查看",
+                );
                 return;
               }
               if (reader) setGuestPin(result.pin);

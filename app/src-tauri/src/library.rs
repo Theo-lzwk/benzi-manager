@@ -577,6 +577,34 @@ impl Service {
         Ok(())
     }
 
+    pub(crate) fn series_members(
+        &self,
+        args: wire::SeriesMembersArgs,
+    ) -> Result<Vec<wire::WorkId>, IpcError> {
+        self.db
+            .read(|c| tags::series_members(c, SeriesId(args.series_id)))
+            .map(|ids| ids.into_iter().map(|id| wire::WorkId(id.0)).collect())
+            .map_err(database)
+    }
+
+    pub(crate) fn series_rename(
+        &self,
+        mut args: wire::SeriesRenameArgs,
+    ) -> Result<wire::SeriesRenameArgs, IpcError> {
+        args.name = args.name.trim().to_owned();
+        let input = args.clone();
+        let ids = self
+            .db
+            .write(move |tx| tags::rename_series(tx, SeriesId(input.series_id), &input.name))
+            .map_err(database)?;
+        self.events.changes(
+            vec![],
+            ids.into_iter().map(|id| wire::WorkId(id.0)).collect(),
+            vec![],
+        );
+        Ok(args)
+    }
+
     pub(crate) fn series_list(
         &self,
         args: wire::SeriesListArgs,
@@ -1237,6 +1265,8 @@ fn require_work(tx: &Transaction<'_>, id: WorkId) -> Result<(), DbError> {
 
 fn series_dto(row: tags::SeriesSummary) -> wire::SeriesDto {
     wire::SeriesDto {
+        cover_edition_id: row.cover_edition_id.map(|id| wire::EditionId(id.0)),
+        cover_rev: row.cover_rev,
         series_id: row.id.0,
         name: row.name,
         work_count: row.work_count,

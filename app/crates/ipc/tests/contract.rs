@@ -115,6 +115,9 @@ fn dto_json_round_trips_match_wire_fixtures() {
         WorkDetail,
         TagDto,
         WorkTagDto,
+        SeriesDto,
+        SeriesRenameArgs,
+        SeriesMembersArgs,
         WorkSeriesDto,
         FolderRuleDto,
         FolderNodeDto,
@@ -289,7 +292,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 131);
+    assert_eq!(COMMANDS.len(), 133);
     assert_eq!(EVENTS.len(), 12);
     let mut names = HashSet::new();
     for command in COMMANDS {
