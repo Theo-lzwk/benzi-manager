@@ -513,6 +513,11 @@ pub fn rename_series(
     {
         return Err(DbError::NotFound);
     }
+    // 用户显式改名的系列晋升为 manual 归属，防止后续扫描或目录规则将其还原。
+    tx.execute(
+        "UPDATE work_series SET source='manual' WHERE series_id=?",
+        [id],
+    )?;
     series_members(tx, id)
 }
 
