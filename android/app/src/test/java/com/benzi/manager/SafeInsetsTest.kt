@@ -5,6 +5,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SafeInsetsTest {
+    @Test fun outerLandscapeKeepsCutoutAndOppositeNavigationBarInCss() {
+        val js = SafeInsets.fromPixels(Edges(30, 0, 0, 90), Edges(0, 48, 12, 0), 3f)
+            .script("\"https://example.test\"")
+        assertTrue(js.contains("'--benzi-inset-top', '10.0px'"))
+        assertTrue(js.contains("'--benzi-inset-right', '16.0px'"))
+        assertTrue(js.contains("'--benzi-inset-bottom', '4.0px'"))
+        assertTrue(js.contains("'--benzi-inset-left', '30.0px'"))
+    }
+
     private val zero = Edges(0, 0, 0, 0)
 
     @Test fun mergesEachEdgeWithoutAddingOverlaps() {

@@ -76,7 +76,7 @@ class WebViewActivity : AppCompatActivity() {
             return
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        configureCutout(false)
+        configureCutout()
         web = WebView(this)
         web.setBackgroundColor(getColor(R.color.window_background))
         if (Build.VERSION.SDK_INT >= 29) {
@@ -314,20 +314,18 @@ class WebViewActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    private fun configureCutout(immersive: Boolean) {
+    private fun configureCutout() {
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = when {
-                    Build.VERSION.SDK_INT >= 30 -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    immersive -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    else -> LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-                }
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
+                    LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
     }
 
     internal fun immersive(enabled: Boolean) {
-        configureCutout(enabled)
+        configureCutout()
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (enabled) controller.hide(WindowInsetsCompat.Type.systemBars())
