@@ -17,6 +17,7 @@ export function Icon({
       stroke="none"
       {...props}
     >
+      {props.children}
       <path d={paths[name]} />
     </svg>
   );

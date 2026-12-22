@@ -1765,10 +1765,9 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     );
     let rows = call::<Vec<SmartCollection>>(&window, "collections_list", json!({}));
     assert_eq!(rows.len(), 4);
-    assert_eq!(
-        rows.iter().find(|row| row.id == saved.id).unwrap().count,
-        result.total
-    );
+    let collection = rows.iter().find(|row| row.id == saved.id).unwrap();
+    assert_eq!(collection.preview_covers.as_ref().unwrap().len(), 1);
+    assert_eq!(collection.count, result.total);
     call::<()>(
         &window,
         "collections_update",
@@ -2287,6 +2286,7 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
     );
     assert_eq!(batch.series_id, saved.series_id);
     assert_eq!(batch.work_count, 2);
+    assert_eq!(batch.preview_covers.as_ref().unwrap().len(), 2);
     let list = || {
         call::<Vec<SeriesDto>>(
             &window,

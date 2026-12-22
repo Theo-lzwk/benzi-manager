@@ -97,7 +97,7 @@
   "CollectionMoveArgs": {"id":1,"position":0},
   "CollectionCreateArgs": {"name":"A","query":{"text":null,"rootId":null,"includeTags":[],"excludeTags":[],"ratingMin":null,"ratingMax":null,"unrated":false,"formats":[],"seriesId":null,"status":"all","sort":"last_read","descending":true,"randomSeed":null,"expandAliases":true}},
   "CollectionUpdateArgs": {"id":1,"name":"B","query":null},
-  "SmartCollection": {"id":1,"name":"A","query":{"text":null,"rootId":null,"includeTags":[],"excludeTags":[],"ratingMin":null,"ratingMax":null,"unrated":false,"formats":[],"seriesId":null,"status":"all","sort":"last_read","descending":true,"randomSeed":null,"expandAliases":true},"tags":[],"seriesName":null,"missingTags":[],"count":0},
+  "SmartCollection": {"previewCovers":[],"id":1,"name":"A","query":{"text":null,"rootId":null,"includeTags":[],"excludeTags":[],"ratingMin":null,"ratingMax":null,"unrated":false,"formats":[],"seriesId":null,"status":"all","sort":"last_read","descending":true,"randomSeed":null,"expandAliases":true},"tags":[],"seriesName":null,"missingTags":[],"count":0},
   "LibraryQueryResult": { "ids": [3], "total": 1 },
   "LibraryFacets": {
     "total": 1,
@@ -168,7 +168,7 @@
     "confidence": 0.75,
     "confirmed": false
   },
-  "SeriesDto": {"seriesId":6,"name":"示例","workCount":1,"coverEditionId":1,"coverRev":"abc"},
+  "SeriesDto": {"previewCovers":[{"editionId":1,"coverRev":"abc"}],"seriesId":6,"name":"示例","workCount":1,"coverEditionId":1,"coverRev":"abc"},
   "SeriesRenameArgs": {"seriesId":6,"name":"新名"},
   "SeriesMembersArgs": {"seriesId":6},
   "WorkSeriesDto": { "seriesId": 6, "name": "示例", "ordinal": 2.5, "source": "manual" },

@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { MenuAnchor } from "./ContextMenu";
@@ -149,7 +150,9 @@ export function VirtualList({
                 {renderRow(id)}
                 {selected.has(id) && (
                   <span className="selection-check" aria-hidden="true">
-                    ✓
+                    <Icon name="checkSharp" width="16" height="16">
+                      <title>✓</title>
+                    </Icon>
                   </span>
                 )}
               </div>

@@ -116,6 +116,12 @@ pub(super) fn router(app: App) -> Router {
         .route("/library/works", get(dispatch))
         .route("/library/tags", get(dispatch))
         .route("/library/history", get(dispatch))
+        .route("/library/history/{id}", axum::routing::delete(dispatch))
+        .route("/works/{id}/tags/{tag}/accept", post(dispatch))
+        .route(
+            "/works/{id}/tags/{tag}/ignore",
+            axum::routing::delete(dispatch),
+        )
         .route("/library/favorites", get(dispatch))
         .route("/library/facets", get(dispatch))
         .route("/library/collections", get(dispatch))
@@ -284,6 +290,20 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
             }
             ["audio" | "novel", ..] => return Err(ApiError::Reserved),
             ["update", "check"] => app.backend.check_update().ok_or(ApiError::Internal)?,
+            ["library", "history", id] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::delete_history(&app, parse(id)?)?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+            ["works", id, "tags", tag, action @ ("accept" | "ignore")] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::decide_tag(&app, parse(id)?, parse(tag)?, *action == "accept")?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
             ["library", "series", id, "cover"] => {
                 if s.role != "admin" {
                     return Err(ApiError::Forbidden);

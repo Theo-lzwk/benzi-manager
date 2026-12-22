@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { useLayoutEffect, useRef } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
@@ -202,7 +203,11 @@ export function VirtualGrid({
               )}
               {(selectMode || selected.has(id)) && (
                 <span className="selection-check" aria-hidden="true">
-                  {selected.has(id) ? "✓" : null}
+                  {selected.has(id) ? (
+                    <Icon name="checkSharp" width="16" height="16">
+                      <title>✓</title>
+                    </Icon>
+                  ) : null}
                 </span>
               )}
             </div>

@@ -552,9 +552,47 @@ pub fn series_set_cover(
     series_summary(tx, id)
 }
 
+/// 拼贴中的一个有效版本。
+#[derive(Debug, PartialEq)]
+pub struct PreviewCover {
+    pub edition_id: super::EditionId,
+    pub cover_rev: String,
+}
+
+pub(crate) fn preview_covers(
+    conn: &Connection,
+    ids: &[super::EditionId],
+    opts: &super::settings::Settings,
+) -> rusqlite::Result<Vec<PreviewCover>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT size_bytes,mtime_ns,fp,fp_algo,page_count FROM editions WHERE id=?1",
+    )?;
+    ids.iter()
+        .map(|&edition_id| {
+            stmt.query_row([edition_id], |r| {
+                let rev = crate::thumbs::cover_rev(
+                    super::editions::fingerprint(r, 2, 3)?,
+                    r.get(0)?,
+                    r.get(1)?,
+                    opts.thumb_size,
+                    opts.thumb_quality as u8,
+                );
+                Ok(PreviewCover {
+                    edition_id,
+                    cover_rev: crate::thumbs::page_cover_rev(
+                        rev,
+                        crate::thumbs::cover_page(conn, edition_id, r.get(4)?)?,
+                    ),
+                })
+            })
+        })
+        .collect()
+}
+
 /// 系列联想项及关联作品数。
 #[derive(Debug, PartialEq)]
 pub struct SeriesSummary {
+    pub preview_covers: Vec<PreviewCover>,
     pub cover_edition_id: Option<super::EditionId>,
     pub cover_rev: Option<String>,
     pub id: SeriesId,
@@ -595,7 +633,29 @@ fn series_row(
     } else {
         None
     };
+    let id: SeriesId = row.get(0)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT e.id FROM work_series ws JOIN editions e ON e.work_id=ws.work_id
+      WHERE ws.series_id=?1 AND e.status='ok' AND e.id IS NOT ?2
+      AND e.id=(SELECT min(v.id) FROM editions v WHERE v.work_id=ws.work_id AND v.status='ok')
+      AND e.work_id IS NOT (SELECT work_id FROM editions WHERE id=?2)
+      ORDER BY ws.ordinal ASC NULLS LAST,ws.work_id LIMIT 3",
+    )?;
+    let ids = stmt
+        .query_map((id, cover_edition_id), |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut previews = preview_covers(conn, &ids, opts)?;
+    if let (Some(edition_id), Some(rev)) = (cover_edition_id, &cover_rev) {
+        previews.insert(
+            0,
+            PreviewCover {
+                edition_id,
+                cover_rev: rev.clone(),
+            },
+        );
+    }
     Ok(SeriesSummary {
+        preview_covers: previews,
         id: row.get(0)?,
         name: row.get(1)?,
         work_count: row.get(2)?,

@@ -29,6 +29,8 @@ pub trait ServerBackend: Send + Sync + 'static {
     fn root_mount(&self, source: &EditionSource) -> Result<PathBuf, ErrorCode>;
     /// 通知作品状态变化。
     fn notify_work_updated(&self, id: WorkId);
+    /// 通知待确认建议及其计数发生变化。
+    fn notify_suggestions_changed(&self) {}
     /// 通知收藏变化。
     fn notify_favorites_changed(&self);
     /// 移入系统回收站，返回成功和失败数。
