@@ -1,5 +1,10 @@
 package com.benzi.manager
 
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.drawable.ColorDrawable
+import android.view.Window
+import android.view.WindowManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -38,10 +43,10 @@ internal fun Context.action(label: String, primary: Boolean = false, click: () -
         isAllCaps = false
         minHeight = dp(48)
         setPadding(dp(16), dp(10), dp(16), dp(10))
-        setTextColor(getColor(if (primary) R.color.on_accent else R.color.app_accent))
+        setTextColor(getColor(if (primary) R.color.button_text else R.color.primary_text))
         backgroundTintList = null
         stateListAnimator = null
-        val shape = rounded(if (primary) getColor(R.color.app_accent) else Color.TRANSPARENT, 24)
+        val shape = rounded(if (primary) getColor(R.color.button_fill) else Color.TRANSPARENT, 24)
         if (!primary) shape.setStroke(dp(1), getColor(R.color.outline))
         background = RippleDrawable(ColorStateList.valueOf(0x33808080), shape, rounded(Color.WHITE, 24))
         setOnClickListener { click() }
@@ -75,20 +80,35 @@ internal fun Context.serverPage(center: Boolean = false, content: LinearLayout.(
     }
 }
 
-internal fun Context.offlinePage(retry: () -> Unit, manage: () -> Unit) = serverPage(true) {
-    append(LinearLayout(context).apply {
+internal fun Context.card(title: String, content: LinearLayout.() -> Unit) =
+    LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(getColor(R.color.card_surface), 24)
-        setPadding(dp(20), dp(24), dp(20), dp(24))
-        append(label("无法连接服务器", 22f, R.color.error_text).apply {
-            gravity = Gravity.CENTER
-            setTypeface(typeface, Typeface.BOLD)
-            setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_offline, 0, 0)
-            compoundDrawablePadding = dp(12)
-        })
-        append(label("请检查网络，确认电脑端已开启「跨端访问」。", 15f, R.color.secondary_text)
-            .apply { gravity = Gravity.CENTER }, 12)
-        append(action("重试", true, retry), 24)
-        append(action("切换服务器", click = manage), 12)
+        background = rounded(getColor(R.color.card_surface), 20)
+        setPadding(dp(22), dp(24), dp(22), dp(20))
+        append(label(title, 21f).apply { setTypeface(typeface, Typeface.BOLD) })
+        content()
+    }
+
+internal fun Activity.cardDialog(title: String, content: LinearLayout.(Dialog) -> Unit): Dialog {
+    val dialog = Dialog(this)
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    dialog.setContentView(ScrollView(this).apply {
+        addView(card(title) { content(dialog) })
     })
+    dialog.window?.apply {
+        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        setDimAmount(0.42f)
+        setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+    dialog.setCanceledOnTouchOutside(true)
+    dialog.show()
+    dialog.window?.setLayout(minOf(dp(420), (resources.displayMetrics.widthPixels - dp(40)).coerceAtLeast(dp(1))), WRAP_CONTENT)
+    return dialog
+}
+
+internal fun Context.deleteAction(click: () -> Unit) = action("删除", click = click).apply {
+    setTextColor(getColor(R.color.error_text))
+    background = RippleDrawable(ColorStateList.valueOf(0x33808080),
+        rounded(Color.TRANSPARENT, 24).apply { setStroke(dp(1), getColor(R.color.error_text)) }, null)
 }
