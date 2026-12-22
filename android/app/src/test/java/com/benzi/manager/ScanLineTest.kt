@@ -5,8 +5,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScanLineTest {
-    @Test fun reverseAnimationTakes3600MillisPerRoundTrip() {
-        assertEquals(3600L, ScanLine.ONE_WAY_MS * 2)
+    @Test fun reverseAnimationTakes5000MillisPerRoundTrip() {
+        assertEquals(5000L, ScanLine.ONE_WAY_MS * 2)
     }
 
     @Test fun clampsProgressAndCentersTravel() {

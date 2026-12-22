@@ -9,4 +9,6 @@
     <color name="secondary_text">#505F6C</color>
     <color name="outline">#8595A3</color>
     <color name="error_text">#A73830</color>
+    <color name="button_fill">#FFE100</color>
+    <color name="button_text">#231F08</color>
 </resources>

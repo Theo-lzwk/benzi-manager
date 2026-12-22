@@ -14,7 +14,7 @@ internal class BenziBridge(
     @Volatile var fold: FoldState
 ) {
     // addJavascriptInterface 对子框架也可见。只把本次导航的凭据交给主文档闭包。
-    var document = ""
+    @Volatile var document = ""
     private fun request(key: String?, action: WebViewActivity.() -> Unit) {
         host.runOnUiThread {
             if (document.isNotEmpty() && key == document && host.trusted()) host.action()
@@ -22,7 +22,11 @@ internal class BenziBridge(
     }
 
     @JavascriptInterface fun getFoldState() = fold.json()
-    // 安装标识只随可信主文档脚本下发，不在子框架可见的底层接口暴露。
+
+    // 同步调用不能等待主线程，仅可信主文档闭包持有当前导航的随机凭据。
+    @JavascriptInterface fun deviceId(key: String?): String =
+        if (!key.isNullOrEmpty() && key == document) deviceId else ""
+
     private fun getAppInfo() = JSONObject()
         .put("appVersion", BuildConfig.VERSION_NAME)
         .put("versionCode", BuildConfig.VERSION_CODE)
@@ -67,7 +71,7 @@ internal class BenziBridge(
           if (!b) return;
           window.BenziNative = Object.freeze({
             apiVersion: 1, platform: "android",
-            app: { openReleaseUrl: url => b.openReleaseUrl(key, url) },
+            app: { deviceId: () => b.deviceId(key), openReleaseUrl: url => b.openReleaseUrl(key, url) },
             device: {
               getFoldState: () => JSON.parse(b.getFoldState()),
               getAppInfo: () => (${getAppInfo()})

@@ -7,7 +7,8 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.View
 import android.widget.*
-import androidx.appcompat.app.AlertDialog
+import android.app.Dialog
+import android.view.Gravity
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -33,6 +34,7 @@ internal fun View.safeInsets() {
 class ServerListActivity : AppCompatActivity() {
     private val store by lazy { ServerStore(this) }
     private lateinit var rows: LinearLayout
+    private var popup: Dialog? = null
     private val scanner = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@registerForActivityResult
         val pairing = PairingParser.parse(raw)
@@ -54,6 +56,49 @@ class ServerListActivity : AppCompatActivity() {
                 return
             }
         }
+        render()
+        if (state == null && intent.getBooleanExtra("scan", false)) scanner.launch(qrOptions())
+        else if (state == null && !intent.getBooleanExtra("manage", false) && store.read().entries.isEmpty()) {
+            guide()
+        }
+    }
+
+    private fun guide() {
+        popup = cardDialog("连接电脑端服务器") { dialog ->
+            append(label("在电脑端打开「设置 → 跨端访问」，输入显示的地址或扫描配对码。", 15f, R.color.secondary_text), 12)
+            append(action("输入地址", true) {
+                dialog.dismiss()
+                edit(null)
+            }, 24)
+            append(action("扫码配对") {
+                dialog.dismiss()
+                scanner.launch(qrOptions())
+            }, 10)
+            append(action("稍后") { dialog.dismiss() }, 10)
+        }
+    }
+
+    override fun onDestroy() {
+        popup?.dismiss()
+        super.onDestroy()
+    }
+
+    private fun render() {
+        val saved = store.read()
+        if (saved.entries.isEmpty()) {
+            setContentView(serverPage {
+                append(label("我的书架", 28f).apply { setTypeface(typeface, Typeface.BOLD) })
+                append(label("书架还未连接", 20f).apply {
+                    gravity = Gravity.CENTER
+                    setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_server, 0, 0)
+                    compoundDrawablePadding = dp(16)
+                }, 80)
+                append(label("连接电脑后，你的作品会显示在这里。", 15f, R.color.secondary_text)
+                    .apply { gravity = Gravity.CENTER }, 10)
+                append(action("连接服务器", true) { guide() }, 28)
+            })
+            return
+        }
         rows = column()
         setContentView(serverPage {
             append(label("我的服务器", 28f).apply { setTypeface(typeface, Typeface.BOLD) })
@@ -68,25 +113,6 @@ class ServerListActivity : AppCompatActivity() {
                 addOption(action("扫码配对") { scanner.launch(qrOptions()) }, 12)
             }, 20)
         })
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (!isFinishing) render()
-    }
-
-    private fun render() {
-        rows.removeAllViews()
-        val saved = store.read()
-        if (saved.entries.isEmpty()) {
-            rows.append(column().apply {
-                background = rounded(getColor(R.color.card_surface), 16)
-                setPadding(dp(20), dp(20), dp(20), dp(20))
-                append(label("快速连接", 20f).apply { setTypeface(typeface, Typeface.BOLD) })
-                append(label("在电脑端打开「设置 → 跨端访问」，输入显示的地址或扫描配对码。连接后，服务器会保存在这里。", 15f, R.color.secondary_text), 8)
-            })
-            return
-        }
         rows.append(label("已保存的服务器", 16f, R.color.secondary_text))
         val recent = saved.active
         for (server in saved.entries) {
@@ -110,52 +136,69 @@ class ServerListActivity : AppCompatActivity() {
                 setOnClickListener { connect(Pairing(server.baseUrl, null, null), server.name) }
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(action("管理") {
-                AlertDialog.Builder(this).setTitle(server.name)
-                    .setItems(arrayOf("编辑", "删除")) { _, index ->
-                        if (index == 0) edit(server)
-                        else AlertDialog.Builder(this).setMessage("删除此服务器？")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("删除") { _, _ ->
+                popup = cardDialog(server.name) { dialog ->
+                    append(action("编辑", true) {
+                        dialog.dismiss()
+                        edit(server)
+                    }, 20)
+                    append(deleteAction {
+                        dialog.dismiss()
+                        popup = cardDialog("删除此服务器？") { confirm ->
+                            append(label("从此设备移除「${server.name}」，电脑端的作品会保留。", 15f, R.color.secondary_text), 12)
+                            append(deleteAction {
+                                confirm.dismiss()
                                 store.update { remove(server.id) }
                                 render()
-                            }.show()
-                    }.show()
+                            }, 22)
+                            append(action("取消") { confirm.dismiss() }, 10)
+                        }
+                    }, 10)
+                    append(action("取消") { dialog.dismiss() }, 10)
+                }
             })
             rows.append(row, 12)
         }
     }
 
     private fun edit(server: Server?) {
-        val name = EditText(this).apply { hint = "名称（可选）"; setText(server?.name) }
+        val name = EditText(this).apply {
+            hint = "名称（可选）"
+            setText(server?.name)
+            setTextColor(getColor(R.color.primary_text))
+            setHintTextColor(getColor(R.color.secondary_text))
+        }
         val url = EditText(this).apply {
             hint = "服务器地址或配对链接"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(server?.baseUrl)
+            setTextColor(getColor(R.color.primary_text))
+            setHintTextColor(getColor(R.color.secondary_text))
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(if (server == null) "添加服务器" else "编辑服务器")
-            .setView(column().apply {
-                setPadding(dp(20), dp(8), dp(20), 0)
-                append(name)
-                append(url, 8)
-            })
-            .setNegativeButton("取消", null)
-            .setPositiveButton(if (server == null) "连接" else "保存") { _, _ ->
-                val pair = PairingParser.parse(url.text.toString()) ?: return@setPositiveButton
+        popup = cardDialog(if (server == null) "添加服务器" else "编辑服务器") { dialog ->
+            append(name, 14)
+            append(url, 8)
+            val error = label("请输入有效的 http:// 或 https:// 地址", 14f, R.color.error_text)
+            append(error, 6)
+            val submit = action(if (server == null) "连接" else "保存", true) {
+                val pair = PairingParser.parse(url.text.toString()) ?: return@action
                 val label = name.text.toString().ifBlank { pair.serverName ?: savedName(pair) }
+                dialog.dismiss()
                 if (server == null || pair.pairToken != null) connect(pair, label, server?.id)
                 else {
                     store.update { save(pair.baseUrl, label, server.id, use = false) }
                     render()
                 }
-            }.show()
-        fun validate() {
-            val valid = PairingParser.parse(url.text.toString()) != null
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = valid
-            url.error = if (valid || url.text.isEmpty()) null else "请输入有效的 http:// 或 https:// 地址"
+            }
+            append(submit, 18)
+            append(action("取消") { dialog.dismiss() }, 10)
+            fun validate() {
+                submit.isEnabled = PairingParser.parse(url.text.toString()) != null
+                submit.alpha = if (submit.isEnabled) 1f else 0.5f
+                error.visibility = if (submit.isEnabled || url.text.isEmpty()) View.GONE else View.VISIBLE
+            }
+            url.doAfterTextChanged { validate() }
+            validate()
         }
-        url.doAfterTextChanged { validate() }
-        validate()
     }
 
     private fun connect(pair: Pairing, label: String, editId: String? = null) {

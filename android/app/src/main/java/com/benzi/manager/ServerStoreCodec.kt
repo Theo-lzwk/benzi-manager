@@ -7,13 +7,19 @@ internal data class Server(
     val id: String,
     val name: String,
     val baseUrl: String,
-    val lastUsedAt: Long
+    val lastUsedAt: Long,
+    val wifiPrefix: String? = null
 )
 
 internal class ServerList(initial: List<Server> = emptyList()) {
     var entries = initial.sortedByDescending { it.lastUsedAt }.distinctBy { it.baseUrl }
         private set
     val active get() = entries.firstOrNull { it.lastUsedAt > 0 }
+
+    fun connected(base: String, prefix: String?) {
+        if (prefix == null) return
+        entries = entries.map { if (it.baseUrl == base) it.copy(wifiPrefix = prefix) else it }
+    }
 
     fun remove(id: String) {
         entries = entries.filterNot { it.id == id }
@@ -27,7 +33,7 @@ internal class ServerList(initial: List<Server> = emptyList()) {
         val time = if (use) maxOf(System.currentTimeMillis(), previousTime.coerceAtMost(Long.MAX_VALUE - 1) + 1)
             else previous?.lastUsedAt ?: 0
         val server = Server(previous?.id ?: UUID.randomUUID().toString(),
-            name.trim().ifEmpty { base }, base, time)
+            name.trim().ifEmpty { base }, base, time, existing?.wifiPrefix)
         val remaining = entries.filterNot { it.id == editId || it.baseUrl == base }
         entries = (if (use) listOf(server) + remaining else remaining + server)
             .sortedByDescending { it.lastUsedAt }
@@ -56,11 +62,12 @@ internal object ServerStoreCodec {
     }
 
     fun encode(list: List<Server>) = list.joinToString(",", "[", "]") {
-        """{"id":${quote(it.id)},"name":${quote(it.name)},"baseUrl":${quote(it.baseUrl)},"lastUsedAt":${it.lastUsedAt}}"""
+        val wifi = it.wifiPrefix?.let { prefix -> ""","wifiPrefix":${quote(prefix)}""" }.orEmpty()
+        """{"id":${quote(it.id)},"name":${quote(it.name)},"baseUrl":${quote(it.baseUrl)},"lastUsedAt":${it.lastUsedAt}$wifi}"""
     }
 
     private val field = """"((?:[^"\\\x00-\x1f]++|\\u[0-9a-f]{4})*+)""""
-    private val row = Regex("""\{"id":$field,"name":$field,"baseUrl":$field,"lastUsedAt":([0-9]+)\}""")
+    private val row = Regex("""\{"id":$field,"name":$field,"baseUrl":$field,"lastUsedAt":([0-9]+)(?:,"wifiPrefix":$field)?\}""")
     private val escape = Regex("""\\u([0-9a-f]{4})""")
     private fun unquote(text: String) = escape.replace(text) {
         it.groupValues[1].toInt(16).toChar().toString()
@@ -77,7 +84,7 @@ internal object ServerStoreCodec {
             val uri = URI(unquote(url))
             require(uri.rawPath == "" && uri.rawQuery == null && uri.rawFragment == null)
             val base = requireNotNull(OriginGuard.origin(uri))
-            result.add(Server(unquote(id), unquote(name), base, time.toLong()))
+            result.add(Server(unquote(id), unquote(name), base, time.toLong(), match.groups[5]?.value))
             pos = match.range.last + 1
         }
         result
