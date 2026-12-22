@@ -5,7 +5,58 @@ import {
   useRef,
   useState,
   type ReactNode,
+  createContext,
+  useContext,
+  Children,
+  isValidElement,
+  cloneElement,
+  type ReactElement,
 } from "react";
+import { Icon } from "./Icon";
+export const LibraryExtras = createContext<{
+  collections: () => void;
+  reset: () => void;
+} | null>(null);
+
+export function MoreMenu({
+  items,
+}: {
+  items: {
+    label: string;
+    icon: React.ComponentProps<typeof Icon>["name"];
+    run: () => void;
+    disabled?: boolean;
+  }[];
+}) {
+  return (
+    <ToolbarPopover
+      label="更多"
+      className="icon-button"
+      trigger={<Icon name="moreVertical" />}
+      menu
+      fitViewport
+    >
+      {(close) =>
+        items.map((item, i) => (
+          <button
+            type="button"
+            role="menuitem"
+            data-popover-focus={i === 0 ? "" : undefined}
+            key={item.label}
+            disabled={item.disabled}
+            onClick={() => {
+              close();
+              item.run();
+            }}
+          >
+            <Icon name={item.icon} />
+            {item.label}
+          </button>
+        ))
+      }
+    </ToolbarPopover>
+  );
+}
 
 export function ToolbarPopover({
   label,
@@ -24,6 +75,7 @@ export function ToolbarPopover({
   menu?: boolean;
   fitViewport?: boolean;
 }) {
+  const extras = useContext(LibraryExtras);
   const [state, setState] = useState<"closed" | "open" | "restore-focus">(
     "closed",
   );
@@ -46,7 +98,7 @@ export function ToolbarPopover({
     );
     const last = focusLast.current
       ? panel.current?.querySelectorAll<HTMLButtonElement>(
-          '[role="menuitemradio"]',
+          '[role="menuitemradio"],[role="menuitem"]:not(:disabled)',
         )
       : undefined;
     (last?.[last.length - 1] ?? focus)?.focus();
@@ -90,85 +142,113 @@ export function ToolbarPopover({
   }, [open, fitViewport]);
 
   return (
-    <div
-      className="toolbar-popover"
-      ref={root}
-      onBlur={(event) => {
-        if (menu && open && !event.currentTarget.contains(event.relatedTarget))
-          setState("closed");
-      }}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (
-          !open &&
-          menu &&
-          (event.key === "ArrowDown" || event.key === "ArrowUp")
-        ) {
-          event.preventDefault();
-          focusLast.current = event.key === "ArrowUp";
-          setState("open");
-        }
-        if (open && event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          close();
-        }
-        if (
-          menu &&
-          event.key === "Enter" &&
-          event.target instanceof HTMLButtonElement &&
-          panel.current?.contains(event.target)
-        ) {
-          event.preventDefault();
-          event.target.click();
-        }
-        if (
-          !event.defaultPrevented &&
-          (event.key === "ArrowDown" || event.key === "ArrowUp") &&
-          event.target instanceof HTMLButtonElement &&
-          panel.current?.contains(event.target)
-        ) {
-          const buttons = Array.from(
-            panel.current.querySelectorAll<HTMLButtonElement>("button"),
-          ).filter((item) => !item.disabled);
-          const index = buttons.indexOf(event.target);
-          if (index >= 0) {
-            const offset = event.key === "ArrowDown" ? 1 : buttons.length - 1;
-            buttons[(index + offset) % buttons.length]?.focus();
+    <>
+      <div
+        className="toolbar-popover"
+        ref={root}
+        onBlur={(event) => {
+          if (
+            menu &&
+            open &&
+            !event.currentTarget.contains(event.relatedTarget)
+          )
+            setState("closed");
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (
+            !open &&
+            menu &&
+            (event.key === "ArrowDown" || event.key === "ArrowUp")
+          ) {
             event.preventDefault();
+            focusLast.current = event.key === "ArrowUp";
+            setState("open");
           }
-        }
-      }}
-    >
-      <button
-        ref={button}
-        type="button"
-        className={className}
-        aria-label={
-          typeof trigger === "string" ? label + "：" + trigger : label
-        }
-        title={tooltip ?? label}
-        aria-haspopup={menu ? "menu" : "dialog"}
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        onClick={() => setState(open ? "closed" : "open")}
+          if (open && event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }
+          if (
+            menu &&
+            event.key === "Enter" &&
+            event.target instanceof HTMLButtonElement &&
+            panel.current?.contains(event.target)
+          ) {
+            event.preventDefault();
+            event.target.click();
+          }
+          if (
+            !event.defaultPrevented &&
+            (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+            event.target instanceof HTMLButtonElement &&
+            panel.current?.contains(event.target)
+          ) {
+            const buttons = Array.from(
+              panel.current.querySelectorAll<HTMLButtonElement>("button"),
+            ).filter((item) => !item.disabled);
+            const index = buttons.indexOf(event.target);
+            if (index >= 0) {
+              const offset = event.key === "ArrowDown" ? 1 : buttons.length - 1;
+              buttons[(index + offset) % buttons.length]?.focus();
+              event.preventDefault();
+            }
+          }
+        }}
       >
-        {trigger}
-      </button>
-      {open && (
-        <div
-          ref={panel}
-          id={id}
-          role={menu ? "menu" : "dialog"}
-          aria-label={label}
-          className={
-            "toolbar-popover-panel" +
-            (fitViewport ? " viewport-popover-panel" : "")
+        <button
+          ref={button}
+          type="button"
+          className={className}
+          aria-label={
+            typeof trigger === "string" ? label + "：" + trigger : label
           }
+          title={tooltip ?? label}
+          aria-haspopup={menu ? "menu" : "dialog"}
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          onClick={() => setState(open ? "closed" : "open")}
         >
-          {children(close)}
-        </div>
+          {label === "排序" && <Icon name="sort" />}
+          {label === "更多常用标签" && <Icon name="moreVertical" />}
+          {trigger}
+        </button>
+        {open && (
+          <div
+            ref={panel}
+            id={id}
+            role={menu ? "menu" : "dialog"}
+            aria-label={label}
+            className={
+              "toolbar-popover-panel" +
+              (fitViewport ? " viewport-popover-panel" : "")
+            }
+          >
+            {label === "排序"
+              ? Children.map(children(close), (child) => {
+                  if (!isValidElement(child) || child.type !== "button")
+                    return child;
+                  const button = child as ReactElement<{ children: ReactNode }>;
+                  return cloneElement(
+                    button,
+                    {},
+                    <Icon name="sort" />,
+                    button.props.children,
+                  );
+                })
+              : children(close)}
+          </div>
+        )}
+      </div>
+      {extras && label === "显示" && (
+        <MoreMenu
+          items={[
+            { label: "合集总览", icon: "collections", run: extras.collections },
+            { label: "重置搜索和筛选", icon: "reset", run: extras.reset },
+          ]}
+        />
       )}
-    </div>
+    </>
   );
 }

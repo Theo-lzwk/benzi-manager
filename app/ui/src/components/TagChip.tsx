@@ -1,4 +1,7 @@
+import { useId, createContext, useContext, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
+export const DetailTags = createContext(false);
 
 type TagChipProps = { label: string } & (
   | { variant: "readonly"; name: string; onActivate: () => void }
@@ -25,6 +28,15 @@ type TagChipProps = { label: string } & (
 /** 标签只分派用户动作，筛选、删除确认与建议处理由调用方负责。 */
 export function TagChip(props: TagChipProps) {
   const { label } = props;
+  const acceptId = useId();
+  const ignoreId = useId();
+  const merge = useContext(DetailTags);
+  const [target, setTarget] = useState<Element | null>(null);
+  const locate = useCallback((marker: HTMLLIElement | null) => {
+    setTarget(
+      marker?.closest(".detail-body")?.querySelector(".detail-tags") ?? null,
+    );
+  }, []);
   if (props.variant === "readonly") {
     return (
       <button
@@ -40,12 +52,14 @@ export function TagChip(props: TagChipProps) {
   }
   if (props.variant === "pending") {
     const { name, summary, busy, onDecide } = props;
-    return (
+    const chip = (
       <li className="tag automatic" data-low-confidence={props.lowConfidence}>
         <span title={label}>{label}</span>
         <button
           type="button"
-          aria-label={"接受建议 " + name}
+          aria-labelledby={merge ? acceptId : undefined}
+          aria-label={merge ? "接受" : "接受建议 " + name}
+          title="接受"
           aria-keyshortcuts="Enter Delete"
           disabled={busy}
           onClick={() => onDecide(true)}
@@ -56,17 +70,47 @@ export function TagChip(props: TagChipProps) {
             }
           }}
         >
-          {summary ? "接受" : "✓"}
+          {merge && (
+            <span id={acceptId} className="visually-hidden">
+              接受建议 {name}
+            </span>
+          )}
+          <Icon name="checkSharp" width={15} height={15} />
         </button>
         <button
           type="button"
-          aria-label={(summary ? "忽略建议 " : "拒绝建议 ") + name}
+          aria-label={
+            merge ? "忽略" : (summary ? "忽略建议 " : "拒绝建议 ") + name
+          }
+          aria-labelledby={merge ? ignoreId : undefined}
+          title="忽略"
           disabled={busy}
           onClick={() => onDecide(false)}
         >
-          {summary ? "忽略" : "✕"}
+          {merge && (
+            <span id={ignoreId} className="visually-hidden">
+              拒绝建议 {name}
+            </span>
+          )}
+          <Icon name="close" width={15} height={15} />
         </button>
       </li>
+    );
+    if (!merge) return chip;
+    return (
+      <>
+        <li
+          hidden
+          ref={locate}
+          className={target ? "merged-marker" : undefined}
+        />
+        {target
+          ? createPortal(
+              <ul className="suggestion-tags inline-suggestion">{chip}</ul>,
+              target,
+            )
+          : chip}
+      </>
     );
   }
   const work = props.kind === "work" ? props : undefined;

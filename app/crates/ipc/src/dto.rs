@@ -243,7 +243,10 @@ wire_structs! {
         #[ts(optional = nullable)]
         query: Option<LibraryQuery>,
     }
+    PreviewCover { edition_id: EditionId, cover_rev: Option<String> }
     SmartCollection {
+        #[ts(optional)]
+        preview_covers: Option<Vec<PreviewCover>>,
         #[ts(type = "number")]
         id: i64,
         name: String,
@@ -408,6 +411,8 @@ wire_structs! {
         name: String,
     }
     SeriesDto {
+        #[ts(optional)]
+        preview_covers: Option<Vec<PreviewCover>>,
         // 旧调用方可省略封面，实际响应始终包含值或 null。
         #[ts(optional = nullable)]
         cover_edition_id: Option<EditionId>,

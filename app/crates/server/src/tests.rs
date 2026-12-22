@@ -26,6 +26,7 @@ struct Host {
     thumbs: Arc<ThumbsDb>,
     pages: PageThumbCache,
     updated: AtomicUsize,
+    suggestions_changed: AtomicUsize,
     favorites: AtomicUsize,
     dir: tempfile::TempDir,
 }
@@ -58,8 +59,11 @@ impl ServerBackend for Host {
         Ok((1, 0))
     }
     fn notify_work_updated(&self, id: WorkId) {
-        assert!((1..=3).contains(&id.0));
+        assert!((1..=7).contains(&id.0));
         self.updated.fetch_add(1, Ordering::Relaxed);
+    }
+    fn notify_suggestions_changed(&self) {
+        self.suggestions_changed.fetch_add(1, Ordering::Relaxed);
     }
     fn notify_favorites_changed(&self) {
         self.favorites.fetch_add(1, Ordering::Relaxed);
@@ -98,6 +102,7 @@ fn setup() -> (Arc<Host>, App) {
         thumbs: Arc::new(ThumbsDb::open(dir.path()).unwrap()),
         pages: Default::default(),
         updated: 0.into(),
+        suggestions_changed: 0.into(),
         favorites: 0.into(),
         dir,
     });
@@ -387,6 +392,51 @@ async fn closing_does_not_issue_or_consume_pair_session() {
     client.api("POST", "auth/pair", data.clone(), 200).await;
     client.api("POST", "auth/pair", data, 401).await;
 }
+#[tokio::test]
+async fn previews_limit_and_order() {
+    let (host, app) = setup();
+    host.db.write(|tx|{
+ for n in 2..=7{
+ tx.execute("INSERT INTO works(id,title,title_norm,created_at,updated_at,rating) VALUES(?1,?1,?1,1,1,10)",[n])?;
+ tx.execute("INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,page_count,status,added_at,updated_at,seen_scan_id)
+ VALUES(?1,?1,1,?1,?1,'folder',1,1,8,'ok',?1,1,1)",[n])?;
+ }
+ Ok(())
+ }).unwrap();
+    let mut c = Client::new(&app);
+    c.token = c
+        .api("POST", "auth/pair", json!({"pairToken":pair(&app)}), 200)
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .into();
+    let result = c
+        .api(
+            "POST",
+            "works/series",
+            json!({"name":"示例","workIds":[1,2,3,4,5,6,7],"autoOrdinal":true}),
+            200,
+        )
+        .await;
+    let url = format!("library/series/{}/cover", result["seriesId"]);
+    c.api("PUT", &url, json!({"editionId":6}), 200).await;
+    for (path, expected) in [
+        ("library/collections", [7, 6, 5, 4]),
+        ("library/series", [6, 1, 2, 3]),
+    ] {
+        let list = c.get(path).await;
+        let covers = list["items"][0]["previewCovers"].as_array().unwrap();
+        assert_eq!(
+            covers
+                .iter()
+                .map(|row| row["editionId"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(covers.iter().all(|row| row["coverRev"].is_string()));
+    }
+}
+
 #[tokio::test]
 async fn reading_and_images() {
     let (host, app) = setup();
@@ -784,6 +834,10 @@ Ok(())
     assert_eq!(history["entries"][0]["endPage"], 5);
     assert_eq!(history["entries"][0]["pageCount"], 8);
     assert_eq!(history["entries"][0]["endedAt"], 28000);
+    let entry = &history["entries"][0];
+    assert_eq!(entry["startedAt"], 16000);
+    assert_eq!(entry["id"], entry["sessionId"]);
+    let deletion = format!("library/history/{}", entry["sessionId"]);
     for (password, role) in [("654321", "reader"), ("123456", "admin")] {
         let result = c
             .api("POST", "auth/login", json!({"password":password}), 200)
@@ -795,6 +849,11 @@ Ok(())
         let body = json!({"workIds":[1],"name":"示例"});
         assert_eq!(c.get("update/check").await["latestVersion"], "2");
         if role == "reader" {
+            c.api("DELETE", &deletion, Value::Null, 403).await;
+            c.api("POST", "works/1/tags/1/accept", Value::Null, 403)
+                .await;
+            c.api("DELETE", "works/1/tags/1/ignore", Value::Null, 403)
+                .await;
             c.api("DELETE", "library/series/1", Value::Null, 403).await;
             c.api("PUT", "library/series/1/cover", json!({"editionId":1}), 403)
                 .await;
@@ -881,6 +940,42 @@ Ok(())
                     Ok(())
                 })
                 .unwrap();
+            c.api("DELETE", &deletion, Value::Null, 204).await;
+            assert_eq!(
+                c.get("library/history").await["entries"][0]["endedAt"],
+                12000
+            );
+            let before = host.updated.load(Ordering::Relaxed);
+            c.api("POST", "works/2/tags/1/accept", Value::Null, 404)
+                .await;
+            c.api("POST", "works/1/tags/1/accept", Value::Null, 204)
+                .await;
+            host.db
+                .write(|tx| {
+                    tx.execute("UPDATE tag_suggestions SET state='pending' WHERE id=2", [])?;
+                    collections::create(
+                        tx,
+                        "all",
+                        json!({"includeTags":[],"excludeTags":[],"status":"all","sort":"title","descending":false}),
+                        1,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            c.api("DELETE", "works/1/tags/2/ignore", Value::Null, 204)
+                .await;
+            assert_eq!(host.updated.load(Ordering::Relaxed), before + 2);
+            assert_eq!(host.suggestions_changed.load(Ordering::Relaxed), 2);
+            assert_eq!(c.get("works/1").await["suggestions"], json!([]));
+            let items = c.get("library/collections").await;
+            let all = items["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["name"] == "all")
+                .unwrap();
+            assert_eq!(all["previewCovers"].as_array().unwrap().len(), 2);
+            assert_eq!(all["previewCovers"][0]["editionId"], 2);
             let cover = format!("{url}/cover");
             c.api("PUT", &cover, json!({"editionId":3}), 400).await;
             c.api("PUT", &cover, json!({"editionId":999}), 400).await;
@@ -888,6 +983,11 @@ Ok(())
                 c.api("PUT", &cover, json!({"editionId":1}), 200).await["coverEditionId"],
                 1
             );
+            let previews = &c.get("library/series").await["items"][0]["previewCovers"];
+            assert_eq!(previews.as_array().unwrap().len(), 2);
+            assert_eq!(previews[0]["editionId"], 1);
+            assert!(previews[0]["coverRev"].is_string());
+            assert_eq!(previews[1]["editionId"], 2);
             assert_eq!(
                 c.api("PUT", &cover, json!({"editionId":null}), 200).await["coverEditionId"],
                 2

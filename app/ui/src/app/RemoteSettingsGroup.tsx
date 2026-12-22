@@ -103,12 +103,24 @@ function Pair({
   role: RemoteRole;
   setRole: (v: RemoteRole) => void;
 }) {
-  const [url, setUrl] = useState(
-    () =>
+  const [url, setUrl] = useState(() => {
+    try {
+      const saved = localStorage.getItem("remote.pairAddress");
+      const choice =
+        status.addresses.find((a) => a.url === saved) ??
+        status.addresses.find(
+          (a) => a.kind === localStorage.getItem("remote.pairKind"),
+        );
+      if (choice) return choice.url;
+    } catch {
+      /* 存储不可用时仍允许配对。 */
+    }
+    return (
       status.addresses.find((a) => a.recommended)?.url ??
       status.addresses[0]?.url ??
-      "",
-  );
+      ""
+    );
+  });
   const [pair, setPair] = useState<RemotePairingDto>();
   const [refresh, setRefresh] = useState(0);
   const force = useRef(false);
@@ -172,7 +184,17 @@ function Pair({
           aria-label="配对地址"
           value={url}
           onChange={(e) => {
-            setUrl(e.target.value);
+            const address = status.addresses.find(
+              (a) => a.url === e.target.value,
+            );
+            if (!address) return;
+            try {
+              localStorage.setItem("remote.pairAddress", address.url);
+              localStorage.setItem("remote.pairKind", address.kind);
+            } catch {
+              /* 本次选择仍有效。 */
+            }
+            setUrl(address.url);
             reset();
           }}
         >

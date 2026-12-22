@@ -111,6 +111,10 @@ fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
     } else {
         Value::Null
     };
+    filtered_query(app, p, facets, &base, false)
+}
+fn filtered_query(app: &App, p: &Params, facets: bool, base: &Value, preview: bool) -> ResultValue {
+    let db = app.backend.db();
     let text = [base["text"].as_str(), p.get("q").map(String::as_str)]
         .into_iter()
         .flatten()
@@ -187,11 +191,18 @@ fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
         descending: opt(p, "desc")?
             .or(base["descending"].as_bool())
             .unwrap_or(true),
-        seed: opt(p, "randomSeed")?.unwrap_or(0),
+        seed: opt(p, "randomSeed")?
+            .or(base["randomSeed"].as_u64())
+            .unwrap_or(0),
     };
     let expand = opt(p, "expandAliases")?
         .or(base["expandAliases"].as_bool())
         .unwrap_or(true);
+    if preview {
+        return Ok(previews(
+            &db.read(|c| query::collection_preview(c, &q, expand))?,
+        ));
+    }
     let offset = opt(p, "offset")?.unwrap_or(0usize);
     let n = limit(p, 40, 100)? as usize;
     Ok(db.read(|c| {
@@ -260,6 +271,42 @@ fn counts(c: &Connection, ids: &[WorkId]) -> Result<Value, DbError> {
     )?;
     Ok(json!({"total":ids.len(),"tags":tags,"series":series,"ratings":ratings}))
 }
+fn previews(rows: &[tags::PreviewCover]) -> Value {
+    Value::Array(
+        rows.iter()
+            .map(|r| json!({"editionId":r.edition_id.0,"coverRev":r.cover_rev}))
+            .collect(),
+    )
+}
+
+pub(super) fn delete_history(app: &App, id: i64) -> Result<(), ApiError> {
+    app.backend
+        .db()
+        .write(move |tx| history::delete_session(tx, id))?;
+    Ok(())
+}
+
+pub(super) fn decide_tag(app: &App, id: i64, tag: i64, accept: bool) -> Result<(), ApiError> {
+    let work = WorkId(id);
+    app.backend.db().write(move |tx| {
+        if !suggestions::for_work(tx, work)?
+            .iter()
+            .any(|item| item.id == tag)
+        {
+            return Err(DbError::NotFound);
+        }
+        if accept {
+            suggestions::accept(tx, &[tag], now())?;
+        } else {
+            suggestions::reject(tx, &[tag], now())?;
+        }
+        Ok(())
+    })?;
+    app.backend.notify_work_updated(work);
+    app.backend.notify_suggestions_changed();
+    Ok(())
+}
+
 pub(super) fn delete_series(app: &App, id: i64) -> Result<(), ApiError> {
     let ids = app
         .backend
@@ -312,19 +359,22 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
             let n = limit(p, 50, 200)?;
             let rows = db.read(|c| tags::list_series(c, p.get("q").map(String::as_str), n))?;
             Ok(
-                json!({"items":rows.iter().map(|r|json!({"seriesId":r.id.0,"name":r.name,"workCount":r.work_count,"coverEditionId":r.cover_edition_id.map(|id|id.0),"coverRev":r.cover_rev})).collect::<Vec<_>>()}),
+                json!({"items":rows.iter().map(|r|json!({"seriesId":r.id.0,"name":r.name,"workCount":r.work_count,"coverEditionId":r.cover_edition_id.map(|id|id.0),"coverRev":r.cover_rev,"previewCovers":previews(&r.preview_covers)})).collect::<Vec<_>>()}),
             )
         }
         "works" | "facets" => filtered(app, p, what == "facets"),
         "collections" => Ok(json!({
-        "items": db.read(collections::list)?.into_iter().map(|x|json!({
-        "id": x.id,
-        "name": x.name,
-        "query": collection_query(x.query),
-        "tags": x.tags.iter().map(tag).collect::<Vec<_>>(),
-        "seriesName": x.series_name
-        })).collect::<Vec<_>>()
-        })),
+               "items": db.read(collections::list)?.into_iter().map(|x|{
+        let covers=filtered_query(app,&Params::new(),false,&x.query,true)?;
+        Ok(json!({
+        "previewCovers":covers,
+               "id": x.id,
+               "name": x.name,
+               "query": collection_query(x.query),
+               "tags": x.tags.iter().map(tag).collect::<Vec<_>>(),
+               "seriesName": x.series_name
+               }))}).collect::<Result<Vec<_>,ApiError>>()?
+               })),
         "tags" => {
             let n = limit(p, 50, 200)?;
             let ns = p

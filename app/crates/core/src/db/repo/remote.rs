@@ -164,18 +164,16 @@ pub fn create_role_session(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(|id| id.chars().take(128).collect::<String>());
-    if let Some(id) = &device_id {
-        tx.execute(
-            "DELETE FROM remote_sessions WHERE device_id=?1 OR
-             (device_id IS NULL AND device_name=?2 AND user_agent IS ?3)",
-            (id, name, agent),
-        )?;
-    } else {
-        tx.execute(
-            "DELETE FROM remote_sessions WHERE device_name=?1 AND user_agent IS ?2",
-            (name, agent),
-        )?;
-    }
+    tx.execute(
+        "DELETE FROM remote_sessions WHERE device_id=?1 OR
+         (?4 AND device_name=?2 AND user_agent=?3)",
+        (
+            &device_id,
+            name,
+            agent,
+            !name.trim().is_empty() && !agent.trim().is_empty(),
+        ),
+    )?;
     Ok(tx.query_row(
         "INSERT INTO remote_sessions(token_hash,device_name,user_agent,created_at,last_seen_at,expires_at,device_id,role)
          VALUES(?1,?2,?3,?4,?4,?5,?6,?7) RETURNING id,device_name,user_agent,created_at,last_seen_at,expires_at,role,user_id",
@@ -266,8 +264,11 @@ fn remote_sessions_replace_across_roles() {
         assert_eq!(list(tx, 3)?.len(), 1);
         assert!(lookup(tx, [1; 32], 3)?.is_none());
         create_role_session(tx, [3; 32], "phone", "agent", Some("other"), 3, "admin")?;
-        assert_eq!(list(tx, 4)?.len(), 2);
-        assert!(lookup(tx, [2; 32], 4)?.is_some());
+        assert_eq!(list(tx, 4)?.len(), 1);
+        assert!(lookup(tx, [2; 32], 4)?.is_none());
+        create_role_session(tx, [4; 32], "tablet", "agent", Some("tablet"), 4, "admin")?;
+        create_role_session(tx, [5; 32], "phone", "browser", Some("web"), 5, "reader")?;
+        assert_eq!(list(tx, 6)?.len(), 3);
         Ok(())
     })
     .unwrap();

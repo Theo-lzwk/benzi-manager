@@ -1283,8 +1283,16 @@ fn require_work(tx: &Transaction<'_>, id: WorkId) -> Result<(), DbError> {
     }
 }
 
+pub(crate) fn preview_dto(row: tags::PreviewCover) -> wire::PreviewCover {
+    wire::PreviewCover {
+        edition_id: wire::EditionId(row.edition_id.0),
+        cover_rev: Some(row.cover_rev),
+    }
+}
+
 fn series_dto(row: tags::SeriesSummary) -> wire::SeriesDto {
     wire::SeriesDto {
+        preview_covers: Some(row.preview_covers.into_iter().map(preview_dto).collect()),
         cover_edition_id: row.cover_edition_id.map(|id| wire::EditionId(id.0)),
         cover_rev: row.cover_rev,
         series_id: row.id.0,

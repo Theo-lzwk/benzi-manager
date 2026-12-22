@@ -215,6 +215,8 @@ export type PluginsSetConfigArgs = { sources: Array<PluginToggleDto>, timeoutSec
 
 export type PluginsStateDto = { onlineEnabled: boolean, timeoutSecs: number, proxyUrl: string | null, plugins: Array<PluginSourceDto>, };
 
+export type PreviewCover = { editionId: EditionId, coverRev: string | null, };
+
 export type ProgressArgs = { editionId: EditionId, page: number, };
 
 export type PruneMissingArgs = { rootId: RootId | null, };
@@ -295,7 +297,7 @@ export type SeriesCount = { seriesId: number, name: string, count: number, };
 
 export type SeriesCoverArgs = { seriesId: number, editionId: EditionId | null, };
 
-export type SeriesDto = { coverEditionId?: EditionId | null, coverRev?: string | null, seriesId: number, name: string, workCount: number, };
+export type SeriesDto = { previewCovers?: Array<PreviewCover>, coverEditionId?: EditionId | null, coverRev?: string | null, seriesId: number, name: string, workCount: number, };
 
 export type SeriesListArgs = { query: string | null, limit: number | null, };
 
@@ -317,7 +319,7 @@ export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
 export type Settings = { libraryIndexCopy?: boolean, scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
 
-export type SmartCollection = { id: number, name: string, query: LibraryQuery, tags: Array<TagDto>, seriesName: string | null, missingTags: Array<string>, count: number, };
+export type SmartCollection = { previewCovers?: Array<PreviewCover>, id: number, name: string, query: LibraryQuery, tags: Array<TagDto>, seriesName: string | null, missingTags: Array<string>, count: number, };
 
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
 

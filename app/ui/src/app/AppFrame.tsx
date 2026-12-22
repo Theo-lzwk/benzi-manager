@@ -1,4 +1,9 @@
-import { SeriesPage } from "../features/series/SeriesPage";
+import { materialIconPaths } from "../components/materialIcons";
+import { SeriesPage } from "../pages/SeriesPage";
+import { CollectionsPage } from "../pages/CollectionsPage";
+import { LibraryExtras } from "../components/ToolbarPopover";
+import { DetailTags } from "../components/TagChip";
+import "../styles/desktop.css";
 import { UpdateView, useUpdates } from "./UpdateSection";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -237,6 +242,26 @@ function dismissLayer() {
   return true;
 }
 
+// 给原有文字操作提供本地图标，路径与 Icon 共用同一份 Material 资源。
+const desktopIcons = Object.fromEntries(
+  (
+    [
+      "save",
+      "refresh",
+      "reset",
+      "history",
+      "library",
+      "filterFunnel",
+      "tag",
+      "heart",
+      "search",
+    ] as const
+  ).map((name) => [
+    "--glyph-" + name,
+    'path("' + materialIconPaths[name] + '")',
+  ]),
+) as React.CSSProperties;
+
 type Page =
   | { workId: WorkId }
   | "home"
@@ -246,6 +271,7 @@ type Page =
   | "roots"
   | "folders"
   | "series"
+  | "collections"
   | "favorites"
   | "history"
   | "duplicates"
@@ -253,7 +279,7 @@ type Page =
   | "settings";
 
 function Workspace({ preview }: { preview?: PreviewCover }) {
-  const { report } = useFeedback();
+  const { report, notify } = useFeedback();
   const info = useResource(commands.appInfo);
   const [services, setServices] = useState<ServicesStatus>();
   const roots = useResource(commands.rootsList);
@@ -720,7 +746,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   }
 
   return (
-    <div className="app-frame">
+    <div className="app-frame" data-narrow={collapsed} style={desktopIcons}>
       {/* Tauri 在拖动区处理单击拖动和双击最大化，自动跳过按钮。 */}
       <header className="top-bar" data-tauri-drag-region="">
         <div className="brand" data-tauri-drag-region="deep">
@@ -734,12 +760,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             </span>
           </h1>
         </div>
-        <StatusBar
-          scans={scanProgress}
-          jobs={currentJobs}
-          roots={roots.value}
-          services={startup}
-        />
         <WindowControls />
       </header>
       {databaseError && (
@@ -755,6 +775,17 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             {link("home", "主页", "home")}
             {link("library", "资料库", "library")}
             {link("series", "系列", "series")}
+            <button
+              type="button"
+              role="link"
+              title="合集总览"
+              aria-label="合集总览"
+              aria-current={page === "collections" ? "page" : undefined}
+              onClick={() => setPage("collections")}
+            >
+              <Icon name="collections" />
+              {!collapsed && "合集总览"}
+            </button>
             {collections.sidebar}
             {link("history", "阅读历史", "history")}
             {link("favorites", "收藏", "bookmark")}
@@ -851,6 +882,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 <span className="nav-update-dot" title="发现新版本" />
               )}
             </button>
+            <StatusBar
+              scans={scanProgress}
+              jobs={currentJobs}
+              roots={roots.value}
+              services={startup}
+            />
           </div>
         </aside>
         <main className="main-area">
@@ -906,15 +943,47 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           {startup?.state !== "failed" && (
             <>
               {page === "home" && (
-                <HomePage
-                  openPage={openDetail}
+                <div className="home-scroll">
+                  <HomePage
+                    openPage={openDetail}
+                    store={store}
+                    preview={preview}
+                    refresh={libraryRefresh + historyRefresh}
+                    showLibrary={() => setPage("library")}
+                    showHistory={() => setPage("history")}
+                    open={setDetail}
+                    openViewer={openViewer}
+                  />
+                  <section className="recommend-queue" aria-label="推荐队列">
+                    <h2>
+                      <Icon name="star" />
+                      推荐队列
+                    </h2>
+                    <p className="muted">
+                      推荐功能尚未开放，未来的阅读推荐会显示在这里。
+                    </p>
+                  </section>
+                </div>
+              )}
+              {page === "collections" && (
+                <CollectionsPage
                   store={store}
                   preview={preview}
-                  refresh={libraryRefresh + historyRefresh}
-                  showLibrary={() => setPage("library")}
-                  showHistory={() => setPage("history")}
-                  open={setDetail}
-                  openViewer={openViewer}
+                  refresh={libraryRefresh}
+                  choose={(item) => {
+                    filters.restoreSnapshot({
+                      query: item.query,
+                      aliasOverride: item.query.expandAliases,
+                      collectionId: item.id,
+                      tags: item.tags,
+                      seriesName: item.seriesName ?? undefined,
+                      ready: true,
+                    });
+                    for (const label of item.missingTags)
+                      notify("合集里的标签「" + label + "」已不存在，已忽略");
+                    setJump((n) => n + 1);
+                    setPage("library", true);
+                  }}
                 />
               )}
               {page === "series" && (
@@ -949,28 +1018,38 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {page === "library" && (
                 <WorkCountWidth>
-                  <LibraryPage
-                    readPosition={readPosition}
-                    pendingRatings={pendingRatings}
-                    reading={readingActive}
-                    topRequest={topRequest}
-                    previousCard={previousCard}
-                    revealWorkId={revealWorkId}
-                    cancelReveal={cancelReveal}
-                    restorePosition={restorePosition}
-                    openPage={openDetail}
-                    key={jump}
-                    store={store}
-                    refresh={libraryRefresh}
-                    roots={roots.value}
-                    filters={filters}
-                    collectionActions={collections.actions}
-                    scanningFound={scanningFound}
-                    goToRoots={() => setPage("roots")}
-                    open={setDetail}
-                    openViewer={openViewer}
-                    preview={preview}
-                  />
+                  <LibraryExtras.Provider
+                    value={{
+                      collections: () => setPage("collections"),
+                      reset: () => {
+                        filters.reset();
+                        setJump((n) => n + 1);
+                      },
+                    }}
+                  >
+                    <LibraryPage
+                      readPosition={readPosition}
+                      pendingRatings={pendingRatings}
+                      reading={readingActive}
+                      topRequest={topRequest}
+                      previousCard={previousCard}
+                      revealWorkId={revealWorkId}
+                      cancelReveal={cancelReveal}
+                      restorePosition={restorePosition}
+                      openPage={openDetail}
+                      key={jump}
+                      store={store}
+                      refresh={libraryRefresh}
+                      roots={roots.value}
+                      filters={filters}
+                      collectionActions={collections.actions}
+                      scanningFound={scanningFound}
+                      goToRoots={() => setPage("roots")}
+                      open={setDetail}
+                      openViewer={openViewer}
+                      preview={preview}
+                    />
+                  </LibraryExtras.Provider>
                 </WorkCountWidth>
               )}
               {page === "roots" && (
@@ -1038,27 +1117,29 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 />
               )}
               {typeof page === "object" && (
-                <DetailPage
-                  key={page.workId}
-                  workId={page.workId}
-                  store={store}
-                  refresh={detailRefresh}
-                  suggestionsRevision={suggestionsRevision}
-                  refreshSuggestions={refreshSuggestions}
-                  close={() => navigate(3)}
-                  onFilterTag={showOnly}
-                  onFilterSeries={showOnly}
-                  preview={preview}
-                  openViewer={openViewer}
-                  onChanged={(id) =>
-                    changeLibrary({
-                      added: [],
-                      removed: [],
-                      updated: [id],
-                      reset: false,
-                    })
-                  }
-                />
+                <DetailTags.Provider value={true}>
+                  <DetailPage
+                    key={page.workId}
+                    workId={page.workId}
+                    store={store}
+                    refresh={detailRefresh}
+                    suggestionsRevision={suggestionsRevision}
+                    refreshSuggestions={refreshSuggestions}
+                    close={() => navigate(3)}
+                    onFilterTag={showOnly}
+                    onFilterSeries={showOnly}
+                    preview={preview}
+                    openViewer={openViewer}
+                    onChanged={(id) =>
+                      changeLibrary({
+                        added: [],
+                        removed: [],
+                        updated: [id],
+                        reset: false,
+                      })
+                    }
+                  />
+                </DetailTags.Provider>
               )}
               {page === "settings" && (
                 <SettingsPage

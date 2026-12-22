@@ -227,6 +227,12 @@ pub fn delete(tx: &Transaction<'_>, session_ids: &[i64]) -> Result<(), DbError> 
     Ok(())
 }
 
+/// 仅删除指定阅读会话，保留同作品的其他会话和进度。重复删除无副作用。
+pub fn delete_session(tx: &Transaction<'_>, session_id: i64) -> Result<(), DbError> {
+    tx.execute("DELETE FROM reading_sessions WHERE id=?1", [session_id])?;
+    Ok(())
+}
+
 /// 在写事务内清空会话历史。
 pub fn clear(tx: &Transaction<'_>) -> Result<(), DbError> {
     tx.execute("DELETE FROM reading_sessions", [])?;

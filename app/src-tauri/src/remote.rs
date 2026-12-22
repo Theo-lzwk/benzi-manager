@@ -104,6 +104,9 @@ impl ServerBackend for TauriServerBackend {
     fn notify_work_updated(&self, id: WorkId) {
         self.0.events.updated(wire::WorkId(id.0))
     }
+    fn notify_suggestions_changed(&self) {
+        self.0.events.suggestions_changed(&self.0.db)
+    }
     fn notify_favorites_changed(&self) {
         self.0.events.send(Event::Favorites)
     }

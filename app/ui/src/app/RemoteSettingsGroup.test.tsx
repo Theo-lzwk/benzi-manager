@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { createLibraryMock } from "../mocks/libraryMock";
-import { RemoteSettingsGroup } from "./RemoteSettingsGroup";
+import { RemoteSettingsGroup, RemotePanel } from "./RemoteSettingsGroup";
 import {
   commands,
   type RemotePairingDto,
@@ -19,6 +19,46 @@ afterEach(() => {
   cleanup();
   clearMocks();
   vi.restoreAllMocks();
+});
+test("快捷浮层与设置页共享地址偏好，地址变动优先保留类型", async () => {
+  mockIPC(createLibraryMock(1), { shouldMockEvents: true });
+  const status = await commands.remoteStatus();
+  function panel(quick: boolean, url: string) {
+    return (
+      <RemotePanel
+        quick={quick}
+        update={() => {}}
+        status={{
+          ...status,
+          running: true,
+          enabled: true,
+          addresses: [
+            {
+              kind: "lan",
+              url: "http://localhost",
+              label: "本地",
+              recommended: true,
+            },
+            { kind: "external", url, label: "外部", recommended: false },
+          ],
+        }}
+      />
+    );
+  }
+  try {
+    const view = render(panel(true, "https://example.invalid"));
+    fireEvent.change(screen.getByLabelText("配对地址"), {
+      target: { value: "https://example.invalid" },
+    });
+    view.unmount();
+    render(panel(false, "https://new.invalid"));
+    expect((screen.getByLabelText("配对地址") as HTMLSelectElement).value).toBe(
+      "https://new.invalid",
+    );
+  } finally {
+    localStorage.removeItem("remote.pairKind");
+    localStorage.removeItem("remote.pairAddress");
+  }
 });
 async function mount() {
   mockIPC(createLibraryMock(1), { shouldMockEvents: true });
