@@ -1,3 +1,4 @@
+import { SearchField } from "./shared";
 import { useState, useEffect } from "react";
 import {
   qualities,
@@ -238,7 +239,7 @@ export function MobileSettingsView({
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="sheet" data-detail={!!selected}>
+      <div className="sheet settingsPage" data-detail={!!selected}>
         <div className="categories">
           <div className="line">
             <IconButton
@@ -247,13 +248,11 @@ export function MobileSettingsView({
               onClick={close}
             />
             {!wide && <h2>设置</h2>}
-            <input
-              type="search"
-              aria-label="搜索设置"
-              placeholder="搜索设置"
+            <SearchField
+              label="搜索设置"
               value={query}
-              onChange={(e) => {
-                search(e.target.value);
+              change={(value) => {
+                search(value);
                 choose("");
               }}
             />

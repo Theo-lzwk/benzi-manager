@@ -21,7 +21,9 @@ type Book = {
   tags: Tag[];
   rating: number | null;
 };
+export type Cover = { editionId: number; coverRev: string | null };
 export type Series = {
+  previewCovers?: Cover[];
   seriesId: number;
   name: string;
   workCount: number;
@@ -119,7 +121,7 @@ export function createApi(
   onReachability?: (reachable: boolean) => void,
 ) {
   let sessionRevision = 0;
-  const workWrites = new Map<number, Promise<void>>();
+  const libraryWrites = new Map<number | "history", Promise<void>>();
   const progressWrites = new Map<number, Promise<void>>();
   async function request<T>(
     path: string,
@@ -189,9 +191,9 @@ export function createApi(
       sessionRevision++;
     return result;
   }
-  // 同一作品的评分与笔记写入按顺序发出，详情重新加载也等待已排队的写入。
-  function afterWorkWrites<T>(
-    id: number,
+  // 同一作品的评分、笔记与标签写入按顺序发出，历史删除也与历史读取保持顺序。
+  function afterLibraryWrites<T>(
+    id: number | "history",
     run: () => Promise<T>,
     includeProgress = false,
   ): Promise<T> {
@@ -203,22 +205,21 @@ export function createApi(
         );
       return run();
     };
-    const pending = workWrites.get(id);
-    const progress = includeProgress && progressWrites.get(id);
+    const pending = libraryWrites.get(id);
+    const progress =
+      includeProgress && typeof id === "number" && progressWrites.get(id);
     if (progress) return Promise.all([pending, progress]).then(execute);
     return pending ? pending.then(execute) : execute();
   }
-  function writeWork<T>(id: number, field: "rating" | "notes", body: unknown) {
-    const result = afterWorkWrites(id, () =>
-      request<T>("/works/" + id + "/" + field, "PUT", body),
-    );
+  function writeLibrary<T>(id: number | "history", run: () => Promise<T>) {
+    const result = afterLibraryWrites(id, run);
     const settled = result.then(
       () => {},
       () => {},
     );
-    workWrites.set(id, settled);
+    libraryWrites.set(id, settled);
     void settled.then(() => {
-      if (workWrites.get(id) === settled) workWrites.delete(id);
+      if (libraryWrites.get(id) === settled) libraryWrites.delete(id);
     });
     return result;
   }
@@ -289,6 +290,7 @@ export function createApi(
         List<{
           id: number;
           name: string;
+          previewCovers?: Cover[];
           query: unknown;
           tags: unknown;
           seriesName: string | null;
@@ -300,21 +302,39 @@ export function createApi(
       request<List<Tag & { workCount: number }>>(
         "/library/tags" + query(params),
       ),
+    deleteHistory: (id: number) =>
+      writeLibrary("history", () =>
+        request<void>("/library/history/" + id, "DELETE"),
+      ),
+    acceptTag: (workId: number, id: number) =>
+      writeLibrary(workId, () =>
+        request<void>("/works/" + workId + "/tags/" + id + "/accept", "POST"),
+      ),
+    ignoreTag: (workId: number, id: number) =>
+      writeLibrary(workId, () =>
+        request<void>("/works/" + workId + "/tags/" + id + "/ignore", "DELETE"),
+      ),
     listHistory: (
       params: {
         beforeEndedAt?: number;
         beforeId?: number;
         limit?: number;
       } = {},
+      signal?: AbortSignal,
     ) =>
-      request<{
-        entries: (Item & {
-          endedAt: number;
-          endPage: number;
-          pageCount: number;
-        })[];
-        next: Cursor | null;
-      }>("/library/history" + query(params)),
+      afterLibraryWrites("history", () =>
+        request<{
+          entries: (Item & {
+            id?: number;
+            sessionId?: number;
+            startedAt?: number;
+            endedAt: number;
+            endPage: number;
+            pageCount: number;
+          })[];
+          next: Cursor | null;
+        }>("/library/history" + query(params), "GET", undefined, signal),
+      ),
     listFavorites: (params: { offset?: number; limit?: number } = {}) =>
       request<Page<Item & Favorite & { createdAt: number }>>(
         "/library/favorites" + query(params),
@@ -322,17 +342,27 @@ export function createApi(
     glossTexts: (texts: string[]) =>
       request<List<Segment[]>>("/library/gloss", "POST", { texts }),
     getWorkDetail: (id: number, signal?: AbortSignal) =>
-      afterWorkWrites(
+      afterLibraryWrites(
         id,
         () => request<Detail>("/works/" + id, "GET", undefined, signal),
         true,
       ),
     setWorkRating: (id: number, rating: number | null) =>
-      writeWork<Pick<Book, "workId" | "rating">>(id, "rating", { rating }),
+      writeLibrary(id, () =>
+        request<Pick<Book, "workId" | "rating">>(
+          "/works/" + id + "/rating",
+          "PUT",
+          { rating },
+        ),
+      ),
     setWorkNotes: (id: number, notes: string | null) =>
-      writeWork<Pick<Detail, "notes" | "notesUpdatedAt">>(id, "notes", {
-        notes,
-      }),
+      writeLibrary(id, () =>
+        request<Pick<Detail, "notes" | "notesUpdatedAt">>(
+          "/works/" + id + "/notes",
+          "PUT",
+          { notes },
+        ),
+      ),
     comicPages: (id: number, preview = false) =>
       request<Comic>(edition(id) + "/pages" + (preview ? "?preview=1" : "")),
     comicPageUrl: (id: number, index: number, v: string, quality: Quality) =>

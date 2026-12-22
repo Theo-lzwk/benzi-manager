@@ -8,6 +8,7 @@ import {
   type CSSProperties,
 } from "react";
 import { screenAt, pageLabel, pagesIn } from "../features/viewer/spread";
+import { cleanWorkTitle } from "../components/cleanTitle";
 import { type Comic, type Api } from "./api";
 import { Resource, useMobile, useBackLayer } from "./shared";
 import {
@@ -122,7 +123,7 @@ function Reader({
   reveal: boolean;
   setReveal: (value: boolean) => void;
 }) {
-  const { api, settings: s } = useMobile();
+  const { api, settings: s, clean } = useMobile();
   const [fold, setFold] = useState(getFoldState);
   const [hud, show] = useState(true);
   const menus = {
@@ -325,7 +326,9 @@ function Reader({
                 icon="返回"
                 onClick={() => (menu ? toggle(undefined) : exit())}
               />
-              <strong>{comic.title}</strong>
+              <strong>
+                {clean ? cleanWorkTitle(comic.title) : comic.title}
+              </strong>
               <IconButton
                 icon="收藏"
                 label={fav ? "取消收藏" : "收藏"}

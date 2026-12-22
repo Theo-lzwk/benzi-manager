@@ -1,3 +1,6 @@
+import { cleanWorkTitle } from "../components/cleanTitle";
+import { readPreference, remember } from "./useColumns";
+import { Glyph, IconButton } from "./Icon";
 import {
   createContext,
   useContext,
@@ -43,8 +46,10 @@ export const defaults = {
 };
 export type Settings = typeof defaults;
 export type Target = { workId: number; editionId?: number; page?: number };
-export type BackLayer = "menu" | "drawer" | "settings" | "library";
+export type BackLayer = "menu" | "drawer" | "settings" | "work" | "library";
 export const Context = createContext<{
+  clean: boolean;
+  toggleClean: () => void;
   identity?: import("./api").Identity;
   backLayers?: Map<BackLayer, () => void>;
   api: Api;
@@ -170,8 +175,9 @@ function lookup(api: Api, text: string) {
   return promise;
 }
 const pending = new WeakMap<Api, Map<string, (s: Segment[]) => void>>();
-export function Title({ text }: { text: string }) {
-  const { api, settings } = useMobile();
+export function Title({ text: raw }: { text: string }) {
+  const { api, settings, clean } = useMobile();
+  const text = clean ? cleanWorkTitle(raw) : raw;
   const ref = useRef<HTMLSpanElement>(null);
   const [result, set] = useState<{ text: string; parts: Segment[] }>();
   const characters = Array.from(text);
@@ -249,13 +255,82 @@ export function Search({
     const timer = setTimeout(() => apply(text.trim()), 300);
     return () => clearTimeout(timer);
   }, [text, apply]);
+
+  return <SearchField label={label} value={text} change={set} />;
+}
+export function SearchField({
+  label,
+  value,
+  change,
+}: {
+  label: string;
+  value: string;
+  change: (value: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
   return (
-    <input
-      type="search"
-      aria-label={label}
-      placeholder={label}
-      value={text}
-      onChange={(e) => set(e.target.value)}
-    />
+    <div className="searchField">
+      <Glyph icon="搜索" />
+      <input
+        ref={input}
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      />
+      {value && (
+        <IconButton
+          icon="关闭"
+          label={"清空" + label}
+          onClick={() => {
+            change("");
+            input.current?.focus();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+export function useCleanTitle() {
+  const [clean, set] = useState(
+    () => readPreference("mobile.clean") === "true",
+  );
+  return {
+    clean,
+    toggleClean() {
+      remember("mobile.clean", String(!clean));
+      set(!clean);
+    },
+  };
+}
+export function More({ children }: { children?: ReactNode }) {
+  const { clean, toggleClean } = useMobile();
+  const [shown, set] = useState(false);
+  useBackLayer("drawer", shown ? () => set(false) : undefined);
+  return (
+    <div className="more">
+      <IconButton
+        icon="更多"
+        aria-expanded={shown}
+        onClick={() => set(!shown)}
+      />
+      {shown && (
+        <>
+          <button
+            className="sortMask"
+            aria-label="关闭更多"
+            onClick={() => set(false)}
+          />
+          <div className="moreItems" onClick={() => set(false)}>
+            <button aria-pressed={clean} onClick={toggleClean}>
+              <Glyph icon="净化标题" />
+              净化标题
+            </button>
+            {children}
+          </div>
+        </>
+      )}
+    </div>
   );
 }

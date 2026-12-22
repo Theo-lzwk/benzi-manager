@@ -5,8 +5,6 @@ import {
 } from "../components/materialIcons";
 const icons = {
   ...materialIconPaths,
-  person:
-    "M12 12a5 5 0 1 0 0-10 5 5 0 1 0 0 10M12 10a3 3 0 1 0 0-6 3 3 0 1 0 0 6M2 22v-2c0-8 20-8 20 0v2zM4 20h16c0-5.3-16-5.3-16 0",
   personFilled: "M12 12a5 5 0 1 0 0-10 5 5 0 1 0 0 10M2 22v-2c0-8 20-8 20 0v2z",
 };
 type IconName = MaterialIconName | "person" | "personFilled";
@@ -17,7 +15,11 @@ const paths = {
   净化标题: "cleanTitle",
   归入系列: "series",
   删除系列: "trash",
-  更换封面: "gridMedium",
+  更换封面: "image",
+  更多: "moreVertical",
+  重置: "reset",
+  阅读: "play",
+  排序: "sort",
   书架: "library",
   合集: "collections",
   历史: "history",
@@ -41,8 +43,8 @@ const paths = {
   列表: "list",
   宫格: "gridMedium",
   多选: "multiSelect",
-  筛选: "filter",
-  勾选: "check",
+  筛选: "filterFunnel",
+  勾选: "checkSharp",
   升序: "arrowUp",
   降序: "arrowDown",
   连接: "lan",

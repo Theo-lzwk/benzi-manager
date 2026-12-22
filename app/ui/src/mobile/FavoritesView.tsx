@@ -1,7 +1,9 @@
+import { useColumns } from "./useColumns";
 import { useState } from "react";
-import { Resource, useMobile } from "./shared";
+import { Resource, useMobile, Title } from "./shared";
 export function FavoritesView() {
   const { api, open } = useMobile();
+  const columns = useColumns();
   const [offset, go] = useState(0);
   return (
     <Resource
@@ -11,7 +13,7 @@ export function FavoritesView() {
       {({ items, total }) => (
         <>
           {!items.length && <p>暂无单页收藏</p>}
-          <div className="wall">
+          <div className="wall" {...columns}>
             {items.map((f) => (
               <button
                 className="card"
@@ -35,7 +37,9 @@ export function FavoritesView() {
                     "不可用"
                   )}
                 </div>
-                {f.title} · 第 {f.pageIndex + 1} 页
+                <span>
+                  <Title text={f.title} /> · 第 {f.pageIndex + 1} 页
+                </span>
               </button>
             ))}
           </div>

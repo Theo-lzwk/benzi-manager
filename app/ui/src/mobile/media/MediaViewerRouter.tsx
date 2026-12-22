@@ -1,5 +1,6 @@
 import type { Detail } from "../api";
 import type { Target } from "../shared";
+import { Title } from "../shared";
 import { FoldComicReader } from "../FoldComicReader";
 export function MediaViewerRouter({
   work,
@@ -19,7 +20,9 @@ export function MediaViewerRouter({
     );
   return (
     <section>
-      <h1>{work.title}</h1>
+      <h1>
+        <Title text={work.title} />
+      </h1>
       <p>{work.tags.map((t) => t.name).join(" · ")}</p>
       <p>评分 · {work.rating == null ? "未评分" : work.rating / 2}</p>
       <p>感想与笔记 · {work.notes || "暂无"}</p>

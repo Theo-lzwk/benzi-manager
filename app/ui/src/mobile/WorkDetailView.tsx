@@ -1,12 +1,14 @@
 import { flushSync } from "react-dom";
 import { useEffect, useState, useRef } from "react";
 import type { Card, Detail } from "./api";
-import { Title, Resource, useMobile } from "./shared";
+import { More, useBackLayer, Title, Resource, useMobile } from "./shared";
 import { Rating } from "../components/Rating";
-import { IconButton } from "./Icon";
+import { Glyph, IconButton } from "./Icon";
 import { groupTags } from "./tags";
-import { cleanWorkTitle } from "../components/cleanTitle";
+import { AuthorView, Batch } from "./LibraryView";
 type Props = {
+  revision?: number;
+  deleted?: (message?: string) => void;
   id: number;
   card?: Card;
   sync?: (work: Detail) => void;
@@ -14,16 +16,55 @@ type Props = {
   series?: (id: number, name: string) => void;
   tag: (t: Detail["tags"][number]) => void;
 };
-export function WorkDetailView(props: Props) {
+type Author = Detail["tags"][number];
+export function WorkDetailView(root: Props) {
+  const [stack, push] = useState<(Author | number)[]>([]);
+  const page = stack.at(-1);
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const main = container.current?.closest("main");
+    if (main) {
+      main.scrollTop = 0;
+      main.style.removeProperty("--raised");
+      main.removeAttribute("data-collapsed");
+    }
+  }, [page]);
+  const back = () => (stack.length ? push(stack.slice(0, -1)) : root.back());
+  useBackLayer("work", stack.length ? back : undefined);
+  return (
+    <div ref={container} className="workRoute">
+      {typeof page === "object" ? (
+        <AuthorView
+          id={page.id}
+          name={page.name}
+          back={back}
+          detail={(id) => push([...stack, id])}
+        />
+      ) : (
+        <Work
+          key={(page ?? root.id) + ":" + root.revision}
+          {...root}
+          {...(page == null
+            ? {}
+            : { id: page, card: undefined, sync: undefined })}
+          back={back}
+          author={(a) => push([...stack, a])}
+        />
+      )}
+    </div>
+  );
+}
+function Work(props: Props & { author: (a: Author) => void }) {
   const { api } = useMobile();
   return (
     <>
-      <IconButton icon="返回" label="返回书架" onClick={props.back} />
       <Resource
         load={(signal) => api.getWorkDetail(props.id, signal)}
         fallback={
-          props.card && (
+          props.card ? (
             <Details
+              back={props.back}
+              author={props.author}
               previewing
               work={{
                 ...props.card,
@@ -45,11 +86,16 @@ export function WorkDetailView(props: Props) {
               tag={props.tag}
               series={props.series}
             />
+          ) : (
+            <IconButton icon="返回" label="返回书架" onClick={props.back} />
           )
         }
       >
         {(work) => (
           <Details
+            back={props.back}
+            author={props.author}
+            deleted={props.deleted}
             sync={props.sync}
             work={work}
             tag={props.tag}
@@ -61,19 +107,50 @@ export function WorkDetailView(props: Props) {
   );
 }
 function Details({
-  work: w,
+  work: original,
+  back,
+  author,
+  deleted,
   previewing,
   sync,
   tag,
   series,
 }: {
   work: Detail;
+  back: () => void;
+  author: (a: Author) => void;
+  deleted?: Props["deleted"];
   sync?: Props["sync"];
   previewing?: boolean;
   series: Props["series"];
   tag: Props["tag"];
 }) {
-  const { api, open } = useMobile();
+  const { api, open, identity } = useMobile();
+  const admin = identity?.role === "admin" && !previewing;
+  const [action, manage] = useState("");
+  const [edited, update] = useState<Detail>();
+  const w = edited ?? original;
+  const [pendingTag, waitTag] = useState(false);
+  async function decide(t: Author, accept: boolean) {
+    waitTag(true);
+    report("");
+    try {
+      await (accept ? api.acceptTag : api.ignoreTag)(w.workId, t.id);
+      const next = {
+        ...w,
+        tags:
+          accept && !w.tags.some((tag) => tag.id === t.id)
+            ? [...w.tags, t]
+            : w.tags,
+        suggestions: w.suggestions?.filter((item) => item.id !== t.id),
+      };
+      update(next);
+    } catch {
+      report("标签更新失败，请重试");
+    } finally {
+      waitTag(false);
+    }
+  }
   const [versionId, select] = useState<number>();
   const version =
     w.editions.find((v) => v.id === versionId) ??
@@ -91,8 +168,10 @@ function Details({
   const pending = useRef<Promise<unknown> | null>(null);
   useEffect(() => {
     draft.current = queued.current = w.notes ?? "";
-    sync?.(w);
-  }, [w, sync]);
+  }, [w.notes]);
+  useEffect(() => {
+    sync?.({ ...w, rating });
+  }, [w, sync, rating]);
   function save(value: string) {
     if (value === queued.current) {
       if (!pending.current) show("已保存");
@@ -125,7 +204,6 @@ function Details({
         score === null ? null : score * 2,
       );
       rate(result.rating);
-      sync?.({ ...w, rating: result.rating });
     } catch {
       report("评分失败，请重试");
     } finally {
@@ -146,35 +224,100 @@ function Details({
 
   return (
     <>
-      <h1 className="workTitle">
-        <Title text={w.title} />
-      </h1>
+      {version?.available && w.kind === "comic" && (
+        <div className="coverBlur" aria-hidden>
+          <img alt="" src={api.comicCoverUrl(version.id, version.coverRev)} />
+        </div>
+      )}
+      <header className="line detailBar">
+        <IconButton icon="返回" label="返回书架" onClick={back} />
+        <More>
+          {admin && (
+            <>
+              <button onClick={() => manage("归入系列")}>
+                {w.series.length ? "切换系列" : "归入系列"}
+              </button>
+              <button className="danger" onClick={() => manage("移入回收站")}>
+                删除作品
+              </button>
+            </>
+          )}
+        </More>
+      </header>
+      {action && (
+        <Batch
+          initialAction={action}
+          chosen={[w]}
+          cancel={() => manage("")}
+          assigned={(result) => {
+            update({
+              ...w,
+              series: [
+                { id: result.seriesId, name: result.name, ordinal: null },
+              ],
+            });
+            manage("");
+          }}
+          trashed={deleted ?? back}
+          reload={(msg) => {
+            if (deleted) deleted(msg);
+            else {
+              manage("");
+              report(msg);
+            }
+          }}
+        />
+      )}
       <section className="detail">
         <div className="options">
-          {version?.available && w.kind === "comic" && (
-            <img
-              className="poster"
-              alt="封面"
-              src={api.comicCoverUrl(version.id, version.coverRev)}
-            />
-          )}
-          <strong className="shortTitle">{cleanWorkTitle(w.title)}</strong>
-          <div className="scores">
-            <Rating
-              value={rating === null ? null : rating / 2}
-              disabled={previewing || saving}
-              onChange={saveRating}
-            />
-            <IconButton
-              icon="清除"
-              label="清除评分"
-              disabled={previewing || saving || rating === null}
-              onClick={() => saveRating(null)}
-            />
+          <div className="hero">
+            {version?.available && w.kind === "comic" && (
+              <img
+                className="poster"
+                alt="封面"
+                src={api.comicCoverUrl(version.id, version.coverRev)}
+              />
+            )}
+            <div>
+              <h1 className="workTitle">
+                <Title text={w.title} />
+              </h1>
+              <div className="scores">
+                <MobileRating
+                  value={rating === null ? null : rating / 2}
+                  disabled={previewing || saving}
+                  onChange={saveRating}
+                />
+                <IconButton
+                  icon="重置"
+                  label="清除评分"
+                  disabled={previewing || saving || rating === null}
+                  onClick={() => saveRating(null)}
+                />
+              </div>
+            </div>
           </div>
-          {error}
+          {error && <p role="alert">{error}</p>}
 
           <section className="metadata">
+            {(["author", "circle"] as const).map((ns) => {
+              const tags = w.tags.filter((t) => t.namespace === ns);
+              return (
+                tags.length > 0 && (
+                  <div className="credit" key={ns}>
+                    <small>{ns === "author" ? "作者" : "社团"}</small>
+                    {tags.map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => (ns === "author" ? author(t) : tag(t))}
+                      >
+                        {t.name}
+                      </button>
+                    ))}
+                  </div>
+                )
+              );
+            })}
             {w.editions.length > 1 && (
               <select
                 aria-label="切换版本"
@@ -191,22 +334,35 @@ function Details({
                 ))}
               </select>
             )}
+            {(version || w.addedAt != null) && (
+              <dl className="facts">
+                {version && version.pageCount > 0 && (
+                  <>
+                    <dt>页数</dt>
+                    <dd>{version.pageCount} 页</dd>
+                  </>
+                )}
+                {version?.format && (
+                  <>
+                    <dt>格式</dt>
+                    <dd>{version.format}</dd>
+                  </>
+                )}
+                {version && version.sizeBytes > 0 && (
+                  <>
+                    <dt>大小</dt>
+                    <dd>{(version.sizeBytes / 1048576).toFixed(2)} MB</dd>
+                  </>
+                )}
+                {w.addedAt != null && (
+                  <>
+                    <dt>入库时间</dt>
+                    <dd>{new Date(w.addedAt).toLocaleString()}</dd>
+                  </>
+                )}
+              </dl>
+            )}
             {version && (
-              <p>
-                {[
-                  version.format,
-                  version.pageCount > 0 && version.pageCount + " 页",
-                  version.sizeBytes > 0 &&
-                    (version.sizeBytes / 1048576).toFixed(2) + " MB",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            )}
-            {w.addedAt != null && (
-              <p>入库时间 · {new Date(w.addedAt).toLocaleDateString()}</p>
-            )}
-            {progress && (
               <>
                 <span>阅读进度 · {percent}%</span>
                 <progress max={100} value={percent} />
@@ -222,7 +378,9 @@ function Details({
               </button>
             ))}
           </section>
-          <h3>标签{!groups.length && " · 暂无标签"}</h3>
+          <h3>
+            标签{!groups.length && !w.suggestions?.length && " · 暂无标签"}
+          </h3>
           {groups.map(([name, tags]) => (
             <div className="tags" key={name}>
               <small>{name}</small>
@@ -236,14 +394,29 @@ function Details({
             </div>
           ))}
           {!!w.suggestions?.length && (
-            <section>
-              <h3>推荐标签</h3>
+            <div className="suggestions">
               {w.suggestions.map((t) => (
-                <button key={t.id} className="chip" onClick={() => tag(t)}>
+                <span key={t.id} className="suggestion">
                   {t.name}
-                </button>
+                  {admin && (
+                    <>
+                      <IconButton
+                        icon="勾选"
+                        label={"采纳 " + t.name}
+                        disabled={pendingTag}
+                        onClick={() => void decide(t, true)}
+                      />
+                      <IconButton
+                        icon="关闭"
+                        label={"忽略 " + t.name}
+                        disabled={pendingTag}
+                        onClick={() => void decide(t, false)}
+                      />
+                    </>
+                  )}
+                </span>
               ))}
-            </section>
+            </div>
           )}
           <button
             disabled={previewing}
@@ -291,11 +464,19 @@ function Details({
         </div>
         <div className="previewPane">
           <div className="line readingActions">
+            {w.series[0] && (
+              <button
+                onClick={() => series?.(w.series[0].id, w.series[0].name)}
+              >
+                打开系列
+              </button>
+            )}
             <button
               className="primary"
               disabled={w.kind === "comic" && !version?.available}
               onClick={() => open({ workId: w.workId, editionId: version?.id })}
             >
+              <Glyph icon="阅读" />
               {progress ? `继续 · 第 ${progress.page + 1} 页` : "开始阅读"}
             </button>
           </div>
@@ -372,5 +553,69 @@ function Thumbnails({
         <button onClick={() => expand(true)}>展开全部页面</button>
       )}
     </section>
+  );
+}
+
+function MobileRating(props: React.ComponentProps<typeof Rating>) {
+  const start = useRef<number | undefined>(undefined);
+  const dragged = useRef(false);
+  const latest = useRef<number | undefined>(undefined);
+  const [preview, set] = useState<number>();
+  return (
+    <div
+      className="dragRating"
+      onPointerDown={(e) => {
+        dragged.current = false;
+        latest.current = undefined;
+        const hearts = (e.target as Element).closest(".hearts");
+        if (props.disabled || !hearts) return;
+        (e.target as Element)
+          .closest("button")
+          ?.setPointerCapture?.(e.pointerId);
+        start.current = e.clientX;
+      }}
+      onPointerMove={(e) => {
+        if (
+          start.current == null ||
+          (!dragged.current && Math.abs(start.current - e.clientX) < 6)
+        )
+          return;
+        dragged.current = true;
+
+        const rect = e.currentTarget
+          .querySelector(".hearts")
+          ?.getBoundingClientRect();
+        if (!rect?.width) return;
+        latest.current = Math.max(
+          1,
+          Math.min(10, Math.ceil(((e.clientX - rect.left) * 10) / rect.width)),
+        );
+        set(latest.current);
+      }}
+      onPointerUp={() => {
+        if (latest.current != null && !props.disabled)
+          props.onChange(latest.current);
+        start.current = undefined;
+        latest.current = undefined;
+        set(undefined);
+      }}
+      onPointerCancel={() => {
+        start.current = undefined;
+        latest.current = undefined;
+        set(undefined);
+      }}
+      onClickCapture={(e) => {
+        if (dragged.current && e.detail) {
+          e.stopPropagation();
+          dragged.current = false;
+        }
+      }}
+    >
+      <Rating
+        {...props}
+        disabled={props.disabled || preview != null}
+        value={preview ?? props.value}
+      />
+    </div>
   );
 }
