@@ -48,9 +48,9 @@ test("首页、资料库更多菜单、合集及系列拼贴与列表切换", as
   );
   render(<App />);
   expect(screen.getByRole("heading", { name: "推荐队列" })).toBeTruthy();
-  expect(
-    screen.getByRole("region", { name: "后台状态" }).parentElement,
-  ).toBe(screen.getByRole("button", { name: "设置" }).parentElement);
+  expect(screen.getByRole("region", { name: "后台状态" }).parentElement).toBe(
+    screen.getByRole("button", { name: "设置" }).parentElement,
+  );
   const click = async (name: string) =>
     fireEvent.click(await screen.findByRole("button", { name }));
   await click("资料库");

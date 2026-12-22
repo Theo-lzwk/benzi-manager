@@ -168,6 +168,30 @@ export interface FoldState {
   viewportHeightDp: number;
 }
 
+export function waitNativeReady(timeoutMs = 250): Promise<void> {
+  if (
+    window.BenziNative ||
+    !("__BenziAndroidBridge" in window) ||
+    !(window as { __BenziAndroidBridge?: unknown }).__BenziAndroidBridge
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("benzi:nativeReady", finish);
+      window.removeEventListener("benzi:foldState", finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    window.addEventListener("benzi:nativeReady", finish, { once: true });
+    window.addEventListener("benzi:foldState", finish, { once: true });
+  });
+}
+
 let temporaryDeviceId: string | undefined;
 export function deviceIdentity() {
   const info = native((b) => b.device.getAppInfo());
