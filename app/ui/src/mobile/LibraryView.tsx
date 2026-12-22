@@ -1,9 +1,9 @@
 import { flushSync } from "react-dom";
 import { usePosture } from "./posture";
-import { cleanWorkTitle } from "../components/cleanTitle";
+
 import { IconButton, Glyph } from "./Icon";
 import type { Detail } from "./api";
-import { readPreference, remember, useColumns } from "./useColumns";
+import { useColumns } from "./useColumns";
 import { useRef, useState, useEffect } from "react";
 import {
   Search,
@@ -277,11 +277,8 @@ export function LibraryView({
             : undefined,
   );
   const [seed] = useState(() => Math.floor(Math.random() * 10000000));
-  const { identity } = useMobile();
   const [list, layout] = useState(false);
-  const [clean, simplify] = useState(
-    () => readPreference("mobile.clean") === "true",
-  );
+  const { identity, clean, toggleClean } = useMobile();
   const [multi, select] = useState(false);
   const [revision, refresh] = useState(0);
   const [message, notify] = useState("");
@@ -311,7 +308,18 @@ export function LibraryView({
     <>
       <div ref={surface} className={searching ? "searchLayer" : "shelfSurface"}>
         {!searching && (
-          <h1>书架 {total != null && <small>共 {total} 本</small>}</h1>
+          <h1>
+            书架 {total != null && <small>共 {total} 本</small>}
+            {compact && (
+              <IconButton
+                icon="搜索"
+                onClick={() => {
+                  flushSync(() => overlay(true));
+                  surface.current?.querySelector("input")?.focus();
+                }}
+              />
+            )}
+          </h1>
         )}
         <div className="line tools">
           {searching ? (
@@ -320,21 +328,10 @@ export function LibraryView({
             <IconButton
               icon="净化标题"
               aria-pressed={clean}
-              onClick={() => {
-                simplify(!clean);
-                remember("mobile.clean", String(!clean));
-              }}
+              onClick={toggleClean}
             />
           )}
-          {compact && !searching ? (
-            <IconButton
-              icon="搜索"
-              onClick={() => {
-                flushSync(() => overlay(true));
-                surface.current?.querySelector("input")?.focus();
-              }}
-            />
-          ) : (
+          {(!compact || searching) && (
             <Search
               key={searchKey}
               label="搜索作品"
@@ -453,7 +450,7 @@ function Shelf({
   list: boolean;
   clean: boolean;
   multi: boolean;
-  select: (v: boolean) => void;
+  select?: (v: boolean) => void;
   detail: (id: number, card: Card, sync: (work: Detail) => void) => void;
   reload: (msg: string) => void;
 }) {
@@ -468,7 +465,7 @@ function Shelf({
   const [retry, again] = useState(0);
   const end = useRef<HTMLParagraphElement>(null);
   const [chosen, choose] = useState<Card[]>([]);
-  const admin = identity?.role === "admin";
+  const admin = identity?.role === "admin" && !!select;
   if (!multi && chosen.length) choose([]);
   const synced = useRef(revision);
   const refreshFrom = useRef(0);
@@ -598,7 +595,7 @@ function Shelf({
               if (admin && !multi && e.isPrimary !== false && e.button === 0)
                 timer.current = window.setTimeout(() => {
                   held.current = true;
-                  select(true);
+                  select?.(true);
                   choose([w]);
                 }, 450);
             }}
@@ -669,7 +666,7 @@ function Shelf({
               )}
             </div>
             <div>
-              <Title text={clean ? cleanWorkTitle(w.title) : w.title} />
+              <Title text={w.title} />
               {list && (
                 <small>
                   {w.pageCount} 页{" "}
@@ -703,7 +700,7 @@ function Shelf({
           "加载中…"
         )}
       </p>
-      {multi && admin && (
+      {multi && admin && select && (
         <Batch
           chosen={chosen}
           cancel={() => select(false)}
@@ -718,7 +715,7 @@ function Shelf({
     </>
   );
 }
-function commonTitle(books: Card[]) {
+function commonTitle(books: Pick<Card, "title">[]) {
   const prefix = Array.from(books[0]?.title ?? "");
   for (const b of books) {
     const title = Array.from(b.title);
@@ -729,23 +726,39 @@ function commonTitle(books: Card[]) {
     .slice(0, 128)
     .join("");
 }
-function Batch({
+export function Batch({
+  initialAction = "",
+  assigned,
+  trashed,
   chosen,
   cancel,
   reload,
 }: {
-  chosen: Card[];
+  initialAction?: string;
+  assigned?: (result: { seriesId: number; name: string }) => void;
+  trashed?: (message?: string) => void;
+  chosen: Pick<Card, "workId" | "title">[];
   cancel: () => void;
   reload: (msg: string) => void;
 }) {
   const { api } = useMobile();
-  const [action, set] = useState("");
-  const [name, edit] = useState("");
+  const [action, set] = useState(initialAction);
+  const [name, edit] = useState(() =>
+    initialAction ? commonTitle(chosen) : "",
+  );
   const [busy, wait] = useState(false);
   const [error, report] = useState("");
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const dialog = useModalDialog(!!action);
   function close() {
     if (!busy) {
+      if (initialAction) cancel();
       set("");
       report("");
     }
@@ -760,14 +773,33 @@ function Batch({
     try {
       if (trash) {
         const result = await api.trashWorks(ids);
+        if (!mounted.current) return;
+        if (trashed && result.trashed > 0) {
+          trashed(
+            result.failed > 0
+              ? "已移入 " +
+                  result.trashed +
+                  " 部，失败 " +
+                  result.failed +
+                  " 部"
+              : undefined,
+          );
+          return;
+        }
         reload(
           "已移入 " + result.trashed + " 部，失败 " + result.failed + " 部",
         );
       } else {
         const result = await api.assignSeries(ids, name.trim());
+        if (!mounted.current) return;
+        if (assigned) {
+          assigned(result);
+          return;
+        }
         reload("已归入 " + result.assigned + " 部");
       }
     } catch (e) {
+      if (!mounted.current) return;
       if (trash && (!(e instanceof ApiError) || e.status >= 500)) {
         reload("回收站操作结果未知，请检查电脑回收站，并核对刷新后的书架");
         return;
@@ -778,28 +810,29 @@ function Batch({
   }
   return (
     <>
-      <div className="batch line">
-        <strong>{ids.length}</strong>
-        <div className="batchActions">
-          {["归入系列", "移入回收站"].map((a, i) => (
-            <button
-              key={a}
-              disabled={!ids.length || ids.length > (i ? 100 : 200)}
-              onClick={() => {
-                set(a);
-                edit(commonTitle(chosen));
-              }}
-            >
-              <Glyph icon={i ? "清空" : "归入系列"} />
-              {a}
+      {!initialAction && (
+        <div className="batch line">
+          <strong>{ids.length}</strong>
+          <div className="batchActions">
+            {["归入系列", "移入回收站"].map((a, i) => (
+              <button
+                key={a}
+                disabled={!ids.length || ids.length > (i ? 100 : 200)}
+                onClick={() => {
+                  set(a);
+                  edit(commonTitle(chosen));
+                }}
+              >
+                <Glyph icon={i ? "清空" : "归入系列"} />
+                {i ? "删除" : a}
+              </button>
+            ))}
+            <button aria-label="取消" onClick={cancel}>
+              <Glyph icon="关闭" />
             </button>
-          ))}
-          <button onClick={cancel}>
-            <Glyph icon="关闭" />
-            取消
-          </button>
+          </div>
         </div>
-      </div>
+      )}
       {action && (
         <dialog
           ref={dialog}
@@ -863,5 +896,64 @@ function Batch({
         </dialog>
       )}
     </>
+  );
+}
+
+export function AuthorView({
+  name,
+  id,
+  back,
+  detail,
+}: {
+  name: string;
+  id: number;
+  back: () => void;
+  detail: (id: number) => void;
+}) {
+  const { clean, toggleClean } = useMobile();
+  const [sort, setSort] = useState<keyof typeof sorts>("added");
+  const [desc, setDesc] = useState(true);
+  const [total, count] = useState<number>();
+  const [seed] = useState(() => Math.floor(Math.random() * 1000000));
+  return (
+    <section className="authorPage">
+      <header className="pageBar">
+        <div className="line">
+          <IconButton icon="返回" label="返回作品详情" onClick={back} />
+          <h1>{name}</h1>
+          <small>共 {total ?? "…"} 本</small>
+        </div>
+        <div className="line tools">
+          <IconButton
+            icon="净化标题"
+            aria-pressed={clean}
+            onClick={toggleClean}
+          />
+          <Choice label="排序" options={sorts} value={sort} change={setSort} />
+          <IconButton
+            icon={desc ? "降序" : "升序"}
+            label="切换顺序"
+            onClick={() => setDesc(!desc)}
+          />
+        </div>
+      </header>
+      <Shelf
+        key={sort + desc}
+        revision={0}
+        request={{
+          includeTags: [id],
+          sort,
+          desc,
+          limit: 40,
+          randomSeed: sort === "random" ? seed : undefined,
+        }}
+        reportTotal={count}
+        list={false}
+        clean={clean}
+        multi={false}
+        detail={detail}
+        reload={() => {}}
+      />
+    </section>
   );
 }

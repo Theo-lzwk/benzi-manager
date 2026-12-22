@@ -1,9 +1,16 @@
 import { useRef, useEffect, useState } from "react";
-import { Search, Resource, useMobile, useBackLayer, Title } from "./shared";
+import {
+  More,
+  Search,
+  Resource,
+  useMobile,
+  useBackLayer,
+  Title,
+} from "./shared";
 import { FavoritesView } from "./FavoritesView";
 import { useColumns } from "./useColumns";
 import { IconButton } from "./Icon";
-import type { Api, Card, Series } from "./api";
+import type { Api, Card, Cover, Series } from "./api";
 
 // 作品列表没有卷号，按批读取详情，全部分页归并后再排序。
 async function volumes(api: Api, seriesId: number, signal: AbortSignal) {
@@ -33,13 +40,37 @@ async function volumes(api: Api, seriesId: number, signal: AbortSignal) {
     (a, b) => (a.ordinal ?? Infinity) - (b.ordinal ?? Infinity),
   );
 }
+function Collage({ covers = [] }: { covers?: Cover[] }) {
+  const { api } = useMobile();
+  return (
+    <div className="cover collage" data-count={Math.min(4, covers.length)}>
+      {covers.length
+        ? covers
+            .slice(0, 4)
+            .map((c, i) => (
+              <img
+                key={i}
+                alt=""
+                loading="lazy"
+                src={api.comicCoverUrl(c.editionId, c.coverRev)}
+              />
+            ))
+        : "暂无封面"}
+    </div>
+  );
+}
 function SeriesCover({ series }: { series: Series }) {
   const { api } = useMobile();
   const box = useRef<HTMLDivElement>(null);
   const [book, setBook] = useState<Card>();
   useEffect(() => {
     // 缺少代表封面字段的旧服务端只为进入视口的系列补查一本。
-    if (series.coverEditionId !== undefined || !box.current) return;
+    if (
+      series.previewCovers?.length ||
+      series.coverEditionId !== undefined ||
+      !box.current
+    )
+      return;
     let active = true;
     function load() {
       void api
@@ -69,16 +100,21 @@ function SeriesCover({ series }: { series: Series }) {
   }, [series, api]);
   const id = series.coverEditionId ?? book?.editionId;
   return (
-    <div className="cover" ref={box}>
-      {id ? (
-        <img
-          loading="lazy"
-          alt=""
-          src={api.comicCoverUrl(id, series.coverRev ?? book?.coverRev ?? null)}
-        />
-      ) : (
-        "暂无封面"
-      )}
+    <div ref={box}>
+      <Collage
+        covers={
+          series.previewCovers?.length
+            ? series.previewCovers
+            : id
+              ? [
+                  {
+                    editionId: id,
+                    coverRev: series.coverRev ?? book?.coverRev ?? null,
+                  },
+                ]
+              : []
+        }
+      />
     </div>
   );
 }
@@ -141,47 +177,52 @@ export function CollectionsView({
         }}
       />
     );
-  if (editing)
-    return (
-      <form
-        className="options"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const name = editing.name.trim();
-          if (!name || busy) return;
-          setBusy(true);
-          try {
-            const result = await api.renameSeries(editing.seriesId, name);
-            if (!mounted.current) return;
-            if (selected) select({ ...selected, ...result });
+  const editor = editing && (
+    <form
+      className="seriesEditor line"
+      onBlur={(e) => {
+        if (!busy && !e.currentTarget.contains(e.relatedTarget))
+          edit(undefined);
+      }}
+      onKeyDown={(e) => {
+        if (!busy && e.key === "Escape") edit(undefined);
+      }}
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const name = editing.name.trim();
+        if (!name || busy) return;
+        setBusy(true);
+        try {
+          const result = await api.renameSeries(editing.seriesId, name);
+          if (!mounted.current) return;
+          if (selected) select({ ...selected, ...result });
 
-            edit(undefined);
-          } catch (err) {
-            if (mounted.current)
-              report(err instanceof Error ? err.message : "重命名失败");
-          } finally {
-            if (mounted.current) setBusy(false);
-          }
-        }}
+          edit(undefined);
+        } catch (err) {
+          if (mounted.current)
+            report(err instanceof Error ? err.message : "重命名失败");
+        } finally {
+          if (mounted.current) setBusy(false);
+        }
+      }}
+    >
+      <input
+        autoFocus
+        aria-label="系列名"
+        maxLength={128}
+        readOnly={busy}
+        value={editing.name}
+        onChange={(e) => edit({ ...editing, name: e.target.value })}
+      />
+      {error && <p role="alert">{error}</p>}
+      <button
+        onMouseDown={(e) => e.preventDefault()}
+        disabled={busy || !editing.name.trim()}
       >
-        <input
-          aria-label="系列名"
-          maxLength={128}
-          disabled={busy}
-          value={editing.name}
-          onChange={(e) => edit({ ...editing, name: e.target.value })}
-        />
-        {error && <p role="alert">{error}</p>}
-        <div className="line">
-          <button type="button" disabled={busy} onClick={() => edit(undefined)}>
-            取消
-          </button>
-          <button className="primary" disabled={busy || !editing.name.trim()}>
-            保存
-          </button>
-        </div>
-      </form>
-    );
+        保存
+      </button>{" "}
+    </form>
+  );
   async function apply(editionId: number | null = null) {
     if (!selected || busy) return;
     setBusy(true);
@@ -210,26 +251,35 @@ export function CollectionsView({
             disabled={busy}
             onClick={leaveSeries}
           />
-          <h2>{selected.name}</h2>
-          {!action && rename(selected)}
-          {!action && identity?.role === "admin" && (
+          {editor || (
             <>
-              <IconButton
-                icon="更换封面"
-                disabled={busy}
-                onClick={() => {
-                  report("");
-                  manage("cover");
-                }}
-              />
-              <IconButton
-                icon="删除系列"
-                disabled={busy}
-                onClick={() => {
-                  report("");
-                  manage("delete");
-                }}
-              />
+              <h2>{selected.name}</h2>
+              {!action && rename(selected)}
+              {!action && identity?.role === "admin" && (
+                <IconButton
+                  icon="更换封面"
+                  disabled={busy}
+                  onClick={() => {
+                    report("");
+                    manage("cover");
+                  }}
+                />
+              )}
+              {!action && (
+                <More>
+                  {identity?.role === "admin" && (
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        report("");
+                        manage("delete");
+                      }}
+                    >
+                      删除系列
+                    </button>
+                  )}
+                </More>
+              )}
             </>
           )}
         </div>
@@ -300,7 +350,7 @@ export function CollectionsView({
     );
   return (
     <>
-      <div className="segments favorites">
+      <div className="segments favorites pageBar">
         {["合集", "系列", "单页书签"].map((name, i) => (
           <button
             key={name}
@@ -322,23 +372,12 @@ export function CollectionsView({
                 {items.length
                   ? items.map((s) => (
                       <div key={s.seriesId}>
-                        <button
-                          className="card"
-                          onContextMenu={(e) => {
-                            if (identity?.role === "admin") {
-                              e.preventDefault();
-                              report("");
-                              edit(s);
-                            }
-                          }}
-                          onClick={() => select(s)}
-                        >
+                        <button className="card" onClick={() => select(s)}>
                           <SeriesCover series={s} />
                           {s.name}
                         </button>
                         <div className="line">
                           <small>{s.workCount} 本</small>
-                          {rename(s)}
                         </div>
                       </div>
                     ))
@@ -353,15 +392,15 @@ export function CollectionsView({
           <Resource load={api.listCollections}>
             {({ items }) =>
               items.length ? (
-                <section className="options">
+                <section className="wall series" {...columns}>
                   {items.map((c) => (
                     <button
-                      className="line"
+                      className="card"
                       key={c.id}
                       onClick={() => choose(c)}
                     >
+                      <Collage covers={c.previewCovers} />
                       {c.name}
-                      <span>›</span>
                     </button>
                   ))}
                 </section>

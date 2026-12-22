@@ -21,6 +21,7 @@ import {
 } from "./native";
 import {
   Context,
+  useCleanTitle,
   themes,
   defaults,
   Resource,
@@ -50,6 +51,7 @@ export function MobileShell({
   cycle,
   status = "连接",
   detail = false,
+  insideSeries = false,
   shelf,
 }: {
   tab: number;
@@ -58,63 +60,135 @@ export function MobileShell({
   theme?: Settings["theme"];
   status?: "连接" | "离线" | "异常";
   detail?: boolean;
+  insideSeries?: boolean;
   shelf?: ReactNode;
   cycle?: () => void;
 }) {
   const posture = usePosture();
   const shelfRoot = useRef<HTMLElement>(null);
   const lastTap = useRef(0);
-  const position = useRef({ top: 0, distance: 0 });
-  useEffect(() => {
-    if (tab !== 0) position.current = { top: 0, distance: 0 };
-  }, [tab]);
+  const [positions] = useState(
+    () =>
+      new WeakMap<
+        HTMLElement,
+        { top: number; distance: number; lockedUntil: number }
+      >(),
+  );
+  const pressed = useRef(false);
+  const gesture = useRef({ x: 0, y: 0, until: 0, moved: false });
+  function start(x: number, y: number) {
+    Object.assign(gesture.current, { x, y, moved: false });
+  }
+  function move(x: number, y: number) {
+    const g = gesture.current;
+    if (Math.hypot(g.x - x, g.y - y) > 10) {
+      g.moved = true;
+      g.until = Date.now() + 160;
+    }
+  }
+  function lockToolbar(target: Element) {
+    if (
+      !target.closest(".tools,.pageBar,.segments,.shelfSurface h1,.seriesTitle")
+    )
+      return;
+    const main = target.closest("main");
+    if (!main) return;
+    main.removeAttribute("data-collapsed");
+    positions.set(main, {
+      top: main.scrollTop,
+      distance: 0,
+      lockedUntil: Date.now() + 400,
+    });
+  }
   function goTop() {
     shelfRoot.current?.scrollTo?.({ top: 0, behavior: "smooth" });
   }
   function scroll(node: HTMLElement) {
     const top = Math.max(0, node.scrollTop);
-    const p = position.current;
+    const p = positions.get(node) ?? { top: 0, distance: 0, lockedUntil: 0 };
+    positions.set(node, p);
     if (top === p.top) return;
-    p.distance = top > p.top ? p.distance + top - p.top : 0;
-    if (top <= 0 || top < p.top) node.removeAttribute("data-collapsed");
-    else if (p.distance >= 24) node.dataset.collapsed = "true";
+    gesture.current.until = Date.now() + 160;
+    const locked = Date.now() < p.lockedUntil;
+    p.distance = top > p.top && !locked ? p.distance + top - p.top : 0;
+    if (top <= 56 || top < p.top || locked)
+      node.removeAttribute("data-collapsed");
+    else if (p.distance >= 48) node.dataset.collapsed = "true";
     p.top = top;
   }
   return (
-    <div className="shell" data-posture={posture}>
+    <div
+      className="shell"
+      data-posture={posture}
+      onPointerDownCapture={(e) => {
+        pressed.current = true;
+        start(e.clientX, e.clientY);
+        lockToolbar(e.target as Element);
+      }}
+      onPointerUpCapture={() => {
+        pressed.current = false;
+        if (gesture.current.moved) gesture.current.until = Date.now() + 160;
+      }}
+      onPointerCancelCapture={() => {
+        pressed.current = false;
+      }}
+      onPointerMoveCapture={(e) => {
+        if (pressed.current) move(e.clientX, e.clientY);
+      }}
+      onTouchStartCapture={(e) => {
+        const t = e.touches[0];
+        if (t) start(t.clientX, t.clientY);
+        if (e.touches.length > 1) {
+          gesture.current.moved = true;
+          gesture.current.until = Date.now() + 160;
+        }
+      }}
+      onTouchMoveCapture={(e) => {
+        const t = e.touches[0];
+        if (t) move(t.clientX, t.clientY);
+      }}
+      onTouchEndCapture={(e) => {
+        const t = e.changedTouches?.[0];
+        if (t) move(t.clientX, t.clientY);
+        if (gesture.current.moved) gesture.current.until = Date.now() + 160;
+      }}
+      onScrollCapture={(e) => {
+        const el = e.target as HTMLElement;
+        if (detail)
+          el.closest("main")?.style.setProperty(
+            "--raised",
+            String(Math.max(0, Math.min(1, el.scrollTop / 120))),
+          );
+        if (el.matches("main,.searchLayer")) {
+          if (el.classList.contains("searchLayer"))
+            gesture.current.until = Date.now() + 160;
+          else if (!detail || el.querySelector(".authorPage")) scroll(el);
+        }
+      }}
+      onChangeCapture={(e) => lockToolbar(e.target as Element)}
+      onClickCapture={(e) => {
+        const el = e.target as Element;
+        lockToolbar(el);
+        if (el.closest(".card") && Date.now() < gesture.current.until) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
       {shelf && (
-        <main
-          ref={shelfRoot}
-          hidden={detail}
-          inert={detail}
-          onScroll={(e) => scroll(e.currentTarget)}
-        >
+        <main ref={shelfRoot} hidden={detail} inert={detail}>
           {shelf}
           {!detail && children}
         </main>
       )}
       {(!shelf || detail) && (
         <main
-          onScrollCapture={(e) => {
-            if (detail) {
-              const main = e.currentTarget;
-              const top = Math.max(
-                main.scrollTop,
-                ...Array.from(
-                  main.querySelectorAll(".detail > div"),
-                  (el) => el.scrollTop,
-                ),
-              );
-              main.style.setProperty(
-                "--raised",
-                String(Math.min(1, top / 120)),
-              );
-            }
-          }}
-          key={detail ? "detail" : tab}
+          key={detail ? "detail" : insideSeries ? "series" : tab}
           className={detail ? "workPage" : undefined}
         >
-          {!detail && tab !== 0 && <h1>{tabs[tab]}</h1>}
+          {!detail && tab !== 0 && !insideSeries && (
+            <h1 className="pageBar">{tabs[tab]}</h1>
+          )}
           {children}
         </main>
       )}
@@ -207,6 +281,7 @@ function useTheme(theme: Settings["theme"]) {
   const dark = theme === "system" ? systemDark : theme === "dark";
   useLayoutEffect(() => {
     const background = dark ? "#1c1d1f" : "#e9e9e6";
+    document.body.style.backgroundColor = background;
     document.documentElement.style.backgroundColor = background;
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
     notifyTheme(dark);
@@ -252,6 +327,7 @@ export default function App() {
       window.removeEventListener("offline", sync);
     };
   }, []);
+  const cleanTitle = useCleanTitle();
   const [logged, setLogged] = useState<boolean>();
   const [series, setSeries] = useState<Series>();
   const [segment, setSegment] = useState(0);
@@ -266,6 +342,7 @@ export default function App() {
     card: Card;
     sync: (work: Detail) => void;
   }>();
+  const [shelfVersion, reloadShelf] = useState(0);
   const [revision, refresh] = useState(0);
   const [reader, open] = useState<Target>();
   const [error, report] = useState("");
@@ -384,6 +461,7 @@ export default function App() {
         if (backLayers.has("settings")) backLayers.get("settings")?.();
         else setPanel(false);
       } else if (backLayers.has("drawer")) backLayers.get("drawer")?.();
+      else if (backLayers.has("work")) backLayers.get("work")?.();
       else if (detail !== undefined) setDetail(undefined);
       else if (backLayers.has("library")) backLayers.get("library")?.();
       else if (
@@ -439,11 +517,20 @@ export default function App() {
   return (
     <div className="mobile" data-theme={theme}>
       <Context.Provider
-        value={{ identity, api, settings, update, open, backLayers }}
+        value={{
+          ...cleanTitle,
+          identity,
+          api,
+          settings,
+          update,
+          open,
+          backLayers,
+        }}
       >
         <MediaPlayerProvider>
           <div inert={panel || !!reader} style={{ height: "100%" }}>
             <MobileShell
+              insideSeries={tab === 1 && !!series}
               theme={settings.theme}
               cycle={() =>
                 update({
@@ -456,7 +543,7 @@ export default function App() {
               shelf={
                 logged && online && tab === 0 ? (
                   <LibraryView
-                    key={JSON.stringify(filter)}
+                    key={JSON.stringify(filter) + ":" + shelfVersion}
                     initial={filter}
                     clear={() => filterBy({})}
                     hidden={detail !== undefined}
@@ -573,8 +660,14 @@ export default function App() {
                   {error && <p role="alert">{error}</p>}
                   {detail !== undefined ? (
                     <WorkDetailView
-                      key={revision}
+                      revision={revision}
                       id={detail}
+                      deleted={(message) => {
+                        setPreview(undefined);
+                        setDetail(undefined);
+                        reloadShelf((n) => n + 1);
+                        if (message) report(message);
+                      }}
                       {...(tab === 0 ? preview : {})}
                       back={() => setDetail(undefined)}
                       series={chooseSeries}

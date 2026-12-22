@@ -123,7 +123,7 @@ export function subscribeVolumeKey(cb: (direction: "up" | "down") => void) {
 export interface BenziNativeBridge {
   readonly apiVersion: 1;
   readonly platform: "android";
-  app?: { openReleaseUrl(url: string): void };
+  app?: { deviceId?(): string; openReleaseUrl(url: string): void };
   device: {
     getFoldState(): FoldState;
     getAppInfo(): {
@@ -175,8 +175,10 @@ export function deviceIdentity() {
     (typeof info?.deviceModel === "string" && info.deviceModel.trim()) ||
     (isNativeAndroid() ? "Android" : "移动浏览器");
   const key = "benzi.mobile.deviceId";
+  const stable = native((b) => b.app?.deviceId?.()?.trim());
   let deviceId =
-    typeof info?.deviceId === "string" ? info.deviceId.trim() : undefined;
+    stable ||
+    (typeof info?.deviceId === "string" ? info.deviceId.trim() : undefined);
   if (!deviceId) {
     try {
       deviceId = localStorage.getItem(key) || undefined;
