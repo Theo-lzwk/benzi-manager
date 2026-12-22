@@ -94,6 +94,25 @@ mkdir -p "$DATA/cache/pnpm-store" "$DATA/cache/corepack"
 # 每个任务独立的端口和 CARGO_HOME，并行任务互不干扰。纯前端任务（-S ui）跳过镜像与 cargo 预取。
 MIRROR_PID=""
 MIRROR_PORT=""
+CH=""
+cleanup_runtime() {
+  [[ -n "$MIRROR_PID" ]] && kill "$MIRROR_PID" 2>/dev/null || true
+  # S001 D1.20：退出时回收本次任务临时 cargo-home 与自审 target，并仅保留最近 10 次 codex-runs 供排错。
+  if [[ -n "$CH" && -d "$CH" ]]; then
+    rm -rf "$CH" 2>/dev/null || true
+  fi
+  rm -rf "$DATA"/cache/cargo-review-"$TASK"-* 2>/dev/null || true
+  if [[ -d "$DATA/codex-runs" ]]; then
+    local old_runs
+    old_runs="$(ls -1dt "$DATA/codex-runs"/*/ 2>/dev/null | tail -n +11 || true)"
+    if [[ -n "$old_runs" ]]; then
+      while IFS= read -r dir; do
+        [[ -n "$dir" ]] && rm -rf "$dir" 2>/dev/null || true
+      done <<< "$old_runs"
+    fi
+  fi
+}
+trap cleanup_runtime EXIT
 if [[ "$SCOPE" != "ui" ]]; then
   MIRROR_PORT=$((18700 + $(printf '%s' "$TASK" | cksum | cut -d' ' -f1) % 200))
   CH="$DATA/cache/cargo-home/$TASK"
@@ -102,7 +121,6 @@ if [[ "$SCOPE" != "ui" ]]; then
   export CARGO_HOME="$(cygpath -w "$CH")"
   python "$(cygpath -w "$ROOT/review/tools/crates-mirror.py")" "$MIRROR_PORT" "$WDATA\\cache\\crates-mirror" > "$LOG/crates-mirror.log" 2>&1 &
   MIRROR_PID=$!
-  trap '[[ -n "$MIRROR_PID" ]] && kill "$MIRROR_PID" 2>/dev/null || true' EXIT
   for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$MIRROR_PORT/config.json" && break; sleep 0.5; done
 
   # 在沙箱外预取依赖：沙箱里经镜像拉索引很慢，先在这里准备好（失败不阻塞，写进日志）
@@ -131,6 +149,7 @@ COMMON_ENV="$(cat <<EOF
 - 若启用了 Rust 镜像，cargo 的 crates.io 已替换为本机镜像（http://127.0.0.1:${MIRROR_PORT:-0}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，
   **不要**修改 CARGO_HOME/config.toml，也不要自己写下载脚本绕过；Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。
 - 不要同时运行多个 cargo 命令（会互相等待包缓存锁），依次执行。
+- 磁盘治理（S001 D1.20）：不要在 data/cache 下新建持久化 target 目录，不要在 data/ 下遗留一次性测试目录（测试请使用 tempfile 自动清理）。
 
 **节省额度：限制命令输出（S001 D1.6，必须遵守）**。你每执行一步，之前的全部输出都会被重新发送，大段输出会迅速耗尽额度：
 - 测试用 \`cargo test -q\`（或加 \`2>&1 | Select-String -Pattern 'test result|FAILED|panicked|error' \`）；失败时只单独重跑失败的那几项看细节。
