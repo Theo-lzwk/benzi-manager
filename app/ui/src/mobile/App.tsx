@@ -18,6 +18,7 @@ import {
   notifyTheme,
   deviceIdentity,
   savePairing,
+  waitNativeReady,
 } from "./native";
 import {
   Context,
@@ -382,6 +383,8 @@ export default function App() {
     let active = true;
     async function start() {
       try {
+        if (token) await waitNativeReady();
+        if (!active) return;
         const identity = token ? deviceIdentity() : undefined;
         const server = await (token && identity
           ? api.pair(token, identity.deviceName, identity.deviceId)

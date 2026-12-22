@@ -96,6 +96,7 @@ internal class BenziBridge(
           // 主题初始化可能早于桥接注入，补同步首帧已经选定的主题。
           const scheme = document.documentElement?.style.colorScheme;
           if (scheme === "dark" || scheme === "light") b.setThemeStyle(key, scheme === "dark");
+          window.dispatchEvent(new CustomEvent("benzi:nativeReady"));
           window.dispatchEvent(new CustomEvent("benzi:foldState", {detail: JSON.parse(b.getFoldState())}));
         })()
     """.trimIndent()

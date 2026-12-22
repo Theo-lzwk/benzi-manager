@@ -860,7 +860,7 @@ test("扫描与任务事件更新顶栏，扫描结束后清除扫描状态", as
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   const statusRegion = screen.getByRole("region", { name: "后台状态" });
-  expect(statusRegion.closest(".top-bar")).toBeTruthy();
+  expect(statusRegion.closest(".sidebar-actions")).toBeTruthy();
   expect(document.querySelector("footer")).toBeNull();
   await act(async () => {
     await emitMockEvent(EVENTS.scanProgress, {
@@ -1436,7 +1436,12 @@ test("侧栏拉手独立切换，底部只有主题和设置", async () => {
     Array.from(sidebar.querySelectorAll(".sidebar-actions button"), (b) =>
       b.getAttribute("aria-label"),
     ),
-  ).toEqual([expect.stringMatching(/^切换到[深浅]色$/), "跨端访问", "设置"]);
+  ).toEqual([
+    expect.stringMatching(/^切换到[深浅]色$/),
+    "跨端访问",
+    "设置",
+    expect.stringMatching(/^后台状态/),
+  ]);
   fireEvent.click(toggle);
   await waitFor(() => expect(sidebar.dataset.collapsed).toBe("true"));
   fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
