@@ -1,0 +1,14 @@
+<resources>
+    <color name="background_dark">#1C1D1F</color>
+    <color name="background_light">#E9E9E6</color>
+    <color name="window_background">@color/background_light</color>
+    <color name="app_accent">#3878A8</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="card_surface">#F5F5F2</color>
+    <color name="primary_text">#17212B</color>
+    <color name="secondary_text">#505F6C</color>
+    <color name="outline">#8595A3</color>
+    <color name="error_text">#A73830</color>
+    <color name="button_fill">#FFE100</color>
+    <color name="button_text">#231F08</color>
+</resources>

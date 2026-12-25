@@ -1,38 +1,195 @@
-import { useState, useRef } from "react";
-import type { Detail } from "./api";
-import { Title, Resource, useMobile } from "./shared";
-import { Rating } from "../components/Rating";
-import { IconButton } from "./Icon";
-import { groupTags } from "./tags";
+import { BackButton, PageHeader } from "./MobileParts";
+import { usePageValue } from "./navigation";
+import { flushSync } from "react-dom";
+import { useEffect, useState, useRef } from "react";
+import type { Card, Detail } from "./api";
+import { cleanWorkTitle } from "../components/cleanTitle";
+import {
+  MenuRow,
+  More,
+  useBackLayer,
+  Title,
+  Resource,
+  useMobile,
+} from "./shared";
+import { MobileRating, useWorkRating } from "./MobileRating";
+import { Glyph, IconButton } from "./Icon";
+import { groupTags, tagLabel } from "./tags";
+import { AuthorView, Batch } from "./LibraryView";
 type Props = {
+  navigateAuthor?: (a: Author) => void;
+  revision?: number;
+  deleted?: (message?: string) => void;
   id: number;
+  card?: Card;
+  sync?: (work: Detail) => void;
   back: () => void;
+  series?: (id: number, name: string) => void;
   tag: (t: Detail["tags"][number]) => void;
 };
-export function WorkDetailView(props: Props) {
+type Author = Detail["tags"][number];
+export function WorkDetailView(root: Props) {
+  const [stack, push] = useState<(Author | number)[]>([]);
+  const page = stack.at(-1);
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const main = container.current?.closest("main");
+    if (main && !root.navigateAuthor) {
+      main.scrollTop = 0;
+      main.style.removeProperty("--raised");
+      main.removeAttribute("data-collapsed");
+    }
+  }, [page, root.navigateAuthor]);
+  const back = () => (stack.length ? push(stack.slice(0, -1)) : root.back());
+  useBackLayer("work", stack.length ? back : undefined);
+  return (
+    <div ref={container} className="workRoute">
+      {typeof page === "object" ? (
+        <AuthorView
+          id={page.id}
+          name={page.name}
+          back={back}
+          detail={(id) => push([...stack, id])}
+        />
+      ) : (
+        <Work
+          key={(page ?? root.id) + ":" + root.revision}
+          {...root}
+          {...(page == null
+            ? {}
+            : { id: page, card: undefined, sync: undefined })}
+          back={back}
+          author={root.navigateAuthor ?? ((a) => push([...stack, a]))}
+        />
+      )}
+    </div>
+  );
+}
+function Work(props: Props & { author: (a: Author) => void }) {
   const { api } = useMobile();
   return (
     <>
-      <button onClick={props.back}>‹ 返回书架</button>
-      <Resource load={() => api.getWorkDetail(props.id)}>
-        {(work) => <Details work={work} tag={props.tag} />}
+      <Resource
+        missing={props.deleted}
+        load={(signal) => api.getWorkDetail(props.id, signal)}
+        fallback={
+          props.card ? (
+            <Details
+              back={props.back}
+              author={props.author}
+              previewing
+              work={{
+                ...props.card,
+                notes: null,
+                notesUpdatedAt: null,
+                ratingSource: null,
+                acquiredAt: null,
+                series: [],
+                editions: [
+                  {
+                    ...props.card,
+                    id: props.card.editionId,
+                    name: "",
+                    sizeBytes: 0,
+                    unavailableReason: null,
+                  },
+                ],
+              }}
+              tag={props.tag}
+              series={props.series}
+            />
+          ) : (
+            <BackButton label="返回书架" onClick={props.back} />
+          )
+        }
+      >
+        {(work) => (
+          <Details
+            back={props.back}
+            author={props.author}
+            deleted={props.deleted}
+            sync={props.sync}
+            work={work}
+            tag={props.tag}
+            series={props.series}
+          />
+        )}
       </Resource>
     </>
   );
 }
-function Details({ work: w, tag }: { work: Detail; tag: Props["tag"] }) {
-  const { api, open } = useMobile();
-  const [version, select] = useState(
-    w.editions.find((v) => v.available) ?? w.editions[0],
+function Details({
+  work: original,
+  back,
+  author,
+  deleted,
+  previewing,
+  sync,
+  tag,
+  series,
+}: {
+  work: Detail;
+  back: () => void;
+  author: (a: Author) => void;
+  deleted?: Props["deleted"];
+  sync?: Props["sync"];
+  previewing?: boolean;
+  series: Props["series"];
+  tag: Props["tag"];
+}) {
+  const { api, open, identity, clean } = useMobile();
+  const admin = identity?.role === "admin" && !previewing;
+  const [action, manage] = useState("");
+  const [edited, update] = useState<Detail>();
+  const w = edited ?? original;
+  const [pendingTag, waitTag] = useState(false);
+  async function decide(t: Author, accept: boolean) {
+    waitTag(true);
+    report("");
+    try {
+      await (accept ? api.acceptTag : api.ignoreTag)(w.workId, t.id);
+      const next = {
+        ...w,
+        tags:
+          accept && !w.tags.some((tag) => tag.id === t.id)
+            ? [...w.tags, t]
+            : w.tags,
+        suggestions: w.suggestions?.filter((item) => item.id !== t.id),
+      };
+      update(next);
+    } catch {
+      report("标签更新失败，请重试");
+    } finally {
+      waitTag(false);
+    }
+  }
+  const [versionId, select] = usePageValue<"version", number | undefined>(
+    "version",
+    undefined,
   );
-  const [rating, rate] = useState(w.rating);
-  const [saving, setSaving] = useState(false);
+  const version =
+    w.editions.find((v) => v.id === versionId) ??
+    w.editions.find((v) => v.available) ??
+    w.editions[0];
   const [error, report] = useState("");
-  const [notes, edit] = useState(w.notes ?? "");
+  const { rating, saving, saveRating } = useWorkRating(
+    api,
+    w.workId,
+    w.rating,
+    report,
+  );
+  const [editedNotes, edit] = useState<string>();
+  const notes = editedNotes ?? w.notes ?? "";
   const [status, show] = useState("");
   const draft = useRef(w.notes ?? "");
   const queued = useRef<string | null>(notes);
   const pending = useRef<Promise<unknown> | null>(null);
+  useEffect(() => {
+    draft.current = queued.current = w.notes ?? "";
+  }, [w.notes]);
+  useEffect(() => {
+    sync?.({ ...w, rating });
+  }, [w, sync, rating]);
   function save(value: string) {
     if (value === queued.current) {
       if (!pending.current) show("已保存");
@@ -56,121 +213,332 @@ function Details({ work: w, tag }: { work: Detail; tag: Props["tag"] }) {
       },
     );
   }
-  async function saveRating(score: number | null) {
-    setSaving(true);
-    report("");
-    try {
-      rate(
-        (await api.setWorkRating(w.workId, score === null ? null : score * 2))
-          .rating,
-      );
-    } catch {
-      report("评分失败，请重试");
-    } finally {
-      setSaving(false);
-    }
-  }
   const progress = version?.progress;
+  const [writing, expand] = useState(false);
+  const note = useRef<HTMLTextAreaElement>(null);
+  const groups = groupTags(w.tags);
+  const flatTags = groups.flatMap(([, tags]) => tags);
+  const otherSuggestions = (w.suggestions ?? []).filter(
+    (t) => t.namespace !== "author" && t.namespace !== "circle",
+  );
+  const displayedTitle = clean ? cleanWorkTitle(w.title) : w.title;
+  const titleLen = Array.from(displayedTitle).length;
+  const titleSize = titleLen > 54 ? "xs" : titleLen > 28 ? "sm" : "md";
+  const percent =
+    progress && progress.pageCount > 0
+      ? Math.min(
+          100,
+          Math.round(((progress.page + 1) * 100) / progress.pageCount),
+        )
+      : 0;
+
   return (
-    <section className="detail">
-      <div className="options">
-        {version?.available && w.kind === "comic" && (
-          <img
-            className="poster"
-            alt="封面"
-            src={api.comicCoverUrl(version.id, version.coverRev)}
-          />
-        )}
-        <button
-          className="primary"
-          disabled={w.kind === "comic" && !version?.available}
-          onClick={() => open({ workId: w.workId, editionId: version?.id })}
-        >
-          {progress
-            ? `继续阅读（第 ${progress.page + 1}/${progress.pageCount} 页）`
-            : "开始阅读"}
-        </button>
-      </div>
-      <div>
-        <h2>
-          <Title text={w.title} />
-        </h2>
-        {groupTags(w.tags).map(([name, tags]) => (
-          <div className="tags" key={name}>
-            <small>{name}</small>
+    <>
+      {version?.available && w.kind === "comic" && (
+        <div className="coverBlur" aria-hidden>
+          <img alt="" src={api.comicCoverUrl(version.id, version.coverRev)} />
+        </div>
+      )}
+      <PageHeader className="line detailBar" label="返回书架" onClick={back}>
+        <More>
+          {admin && (
+            <>
+              <MenuRow icon="归入系列" onClick={() => manage("归入系列")}>
+                {w.series.length ? "切换系列" : "归入系列"}
+              </MenuRow>
+              <MenuRow
+                icon="清空"
+                className="danger"
+                onClick={() => manage("移入回收站")}
+              >
+                删除作品
+              </MenuRow>
+            </>
+          )}
+        </More>
+      </PageHeader>
+      {action && (
+        <Batch
+          initialAction={action}
+          chosen={[w]}
+          cancel={() => manage("")}
+          assigned={(result) => {
+            update({
+              ...w,
+              series: [
+                { id: result.seriesId, name: result.name, ordinal: null },
+              ],
+            });
+            manage("");
+          }}
+          trashed={deleted ?? back}
+          reload={(msg) => {
+            if (deleted) deleted(msg);
+            else {
+              manage("");
+              report(msg);
+            }
+          }}
+        />
+      )}
+      <section className="detail">
+        <div className="options">
+          <div className="hero">
+            {version?.available && w.kind === "comic" && (
+              <img
+                className="poster"
+                alt="封面"
+                src={api.comicCoverUrl(version.id, version.coverRev)}
+              />
+            )}
             <div>
-              {tags.map((t) => (
-                <button className="chip" key={t.id} onClick={() => tag(t)}>
-                  {t.name}
+              <h1 className="workTitle" data-title-size={titleSize}>
+                <Title text={w.title} />
+              </h1>
+              <div className="scores">
+                <MobileRating
+                  value={rating}
+                  disabled={previewing || identity?.role === "reader" || saving}
+                  hideReset
+                  onChange={saveRating}
+                />
+                <IconButton
+                  icon="重置"
+                  label="清除评分"
+                  className="icon ratingReset"
+                  disabled={
+                    previewing ||
+                    identity?.role === "reader" ||
+                    saving ||
+                    rating === null
+                  }
+                  onClick={() => saveRating(null)}
+                />
+              </div>
+            </div>
+          </div>
+          {error && <p role="alert">{error}</p>}
+
+          <section className="metadata">
+            {w.editions.length > 1 && (
+              <select
+                aria-label="切换版本"
+                value={version.id}
+                onChange={(e) =>
+                  select(w.editions[e.currentTarget.selectedIndex].id)
+                }
+              >
+                {w.editions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} ·{" "}
+                    {v.available ? v.format : v.unavailableReason || "不可用"}
+                  </option>
+                ))}
+              </select>
+            )}
+            <dl className="facts">
+              {(["author", "circle"] as const).map((ns) => {
+                const confirmed = w.tags.filter((t) => t.namespace === ns);
+                const suggested = (w.suggestions ?? []).filter(
+                  (t) => t.namespace === ns,
+                );
+                return (
+                  <div className="factRow" key={ns}>
+                    <dt>{ns === "author" ? "作者" : "社团"}</dt>
+                    <dd className="factValues">
+                      {confirmed.map((t) => (
+                        <button
+                          className="creditLink"
+                          key={t.id}
+                          onClick={() => (ns === "author" ? author(t) : tag(t))}
+                        >
+                          {tagLabel(t)}
+                        </button>
+                      ))}
+                      {suggested.map((t) => (
+                        <span
+                          key={"s-" + t.id}
+                          className="suggestion inlineSuggestion"
+                        >
+                          {tagLabel(t)}
+                          {admin && (
+                            <>
+                              <IconButton
+                                icon="勾选"
+                                label={"采纳 " + tagLabel(t)}
+                                disabled={pendingTag}
+                                onClick={() => void decide(t, true)}
+                              />
+                              <IconButton
+                                icon="关闭"
+                                label={"忽略 " + tagLabel(t)}
+                                disabled={pendingTag}
+                                onClick={() => void decide(t, false)}
+                              />
+                            </>
+                          )}
+                        </span>
+                      ))}
+                      {confirmed.length === 0 && suggested.length === 0 && (
+                        <span className="muted">—</span>
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
+              {version && version.pageCount > 0 && (
+                <div className="factRow">
+                  <dt>页数</dt>
+                  <dd>{version.pageCount} 页</dd>
+                </div>
+              )}
+              {version?.format && (
+                <div className="factRow">
+                  <dt>格式</dt>
+                  <dd>{version.format}</dd>
+                </div>
+              )}
+              {version && version.sizeBytes > 0 && (
+                <div className="factRow">
+                  <dt>大小</dt>
+                  <dd>{(version.sizeBytes / 1048576).toFixed(2)} MB</dd>
+                </div>
+              )}
+              {w.addedAt != null && (
+                <div className="factRow">
+                  <dt>入库时间</dt>
+                  <dd>{new Date(w.addedAt).toLocaleString()}</dd>
+                </div>
+              )}
+            </dl>
+            {version && (
+              <>
+                <span>阅读进度 · {percent}%</span>
+                <progress max={100} value={percent} />
+              </>
+            )}
+            {w.series.map((s) => (
+              <button
+                className="chip"
+                key={s.id}
+                onClick={() => series?.(s.id, s.name)}
+              >
+                系列 · {s.name} {s.ordinal}
+              </button>
+            ))}
+          </section>
+          <h3 className="tagsHeading">
+            标签{!flatTags.length && !otherSuggestions.length && " · 暂无标签"}
+          </h3>
+          {flatTags.length > 0 && (
+            <div className="tagFlow">
+              {flatTags.map((t) => (
+                <button
+                  className="chip tagChip"
+                  key={t.id}
+                  onClick={() => tag(t)}
+                >
+                  {tagLabel(t)}
                 </button>
               ))}
             </div>
-          </div>
-        ))}
-        {w.series.map((s) => (
-          <p key={s.id}>
-            系列 · {s.name} {s.ordinal}
-          </p>
-        ))}
-        <h3>评分</h3>
-        <div className="scores">
-          <Rating
-            value={rating === null ? null : rating / 2}
-            disabled={saving}
-            onChange={saveRating}
-          />
-          <IconButton
-            icon="清除"
-            label="清除评分"
-            disabled={saving || rating === null}
-            onClick={() => saveRating(null)}
-          />
-        </div>
-        {error}
-        <h3>感想与笔记</h3>
-        <textarea
-          aria-label="感想与笔记"
-          maxLength={20000}
-          rows={6}
-          value={notes}
-          onChange={(e) => {
-            draft.current = e.target.value;
-            edit(e.target.value);
-            show("未保存");
-          }}
-          onBlur={() => save(notes)}
-        />
-        <div className="line">
-          <button onClick={() => save(notes)}>保存</button>
+          )}
+          {otherSuggestions.length > 0 && (
+            <div className="suggestions">
+              {otherSuggestions.map((t) => (
+                <span key={t.id} className="suggestion">
+                  {tagLabel(t)}
+                  {admin && (
+                    <>
+                      <IconButton
+                        icon="勾选"
+                        label={"采纳 " + tagLabel(t)}
+                        disabled={pendingTag}
+                        onClick={() => void decide(t, true)}
+                      />
+                      <IconButton
+                        icon="关闭"
+                        label={"忽略 " + tagLabel(t)}
+                        disabled={pendingTag}
+                        onClick={() => void decide(t, false)}
+                      />
+                    </>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
           <button
+            disabled={previewing}
+            className="thought"
+            aria-expanded={writing}
             onClick={() => {
-              draft.current = "";
-              edit("");
-              save("");
+              flushSync(() => expand(!writing));
+              note.current?.focus();
             }}
           >
-            清空
+            {notes.trim() || "添加你的想法"}
           </button>
-          <small role="status">{status}</small>
+          {writing && (
+            <>
+              <textarea
+                ref={note}
+                aria-label="感想与笔记"
+                maxLength={20000}
+                rows={6}
+                value={notes}
+                onChange={(e) => {
+                  draft.current = e.target.value;
+                  edit(e.target.value);
+                  show("未保存");
+                }}
+                onBlur={() => save(notes)}
+              />
+              <div className="line">
+                <IconButton icon="保存" onClick={() => save(notes)} />
+                <IconButton
+                  icon="清空"
+                  onClick={() => {
+                    draft.current = "";
+                    edit("");
+                    save("");
+                  }}
+                />
+                <small role="status">{status}</small>
+              </div>
+            </>
+          )}
+          {!writing && status && status !== "已保存" && (
+            <small role="status">{status}</small>
+          )}
         </div>
-        <h3>版本</h3>
-        {w.editions.map((v) => (
-          <button
-            key={v.id}
-            aria-pressed={version === v}
-            onClick={() => select(v)}
-          >
-            {v.name} · {v.format}{" "}
-            {v.available
-              ? v.pageCount + " 页"
-              : v.unavailableReason || "不可用"}
-          </button>
-        ))}
-      </div>
-      {version?.available && w.kind === "comic" && version.pageCount > 0 && (
-        <Preview key={version.id} workId={w.workId} version={version} />
-      )}
-    </section>
+        <div className="previewPane">
+          <div className="line readingActions">
+            {w.series[0] && (
+              <button
+                onClick={() => series?.(w.series[0].id, w.series[0].name)}
+              >
+                打开系列
+              </button>
+            )}
+            <button
+              className="primary"
+              disabled={w.kind === "comic" && !version?.available}
+              onClick={() => open({ workId: w.workId, editionId: version?.id })}
+            >
+              <Glyph icon="阅读" />
+              {progress ? `继续 · 第 ${progress.page + 1} 页` : "开始阅读"}
+            </button>
+          </div>
+          {!previewing &&
+            version?.available &&
+            w.kind === "comic" &&
+            version.pageCount > 0 && (
+              <Preview key={version.id} workId={w.workId} version={version} />
+            )}
+        </div>
+      </section>
+    </>
   );
 }
 
@@ -181,34 +549,57 @@ function Preview({
   version: Detail["editions"][number];
   workId: number;
 }) {
-  const { api, open } = useMobile();
+  const { api, settings } = useMobile();
+  // 旧服务端版本详情没有广告索引，只取预览清单，不启动阅读会话。
+  if (settings.hideAds && version.adPages == null)
+    return (
+      <Resource load={() => api.comicPages(version.id, true)}>
+        {(manifest) => (
+          <Thumbnails
+            workId={workId}
+            version={{
+              ...version,
+              adPages: manifest.adPages,
+              pageCount: manifest.pageCount,
+            }}
+          />
+        )}
+      </Resource>
+    );
+  return <Thumbnails workId={workId} version={version} />;
+}
+function Thumbnails({
+  version,
+  workId,
+}: {
+  version: Detail["editions"][number];
+  workId: number;
+}) {
+  const { api, open, settings } = useMobile();
+  const ads = new Set(version.adPages);
+  const pages = Array.from({ length: version.pageCount }, (_, i) => i).filter(
+    (i) => !settings.hideAds || !ads.has(i),
+  );
   const [expanded, expand] = useState(false);
   return (
     <section className="previewBlock">
-      <h3>页面预览 · {version.pageCount}</h3>
+      <h3>缩略图 · {pages.length}</h3>
       <div className="preview">
-        {Array.from(
-          {
-            length: expanded
-              ? version.pageCount
-              : Math.min(18, version.pageCount),
-          },
-          (_, page) => (
-            <button
-              key={page}
-              onClick={() => open({ workId, editionId: version.id, page })}
-            >
-              <img
-                loading="lazy"
-                alt={"第 " + (page + 1) + " 页"}
-                src={api.comicThumbUrl(version.id, page, version.coverRev, 192)}
-              />
-              {page + 1}
-            </button>
-          ),
-        )}
+        {pages.slice(0, expanded ? pages.length : 18).map((page, i) => (
+          <button
+            key={page}
+            onClick={() => open({ workId, editionId: version.id, page })}
+          >
+            <img
+              loading="lazy"
+              alt={"第 " + (i + 1) + " 页"}
+              src={api.comicThumbUrl(version.id, page, version.coverRev, 192)}
+            />
+            <span className="pageBadge">{i + 1}</span>
+          </button>
+        ))}
       </div>
-      {!expanded && version.pageCount > 18 && (
+      {!expanded && pages.length > 18 && (
         <button onClick={() => expand(true)}>展开全部页面</button>
       )}
     </section>

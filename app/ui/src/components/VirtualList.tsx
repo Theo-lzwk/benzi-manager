@@ -1,10 +1,11 @@
+import { Icon } from "./Icon";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
 import type { MenuAnchor } from "./ContextMenu";
 import type { useVirtualWindow } from "./useVirtualWindow";
 import type { WorkClicks } from "./useWorkClicks";
 
-export const LIST_ROW_HEIGHT = 52;
+export const LIST_ROW_HEIGHT = 76;
 export function VirtualList({
   window,
   ids,
@@ -149,7 +150,9 @@ export function VirtualList({
                 {renderRow(id)}
                 {selected.has(id) && (
                   <span className="selection-check" aria-hidden="true">
-                    ✓
+                    <Icon name="checkSharp" width="16" height="16">
+                      <title>✓</title>
+                    </Icon>
                   </span>
                 )}
               </div>

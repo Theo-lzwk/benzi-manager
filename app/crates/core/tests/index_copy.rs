@@ -78,7 +78,7 @@ fn root_folder_copy_restores_after_mtime_changes_without_rehashing() {
     page(&root, "", b"synthetic page");
     let source = db_at(&data);
     scan(&source, &root, ScanMode::Incremental);
-    sql(&source, "UPDATE works SET rating=16,rating_source='manual';
+    sql(&source, "UPDATE works SET rating=8,rating_source='manual';
         INSERT INTO tags(id,namespace,name,name_norm,created_at) VALUES(1,'ip','合成标签','合成标签',0);
         INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at) VALUES(1,1,'manual',1,0);
         UPDATE editions SET fp_at=42");
@@ -138,7 +138,7 @@ fn root_folder_copy_restores_after_mtime_changes_without_rehashing() {
     );
     assert_eq!(
         number(&db, "SELECT rating FROM works WHERE rating_source='manual'"),
-        16
+        8
     );
     assert_eq!(
         number(
@@ -229,7 +229,7 @@ fn synthetic_round_trip_and_merge() {
     let db = db_at(&data);
     assert!(index_copy::load(&root).unwrap().is_none());
     scan(&db, &root, ScanMode::Full);
-    sql(&db,"UPDATE works SET rating=16,rating_source='manual',title='合成标题';
+    sql(&db,"UPDATE works SET rating=8,rating_source='manual',title='合成标题';
       UPDATE editions SET fp=zeroblob(16),fp_algo=1;
       INSERT INTO tags(namespace,name,name_norm,created_at) VALUES('ip','甲','甲',0),('ip','乙','乙',0),('ip','丙','丙',0);
       INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at) VALUES(1,1,'filename',1,0),(1,2,'filename',0,0);
@@ -301,7 +301,7 @@ fn synthetic_round_trip_and_merge() {
     assert_eq!(
         number(
             &db,
-            "SELECT count(*) FROM works WHERE rating=16 AND rating_source='manual'"
+            "SELECT count(*) FROM works WHERE rating=8 AND rating_source='manual'"
         ),
         2
     );
@@ -453,13 +453,19 @@ fn legacy_copy_keeps_separate_work_with_favorites() {
     }
     let source = db_at(&temp.path().join("source"));
     scan(&source, &root, ScanMode::Full);
-    sql(&source,"UPDATE editions SET work_id=1; DELETE FROM works WHERE id<>1; UPDATE works SET rating=12,rating_source='manual'");
+    sql(&source,"UPDATE editions SET work_id=1; DELETE FROM works WHERE id<>1; UPDATE works SET rating=6,rating_source='manual'");
     set_enabled(&source, true);
     index_copy::save(&source, ROOT, &root).unwrap();
     let file = root.join(".benzi/index.json.gz");
     let mut json: serde_json::Value =
         serde_json::from_reader(flate2::read::GzDecoder::new(fs::File::open(&file).unwrap()))
             .unwrap();
+    json["format"] = 1.into();
+    json["works"][0]["rating"] = 17.into();
+    json["folderRules"] = serde_json::json!([
+        {"relPath":"synthetic","meaning":"rating","value":"9","source":"manual","updatedAt":1},
+        {"relPath":"local","meaning":"rating","value":"17","source":"manual","updatedAt":1}
+    ]);
     json["works"][0]
         .as_object_mut()
         .unwrap()
@@ -467,16 +473,61 @@ fn legacy_copy_keeps_separate_work_with_favorites() {
         .unwrap();
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gzip.write_all(json.to_string().as_bytes()).unwrap();
-    fs::write(file, gzip.finish().unwrap()).unwrap();
+    let original = gzip.finish().unwrap();
+    fs::write(&file, &original).unwrap();
     let copy = index_copy::load(&root).unwrap().unwrap();
     let db = db_at(&temp.path().join("target"));
+    set_enabled(&db, true);
+    assert!(index_copy::save(&db, ROOT, &root).is_err());
+    assert_eq!(fs::read(&file).unwrap(), original);
     db.write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
         .unwrap();
     scan(&db, &root, ScanMode::Full);
+    sql(
+        &db,
+        "INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
+         VALUES(1,'local','rating','7','manual',2)",
+    );
     sql(&db,"INSERT INTO page_favorites SELECT 1,work_id,id,'synthetic.jpg',0,1 FROM editions WHERE work_id=2");
     db.write(move |tx| index_copy::restore(tx, ROOT, &copy))
         .unwrap();
-    assert_eq!(number(&db, "SELECT count(*) FROM works WHERE rating=12"), 2);
+    assert_eq!(
+        number(
+            &db,
+            "SELECT count(*) FROM works WHERE rating=9 AND rating_source='manual'"
+        ),
+        2
+    );
+    assert_eq!(
+        number(
+            &db,
+            "SELECT value+0 FROM folder_rules WHERE rel_path='synthetic'"
+        ),
+        5
+    );
+    assert_eq!(
+        number(
+            &db,
+            "SELECT value+0 FROM folder_rules WHERE rel_path='local'"
+        ),
+        7
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    // 完整恢复后若另一份旧副本替换了原件，之前的恢复记录不可放行。
+    json["works"][0]["rating"] = 9.into();
+    let mut other = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    other.write_all(json.to_string().as_bytes()).unwrap();
+    let changed = other.finish().unwrap();
+    fs::write(&file, &changed).unwrap();
+    assert!(index_copy::save(&db, ROOT, &root).is_err());
+    assert_eq!(fs::read(&file).unwrap(), changed);
+    fs::write(&file, original).unwrap();
+    index_copy::save(&db, ROOT, &root).unwrap();
+    let upgraded: serde_json::Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(fs::File::open(file).unwrap()))
+            .unwrap();
+    assert_eq!(upgraded["format"], 2);
+    assert_eq!(upgraded["works"][0]["rating"], 9);
     assert_eq!(number(&db, "SELECT work_id FROM page_favorites"), 2);
 }
 
@@ -487,20 +538,62 @@ fn corrupt_and_future_copies_are_rejected() {
     let dir = temp.path().join(".benzi");
     fs::create_dir(&dir).unwrap();
     let file = dir.join("index.json.gz");
+    let db = db_at(&temp.path().join("db"));
+    set_enabled(&db, true);
+    let unchanged = || {
+        let old = fs::read(&file).unwrap();
+        assert!(index_copy::save(&db, ROOT, temp.path()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), old);
+    };
     fs::write(&file, b"broken").unwrap();
+    unchanged();
     assert!(index_copy::load(temp.path()).is_err());
     let rule = serde_json::json!({"relPath":"synthetic","meaning":"ignore","value":null,
         "source":"manual","updatedAt":0});
-    for (format, rules) in [(2, vec![]), (1, vec![rule.clone(), rule])] {
+    for (format, rules) in [(0, vec![]), (2, vec![rule.clone(), rule]), (3, vec![])] {
         let copy = serde_json::json!({"format":format,"appVersion":"test","writtenAt":0,
             "editions":[],"works":[],"folderRules":rules});
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gzip.write_all(copy.to_string().as_bytes()).unwrap();
         fs::write(&file, gzip.finish().unwrap()).unwrap();
+        unchanged();
         assert_eq!(
             index_copy::load(temp.path()).err().unwrap().kind(),
             std::io::ErrorKind::InvalidData
         );
+    }
+}
+
+#[test]
+fn incomplete_registration_preserves_original() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    page(&root, "synthetic", b"page");
+    let source = db_at(&temp.path().join("source"));
+    scan(&source, &root, ScanMode::Full);
+    set_enabled(&source, true);
+    index_copy::save(&source, ROOT, &root).unwrap();
+    let file = root.join(".benzi/index.json.gz");
+    let old = fs::read(&file).unwrap();
+    for restore in [true, false] {
+        let db = db_at(&temp.path().join(format!("db-{restore}")));
+        set_enabled(&db, true);
+        db.write(|tx| index_copy::hold_registration(tx, ROOT, COPY_SUMMARY))
+            .unwrap();
+        index_copy::save(&db, ROOT, &root).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), old);
+        let copy = index_copy::load(&root).unwrap().unwrap();
+        db.write(move |tx| {
+            if restore {
+                index_copy::restore(tx, ROOT, &copy)?;
+            } else {
+                index_copy::finish_registration(tx, ROOT)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        index_copy::save(&db, ROOT, &root).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), old);
     }
 }
 

@@ -420,6 +420,45 @@ fn write_batch(s: &mut Session<'_>, items: &[Item], match_missing: bool) -> Resu
     Ok(())
 }
 
+fn folder_series(tx: &Transaction, work: WorkId) -> Result<Vec<i64>, DbError> {
+    let mut q = tx.prepare_cached("SELECT series_id FROM work_series WHERE work_id=?1")?;
+    let rows = q.query_map([work], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn prune_series(tx: &Transaction, ids: &[i64]) -> Result<(), DbError> {
+    let mut q = tx.prepare_cached(
+        "DELETE FROM series WHERE id=?1 AND source='folder'
+         AND NOT EXISTS(SELECT 1 FROM work_series WHERE series_id=?1)",
+    )?;
+    for id in ids {
+        q.execute([id])?;
+    }
+    Ok(())
+}
+
+// 目录时间不变时只打开历史零页包，不枚举同目录的正常版本。
+fn recheck(s: &Session<'_>, rel: &str, format: EditionFormat) -> Result<Found, ScanError> {
+    let path = s.req.root_path.join(rel);
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() || linked(&meta) || !fs::canonicalize(&path)?.starts_with(&s.req.root_path) {
+        return Err(ScanError::OutsideRoot);
+    }
+    Ok(archive(
+        &path,
+        Found {
+            path: rel.into(),
+            format,
+            bytes: meta.len() as i64,
+            mtime: mtime(&meta)?,
+            pages: 0,
+            fp: None,
+            error: None,
+        },
+        false,
+    ))
+}
+
 pub(super) fn apply(
     s: &mut Session<'_>,
     mut changes: Changes,
@@ -430,23 +469,89 @@ pub(super) fn apply(
         return Ok(());
     }
     root_available(s.req)?;
-    if changes.removed.is_empty() && changes.listed.is_empty() {
+    let root = s.req.root_id;
+    let scope = s.req.subtree.as_deref().unwrap_or("");
+    let mut observed = Vec::new();
+    let mut empty_archives = Vec::new();
+    if s.req.mode != ScanMode::Full {
+        let candidates = s.db.read(|c| {
+            let mut q = c.prepare(
+                "SELECT id,rel_path,format FROM editions WHERE root_id=?1
+                AND page_count=0 AND format IN ('zip','cbz') AND status!='missing'",
+            )?;
+            let rows = q.query_map([root], |r| {
+                Ok((
+                    r.get::<_, EditionId>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, EditionFormat>(2)?,
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for (id, p, format) in candidates {
+            if stop(s) {
+                return Ok(());
+            }
+            if !valid(&p)
+                || p.split('/').any(crate::pages::skip)
+                || !within(&p, scope)
+                || covered(ignore, &p)
+                || covered(&changes.removed, &p)
+                || covered(&changes.protected, &p)
+                || changes.listed.contains_key(parent(&p))
+                || !known.contains_key(parent(&p))
+            {
+                continue;
+            }
+            match recheck(s, &p, format) {
+                Err(err) => changes.issues.push(issue(&p, err.code())),
+                Ok(f) => {
+                    if let Some(code) = f.error {
+                        changes.issues.push(issue(&p, code));
+                    } else if f.pages == 0 {
+                        empty_archives.push(id);
+                    } else {
+                        observed.push(f);
+                    }
+                }
+            }
+        }
+    }
+    if changes.removed.is_empty()
+        && changes.listed.is_empty()
+        && observed.is_empty()
+        && empty_archives.is_empty()
+    {
         s.check_volume()?;
         s.issues(changes.issues)?;
         return Ok(());
     }
-    let root = s.req.root_id;
-    let scope = s.req.subtree.as_deref().unwrap_or("");
     let old = editions(s.db, root)?;
     let mut found = BTreeSet::new();
+    let mut skipped_empty = BTreeSet::new();
     for l in changes.listed.values() {
         found.extend(l.editions.iter().map(|f| f.path.as_str()));
+        skipped_empty.extend(l.skipped_empty_archives.iter().map(String::as_str));
     }
+    empty_archives.extend(
+        old.iter()
+            .filter(|(p, e)| {
+                within(p, scope)
+                    && !found.contains(p.as_str())
+                    && !covered(&changes.protected, p)
+                    && e.format != EditionFormat::Folder
+                    && e.status != EditionStatus::Missing
+                    && !covered(ignore, p)
+                    && skipped_empty.contains(p.as_str())
+            })
+            .map(|(_, e)| e.id),
+    );
     let missing: Vec<_> = old
         .iter()
         .filter(|(p, e)| {
             if !within(p, scope)
                 || found.contains(p.as_str())
+                || skipped_empty.contains(p.as_str())
                 || covered(&changes.protected, p)
                 || e.status == EditionStatus::Missing
             {
@@ -484,7 +589,6 @@ pub(super) fn apply(
         })
         .cloned()
         .collect::<BTreeSet<_>>();
-    let mut observed = Vec::new();
     for l in changes.listed.values_mut() {
         observed.append(&mut l.editions);
     }
@@ -624,6 +728,30 @@ pub(super) fn apply(
     }
     // 此处为发布边界。之后只操作数据库，即使收到取消也完成全部批次。
     super::reconcile::mark_missing(s, &missing)?;
+    let mut affected_series = BTreeSet::new();
+    for batch in empty_archives.chunks(MAX_BATCH_SIZE) {
+        let rows = batch.to_vec();
+        affected_series.extend(s.write(move |tx| {
+            let mut affected = Vec::new();
+            let mut del =
+                tx.prepare_cached("DELETE FROM editions WHERE id=?1 RETURNING work_id")?;
+            for id in rows {
+                let work: WorkId = del.query_row([id], |r| r.get(0))?;
+                let series = folder_series(tx, work)?;
+                if tx
+                    .prepare_cached(
+                        "DELETE FROM works WHERE id=?1 AND NOT EXISTS
+                    (SELECT 1 FROM editions WHERE work_id=?1)",
+                    )?
+                    .execute([work])?
+                    > 0
+                {
+                    affected.extend(series);
+                }
+            }
+            Ok(affected)
+        })?);
+    }
     // 优先确认原址返回的版本，再把剩余失效候选交给新路径。
     for batch in returning
         .chunks(MAX_BATCH_SIZE)
@@ -649,7 +777,9 @@ pub(super) fn apply(
         }
         Ok(())
     })?;
-    update_series(s, known, &changes)?;
+    affected_series.extend(update_series(s, known, &changes)?);
+    // 等本次系列归属全部更新后再清理，以保留重新取得成员的系列。
+    s.write_batches(affected_series, prune_series)?;
     // 仅在版本处理完整后发布目录时间。取消或中途失败留下的目录下次必然重查。
     let mut times: BTreeMap<_, _> = changes
         .listed
@@ -698,7 +828,7 @@ fn update_series(
     s: &Session<'_>,
     known: &BTreeMap<String, Dir>,
     changes: &Changes,
-) -> Result<(), ScanError> {
+) -> Result<BTreeSet<i64>, ScanError> {
     let mut members = BTreeMap::new();
     for (p, l) in &changes.listed {
         if !p.is_empty() && l.images > 0 {
@@ -728,21 +858,61 @@ fn update_series(
         .and_then(|n| n.to_str())
         .unwrap_or("资料根目录")
         .to_owned();
-    s.write_batches(members,move|tx,rows|{
-        use rusqlite::OptionalExtension;
-        for (p,attach) in rows{
-            let work:Option<WorkId>=tx.prepare_cached("SELECT work_id FROM editions WHERE root_id=?1 AND rel_path=?2 AND format='folder' AND status='ok'")?
-                .query_row((root,p),|r|r.get(0)).optional()?;
-            if let Some(work)=work{
-                tags::delete_series_source(tx,work,tags::SeriesSource::Folder)?;
-                if *attach {
-                    let name=leaf(parent(p));
-                    let id=tags::get_or_create_series(tx,if name.is_empty(){&root_name}else{name},tags::SeriesSource::Folder,now())?;
-                    tags::set_series(tx,tags::WorkSeries{work_id:work,series_id:id,ordinal:volume_name(leaf(p)).1,source:tags::SeriesSource::Folder})?;
+    let mut affected_series = BTreeSet::new();
+    let members: Vec<_> = members.into_iter().collect();
+    for batch in members.chunks(MAX_BATCH_SIZE) {
+        let rows = batch.to_vec();
+        let root_name = root_name.clone();
+        affected_series.extend(s.write(move |tx| {
+            use rusqlite::OptionalExtension;
+            let mut affected = Vec::new();
+            let mut work_for_path = tx.prepare_cached(
+                "SELECT work_id FROM editions WHERE root_id=?1 AND rel_path=?2
+                 AND format='folder' AND status='ok'",
+            )?;
+            for (p, attach) in &rows {
+                let work: Option<WorkId> = work_for_path
+                    .query_row((root, p), |r| r.get(0))
+                    .optional()?;
+                if let Some(work) = work {
+                    affected.extend(folder_series(tx, work)?);
+                    tags::delete_series_source(tx, work, tags::SeriesSource::Folder)?;
+                    let par = parent(p);
+                    let valid_count: i64 = if *attach {
+                        tx.prepare_cached(
+                            "SELECT count(DISTINCT e.work_id)
+                             FROM editions e
+                             JOIN dirs d ON d.id = e.dir_id
+                             LEFT JOIN dirs pd ON pd.id = d.parent_id
+                             WHERE e.root_id = ?1 AND e.format = 'folder' AND e.status = 'ok'
+                               AND (d.rel_path = ?2 OR pd.rel_path = ?2)",
+                        )?
+                        .query_row((root, par), |r| r.get(0))?
+                    } else {
+                        0
+                    };
+                    if *attach && valid_count >= 2 {
+                        let name = leaf(par);
+                        let id = tags::get_or_create_series(
+                            tx,
+                            if name.is_empty() { &root_name } else { name },
+                            tags::SeriesSource::Folder,
+                            now(),
+                        )?;
+                        tags::set_series(
+                            tx,
+                            tags::WorkSeries {
+                                work_id: work,
+                                series_id: id,
+                                ordinal: volume_name(leaf(p)).1,
+                                source: tags::SeriesSource::Folder,
+                            },
+                        )?;
+                    }
                 }
             }
-        }
-        Ok(())
-    })?;
-    Ok(())
+            Ok(affected)
+        })?);
+    }
+    Ok(affected_series)
 }

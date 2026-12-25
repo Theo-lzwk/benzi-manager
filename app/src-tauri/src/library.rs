@@ -128,11 +128,29 @@ impl Service {
             .map_err(|message| IpcError::new(crate::error::wire_code(ErrorCode::Io), message))
     }
     pub(crate) fn edition_trash(&self, args: wire::EditionArgs) -> Result<(), IpcError> {
+        self.edition_trash_for(args, None)
+    }
+    pub(crate) fn edition_trash_for(
+        &self,
+        args: wire::EditionArgs,
+        expected: Option<WorkId>,
+    ) -> Result<(), IpcError> {
         let _guard = RemovalGuard::acquire(args.edition_id.0)?;
         let probe = self.probe.clone();
         let (work, removed) = self
             .db
             .write(move |tx| {
+                // 远程批处理枚举版本后，作品归属可能已经改变。与回收操作在同一写事务中复核。
+                if let Some(work) = expected {
+                    let same: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM editions WHERE id=? AND work_id=?)",
+                        (args.edition_id.0, work),
+                        |row| row.get(0),
+                    )?;
+                    if !same {
+                        return Err(DbError::NotFound);
+                    }
+                }
                 benzi_core::db::repo::recycle::trash(
                     tx,
                     EditionId(args.edition_id.0),
@@ -198,7 +216,7 @@ impl Service {
                             root_name: m.root,
                             rel_path: m.path,
                             added_at: m.added,
-                            rating: m.rating.map(|n| n as f64 / 2.0),
+                            rating: m.rating.map(|n| n as i32),
                             cover_rev: m.rev,
                         })
                     })
@@ -557,6 +575,54 @@ impl Service {
             self.events.updated(args.work_id);
         }
         Ok(())
+    }
+
+    pub(crate) fn series_members(
+        &self,
+        args: wire::SeriesMembersArgs,
+    ) -> Result<Vec<wire::WorkId>, IpcError> {
+        self.db
+            .read(|c| tags::series_members(c, SeriesId(args.series_id)))
+            .map(|ids| ids.into_iter().map(|id| wire::WorkId(id.0)).collect())
+            .map_err(database)
+    }
+
+    pub(crate) fn series_delete(&self, args: wire::SeriesMembersArgs) -> Result<(), IpcError> {
+        let ids = self
+            .db
+            .write(move |tx| tags::series_delete(tx, SeriesId(args.series_id)))
+            .map_err(database)?;
+        self.works_updated(ids);
+        Ok(())
+    }
+    pub(crate) fn series_set_cover(&self, args: wire::SeriesCoverArgs) -> Result<(), IpcError> {
+        let id = SeriesId(args.series_id);
+        let ids = self
+            .db
+            .write(move |tx| {
+                tags::series_set_cover(tx, id, args.edition_id.map(|e| EditionId(e.0)))?;
+                tags::series_members(tx, id)
+            })
+            .map_err(database)?;
+        self.works_updated(ids);
+        Ok(())
+    }
+    pub(crate) fn series_rename(
+        &self,
+        mut args: wire::SeriesRenameArgs,
+    ) -> Result<wire::SeriesRenameArgs, IpcError> {
+        args.name = args.name.trim().to_owned();
+        let input = args.clone();
+        let ids = self
+            .db
+            .write(move |tx| tags::rename_series(tx, SeriesId(input.series_id), &input.name))
+            .map_err(database)?;
+        self.events.changes(
+            vec![],
+            ids.into_iter().map(|id| wire::WorkId(id.0)).collect(),
+            vec![],
+        );
+        Ok(args)
     }
 
     pub(crate) fn series_list(
@@ -1039,6 +1105,7 @@ impl Service {
                 .into_iter()
                 .map(|row| wire::HistoryEntry {
                     session_id: row.session_id,
+                    session_count: Some(row.session_count),
                     edition_id: wire::EditionId(row.edition_id.0),
                     work_id: wire::WorkId(row.work_id.0),
                     title: row.title,
@@ -1216,8 +1283,18 @@ fn require_work(tx: &Transaction<'_>, id: WorkId) -> Result<(), DbError> {
     }
 }
 
+pub(crate) fn preview_dto(row: tags::PreviewCover) -> wire::PreviewCover {
+    wire::PreviewCover {
+        edition_id: wire::EditionId(row.edition_id.0),
+        cover_rev: Some(row.cover_rev),
+    }
+}
+
 fn series_dto(row: tags::SeriesSummary) -> wire::SeriesDto {
     wire::SeriesDto {
+        preview_covers: Some(row.preview_covers.into_iter().map(preview_dto).collect()),
+        cover_edition_id: row.cover_edition_id.map(|id| wire::EditionId(id.0)),
+        cover_rev: row.cover_rev,
         series_id: row.id.0,
         name: row.name,
         work_count: row.work_count,

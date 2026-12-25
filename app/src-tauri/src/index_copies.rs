@@ -174,6 +174,12 @@ impl Service {
             let result =
                 index_copy::save_guarded(&self.db, id, &path?, || self.copies.enter_publish());
             if let Err(error) = result {
+                if matches!(&error, DbError::Io(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof))
+                {
+                    self.db
+                        .write(move |tx| index_copy::protect(tx, id))
+                        .map_err(|e| e.code())?;
+                }
                 if sharing_violation(&error) {
                     // 暂时性的占用：放回标记，过一段时间再试，不等下一次变化。
                     let changed = now_ms() + BUSY_RETRY_MS - DEBOUNCE_MS;

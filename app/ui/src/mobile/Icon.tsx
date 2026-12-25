@@ -1,26 +1,109 @@
 import type { ButtonHTMLAttributes } from "react";
-const paths = {
-  书架: "M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z",
-  合集: "M3 7h18v14H3zM6 3h12M9 12h6",
-  历史: "M3 12a9 9 0 1 0 3-7L3 8m0-5v5h5m4-1v6l3 2",
-  收藏: "M12 21 3 12C-2 4 7 0 12 7c5-7 14-3 9 5Z",
-  设置: "M10 2h4l.8 2.7 2 .9 2.6-.9 2 3.5-2 2v3.6l2 2-2 3.5-2.6-.9-2 .9L14 22h-4l-.8-2.7-2-.9-2.6.9-2-3.5 2-2v-3.6l-2-2 2-3.5 2.6.9 2-.9ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
-  light:
-    "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
-  dark: "M20.8 14A9 9 0 1 1 10 3.2 8 8 0 0 0 20.8 14Z",
-  system: "M2 4h20v13H2zM12 17v3m-4 0h8M12 7v7a3.5 3.5 0 0 0 0-7",
-  返回: "M20 12H4m7-7-7 7 7 7",
-  关闭: "M6 6l12 12M6 18 18 6",
-  画质: "M2 5h20v14H2zM6 9v6m4-6v6m-4-3h4m4-3v6h1a3 3 0 0 0 0-6z",
-  布局: "M2 4h20v16H2zM12 4v16",
-  阅读方向: "M3 8h18l-4-4M21 16H3l4 4",
-  封面: "M5 6a3 3 0 0 1 3-3h11v18H8a3 3 0 0 1-3-3ZM5 18q0-3 3-3h11M10 7h5",
-  目录: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-  左: "M15 5l-7 7 7 7",
-  右: "M9 5l7 7-7 7",
-  清除: "M20 3l-8 9M9 9l6 5-4 7q-6 0-9-6ZM6 12l7 6M16 21h6",
-  广告: "M2 12Q12 -2 22 12Q12 26 2 12ZM4 21 20 3",
+import {
+  materialIconPaths,
+  type MaterialIconName,
+} from "../components/materialIcons";
+const icons = {
+  ...materialIconPaths,
+  personFilled: "M12 12a5 5 0 1 0 0-10 5 5 0 1 0 0 10M2 22v-2c0-8 20-8 20 0v2z",
 };
+type IconName = MaterialIconName | "person" | "personFilled";
+const paths = {
+  我的: "person",
+  搜索: "search",
+  重命名系列: "edit",
+  净化标题: "cleanTitle",
+  归入系列: "series",
+  删除系列: "trash",
+  更换封面: "image",
+  片假名注音: "meaning",
+  完整标题: "fitWidth",
+  展开: "chevron",
+  更多: "moreVertical",
+  重置: "reset",
+  阅读: "play",
+  排序: "sort",
+  书架: "library",
+  合集: "collections",
+  历史: "history",
+  收藏: "bookmark",
+  设置: "settings",
+  light: "light",
+  dark: "dark",
+  system: "system",
+  返回: "previous",
+  关闭: "close",
+  画质: "quality",
+  布局: "doublePage",
+  阅读方向: "direction",
+  目录: "gridMedium",
+  左: "previous",
+  右: "next",
+  清除: "broom",
+  保存: "save",
+  清空: "trash",
+  扫码: "qrScan",
+  列表: "list",
+  宫格: "gridMedium",
+  多选: "multiSelect",
+  筛选: "filterFunnel",
+  勾选: "checkSharp",
+  升序: "arrowUp",
+  降序: "arrowDown",
+  连接: "lan",
+  离线: "offline",
+  异常: "alert",
+  列数: "gridMedium",
+  评分: "heart",
+  评分实心: "heartFilled",
+  背景: "dark",
+  背景浅: "light",
+} as const satisfies Record<string, IconName>;
+const filled: Partial<Record<keyof typeof paths, IconName>> = {
+  我的: "personFilled",
+  书架: "libraryFilled",
+  合集: "collectionsFilled",
+  收藏: "bookmarkFilled",
+  评分: "heartFilled",
+};
+export function Glyph({
+  icon,
+  active = false,
+}: {
+  icon: keyof typeof paths;
+  active?: boolean;
+}) {
+  const name = (active && filled[icon]) || paths[icon];
+  return (
+    <svg data-icon={name} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      {icon === "升序" || icon === "降序" ? (
+        <g
+          stroke="currentColor"
+          strokeWidth="2"
+          fill="none"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path opacity={icon === "升序" ? 1 : 0.28} d="M6 20V4m-4 5 4-5 4 5" />
+          <path
+            opacity={icon === "降序" ? 1 : 0.28}
+            d="M18 4v16m-4-5 4 5 4-5"
+          />
+        </g>
+      ) : active && icon === "历史" ? (
+        <path
+          fillRule="evenodd"
+          d={materialIconPaths.history + " M13 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14"}
+        />
+      ) : (
+        <path
+          fillRule={icon === "我的" ? "evenodd" : undefined}
+          d={icons[name]}
+        />
+      )}
+    </svg>
+  );
+}
 export function IconButton({
   icon,
   label = icon,
@@ -37,9 +120,10 @@ export function IconButton({
       title={label}
       {...props}
     >
-      <svg viewBox="0 0 24 24" aria-hidden>
-        <path d={paths[icon]} />
-      </svg>
+      <Glyph
+        icon={icon}
+        active={!!props["aria-current"] || !!props["aria-pressed"]}
+      />
     </button>
   );
 }

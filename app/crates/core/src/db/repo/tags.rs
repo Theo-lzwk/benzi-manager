@@ -478,12 +478,199 @@ pub fn get_or_create_series(
         .query_row([normalized], |r| r.get(0))?)
 }
 
+/// 按卷号返回系列成员，未编号作品排在最后。
+pub fn series_members(conn: &Connection, id: SeriesId) -> Result<Vec<WorkId>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT work_id FROM work_series WHERE series_id=? ORDER BY ordinal ASC NULLS LAST,work_id",
+    )?;
+    let ids = stmt.query_map([id], |r| r.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 在同一事务中检查重名并更新检索键，返回需要刷新的作品。
+pub fn rename_series(
+    tx: &Transaction<'_>,
+    id: SeriesId,
+    name: &str,
+) -> Result<Vec<WorkId>, DbError> {
+    let name = name.trim();
+    let norm = normalize(name);
+    let norm = norm.trim();
+    if norm.is_empty() || name.chars().count() > 128 {
+        return Err(DbError::InvalidArgument("系列名需为 1–128 个字符"));
+    }
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM series WHERE name_norm=? AND id<>?)",
+        params![norm, id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(DbError::Conflict("系列名称已存在"));
+    }
+    if tx.execute(
+        "UPDATE series SET name=?,name_norm=?,search_key=? WHERE id=?",
+        params![name, norm, search_fold(name), id],
+    )? == 0
+    {
+        return Err(DbError::NotFound);
+    }
+    // 用户显式改名的系列晋升为 manual 归属，防止后续扫描或目录规则将其还原。
+    tx.execute(
+        "UPDATE work_series SET source='manual' WHERE series_id=?",
+        [id],
+    )?;
+    series_members(tx, id)
+}
+
+/// 仅解散逻辑系列，返回原成员供刷新。
+pub fn series_delete(tx: &Transaction<'_>, id: SeriesId) -> Result<Vec<WorkId>, DbError> {
+    let ids = series_members(tx, id)?;
+    tx.execute("DELETE FROM work_series WHERE series_id=?", [id])?;
+    if tx.execute("DELETE FROM series WHERE id=?", [id])? == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(ids)
+}
+
+/// 指定有效成员版本，或恢复按序选择封面。
+pub fn series_set_cover(
+    tx: &Transaction<'_>,
+    id: SeriesId,
+    edition: Option<super::EditionId>,
+) -> Result<SeriesSummary, DbError> {
+    if let Some(e) = edition {
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_series ws JOIN editions e ON e.work_id=ws.work_id WHERE ws.series_id=? AND e.id=? AND e.status='ok')",params![id,e],|r|r.get::<_,bool>(0))? {
+            return Err(DbError::InvalidArgument("请选择系列内的有效版本"));
+        }
+    }
+    if tx.execute(
+        "UPDATE series SET cover_edition_id=? WHERE id=?",
+        params![edition, id],
+    )? == 0
+    {
+        return Err(DbError::NotFound);
+    }
+    series_summary(tx, id)
+}
+
+/// 拼贴中的一个有效版本。
+#[derive(Debug, PartialEq)]
+pub struct PreviewCover {
+    pub edition_id: super::EditionId,
+    pub cover_rev: String,
+}
+
+pub(crate) fn preview_covers(
+    conn: &Connection,
+    ids: &[super::EditionId],
+    opts: &super::settings::Settings,
+) -> rusqlite::Result<Vec<PreviewCover>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT size_bytes,mtime_ns,fp,fp_algo,page_count FROM editions WHERE id=?1",
+    )?;
+    ids.iter()
+        .map(|&edition_id| {
+            stmt.query_row([edition_id], |r| {
+                let rev = crate::thumbs::cover_rev(
+                    super::editions::fingerprint(r, 2, 3)?,
+                    r.get(0)?,
+                    r.get(1)?,
+                    opts.thumb_size,
+                    opts.thumb_quality as u8,
+                );
+                Ok(PreviewCover {
+                    edition_id,
+                    cover_rev: crate::thumbs::page_cover_rev(
+                        rev,
+                        crate::thumbs::cover_page(conn, edition_id, r.get(4)?)?,
+                    ),
+                })
+            })
+        })
+        .collect()
+}
+
 /// 系列联想项及关联作品数。
 #[derive(Debug, PartialEq)]
 pub struct SeriesSummary {
+    pub preview_covers: Vec<PreviewCover>,
+    pub cover_edition_id: Option<super::EditionId>,
+    pub cover_rev: Option<String>,
     pub id: SeriesId,
     pub name: String,
     pub work_count: i64,
+}
+
+const SERIES_QUERY: &str = "SELECT s.id,s.name,
+    (SELECT count(*) FROM work_series WHERE series_id=s.id) AS work_count,
+    cover.id,cover.size_bytes,cover.mtime_ns,cover.fp,cover.fp_algo,cover.page_count
+    FROM series s LEFT JOIN editions cover ON cover.id=coalesce(
+        (SELECT e.id FROM editions e JOIN work_series ws ON ws.work_id=e.work_id
+         WHERE e.id=s.cover_edition_id AND e.status='ok' AND ws.series_id=s.id),
+        (SELECT e.id FROM work_series ws JOIN editions e ON e.work_id=ws.work_id
+        WHERE ws.series_id=s.id AND e.status='ok'
+        ORDER BY (e.page_count>0 AND (SELECT count(*) FROM page_marks m
+            WHERE m.edition_id=e.id AND m.kind='ad' AND m.page_index<e.page_count)=e.page_count),
+            ws.ordinal ASC NULLS LAST,ws.work_id,e.id LIMIT 1
+    ))";
+
+fn series_row(
+    conn: &Connection,
+    row: &rusqlite::Row<'_>,
+    opts: &super::settings::Settings,
+) -> rusqlite::Result<SeriesSummary> {
+    let cover_edition_id = row.get::<_, Option<super::EditionId>>(3)?;
+    let cover_rev = if let Some(id) = cover_edition_id {
+        Some(crate::thumbs::page_cover_rev(
+            crate::thumbs::cover_rev(
+                super::editions::fingerprint(row, 6, 7)?,
+                row.get(4)?,
+                row.get(5)?,
+                opts.thumb_size,
+                opts.thumb_quality as u8,
+            ),
+            crate::thumbs::cover_page(conn, id, row.get(8)?)?,
+        ))
+    } else {
+        None
+    };
+    let id: SeriesId = row.get(0)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT e.id FROM work_series ws JOIN editions e ON e.work_id=ws.work_id
+      WHERE ws.series_id=?1 AND e.status='ok' AND e.id IS NOT ?2
+      AND e.id=(SELECT min(v.id) FROM editions v WHERE v.work_id=ws.work_id AND v.status='ok')
+      AND e.work_id IS NOT (SELECT work_id FROM editions WHERE id=?2)
+      ORDER BY ws.ordinal ASC NULLS LAST,ws.work_id LIMIT 3",
+    )?;
+    let ids = stmt
+        .query_map((id, cover_edition_id), |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut previews = preview_covers(conn, &ids, opts)?;
+    if let (Some(edition_id), Some(rev)) = (cover_edition_id, &cover_rev) {
+        previews.insert(
+            0,
+            PreviewCover {
+                edition_id,
+                cover_rev: rev.clone(),
+            },
+        );
+    }
+    Ok(SeriesSummary {
+        preview_covers: previews,
+        id: row.get(0)?,
+        name: row.get(1)?,
+        work_count: row.get(2)?,
+        cover_edition_id,
+        cover_rev,
+    })
+}
+
+pub(super) fn series_summary(conn: &Connection, id: SeriesId) -> Result<SeriesSummary, DbError> {
+    let opts = super::settings::get(conn)?;
+    Ok(
+        conn.query_row(&format!("{SERIES_QUERY} WHERE s.id=?1"), [id], |row| {
+            series_row(conn, row, &opts)
+        })?,
+    )
 }
 
 /// 按名称或折叠检索键查找系列，优先展示关联作品较多的系列。
@@ -493,22 +680,19 @@ pub fn list_series(
     limit: u32,
 ) -> Result<Vec<SeriesSummary>, DbError> {
     let query = query.unwrap_or_default().trim();
-    let mut stmt = conn.prepare_cached(
-        "SELECT id,name,(SELECT count(*) FROM work_series WHERE series_id=s.id) AS work_count
-         FROM series s WHERE instr(name_norm,?1)>0 OR (?2<>'' AND instr(search_key,?2)>0)
-         ORDER BY work_count DESC,name_norm,id LIMIT ?3",
-    )?;
-    let rows = stmt.query_map(
-        params![normalize(query), search_fold(query), limit.clamp(1, 200)],
-        |row| {
-            Ok(SeriesSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                work_count: row.get(2)?,
-            })
-        },
-    )?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SERIES_QUERY} WHERE (instr(s.name_norm,?1)>0 OR (?2<>'' AND instr(s.search_key,?2)>0))
+          AND (s.source='manual' OR EXISTS(SELECT 1 FROM work_series ws WHERE ws.series_id=s.id))
+         ORDER BY work_count DESC,s.name_norm,s.id LIMIT ?3"
+    ))?;
+    let opts = super::settings::get(conn)?;
+    let rows = stmt
+        .query_map(
+            params![normalize(query), search_fold(query), limit.max(1)],
+            |row| series_row(conn, row, &opts),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 /// 移除单本归属，同时清理不再关联作品的系列。

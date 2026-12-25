@@ -253,12 +253,51 @@ fn reads_only_selected_zip_entry_in_both_methods() {
         ErrorCode::CorruptFile
     );
 
+    data[8..10].copy_from_slice(&12u16.to_le_bytes());
     data[at + 10..at + 12].copy_from_slice(&12u16.to_le_bytes());
     fs::write(&edition.path, data).unwrap();
     assert_eq!(
         read_page(&edition, 0).unwrap_err().code(),
         ErrorCode::UnsupportedFormat
     );
+}
+
+#[test]
+fn overwritten_zip_uses_only_new_pages_for_cover_cache_and_fingerprint() {
+    use benzi_core::{
+        fingerprint::{index_fp, zip_fp},
+        pages::{read_page_cached, zip_index, CatalogCache},
+    };
+    let temp = tempdir().unwrap();
+    let edition = location(&temp.path().join("sample.cbz"), EditionFormat::Cbz);
+    let png = picture(ImageOutputFormat::Png);
+    let jpeg = picture(ImageOutputFormat::Jpeg(90));
+    let old = scan_support::archive(&[(b"old.png", &[1; 80000]), (b"tail.png", &png)], false);
+    for wide in [false, true] {
+        let mut small = scan_support::archive(&[(b"10.jpg", &jpeg), (b"2.png", &png)], wide);
+        for fallback in [false, true] {
+            if fallback {
+                let at = small.windows(4).position(|s| s == b"PK\x01\x02").unwrap();
+                small[at + 46] ^= 1;
+            }
+            let mut data = old.clone();
+            data[..small.len()].copy_from_slice(&small);
+            fs::write(&edition.path, &data).unwrap();
+            let index = zip_index(&edition.path).unwrap();
+            assert!(index.recovered);
+            assert_eq!(index.pages, [1, 0]);
+            assert!(!index.central_bytes.is_empty());
+            assert_eq!(index_fp(&index), zip_fp(&edition.path).unwrap());
+            let cache = CatalogCache::default();
+            let cover = read_page_cached(&edition, 0, &cache).unwrap();
+            assert_eq!(cover.bytes, png);
+            render_cover(&cover.bytes, 400, 80).unwrap();
+            assert_eq!(read_page_cached(&edition, 1, &cache).unwrap().bytes, jpeg);
+            assert!(read_page_cached(&edition, 2, &cache).is_err());
+            assert_eq!(cache.parse_count(), 1);
+            assert_eq!(fs::read(&edition.path).unwrap(), data);
+        }
+    }
 }
 
 #[test]

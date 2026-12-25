@@ -847,9 +847,7 @@ test("评分写入失败时乐观值回滚，并恢复文件夹来源", async ()
       retryable: false,
     });
   });
-  expect(within(drawer).getByLabelText("当前评分").textContent).toBe(
-    "4.5 / 10",
-  );
+  expect(within(drawer).getByLabelText("当前评分").textContent).toBe("5 / 10");
   expect(within(drawer).getByText("来自文件夹")).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toBe("评分写入失败");
 });
@@ -860,7 +858,7 @@ test("扫描与任务事件更新顶栏，扫描结束后清除扫描状态", as
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });
   const statusRegion = screen.getByRole("region", { name: "后台状态" });
-  expect(statusRegion.closest(".top-bar")).toBeTruthy();
+  expect(statusRegion.closest(".sidebar-actions")).toBeTruthy();
   expect(document.querySelector("footer")).toBeNull();
   await act(async () => {
     await emitMockEvent(EVENTS.scanProgress, {
@@ -1299,7 +1297,7 @@ test("显示文件夹建议，可采用或更改当前含义", async () => {
       rootId: expect.any(Number),
       relPath: "C199",
       meaning: "rating",
-      value: "12",
+      value: "6",
     },
   });
   expect(await screen.findByRole("group", { name: "评分" })).toBeTruthy();
@@ -1387,7 +1385,7 @@ test("展开时才读取子目录，全部采用会检查尚未展开的分支",
             bookCount: 2,
             hasChildren: false,
             rule: null,
-            suggested: { meaning: "rating", value: "16", source: "suggested" },
+            suggested: { meaning: "rating", value: "8", source: "suggested" },
           },
         ] satisfies FolderNodeDto[];
       }
@@ -1404,7 +1402,7 @@ test("展开时才读取子目录，全部采用会检查尚未展开的分支",
   const expand = await screen.findByRole("button", { name: "展开 C199" });
   expect(childPaths).toEqual([null]);
   fireEvent.click(expand);
-  expect(await screen.findByText("建议：评分 · 4 颗心")).toBeTruthy();
+  expect(await screen.findByText("建议：评分 · 8 分")).toBeTruthy();
   expect(childPaths).toEqual([null, "C199"]);
   fireEvent.click(screen.getByRole("button", { name: "收起 C199" }));
   fireEvent.click(screen.getByRole("button", { name: "全部采用建议" }));
@@ -1418,7 +1416,7 @@ test("展开时才读取子目录，全部采用会检查尚未展开的分支",
         rootId: expect.any(Number),
         relPath: "C199/♥♥",
         meaning: "rating",
-        value: "16",
+        value: "8",
       },
     ]),
   );
@@ -1436,7 +1434,12 @@ test("侧栏拉手独立切换，底部只有主题和设置", async () => {
     Array.from(sidebar.querySelectorAll(".sidebar-actions button"), (b) =>
       b.getAttribute("aria-label"),
     ),
-  ).toEqual([expect.stringMatching(/^切换到[深浅]色$/), "跨端访问", "设置"]);
+  ).toEqual([
+    expect.stringMatching(/^切换到[深浅]色$/),
+    "跨端访问",
+    "设置",
+    expect.stringMatching(/^后台状态/),
+  ]);
   fireEvent.click(toggle);
   await waitFor(() => expect(sidebar.dataset.collapsed).toBe("true"));
   fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
@@ -1547,9 +1550,9 @@ test("顶栏拖动区和窗口按钮分离，尺寸变更同步还原按钮", as
   expect(
     controls
       .getByRole("button", { name: "最小化" })
-      .querySelector("path")
-      ?.getAttribute("d"),
-  ).toBe("M4 12h16");
+      .querySelector("svg")
+      ?.getAttribute("data-icon"),
+  ).toBe("minimize");
   expect(
     controls.getByRole("button", { name: "最小化" }).dataset.tauriDragRegion,
   ).toBeUndefined();
@@ -1592,4 +1595,24 @@ test("资料库重置刷新顶栏根目录统计", async () => {
     }),
   );
   await waitFor(() => expect(roots).toHaveBeenCalled());
+});
+
+test("快捷跨端入口打开设置并平滑定位", async () => {
+  mockIPC(createLibraryMock(1, lifetime.signal), { shouldMockEvents: true });
+  const scroll = vi.fn();
+  const prior = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scroll;
+  try {
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("跨端访问"));
+    fireEvent.click(await screen.findByText("打开完整设置"));
+    await waitFor(() =>
+      expect(scroll).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      }),
+    );
+  } finally {
+    HTMLElement.prototype.scrollIntoView = prior;
+  }
 });

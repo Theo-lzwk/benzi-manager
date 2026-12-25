@@ -1,8 +1,35 @@
-import { useState, useEffect } from "react";
-import { Choice, useBackLayer, Resource, Title, useMobile } from "./shared";
-import type { Filters } from "./api";
+import { BackButton, Cover, PageHeader } from "./MobileParts";
+import { flushSync } from "react-dom";
+import { usePosture } from "./posture";
+
+import { IconButton, Glyph } from "./Icon";
+import type { Detail } from "./api";
+import { useColumns } from "./useColumns";
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useEffect,
+} from "react";
+import {
+  More,
+  MenuRow,
+  Search,
+  Choice,
+  useModalDialog,
+  useBackLayer,
+  Resource,
+  Title,
+  useMobile,
+} from "./shared";
+import { usePageValue, Route } from "./navigation";
+import { useContext } from "react";
+import { ApiError, type Card, type Filters } from "./api";
 import { Heart } from "../components/Rating";
-import { groupTags } from "./tags";
+import { groupTags, kinds, mediaName, tagLabel } from "./tags";
 const sorts = {
   added: "入库时间",
   title: "标题",
@@ -11,40 +38,12 @@ const sorts = {
   page_count: "页数",
   random: "随机",
 };
-const kinds = {
-  "": "全部类型",
-  comic: "漫画",
-  audio: "音声",
-  novel: "小说",
-  video: "视频",
-  game: "游戏",
-};
-function Search({
-  apply,
-  label,
-}: {
-  apply: (q: string) => void;
-  label: string;
-}) {
-  const [text, set] = useState("");
-  useEffect(() => {
-    const timer = setTimeout(() => apply(text.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [text, apply]);
-  return (
-    <input
-      type="search"
-      aria-label={label}
-      placeholder={label}
-      value={text}
-      onChange={(e) => set(e.target.value)}
-    />
-  );
-}
 function Drawer({
   value,
+  closing,
   done,
 }: {
+  closing: boolean;
   value: Filters;
   done: (f?: Filters) => void;
 }) {
@@ -52,6 +51,7 @@ function Drawer({
   const [query, setQuery] = useState("");
   const [namespace, select] = useState("");
   const [draft, set] = useState(value);
+  const dialog = useModalDialog(true);
   const patch = (p: Filters) => set({ ...draft, ...p });
   const invalidRange =
     draft.ratingMin != null &&
@@ -86,162 +86,236 @@ function Drawer({
     });
   }
   return (
-    <aside className="drawer options" role="dialog" aria-label="筛选">
-      <div className="line">
-        <button onClick={() => done()}>取消</button>
-        <button
-          onClick={() =>
-            set({
-              collectionId: draft.collectionId,
-              q: value.q,
-              sort: draft.sort,
-              desc: draft.desc,
-            })
-          }
-        >
-          重置
-        </button>
-        <button
-          className="primary"
-          disabled={invalidRange}
-          onClick={() => done(draft)}
-        >
-          应用
-        </button>
-      </div>
-      <Choice
-        label="媒体类型"
-        value={draft.kind ?? ""}
-        options={kinds}
-        change={(kind) => patch({ kind })}
-      />
-      <label>
-        <input
-          type="checkbox"
-          checked={draft.status !== "all"}
-          onChange={(e) => patch({ status: e.target.checked ? "ok" : "all" })}
-        />
-        仅看可用
-      </label>
-      <label>
-        <input
-          type="checkbox"
-          checked={!!draft.unrated}
-          onChange={(e) =>
-            patch({
-              unrated: e.target.checked,
-              ratingMin: undefined,
-              ratingMax: undefined,
-            })
-          }
-        />
-        未评分
-      </label>
-      <div className="line">
-        {(["ratingMin", "ratingMax"] as const).map((k, i) => (
-          <label key={k}>
-            {i ? "最高分" : "最低分"}
+    <dialog
+      ref={dialog}
+      aria-label="筛选"
+      data-closing={closing}
+      inert={closing}
+      className="shade scrim shelfDialog"
+      onCancel={(e) => {
+        e.preventDefault();
+        done();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) done();
+      }}
+    >
+      <aside className="drawer">
+        <div className="line">
+          <button onClick={() => done()}>取消</button>
+          <button
+            onClick={() =>
+              set({
+                seriesId: draft.seriesId,
+                collectionId: draft.collectionId,
+                q: value.q,
+                sort: draft.sort,
+                desc: draft.desc,
+              })
+            }
+          >
+            重置
+          </button>
+          <button
+            className="primary"
+            disabled={invalidRange}
+            onClick={() => done(draft)}
+          >
+            应用
+          </button>
+        </div>
+        <div className="drawerBody options">
+          <Choice
+            label="媒体类型"
+            value={draft.kind ?? ""}
+            options={kinds}
+            change={(kind) => patch({ kind })}
+          />
+          <label>
             <input
-              type="number"
-              disabled={draft.unrated}
-              min="0"
-              max="10"
-              step="0.5"
-              value={draft[k] == null ? "" : draft[k] / 2}
+              type="checkbox"
+              checked={draft.status !== "all"}
+              onChange={(e) =>
+                patch({ status: e.target.checked ? "ok" : "all" })
+              }
+            />
+            仅看可用
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!draft.unrated}
               onChange={(e) =>
                 patch({
-                  [k]:
-                    e.target.value === ""
-                      ? undefined
-                      : Math.round(
-                          Math.min(10, Math.max(0, +e.target.value)) * 2,
-                        ),
+                  unrated: e.target.checked,
+                  ratingMin: undefined,
+                  ratingMax: undefined,
                 })
               }
             />
+            未评分
           </label>
-        ))}
-      </div>
-      {invalidRange && <p role="alert">最低分不能高于最高分</p>}
-      <Search label="搜索标签" apply={setQuery} />
-      <Resource key={JSON.stringify([facets, query])} load={loadTags}>
-        {(data) => {
-          const groups = groupTags(
-            data.filter((t) => t.count > 0),
-            query,
-          );
-          const current =
-            groups.find(([name]) => name === namespace) ?? groups[0];
-          return current ? (
-            <>
-              <div>
-                {groups.map(([name]) => (
-                  <button
-                    key={name}
-                    className="chip"
-                    aria-pressed={current[0] === name}
-                    onClick={() => select(name)}
-                  >
-                    {name}
-                  </button>
-                ))}
-              </div>
-              {current[1].map((t) => (
-                <div className="line" key={t.id}>
-                  <span>
-                    {t.name} · {t.count}
-                  </span>
-                  {(["includeTags", "excludeTags"] as const).map((k, i) => (
-                    <button
-                      key={k}
-                      aria-pressed={!!draft[k]?.includes(t.id)}
-                      onClick={() => toggle(t.id, k)}
-                    >
-                      {i ? "排除" : "包含"}
-                    </button>
+          <div className="line">
+            {(["ratingMin", "ratingMax"] as const).map((k, i) => (
+              <label key={k}>
+                {i ? "最高分" : "最低分"}
+                <input
+                  type="number"
+                  disabled={draft.unrated}
+                  min="1"
+                  max="10"
+                  step="1"
+                  value={draft[k] == null ? "" : draft[k]}
+                  onChange={(e) =>
+                    patch({
+                      [k]:
+                        e.target.value === ""
+                          ? undefined
+                          : Math.round(
+                              Math.min(10, Math.max(1, +e.target.value)),
+                            ),
+                    })
+                  }
+                />
+              </label>
+            ))}
+          </div>
+          {invalidRange && <p role="alert">最低分不能高于最高分</p>}
+          <Search label="搜索标签" apply={setQuery} />
+          <Resource key={JSON.stringify([facets, query])} load={loadTags}>
+            {(data) => {
+              const groups = groupTags(
+                data.filter((t) => t.count > 0),
+                query,
+              );
+              const current =
+                groups.find(([name]) => name === namespace) ?? groups[0];
+              return current ? (
+                <>
+                  <div>
+                    {groups.map(([name]) => (
+                      <button
+                        key={name}
+                        className="chip"
+                        aria-pressed={current[0] === name}
+                        onClick={() => select(name)}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                  {current[1].map((t) => (
+                    <div className="line tagRow" key={t.id}>
+                      <span>
+                        {tagLabel(t)} · {t.count}
+                      </span>
+                      {(["includeTags", "excludeTags"] as const).map((k, i) => (
+                        <button
+                          key={k}
+                          aria-pressed={!!draft[k]?.includes(t.id)}
+                          onClick={() => toggle(t.id, k)}
+                        >
+                          {i ? "排除" : "包含"}
+                        </button>
+                      ))}
+                    </div>
                   ))}
-                </div>
-              ))}
-            </>
-          ) : (
-            <p>暂无匹配标签</p>
-          );
-        }}
-      </Resource>
-    </aside>
+                </>
+              ) : (
+                <p>暂无匹配标签</p>
+              );
+            }}
+          </Resource>
+        </div>
+      </aside>
+    </dialog>
   );
 }
 export function LibraryView({
   initial,
+  hidden,
   clear,
   detail,
 }: {
+  hidden?: boolean;
   initial: Filters & { label?: string };
   clear: () => void;
-  detail: (id: number) => void;
+  detail: (id: number, card: Card, sync: (work: Detail) => void) => void;
 }) {
-  const { api } = useMobile();
   const { label, ...params } = initial;
-  const [filters, set] = useState<Filters>(params);
-  const [q, search] = useState("");
+  const [filters, set] = usePageValue<"filters", Filters>("filters", params);
+  const [q, search] = usePageValue<"query", string>("query", "");
   const [searchKey, resetSearch] = useState(0);
   const [drawer, show] = useState(false);
-  useBackLayer("drawer", drawer ? () => show(false) : undefined);
-  const [seed] = useState(() => Math.floor(Math.random() * 10000000));
-  const [page, go] = useState({ key: "", offset: 0 });
-  const key = JSON.stringify([filters, q]);
-  const offset = page.key === key ? page.offset : 0;
+  const [closing, leave] = useState(false);
+  function closeDrawer() {
+    leave(true);
+  }
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => {
+      show(false);
+      leave(false);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
+  const compact = usePosture() === "outer-portrait";
+  const [searching, overlay] = usePageValue<"searching", boolean>(
+    "searching",
+    false,
+  );
+  const [sorting, menu] = useState(false);
+  const surface = useRef<HTMLDivElement>(null);
+  const [total, count] = useState<number>();
+  function closeSearch() {
+    overlay(false);
+    search("");
+    resetSearch((n) => n + 1);
+  }
+  useBackLayer(
+    "drawer",
+    hidden
+      ? undefined
+      : drawer
+        ? closeDrawer
+        : sorting
+          ? () => menu(false)
+          : searching
+            ? closeSearch
+            : undefined,
+  );
+  const [seed] = usePageValue("seed", () =>
+    Math.floor(Math.random() * 10000000),
+  );
+  const [list, layout] = usePageValue<"list", boolean>("list", false);
+  const { identity, clean, settings, update } = useMobile();
+  const [multi, select] = useState(false);
+  const [revision, refresh] = useState(0);
+  const [message, notify] = useState("");
   useBackLayer(
     "library",
-    offset
-      ? () => go({ key, offset: offset - 40 })
-      : q || JSON.stringify(filters) !== JSON.stringify(params)
-        ? () => {
-            set(params);
-            search("");
-            resetSearch((n) => n + 1);
-          }
-        : undefined,
+    hidden
+      ? undefined
+      : multi
+        ? () => select(false)
+        : q || JSON.stringify(filters) !== JSON.stringify(params)
+          ? () => {
+              set(params);
+              search("");
+              resetSearch((n) => n + 1);
+            }
+          : undefined,
+  );
+  const hasActiveFilter = Boolean(
+    filters.kind ||
+    (filters.status && filters.status !== "ok") ||
+    filters.unrated ||
+    filters.ratingMin != null ||
+    filters.ratingMax != null ||
+    filters.includeTags?.length ||
+    filters.excludeTags?.length ||
+    filters.collectionId != null ||
+    filters.seriesId != null,
   );
   const showLabel =
     label &&
@@ -250,93 +324,813 @@ export function LibraryView({
   const request = {
     ...filters,
     q,
-    offset,
     limit: 40,
     randomSeed: filters.sort === "random" ? seed : undefined,
   };
   return (
     <>
-      {showLabel && <button onClick={clear}>{label} ×</button>}
-      <div className="line tools">
-        <Search key={searchKey} label="搜索作品" apply={search} />
-        <Choice
-          label="排序"
-          options={sorts}
-          value={filters.sort ?? "added"}
-          change={(sort) => set({ ...filters, sort })}
+      <div ref={surface} className={searching ? "searchLayer" : "shelfSurface"}>
+        {!searching && (
+          <h1>
+            <span className="shelfHeadingText">
+              书架 {total != null && <small>共 {total} 本</small>}
+            </span>
+            {compact ? (
+              <IconButton
+                icon="搜索"
+                onClick={() => {
+                  flushSync(() => overlay(true));
+                  surface.current?.querySelector("input")?.focus();
+                }}
+              />
+            ) : (
+              <Search
+                key={searchKey}
+                label="搜索作品"
+                initial={q}
+                paused={hidden}
+                apply={search}
+              />
+            )}
+          </h1>
+        )}
+        <div className="line tools">
+          {searching ? (
+            <>
+              <BackButton label="关闭搜索" onClick={closeSearch} />
+              <Search
+                key={searchKey}
+                label="搜索作品"
+                initial={q}
+                paused={hidden}
+                apply={search}
+              />
+            </>
+          ) : (
+            <div className="actions">
+              <div className="sort">
+                <button
+                  aria-label="排序"
+                  aria-expanded={sorting}
+                  aria-haspopup="menu"
+                  onClick={() => menu(!sorting)}
+                >
+                  {sorts[(filters.sort ?? "added") as keyof typeof sorts]}
+                  <Glyph icon="展开" />
+                </button>
+                {sorting && (
+                  <>
+                    <button
+                      aria-label="关闭排序"
+                      className="sortMask"
+                      onClick={() => menu(false)}
+                    />
+                    <div role="menu">
+                      {Object.entries(sorts).map(([sort, name]) => (
+                        <button
+                          key={sort}
+                          role="menuitemradio"
+                          aria-checked={sort === (filters.sort ?? "added")}
+                          onClick={() => {
+                            set({ ...filters, sort });
+                            menu(false);
+                          }}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+              <IconButton
+                icon={filters.desc === false ? "升序" : "降序"}
+                aria-label="切换顺序"
+                onClick={() =>
+                  set({ ...filters, desc: filters.desc === false })
+                }
+              />
+              <IconButton
+                icon="筛选"
+                data-active={hasActiveFilter || undefined}
+                onClick={() => show(true)}
+              />
+              <IconButton
+                icon={list ? "宫格" : "列表"}
+                onClick={() => layout(!list)}
+              />
+              {!hidden && (
+                <More>
+                  {identity?.role === "admin" && (
+                    <MenuRow
+                      icon="多选"
+                      aria-pressed={multi}
+                      onClick={() => select(!multi)}
+                    />
+                  )}
+                  <MenuRow
+                    icon="片假名注音"
+                    aria-pressed={settings.gloss}
+                    onClick={() => update({ gloss: !settings.gloss })}
+                  />
+                  <MenuRow
+                    icon="完整标题"
+                    aria-pressed={settings.fullTitle}
+                    onClick={() => update({ fullTitle: !settings.fullTitle })}
+                  />
+                </More>
+              )}
+            </div>
+          )}
+        </div>
+        {showLabel && <button onClick={clear}>{label} ×</button>}
+        {message && <p>{message}</p>}
+        {drawer && !hidden && (
+          <Drawer
+            closing={closing}
+            value={{ ...filters, q }}
+            done={(f) => {
+              if (f) set({ ...f, q: undefined });
+              closeDrawer();
+            }}
+          />
+        )}
+
+        <Shelf
+          view={request.collectionId != null ? "collectionBooks" : "shelf"}
+          key={JSON.stringify(request)}
+          hidden={hidden}
+          revision={revision}
+          request={request}
+          reportTotal={count}
+          list={list}
+          clean={clean}
+          multi={multi}
+          select={select}
+          detail={detail}
+          reload={(msg) => {
+            notify(msg);
+            select(false);
+            refresh((n) => n + 1);
+          }}
         />
-        <button
-          aria-label="切换顺序"
-          onClick={() => set({ ...filters, desc: filters.desc === false })}
-        >
-          {filters.desc === false ? "↑" : "↓"}
-        </button>
-        <button onClick={() => show(true)}>筛选</button>
       </div>
-      {drawer && (
-        <Drawer
-          value={{ ...filters, q }}
-          done={(f) => {
-            if (f) set({ ...f, q: undefined });
-            show(false);
+    </>
+  );
+}
+function Shelf({
+  view = "shelf",
+  hidden,
+  revision,
+  reportTotal,
+  request,
+  list,
+  clean,
+  multi,
+  select,
+  detail,
+  reload,
+}: {
+  view?: "shelf" | "author" | "collectionBooks";
+  hidden?: boolean;
+  revision: number;
+  reportTotal: (total: number) => void;
+  request: Filters;
+  list: boolean;
+  clean: boolean;
+  multi: boolean;
+  select?: (v: boolean) => void;
+  detail: (id: number, card: Card, sync: (work: Detail) => void) => void;
+  reload: (msg: string) => void;
+}) {
+  const { api, identity, settings } = useMobile();
+  const {
+    columns: _colCount,
+    cycleColumns: _cycleColumns,
+    ...columns
+  } = useColumns(view);
+  void _colCount;
+  void _cycleColumns;
+  const [query] = useState(request);
+  const [books, append] = useState<Card[]>([]);
+  const [total, count] = useState<number>();
+  const [received, setReceived] = useState(0);
+  const [offset, next] = useState(0);
+  const [error, report] = useState("");
+  const [retry, again] = useState(0);
+  const end = useRef<HTMLParagraphElement>(null);
+  const [chosen, choose] = useState<Card[]>([]);
+  const admin = identity?.role === "admin" && !!select;
+  if (!multi && chosen.length) choose([]);
+  const synced = useRef(revision);
+  const [ratingRevision, refreshRating] = useState(0);
+  const syncedRating = useRef(ratingRevision);
+  // 后台只记失效，回到书架时合并刷新。普通切换不取消或重发在途分页。
+  const background = useRef(hidden);
+  const deferred = useRef(false);
+  useLayoutEffect(() => {
+    background.current = hidden;
+    if (!hidden && deferred.current) {
+      deferred.current = false;
+      again((n) => n + 1);
+    }
+  }, [hidden]);
+  useEffect(
+    () => api.onRatingChanged?.(() => refreshRating((n) => n + 1)),
+    [api],
+  );
+  const refreshFrom = useRef(0);
+  useEffect(() => {
+    if (background.current) {
+      deferred.current = true;
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const ratingChanged = syncedRating.current !== ratingRevision;
+    const replace = synced.current !== revision || ratingChanged;
+    const start = ratingChanged ? 0 : replace ? refreshFrom.current : offset;
+    // 保留现有封面和滚动高度，从首个受影响的分页开始更新。
+    async function load() {
+      if (!replace) return api.listWorks({ ...query, offset }, signal);
+      const items: Card[] = [];
+      let total: number;
+      do {
+        if (background.current) {
+          deferred.current = true;
+          return;
+        }
+        const page = await api.listWorks(
+          { ...query, offset: start + items.length },
+          signal,
+        );
+        total = page.total;
+        items.push(...page.items);
+        if (!page.items.length) break;
+      } while (
+        !signal.aborted &&
+        start + items.length <= offset &&
+        start + items.length < total
+      );
+      return { items, total };
+    }
+    load().then(
+      (data) => {
+        if (signal.aborted || !data) return;
+        synced.current = revision;
+        syncedRating.current = ratingRevision;
+        report("");
+        startTransition(() => {
+          append((prev) => {
+            if (replace) prev = prev.slice(0, start);
+            const known = new Set(prev.map((w) => w.workId));
+            return [
+              ...prev,
+              ...data.items.filter((w) => {
+                if (known.has(w.workId)) return false;
+                known.add(w.workId);
+                return true;
+              }),
+            ];
+          });
+          setReceived(start + data.items.length);
+          reportTotal(data.total);
+          count(data.items.length ? data.total : start);
+        });
+      },
+      (e) => {
+        if (!signal.aborted)
+          report(e instanceof Error ? e.message : "加载失败");
+      },
+    );
+    return () => controller.abort();
+  }, [api, query, offset, retry, reportTotal, revision, ratingRevision]);
+  const route = useContext(Route);
+  const loading = total === undefined || (offset >= received && offset < total);
+  const done = total !== undefined && received >= total;
+  useEffect(() => {
+    const node = end.current,
+      root = node?.closest(".searchLayer, main");
+    if (!node || hidden || done || loading || error) return;
+    let active = true;
+    const more = () => {
+      if (active && !node.closest("main[hidden]")) next(received);
+    };
+    const anchor = route?.page.anchor;
+    if (
+      anchor &&
+      received <= anchor.index + (query.limit ?? 40) &&
+      !books.some((b) => b.workId === anchor.id)
+    )
+      more();
+    const check = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.height && rect.top <= window.innerHeight + 900) more();
+    };
+    const observer =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              if (entries.some((e) => e.isIntersecting)) more();
+            },
+            { root, rootMargin: "900px" },
+          )
+        : null;
+    observer?.observe(node);
+    root?.addEventListener("scroll", check);
+    window.addEventListener("resize", check);
+    check();
+    return () => {
+      active = false;
+      observer?.disconnect();
+      root?.removeEventListener("scroll", check);
+      window.removeEventListener("resize", check);
+    };
+  }, [
+    received,
+    loading,
+    done,
+    error,
+    list,
+    clean,
+    hidden,
+    route,
+    books,
+    query.limit,
+  ]);
+  const timer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const press = useRef({ x: 0, y: 0 });
+  const detailRef = useRef(detail);
+  const selectRef = useRef(select);
+  const multiRef = useRef(multi);
+  useEffect(() => {
+    detailRef.current = detail;
+    selectRef.current = select;
+    multiRef.current = multi;
+  }, [detail, select, multi]);
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current);
+  }, []);
+  useLayoutEffect(() => cancel, [cancel, hidden]);
+  const toggle = useCallback((w: Card) => {
+    choose((prev) =>
+      prev.includes(w) ? prev.filter((b) => b !== w) : [...prev, w],
+    );
+  }, []);
+  const startHold = useCallback(
+    (w: Card, x: number, y: number, primary: boolean, button: number) => {
+      cancel();
+      held.current = false;
+      press.current = { x, y };
+      if (admin && !multiRef.current && primary && button === 0)
+        timer.current = window.setTimeout(() => {
+          held.current = true;
+          selectRef.current?.(true);
+          choose([w]);
+        }, 450);
+    },
+    [admin, cancel],
+  );
+  const moveHold = useCallback(
+    (x: number, y: number) => {
+      if (Math.hypot(x - press.current.x, y - press.current.y) > 8) cancel();
+    },
+    [cancel],
+  );
+  const activateCard = useCallback(
+    (w: Card) => {
+      if (held.current) {
+        held.current = false;
+        return;
+      }
+      if (multiRef.current) toggle(w);
+      else
+        detailRef.current(w.workId, w, (work) => {
+          const edition = work.editions.find((v) => v.id === w.editionId);
+          append((prev) =>
+            prev.map((book) =>
+              book.workId === work.workId
+                ? {
+                    ...book,
+                    ...edition,
+                    rating: work.rating,
+                    tags: work.tags,
+                    title: work.title,
+                  }
+                : book,
+            ),
+          );
+        });
+    },
+    [toggle],
+  );
+  return (
+    <>
+      <div
+        className={list ? "rows" : "wall"}
+        data-full-title={settings.fullTitle || undefined}
+        {...(!list ? columns : {})}
+        onTouchStartCapture={(e) => {
+          if (e.touches.length > 1) {
+            cancel();
+            held.current = true;
+          }
+        }}
+      >
+        {books.map((w) => (
+          <ShelfCard
+            key={w.workId}
+            work={w}
+            coverUrl={
+              w.available && w.kind === "comic"
+                ? api.comicCoverUrl(w.editionId, w.coverRev)
+                : ""
+            }
+            list={list}
+            multi={multi}
+            selected={multi && chosen.includes(w)}
+            admin={admin}
+            onStartHold={startHold}
+            onMoveHold={moveHold}
+            onCancelHold={cancel}
+            onActivate={activateCard}
+          />
+        ))}
+      </div>
+      <p ref={end} className="muted">
+        {error ? (
+          <button
+            onClick={() => {
+              report("");
+              again((n) => n + 1);
+            }}
+          >
+            {error} · 重试
+          </button>
+        ) : done ? (
+          "已加载全部"
+        ) : (
+          "加载中…"
+        )}
+      </p>
+      {multi && admin && select && !hidden && (
+        <Batch
+          chosen={chosen}
+          cancel={() => select(false)}
+          reload={(msg) => {
+            const first = books.findIndex((w) => chosen.includes(w));
+            const size = query.limit ?? 40;
+            refreshFrom.current = Math.floor(Math.max(0, first) / size) * size;
+            reload(msg);
           }}
         />
       )}
-      <Resource
-        key={JSON.stringify(request)}
-        load={() => api.listWorks(request)}
+    </>
+  );
+}
+const ShelfCard = memo(function ShelfCard({
+  work: w,
+  coverUrl,
+  list,
+  multi,
+  selected,
+  admin,
+  onStartHold,
+  onMoveHold,
+  onCancelHold,
+  onActivate,
+}: {
+  work: Card;
+  coverUrl: string;
+  list: boolean;
+  multi: boolean;
+  selected: boolean;
+  admin: boolean;
+  onStartHold: (
+    w: Card,
+    x: number,
+    y: number,
+    primary: boolean,
+    button: number,
+  ) => void;
+  onMoveHold: (x: number, y: number) => void;
+  onCancelHold: () => void;
+  onActivate: (w: Card) => void;
+}) {
+  return (
+    <button
+      className="card"
+      data-work-id={w.workId}
+      aria-pressed={multi ? selected : undefined}
+      onContextMenu={(e) => {
+        if (admin) e.preventDefault();
+      }}
+      onPointerDown={(e) =>
+        onStartHold(w, e.clientX, e.clientY, e.isPrimary !== false, e.button)
+      }
+      onPointerMove={(e) => onMoveHold(e.clientX, e.clientY)}
+      onPointerCancel={onCancelHold}
+      onPointerLeave={onCancelHold}
+      onPointerUp={onCancelHold}
+      onClick={() => onActivate(w)}
+    >
+      <Cover
+        src={coverUrl}
+        fallback={
+          <span>{w.available ? mediaName(w.kind) : "离线 · 不可用"}</span>
+        }
       >
-        {(data) => (
+        {!list && (
           <>
-            <p className="muted">共 {data.total} 部</p>
-            <div className="wall">
-              {data.items.map((w) => (
-                <button
-                  className="card"
-                  key={w.workId}
-                  onClick={() => detail(w.workId)}
-                >
-                  <div className="cover">
-                    {w.available && w.kind === "comic" ? (
-                      <img
-                        loading="lazy"
-                        alt=""
-                        src={api.comicCoverUrl(w.editionId, w.coverRev)}
-                      />
-                    ) : (
-                      <span>{w.available ? w.kind : "离线 · 不可用"}</span>
-                    )}
-                    {w.rating != null && (
-                      <b>
-                        <Heart fill={1} /> {w.rating / 2}
-                      </b>
-                    )}
-                    {w.progress && (
-                      <progress
-                        value={w.progress.page + 1}
-                        max={w.progress.pageCount}
-                      />
-                    )}
-                  </div>
-                  <Title text={w.title} />
-                </button>
-              ))}
-            </div>
-            <div className="line">
-              {offset > 0 && (
-                <button onClick={() => go({ key, offset: offset - 40 })}>
-                  上一页
-                </button>
-              )}
-              {offset + 40 < data.total && (
-                <button onClick={() => go({ key, offset: offset + 40 })}>
-                  下一页
-                </button>
-              )}
-            </div>
+            {w.rating != null && (
+              <b>
+                <Heart fill={1} /> {w.rating}
+              </b>
+            )}
+            {w.progress && (
+              <progress
+                value={w.progress.page + 1}
+                max={w.progress.pageCount}
+              />
+            )}
           </>
         )}
-      </Resource>
+      </Cover>
+      <div>
+        <Title text={w.title} />
+        {list && (
+          <small>
+            {w.pageCount} 页{" "}
+            {w.progress && "· 读至 " + (w.progress.page + 1) + " 页"}{" "}
+            <Heart fill={w.rating == null ? 0 : 1} />{" "}
+            {w.rating != null && w.rating}
+          </small>
+        )}
+      </div>
+      {multi && (
+        <span className="tick">{selected && <Glyph icon="勾选" />}</span>
+      )}
+    </button>
+  );
+});
+
+function commonTitle(books: Pick<Card, "title">[]) {
+  const prefix = Array.from(books[0]?.title ?? "");
+  for (const b of books) {
+    const title = Array.from(b.title);
+    const mismatch = prefix.findIndex((char, i) => char !== title[i]);
+    if (mismatch !== -1) prefix.length = mismatch;
+  }
+  return Array.from(prefix.join("").replace(/[\s第#_·（(【-]+$/u, ""))
+    .slice(0, 128)
+    .join("");
+}
+export function Batch({
+  initialAction = "",
+  assigned,
+  trashed,
+  chosen,
+  cancel,
+  reload,
+}: {
+  initialAction?: string;
+  assigned?: (result: { seriesId: number; name: string }) => void;
+  trashed?: (message?: string) => void;
+  chosen: Pick<Card, "workId" | "title">[];
+  cancel: () => void;
+  reload: (msg: string) => void;
+}) {
+  const { api } = useMobile();
+  const route = useContext(Route);
+  const [action, set] = useState(initialAction);
+  const [name, edit] = useState(() =>
+    initialAction ? commonTitle(chosen) : "",
+  );
+  const [busy, wait] = useState(false);
+  const [error, report] = useState("");
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const dialog = useModalDialog(!!action);
+  function close() {
+    if (!busy) {
+      if (initialAction) cancel();
+      set("");
+      report("");
+    }
+  }
+  useBackLayer("drawer", action ? close : undefined);
+  const ids = chosen.map((w) => w.workId);
+  const trash = action === "移入回收站";
+  async function submit() {
+    if (busy) return;
+    const session = route?.nav.session();
+    function invalidate() {
+      // 当前批量操作由局部分页刷新，其他书架下次显示时重查。
+      if (route && route.nav.session() === session)
+        route.nav.invalidateShelves(
+          mounted.current && !trashed ? route.page : undefined,
+        );
+    }
+    wait(true);
+    report("");
+    try {
+      if (trash) {
+        const result = await api.trashWorks(ids);
+        if (result.trashed > 0 || trashed) invalidate();
+        if (!mounted.current) return;
+        if (trashed && result.trashed > 0) {
+          trashed(
+            result.failed > 0
+              ? "已移入 " +
+                  result.trashed +
+                  " 部，失败 " +
+                  result.failed +
+                  " 部"
+              : undefined,
+          );
+          return;
+        }
+        reload(
+          "已移入 " + result.trashed + " 部，失败 " + result.failed + " 部",
+        );
+      } else {
+        const result = await api.assignSeries(ids, name.trim());
+        if (!mounted.current) return;
+        if (assigned) {
+          assigned(result);
+          return;
+        }
+        reload("已归入 " + result.assigned + " 部");
+      }
+    } catch (e) {
+      if (trash && (!(e instanceof ApiError) || e.status >= 500)) {
+        invalidate();
+        if (!mounted.current) return;
+        reload("回收站操作结果未知，请检查电脑回收站，并核对刷新后的书架");
+        return;
+      }
+      if (!mounted.current) return;
+      report(e instanceof Error ? e.message : "操作失败");
+      wait(false);
+    }
+  }
+  return (
+    <>
+      {!initialAction && (
+        <div className="batch line">
+          <strong>{ids.length}</strong>
+          <div className="batchActions">
+            {["归入系列", "移入回收站"].map((a, i) => (
+              <button
+                key={a}
+                disabled={!ids.length || ids.length > (i ? 100 : 200)}
+                onClick={() => {
+                  set(a);
+                  edit(commonTitle(chosen));
+                }}
+              >
+                <Glyph icon={i ? "清空" : "归入系列"} />
+                {i ? "删除" : a}
+              </button>
+            ))}
+            <button aria-label="取消" onClick={cancel}>
+              <Glyph icon="关闭" />
+            </button>
+          </div>
+        </div>
+      )}
+      {action && (
+        <dialog
+          ref={dialog}
+          className="shade scrim shelfDialog"
+          aria-label={action}
+          onCancel={(e) => {
+            e.preventDefault();
+            close();
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) close();
+          }}
+        >
+          <section className="confirm options">
+            <h2>
+              {action} · {ids.length} 部
+            </h2>
+            {trash ? (
+              <p>将移入电脑系统回收站，可在电脑回收站恢复</p>
+            ) : (
+              <>
+                <input
+                  aria-label="系列名"
+                  value={name}
+                  onChange={(e) =>
+                    edit(Array.from(e.target.value).slice(0, 128).join(""))
+                  }
+                />
+                <Resource load={() => api.listSeries()}>
+                  {({ items }) => (
+                    <select
+                      aria-label="已有系列"
+                      value=""
+                      onChange={(e) => edit(e.target.value)}
+                    >
+                      <option value="" disabled>
+                        选择已有系列
+                      </option>
+                      {items.map((s) => (
+                        <option key={s.seriesId}>{s.name}</option>
+                      ))}
+                    </select>
+                  )}
+                </Resource>
+              </>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <div className="line">
+              <button disabled={busy} onClick={close}>
+                取消
+              </button>
+              <button
+                className="primary"
+                disabled={busy || (!trash && !name.trim())}
+                onClick={submit}
+              >
+                确认{action}
+              </button>
+            </div>
+          </section>
+        </dialog>
+      )}
     </>
+  );
+}
+
+export function AuthorView({
+  name,
+  id,
+  back,
+  detail,
+}: {
+  name: string;
+  id: number;
+  back: () => void;
+  detail: (id: number) => void;
+}) {
+  const { clean, toggleClean } = useMobile();
+  const [sort, setSort] = usePageValue<"sort", keyof typeof sorts>(
+    "sort",
+    "added",
+  );
+  const [desc, setDesc] = usePageValue<"desc", boolean>("desc", true);
+  const [total, count] = useState<number>();
+  const [seed] = usePageValue("seed", () =>
+    Math.floor(Math.random() * 1000000),
+  );
+  return (
+    <section className="authorPage">
+      <div className="pageBar">
+        <PageHeader className="line" label="返回作品详情" onClick={back}>
+          <h1>{name}</h1>
+          <small>共 {total ?? "…"} 本</small>
+        </PageHeader>
+        <div className="line tools">
+          <IconButton
+            icon="净化标题"
+            aria-pressed={clean}
+            onClick={toggleClean}
+          />
+          <Choice label="排序" options={sorts} value={sort} change={setSort} />
+          <IconButton
+            icon={desc ? "降序" : "升序"}
+            label="切换顺序"
+            onClick={() => setDesc(!desc)}
+          />
+        </div>
+      </div>
+      <Shelf
+        view="author"
+        key={sort + desc}
+        revision={0}
+        request={{
+          includeTags: [id],
+          sort,
+          desc,
+          limit: 40,
+          randomSeed: sort === "random" ? seed : undefined,
+        }}
+        reportTotal={count}
+        list={false}
+        clean={clean}
+        multi={false}
+        detail={detail}
+        reload={() => {}}
+      />
+    </section>
   );
 }

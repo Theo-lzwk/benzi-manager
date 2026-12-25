@@ -53,7 +53,15 @@ impl Service {
         let location = self
             .edition_location(&source)
             .map_err(|e| JobError::Code(core_code(e.code)))?;
-        ads::check(&self.db, &self.thumbs, edition, &location, ctx)
+        let work = edition.work_id;
+        let before = self.db.read(|c| ads::pages(c, id))?;
+        let pages = ads::check(&self.db, &self.thumbs, edition, &location, ctx)?;
+        // 全广告版本回退第零页，但会影响系列默认封面的选择。
+        if before != pages {
+            self.events.updated(benzi_ipc::WorkId(work.0));
+            self.wake();
+        }
+        Ok(pages)
     }
 
     pub(crate) fn ads_check(&self, args: EditionArgs) -> Result<Vec<u32>, IpcError> {
@@ -91,14 +99,23 @@ impl Service {
                 Ok(pages)
             })
             .map_err(database)?;
+        self.events.updated(benzi_ipc::WorkId(edition.work_id.0));
         self.wake();
         Ok(pages)
     }
 
     pub(crate) fn ads_unmark(&self, args: ProgressArgs) -> Result<Vec<u32>, IpcError> {
-        self.db
-            .write(move |tx| ads::unmark(tx, EditionId(args.edition_id.0), args.page))
-            .map_err(database)
+        let id = EditionId(args.edition_id.0);
+        let (work, pages) = self
+            .db
+            .write(move |tx| {
+                let edition = editions::get(tx, id)?.ok_or(DbError::NotFound)?;
+                Ok((edition.work_id, ads::unmark(tx, id, args.page)?))
+            })
+            .map_err(database)?;
+        self.events.updated(benzi_ipc::WorkId(work.0));
+        self.wake();
+        Ok(pages)
     }
 
     pub(crate) fn ads_settings(&self) -> Result<AdSettings, IpcError> {

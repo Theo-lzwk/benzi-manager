@@ -631,22 +631,21 @@
 .remote-trigger {
   position: relative;
 }
-.remote-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #25c779;
-  box-shadow: 0 0 0 2px var(--panel);
+.remote-trigger[data-state="off"] svg {
+  color: var(--text-dim);
+}
+.remote-trigger[data-state="running"] svg {
+  color: #22c55e;
+}
+.remote-trigger[data-state="error"] svg {
+  color: #f59e0b;
 }
 .remote-quick {
   position: fixed;
   z-index: 100;
   left: 12px;
   bottom: 64px;
-  width: min(350px, calc(100vw - 24px));
+  width: min(430px, calc(100vw - 24px));
   max-height: calc(100vh - 94px);
   overflow: auto;
   display: grid;
@@ -680,10 +679,41 @@
   width: 100%;
   grid-template-columns: minmax(0, 1fr);
 }
-.remote-quick select {
+.remote-quick .remote-pair select {
+  max-width: 100%;
+  min-width: 0;
   width: 100%;
 }
-.remote-quick .remote-link {
-  color: var(--accent);
+.remote-quick button.remote-link {
+  text-decoration: none;
+  color: var(--text);
   background: transparent;
+}
+.remote-quick button.remote-link:hover:enabled {
+  background: var(--raised);
+  text-decoration: none;
+}
+.startup-blocked {
+  max-height: 100%;
+  align-content: safe center;
+  margin: auto;
+  max-width: 600px;
+  padding: 32px;
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  background: var(--panel);
+  overflow: auto;
+}
+.startup-blocked .software-update {
+  width: 100%;
+  padding: 18px;
+  background: var(--raised);
+  border-radius: 12px;
+}
+.startup-guide {
+  line-height: 1.7;
+}
+.startup-blocked .update-row button {
+  background: var(--accent);
+  color: var(--on-accent);
 }

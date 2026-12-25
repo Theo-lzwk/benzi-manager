@@ -26,6 +26,8 @@ export function useCollections(
   filters: LibraryFilters,
   revision: number,
   inLibrary: boolean,
+  onCollectionsPage: boolean,
+  openOverview: () => void,
   jump: () => void,
 ) {
   const [expanded, toggle] = useSidebarGroup("collections");
@@ -165,11 +167,39 @@ export function useCollections(
       ) : null,
     sidebar: (
       <>
-        {!collapsed && (
-          <button type="button" aria-expanded={open} onClick={toggle}>
-            <Icon name="chevron" />
-            合集
+        {collapsed ? (
+          <button
+            type="button"
+            title="合集"
+            aria-label="合集"
+            aria-current={onCollectionsPage ? "page" : undefined}
+            onClick={openOverview}
+          >
+            <Icon name="collections" />
           </button>
+        ) : (
+          <div className="sidebar-collection-row">
+            <button
+              type="button"
+              className="sidebar-collection-main"
+              title="合集"
+              aria-current={onCollectionsPage ? "page" : undefined}
+              onClick={openOverview}
+            >
+              <Icon name="collections" />
+              合集
+            </button>
+            <button
+              type="button"
+              className="sidebar-collection-toggle"
+              aria-label={open ? "收起合集" : "展开合集"}
+              title={open ? "收起合集" : "展开合集"}
+              aria-expanded={open}
+              onClick={toggle}
+            >
+              <Icon name="chevron" />
+            </button>
+          </div>
         )}
         {open && items.length > 0 && (
           <div className="sidebar-children collection-list">

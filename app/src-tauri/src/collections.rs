@@ -26,8 +26,19 @@ impl Service {
             .map(|row| {
                 let query: wire::LibraryQuery = serde_json::from_value(row.query)
                     .map_err(|_| database(DbError::InvalidArgument("合集查询无效")))?;
-                let count = self.read_library(query.clone(), benzi_core::query::library_count)?;
+                let (count, preview_covers) =
+                    self.read_library(query.clone(), |conn, q, expand| {
+                        let tx = conn.unchecked_transaction()?;
+                        Ok((
+                            benzi_core::query::library_count(&tx, q, expand)?,
+                            benzi_core::query::collection_preview(&tx, q, expand)?
+                                .into_iter()
+                                .map(crate::library::preview_dto)
+                                .collect(),
+                        ))
+                    })?;
                 Ok(wire::SmartCollection {
+                    preview_covers: Some(preview_covers),
                     id: row.id,
                     name: row.name,
                     query,

@@ -400,6 +400,7 @@ pub fn get_progress(conn: &Connection, id: EditionId) -> Result<Option<Progress>
 /// 组装作品卡片所需的主库字段，封面版本号可用文件信息和缩略图设置计算。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CardFields {
+    pub cover_page: u32,
     pub kind: String,
     pub work_id: WorkId,
     pub title: String,
@@ -483,6 +484,7 @@ fn cards(conn: &Connection, ids: &str, by_work: bool) -> Result<Vec<CardFields>,
             })?
             .collect::<rusqlite::Result<_>>()?;
         result.push(CardFields {
+            cover_page: crate::thumbs::cover_page(conn, edition_id, r.get(8)?)?,
             kind: r.get(17)?,
             work_id,
             edition_id,

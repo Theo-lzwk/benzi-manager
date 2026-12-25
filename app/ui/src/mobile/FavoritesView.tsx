@@ -1,52 +1,218 @@
-import { useState } from "react";
-import { Resource, useMobile } from "./shared";
+import { Cover } from "./MobileParts";
+import { useColumns } from "./useColumns";
+import { useState, type ReactNode } from "react";
+import { usePageValue } from "./navigation";
+import { Resource, useMobile, Title } from "./shared";
+import { IconButton } from "./Icon";
+import type { Bookmark, FavoriteGroup } from "./api";
+
+type Batch<T> = { items: T[]; total: number };
+
+// 只替换正在载入的尾页。保留已显示的卡片，失败后从同一偏移重试。
+export function ProgressiveList<T>({
+  initial,
+  load,
+  children,
+}: {
+  initial?: Batch<T>;
+  load: (offset: number, signal: AbortSignal) => Promise<Batch<T>>;
+  children: (items: T[]) => ReactNode;
+}) {
+  const [previous, setPrevious] = useState<T[]>([]);
+  const render = ({ items, total }: Batch<T>) => {
+    const all = previous.concat(items);
+    return (
+      <>
+        {children(all)}
+        {items.length > 0 && all.length < total && (
+          <div className="favPager">
+            <button onClick={() => setPrevious(all)}>加载更多</button>
+          </div>
+        )}
+      </>
+    );
+  };
+  if (initial && !previous.length) return render(initial);
+  return (
+    <Resource
+      key={previous.length}
+      fallback={
+        previous.length ? (
+          <>
+            {children(previous)}
+            <p role="status">载入中…</p>
+          </>
+        ) : undefined
+      }
+      load={(signal) => load(previous.length, signal)}
+    >
+      {render}
+    </Resource>
+  );
+}
+
+function legacyGroups(items: Bookmark[]) {
+  const groups = new Map<number, FavoriteGroup>();
+  for (const f of items) {
+    const group = groups.get(f.workId) ?? {
+      workId: f.workId,
+      count: 0,
+      items: [],
+    };
+    group.items.push(f);
+    group.count++;
+    groups.set(f.workId, group);
+  }
+  return Array.from(groups.values());
+}
+
+export function FavoriteTools({
+  columns,
+  cycleColumns,
+  children,
+}: Pick<ReturnType<typeof useColumns>, "columns" | "cycleColumns"> & {
+  children?: ReactNode;
+}) {
+  return (
+    <div className="favToolbar">
+      {children}
+      <IconButton
+        icon="列数"
+        label={`切换列数（当前 ${columns} 列）`}
+        onClick={cycleColumns}
+      />
+    </div>
+  );
+}
+
+export function FavoriteStatus({ children }: { children: ReactNode }) {
+  return (
+    <p className="favStatus" role="status">
+      {children}
+    </p>
+  );
+}
+
 export function FavoritesView() {
   const { api, open } = useMobile();
-  const [offset, go] = useState(0);
+  const { columns, cycleColumns, style, ...touch } = useColumns("favorites");
+  const [offset, go] = usePageValue<"offset", number>("offset", 0);
+  const limit = 20;
   return (
     <Resource
       key={offset}
-      load={() => api.listFavorites({ offset, limit: 60 })}
-    >
-      {({ items, total }) => (
+      loading={
         <>
-          {!items.length && <p>暂无单页收藏</p>}
-          <div className="wall">
-            {items.map((f) => (
-              <button
-                className="card"
-                key={f.id}
-                disabled={!f.available}
-                onClick={() => open({ ...f, page: f.pageIndex })}
-              >
-                <div className="cover">
-                  {f.available ? (
-                    <img
-                      loading="lazy"
-                      alt=""
-                      src={api.comicThumbUrl(
-                        f.editionId,
-                        f.pageIndex,
-                        f.coverRev,
-                        256,
-                      )}
-                    />
-                  ) : (
-                    "不可用"
-                  )}
-                </div>
-                {f.title} · 第 {f.pageIndex + 1} 页
-              </button>
-            ))}
-          </div>
-          {offset > 0 && (
-            <button onClick={() => go(offset - 60)}>上一页</button>
-          )}
-          {offset + 60 < total && (
-            <button onClick={() => go(offset + 60)}>下一页</button>
-          )}
+          <FavoriteTools columns={columns} cycleColumns={cycleColumns} />
+          <FavoriteStatus>载入中…</FavoriteStatus>
         </>
-      )}
+      }
+      load={(signal) =>
+        api.listFavorites({ groupBy: "work", offset, limit }, signal)
+      }
+    >
+      {(page) => {
+        const groups = page.groupedByWork
+          ? page.groups
+          : legacyGroups(page.items);
+        const total = page.groupedByWork ? page.workCount : page.total;
+        return (
+          <>
+            <FavoriteTools columns={columns} cycleColumns={cycleColumns}>
+              <span className="muted">
+                {page.groupedByWork
+                  ? `${page.workCount} 部作品 · ${page.favoriteCount} 个书签`
+                  : `${page.total} 个书签`}
+              </span>
+            </FavoriteTools>
+            {!groups.length && <FavoriteStatus>暂无单页收藏</FavoriteStatus>}
+            {groups.map((g) => (
+              <section
+                className="favGroup"
+                data-work-id={g.workId}
+                key={g.workId}
+              >
+                <h2 className="favGroupTitle">
+                  <Title text={g.items[0].title} />
+                  <small className="muted">
+                    {!page.groupedByWork && "本页 "}
+                    {g.count} 页
+                  </small>
+                </h2>
+                <ProgressiveList
+                  initial={{ items: g.items, total: g.count }}
+                  load={async (start, signal) => {
+                    const result = await api.listFavorites(
+                      {
+                        groupBy: "work",
+                        workId: g.workId,
+                        offset: start,
+                        limit: 60,
+                      },
+                      signal,
+                    );
+                    if (!result.groupedByWork)
+                      throw new Error("服务端不支持分组，请刷新");
+                    const group = result.groups.find(
+                      (item) => item.workId === g.workId,
+                    );
+                    return {
+                      items: group?.items ?? [],
+                      total: group?.count ?? 0,
+                    };
+                  }}
+                >
+                  {(items) => (
+                    <div className="wall" style={style} {...touch}>
+                      {items.map((f) => (
+                        <button
+                          className="card"
+                          key={f.id}
+                          disabled={!f.available || f.editionId == null}
+                          onClick={() => {
+                            if (f.available && f.editionId != null)
+                              open({
+                                ...f,
+                                editionId: f.editionId,
+                                page: f.pageIndex,
+                              });
+                          }}
+                        >
+                          <Cover
+                            src={
+                              f.available && f.editionId != null
+                                ? api.comicThumbUrl(
+                                    f.editionId,
+                                    f.pageIndex,
+                                    f.coverRev,
+                                    256,
+                                  )
+                                : undefined
+                            }
+                            fallback="不可用"
+                          >
+                            <span className="favPageBadge">
+                              第 {f.pageIndex + 1} 页
+                            </span>
+                          </Cover>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </ProgressiveList>
+              </section>
+            ))}
+            <div className="favPager">
+              {offset > 0 && (
+                <button onClick={() => go(offset - limit)}>上一页</button>
+              )}
+              {offset + limit < total && (
+                <button onClick={() => go(offset + limit)}>下一页</button>
+              )}
+            </div>
+          </>
+        );
+      }}
     </Resource>
   );
 }

@@ -198,6 +198,7 @@ mod tests {
         let old = &migrations[..migrations.len() - 1];
         let mut conn = Connection::open(dir.join("library.db")).unwrap();
         migrate::apply_library(&mut conn, dir, old).unwrap();
+        conn.execute("INSERT INTO works(title,title_norm,rating,created_at,updated_at) VALUES('test','test',17,1,1)",[]).unwrap();
         drop(conn);
         fs::write(dir.join("roots.json"), "[]").unwrap();
         fs::write(dir.join("ui-prefs.json"), r#"{"entries":[]}"#).unwrap();
@@ -216,6 +217,12 @@ mod tests {
         let stage = tempdir().unwrap();
         prepare(&package, stage.path()).unwrap();
         let restored = Connection::open(stage.path().join("library.db")).unwrap();
+        assert_eq!(
+            restored
+                .query_row("SELECT rating FROM works", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            9
+        );
         assert_eq!(
             restored
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0))

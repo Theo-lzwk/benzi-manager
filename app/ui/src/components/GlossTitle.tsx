@@ -6,7 +6,7 @@ import {
 } from "react";
 import { placeGlosses } from "./placeGlosses";
 import { commands, type Segment } from "../ipc";
-import { useUiPref } from "../state/uiPrefs";
+import { useCardPreference } from "./CardPreferences";
 
 const cache = new Map<string, Segment[]>();
 const listeners = new Map<string, Set<() => void>>();
@@ -167,7 +167,7 @@ function AnnotatedTitle({ text }: { text: string }) {
 }
 
 export function GlossTitle({ text }: { text: string }) {
-  const [enabled] = useUiPref("display.katakanaGloss");
+  const enabled = useCardPreference("display.katakanaGloss");
   return enabled === "true" && /[ァ-ヺｦ-ﾝ]/u.test(text) ? (
     <AnnotatedTitle text={text} />
   ) : (

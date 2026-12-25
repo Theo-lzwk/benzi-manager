@@ -21,10 +21,13 @@ pub(super) enum ApiError {
     Bad,
     Missing,
     Internal,
+    Conflict,
+    Forbidden,
     Unauthorized,
     Credentials,
     Limited(i64),
     Unavailable,
+    RatingVersion,
     Reserved,
     Large,
     Method,
@@ -32,6 +35,7 @@ pub(super) enum ApiError {
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
         match e {
+            DbError::Conflict(_) => Self::Conflict,
             DbError::NotFound => Self::Missing,
             DbError::InvalidArgument(_) => Self::Bad,
             _ => Self::Internal,
@@ -41,13 +45,16 @@ impl From<DbError> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
+            Self::Conflict => (409, "conflict", "系列名称已存在"),
             Self::Bad => (400, "invalid_argument", "请求参数无效"),
             Self::Missing => (404, "not_found", "内容不存在或不可用"),
             Self::Internal => (500, "internal", "服务暂时无法处理请求"),
+            Self::Forbidden => (403, "forbidden", "只读访客无权执行此操作"),
             Self::Unauthorized => (401, "unauthorized", "登录已过期，请重新验证"),
             Self::Credentials => (401, "invalid_credentials", "密码或配对码无效"),
             Self::Limited(_) => (429, "rate_limited", "尝试过于频繁"),
             Self::Unavailable => (503, "unavailable", "移动端资源尚未就绪"),
+            Self::RatingVersion => (400, "rating_version", "评分协议不兼容，请升级移动端"),
             Self::Reserved => (501, "not_implemented", "暂不支持此媒体类型"),
             Self::Large => (413, "payload_too_large", "请求体过大"),
             Self::Method => (405, "method_not_allowed", "不支持该方法"),
@@ -99,15 +106,31 @@ pub(super) fn router(app: App) -> Router {
         .route("/auth/pair", post(dispatch))
         .route("/auth/me", get(dispatch))
         .route("/auth/logout", post(dispatch))
+        .route("/library/series", get(dispatch))
+        .route(
+            "/library/series/{id}",
+            axum::routing::patch(dispatch).delete(dispatch),
+        )
+        .route("/library/series/{id}/cover", axum::routing::put(dispatch))
+        .route("/update/check", get(dispatch))
+        .route("/works/series", post(dispatch))
+        .route("/works/trash", post(dispatch))
         .route("/library/works", get(dispatch))
         .route("/library/tags", get(dispatch))
         .route("/library/history", get(dispatch))
+        .route("/library/history/{id}", axum::routing::delete(dispatch))
+        .route("/works/{id}/tags/{tag}/accept", post(dispatch))
+        .route(
+            "/works/{id}/tags/{tag}/ignore",
+            axum::routing::delete(dispatch),
+        )
         .route("/library/favorites", get(dispatch))
         .route("/library/facets", get(dispatch))
         .route("/library/collections", get(dispatch))
         .route("/library/gloss", post(dispatch))
         .route("/works/{id}", get(dispatch))
         .route("/works/{id}/rating", put(dispatch))
+        .route("/works/{id}/rating-v2", put(dispatch))
         .route("/works/{id}/notes", put(dispatch))
         .route("/comic/editions/{id}/pages", get(dispatch))
         .route("/comic/editions/{id}/pages/{index}", get(dispatch))
@@ -239,7 +262,7 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
         "serverName": app.cfg.server_name,
         "appVersion": env!("CARGO_PKG_VERSION"),
         "apiVersion": 1,
-        "capabilities": ["comic"]
+        "capabilities": ["comic", "integerRatings"]
         });
         if path == "/health" {
             info["ok"] = json!(true);
@@ -248,8 +271,18 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
         let s = session.ok_or(ApiError::Unauthorized)?;
         let db = app.backend.db();
         let segments: Vec<_> = path.trim_start_matches('/').split('/').collect();
-        let value = match segments.as_slice() {
+        // POST /works/series 和 /works/trash 走各自的角色校验。
+        let rating_read = matches!(
+            segments.as_slice(),
+            ["library", "works" | "facets" | "collections"]
+        ) || matches!(segments.as_slice(), ["works", id] if id.parse::<i64>().is_ok());
+        if rating_read && params.get("ratingVersion").map(String::as_str) != Some("2") {
+            return Err(ApiError::RatingVersion);
+        }
+        let mut value = match segments.as_slice() {
             ["auth", "me"] => {
+                info["role"] = json!(s.role);
+                info["userId"] = json!(s.user_id);
                 info["sessionId"] = json!(s.id);
                 info["expiresAt"] = json!(s.expires_at);
                 info["deviceName"] = json!(s.device_name);
@@ -267,7 +300,47 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
                     .into_response());
             }
             ["audio" | "novel", ..] => return Err(ApiError::Reserved),
+            ["update", "check"] => app.backend.check_update().ok_or(ApiError::Internal)?,
+            ["library", "history", id] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::delete_history(&app, parse(id)?)?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+            ["works", id, "tags", tag, action @ ("accept" | "ignore")] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::decide_tag(&app, parse(id)?, parse(tag)?, *action == "accept")?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+            ["library", "series", id, "cover"] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::series_cover(&app, parse(id)?, data)?
+            }
+            ["library", "series", id] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                if parts.method == http::Method::DELETE {
+                    dto::delete_series(&app, parse(id)?)?;
+                    return Ok(StatusCode::NO_CONTENT.into_response());
+                }
+                dto::rename_series(&app, parse(id)?, data)?
+            }
             ["library", what] => dto::library(&app, what, &params, data)?,
+            ["works", op @ ("series" | "trash")] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::manage(&app, op, data)?
+            }
+            ["works", _, "rating" | "rating-v2"] if s.role != "admin" => {
+                return Err(ApiError::Forbidden)
+            }
             ["works", id, rest @ ..] => dto::work(&app, WorkId(parse(id)?), rest, data)?,
             ["comic", "favorites", id] => {
                 let id = parse(id)?;
@@ -288,6 +361,9 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
             }
             _ => return Err(ApiError::Missing),
         };
+        if rating_read {
+            value["ratingVersion"] = json!(2);
+        }
         Ok(output(value))
     })
     .await

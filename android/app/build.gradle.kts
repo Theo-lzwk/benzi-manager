@@ -11,6 +11,7 @@ val appVersion = providers.gradleProperty("appVersion").orNull ?: run {
 }
 val parts = appVersion.split('.').map(String::toInt)
 require(parts.size == 3 && parts[0] in 0..209999 && parts.drop(1).all { it in 0..99 })
+val trial = providers.gradleProperty("benziTrial").orNull == "true"
 val keyPath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 fun requiredSecret(name: String) = System.getenv(name)?.takeIf { it.isNotBlank() }
     ?: error("缺少签名环境变量 $name")
@@ -20,6 +21,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.benzi.manager"
+        manifestPlaceholders["appLabel"] = "本子管理器"
         minSdk = 26
         targetSdk = 35
         versionName = appVersion
@@ -39,6 +41,13 @@ android {
         }
     }
     buildTypes {
+        debug {
+            if (trial) {
+                applicationIdSuffix = ".trial"
+                manifestPlaceholders["appLabel"] = "本子管理器试用"
+                isDebuggable = false
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

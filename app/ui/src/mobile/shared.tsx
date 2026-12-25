@@ -1,11 +1,16 @@
+import { cleanWorkTitle } from "../components/cleanTitle";
+import { readPreference, remember } from "./useColumns";
+import { Glyph, IconButton } from "./Icon";
 import {
   createContext,
   useContext,
+  useLayoutEffect,
   useState,
   useEffect,
   useRef,
   type ReactNode,
 } from "react";
+import { ApiError } from "./api";
 import type { Api, Segment, Quality } from "./api";
 export const qualities = {
   original: "原图",
@@ -20,7 +25,8 @@ export const layouts = {
   strip: "长图条漫",
 };
 export const switches = {
-  rtl: "日漫右开 RTL",
+  rtl: "从右到左（日漫）",
+  fillHeight: "填满高度",
   coverAlone: "封面单独成页",
   hideAds: "隐藏广告页",
   keep: "屏幕常亮",
@@ -28,28 +34,47 @@ export const switches = {
   gloss: "片假名注音",
 };
 export const defaults = {
+  background: "white" as "white" | "black",
   quality: "medium" as Quality,
   layoutMode: "auto" as keyof typeof layouts,
   rtl: true,
+  fillHeight: false,
   coverAlone: true,
   hideAds: true,
   keep: true,
   volume: true,
   gloss: false,
+  fullTitle: false,
   theme: "system" as "light" | "dark" | "system",
 };
 export type Settings = typeof defaults;
 export type Target = { workId: number; editionId?: number; page?: number };
-export type BackLayer = "menu" | "drawer" | "settings" | "library";
+export type BackLayer = "menu" | "drawer" | "settings" | "work" | "library";
 export const Context = createContext<{
-  backLayers?: Map<BackLayer, () => void>;
+  clean: boolean;
+  toggleClean: () => void;
+  identity?: import("./api").Identity;
+  backLayers?: Map<BackLayer, Set<() => void>>;
   api: Api;
   settings: Settings;
+  resolvedTheme?: "light" | "dark";
   update: (s: Partial<Settings>) => void;
   open: (target: Target) => void;
 } | null>(null);
 export function useMobile() {
   return useContext(Context)!;
+}
+
+export function useModalDialog(open: boolean) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const node = dialog.current;
+    if (node?.showModal) node.showModal();
+    else node?.setAttribute("open", "");
+    return () => node?.close?.();
+  }, [open]);
+  return dialog;
 }
 export function Choice<T extends string>({
   label,
@@ -78,43 +103,61 @@ export function Choice<T extends string>({
 }
 export function Resource<T>({
   load,
+  fallback,
+  loading,
+  missing,
   children,
 }: {
-  load: () => Promise<T>;
+  missing?: () => void;
+  fallback?: ReactNode;
+  loading?: ReactNode;
+  load: (signal: AbortSignal) => Promise<T>;
   children: (data: T) => ReactNode;
 }) {
   // 调用方通过 key 标识请求参数，避免父层主题或阅读设置变化时重复建会话。
   const [fetchData] = useState(() => load);
+  const onMissing = useRef(missing);
+  useEffect(() => {
+    onMissing.current = missing;
+  }, [missing]);
   const [result, set] = useState<{ data: T } | { error: string }>();
   const [retry, again] = useState(0);
   useEffect(() => {
-    let active = true;
-    fetchData().then(
+    const request = new AbortController();
+    fetchData(request.signal).then(
       (data) => {
-        if (active) set({ data });
+        if (!request.signal.aborted) set({ data });
       },
       (e) => {
-        if (active) set({ error: e.message });
+        if (request.signal.aborted) return;
+        if (
+          e instanceof ApiError &&
+          (e.status === 404 || e.status === 410) &&
+          onMissing.current
+        )
+          onMissing.current();
+        else set({ error: e.message });
       },
     );
-    return () => {
-      active = false;
-    };
+    return () => request.abort();
   }, [fetchData, retry]);
-  if (!result) return <p role="status">载入中…</p>;
+  if (!result) return loading ?? fallback ?? <p role="status">载入中…</p>;
   if ("error" in result)
     return (
-      <p role="alert">
-        {result.error}{" "}
-        <button
-          onClick={() => {
-            set(undefined);
-            again(retry + 1);
-          }}
-        >
-          重试
-        </button>
-      </p>
+      <>
+        {fallback}
+        <p role="alert">
+          {result.error}{" "}
+          <button
+            onClick={() => {
+              set(undefined);
+              again(retry + 1);
+            }}
+          >
+            重试
+          </button>
+        </p>
+      </>
     );
   return children(result.data);
 }
@@ -151,8 +194,9 @@ function lookup(api: Api, text: string) {
   return promise;
 }
 const pending = new WeakMap<Api, Map<string, (s: Segment[]) => void>>();
-export function Title({ text }: { text: string }) {
-  const { api, settings } = useMobile();
+export function Title({ text: raw }: { text: string }) {
+  const { api, settings, clean } = useMobile();
+  const text = clean ? cleanWorkTitle(raw) : raw;
   const ref = useRef<HTMLSpanElement>(null);
   const [result, set] = useState<{ text: string; parts: Segment[] }>();
   const characters = Array.from(text);
@@ -207,11 +251,134 @@ export function Title({ text }: { text: string }) {
 export const themes = { light: "浅色", dark: "深色", system: "跟随系统" };
 export function useBackLayer(layer: BackLayer, close?: () => void) {
   const { backLayers } = useMobile();
-  useEffect(() => {
-    if (!close || !backLayers) return;
-    backLayers.set(layer, close);
+  const latest = useRef(close);
+  useLayoutEffect(() => {
+    latest.current = close;
+  }, [close]);
+  const enabled = !!close;
+  useLayoutEffect(() => {
+    if (!enabled || !backLayers) return;
+    const entries = backLayers.get(layer) ?? new Set<() => void>();
+    const handle = () => latest.current?.();
+    entries.add(handle);
+    backLayers.set(layer, entries);
     return () => {
-      backLayers.delete(layer);
+      entries.delete(handle);
+      if (!entries.size) backLayers.delete(layer);
     };
-  }, [backLayers, layer, close]);
+  }, [backLayers, layer, enabled]);
+}
+
+export function Search({
+  paused,
+  initial = "",
+  apply,
+  label,
+}: {
+  paused?: boolean;
+  initial?: string;
+  apply: (q: string) => void;
+  label: string;
+}) {
+  const [text, set] = useState(initial);
+  useEffect(() => {
+    if (paused) return;
+    const timer = setTimeout(() => apply(text.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [text, apply, paused]);
+
+  return <SearchField label={label} value={text} change={set} />;
+}
+export function SearchField({
+  label,
+  value,
+  change,
+}: {
+  label: string;
+  value: string;
+  change: (value: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className="searchField">
+      <Glyph icon="搜索" />
+      <input
+        ref={input}
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      />
+      {value && (
+        <IconButton
+          icon="关闭"
+          label={"清空" + label}
+          onClick={() => {
+            change("");
+            input.current?.focus();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+export function useCleanTitle() {
+  const [clean, set] = useState(
+    () => readPreference("mobile.clean") === "true",
+  );
+  return {
+    clean,
+    toggleClean() {
+      remember("mobile.clean", String(!clean));
+      set(!clean);
+    },
+  };
+}
+
+export function MenuRow({
+  icon,
+  children,
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  icon: React.ComponentProps<typeof Glyph>["icon"];
+}) {
+  return (
+    <button type="button" {...props}>
+      <Glyph icon={icon} />
+      <span>{children ?? icon}</span>
+      {props["aria-pressed"] && <Glyph icon="勾选" />}
+    </button>
+  );
+}
+export function More({ children }: { children?: ReactNode }) {
+  const { clean, toggleClean } = useMobile();
+  const [shown, set] = useState(false);
+  useBackLayer("drawer", shown ? () => set(false) : undefined);
+  return (
+    <div className="more">
+      <IconButton
+        icon="更多"
+        aria-expanded={shown}
+        onClick={() => set(!shown)}
+      />
+      {shown && (
+        <>
+          <button
+            className="sortMask"
+            aria-label="关闭更多"
+            onClick={() => set(false)}
+          />
+          <div className="moreItems" onClick={() => set(false)}>
+            <MenuRow
+              icon="净化标题"
+              aria-pressed={clean}
+              onClick={toggleClean}
+            />
+            {children}
+          </div>
+        </>
+      )}
+    </div>
+  );
 }

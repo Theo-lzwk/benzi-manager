@@ -36,7 +36,7 @@ pub enum SortKey {
     Random,
 }
 
-/// 封面墙查询的筛选和排序参数，评分采用数据库的半分单位。
+/// 封面墙查询的筛选和排序参数，评分为 1 至 10 的整数。
 pub struct LibraryQuery<'a> {
     pub text: Option<&'a str>,
     pub root: Option<RootId>,
@@ -76,9 +76,9 @@ impl<'a> Filters<'a> {
         if [query.rating_min, query.rating_max]
             .into_iter()
             .flatten()
-            .any(|r| !(0..=20).contains(&r))
+            .any(|r| !(1..=10).contains(&r))
         {
-            return Err(DbError::InvalidArgument("评分须在 0 至 10 之间"));
+            return Err(DbError::InvalidArgument("评分须为 1 至 10 的整数"));
         }
         let tags_json = |ids: &[TagId]| {
             serde_json::json!(ids.iter().map(|id| id.0).collect::<Vec<_>>()).to_string()
@@ -221,35 +221,81 @@ pub fn library_query_with_aliases(
     query: &LibraryQuery<'_>,
     expand: bool,
 ) -> Result<Vec<WorkId>, DbError> {
+    sorted_ids(conn, query, expand, false)
+}
+
+/// 沿用资料库筛选和排序，仅取前四部正常作品的代表版本。
+pub fn collection_preview(
+    conn: &Connection,
+    query: &LibraryQuery<'_>,
+    expand: bool,
+) -> Result<Vec<crate::db::repo::tags::PreviewCover>, DbError> {
+    use crate::db::repo::{settings, tags, EditionId};
+    // 封面版本 ID、设置及页标记必须来自同一快照，避免扫描并发删除版本。
+    let snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let conn = snapshot.as_deref().unwrap_or(conn);
+    let ids: Vec<EditionId> = sorted_ids(conn, query, expand, true)?;
+    Ok(tags::preview_covers(conn, &ids, &settings::get(conn)?)?)
+}
+
+fn sorted_ids<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    query: &LibraryQuery<'_>,
+    expand: bool,
+    preview: bool,
+) -> Result<Vec<T>, DbError> {
     let snapshot = (expand && query.text.is_some() && conn.is_autocommit())
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     let conn = snapshot.as_deref().unwrap_or(conn);
     let filters = Filters::new(conn, query, expand)?;
     macro_rules! select_ids {
-        ($join:literal, $key:literal, $direction:literal) => {
+        ($join:literal, $key:literal, $direction:literal,$column:literal,$condition:literal,$limit:literal) => {
             concat!(
                 search_sql!(),
                 ", candidates AS (",
                 candidates_sql!(),
                 ")",
-                " SELECT w.id FROM candidates w",
+                " SELECT ",
+                $column,
+                " FROM candidates w",
                 $join,
                 matches_sql!(),
+                $condition,
                 " ORDER BY ",
                 $key,
                 " ",
                 $direction,
                 " NULLS LAST, w.id ASC",
+                $limit,
             )
+        };
+    }
+    macro_rules! projection {
+        ($join:literal,$key:literal,$direction:literal) => {
+            if preview {
+                select_ids!(
+                    $join,
+                    $key,
+                    $direction,
+                    "w.edition_id",
+                    " AND w.status='ok'",
+                    " LIMIT 4"
+                )
+            } else {
+                select_ids!($join, $key, $direction, "w.id", "", "")
+            }
         };
     }
     macro_rules! sorted {
         ($join:literal, $key:literal) => {
             if query.descending {
-                select_ids!($join, $key, "DESC")
+                projection!($join, $key, "DESC")
             } else {
-                select_ids!($join, $key, "ASC")
+                projection!($join, $key, "ASC")
             }
         };
         ($key:literal) => {
@@ -274,6 +320,7 @@ pub fn library_query_with_aliases(
     let mut hash = XxHash3_64::new();
     hash.write(&query.seed.to_le_bytes());
     let seed = (hash.finish() & ((1u64 << 62) - 1)) as i64;
+
     let mut statement = conn.prepare_cached(sql)?;
     let rows = statement.query_map(filters.params(&seed), |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -356,7 +403,7 @@ pub fn library_facets_with_aliases(
          UNION ALL
          SELECT 3, root_id, count(*), NULL, NULL, NULL FROM scored WHERE misses IN (0,4) GROUP BY root_id
          UNION ALL
-         SELECT 4, rating/2, count(*), NULL, NULL, NULL FROM scored WHERE misses IN (0,8) GROUP BY rating/2
+         SELECT 4, rating, count(*), NULL, NULL, NULL FROM scored WHERE misses IN (0,8) GROUP BY rating
          UNION ALL
          SELECT 5, s.id, c.count, s.name, NULL, NULL FROM series_counts c JOIN series s ON s.id=c.series_id
          UNION ALL

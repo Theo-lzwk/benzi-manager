@@ -174,7 +174,7 @@ fn scanned_series_suggestion_applies_and_removes_folder_effects() {
                 "示例",
                 None,
                 child.scan_time,
-                [12, 16, 20],
+                [6, 8, 10],
                 SuggestionContents {
                     direct_books,
                     in_single,
@@ -363,7 +363,7 @@ fn incremental_relink_preserves_users_and_refreshes_pages() {
     f.run(Full);
     f.run(Verify);
     f.sql(
-        "UPDATE works SET rating=18,rating_source='manual';
+        "UPDATE works SET rating=9,rating_source='manual';
         INSERT INTO tags(namespace,name,name_norm,created_at) VALUES('personal','示例','示例',0);
         INSERT INTO work_tags(work_id,tag_id,source,created_at) VALUES(1,1,'manual',0);
         INSERT INTO progress(edition_id,page,page_count,updated_at) VALUES(1,0,1,0);",
@@ -387,7 +387,7 @@ fn incremental_relink_preserves_users_and_refreshes_pages() {
     );
     fs::rename(outside, f.root.join("丙")).unwrap();
     assert_eq!(f.run(Incremental).stats.editions_relinked, 1);
-    assert_eq!(f.num("SELECT rating FROM works JOIN work_tags ON work_tags.work_id=works.id JOIN editions ON editions.work_id=works.id JOIN progress ON progress.edition_id=editions.id WHERE editions.rel_path='丙/新册' AND tag_id=1 AND page=0"),18);
+    assert_eq!(f.num("SELECT rating FROM works JOIN work_tags ON work_tags.work_id=works.id JOIN editions ON editions.work_id=works.id JOIN progress ON progress.edition_id=editions.id WHERE editions.rel_path='丙/新册' AND tag_id=1 AND page=0"),9);
     f.sql("UPDATE jobs SET state='done'");
     f.write("丙/新册/02.png", b"page");
     let changed = f.run(Incremental);
@@ -878,7 +878,7 @@ fn replacement_at_missing_path_has_its_own_user_data() {
         if fingerprinted {
             f.run(Verify);
         }
-        f.sql("UPDATE works SET rating=19,rating_source='manual';
+        f.sql("UPDATE works SET rating=10,rating_source='manual';
             INSERT INTO tags(namespace,name,name_norm,created_at) VALUES('personal','测试','测试',0);
             INSERT INTO work_tags(work_id,tag_id,source,created_at) VALUES(1,1,'manual',0);
             INSERT INTO progress(edition_id,page,page_count,updated_at) VALUES(1,0,1,0)");
@@ -904,7 +904,7 @@ fn replacement_at_missing_path_has_its_own_user_data() {
             f.num(
                 "SELECT count(*) FROM editions e JOIN works w ON w.id=e.work_id
             JOIN work_tags t ON t.work_id=w.id JOIN progress p ON p.edition_id=e.id
-            WHERE e.id=1 AND e.status='missing' AND w.rating=19 AND t.tag_id=1 AND p.page=0"
+            WHERE e.id=1 AND e.status='missing' AND w.rating=10 AND t.tag_id=1 AND p.page=0"
             ),
             1
         );
@@ -986,6 +986,207 @@ fn tree_totals(root: &Path) -> (usize, usize, u64, std::time::SystemTime) {
     }
     (files, dirs, bytes, stamp)
 }
+#[test]
+fn valid_zero_page_archive_is_skipped_and_historical_record_cleaned() {
+    let f = Fixture::new();
+    let empty_zip =
+        scan_support::archive(&[(b"source.psd", b"psd"), (b"readme.txt", b"hi")], false);
+    let comic_zip = scan_support::archive(&[(b"001.jpg", b"img")], false);
+    f.write("mixed/empty_psd.zip", &empty_zip);
+    f.write("mixed/valid_comic.zip", &comic_zip);
+    f.write("mixed/corrupt.cbz", b"not-a-zip");
+    // 预置一条历史 0 页压缩包脏记录，验证重新全扫后会被自动清理。
+    f.sql(
+        "INSERT INTO scan_runs(root_id,mode,started_at,status,threads) VALUES(1,'full',0,'ok',1);
+         INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(99,'empty_psd','empty_psd',0,0);
+         INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,page_count,status,added_at,updated_at,seen_scan_id)
+         VALUES(99,99,1,'mixed/empty_psd.zip','empty_psd','zip',1,1,0,'ok',0,0,1);",
+    );
+    let summary = f.run(Full);
+    // 损坏压缩包仍应产生扫描问题，不静默吞错。
+    assert!(summary.stats.issues > 0);
+    assert_eq!(
+        f.strings("SELECT rel_path FROM editions ORDER BY rel_path"),
+        ["mixed/corrupt.cbz", "mixed/valid_comic.zip"]
+    );
+    assert_eq!(f.num("SELECT count(*) FROM works WHERE id=99"), 0);
+    assert_eq!(
+        f.num("SELECT count(*) FROM editions WHERE rel_path='mixed/empty_psd.zip'"),
+        0
+    );
+}
+
+#[test]
+fn zero_page_recheck_is_scoped_and_idempotent() {
+    for mode in [Incremental, Full] {
+        let f = Fixture::new();
+        let normal = scan_support::archive(&[(b"1.png", b"x")], false);
+        let empty = scan_support::archive(&[(b"notes.txt", b"text")], false);
+        for name in [
+            "a.zip",
+            "b.cbz",
+            "keep.zip",
+            "bad.zip",
+            "missing.zip",
+            "fixed.cbz",
+        ] {
+            f.write(&format!("books/inner/{name}"), &normal);
+        }
+        f.write("outside/c.zip", &normal);
+        f.write("books/ignored/d.zip", &normal);
+        f.run(Full);
+        f.sql("UPDATE editions SET page_count=0 WHERE name!='keep';
+            UPDATE editions SET status='missing',missing_since=1 WHERE name='missing';
+            UPDATE editions SET work_id=(SELECT work_id FROM editions WHERE name='keep') WHERE name='b';
+            INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(900,'orphan','orphan',0,0);
+            INSERT INTO series(id,name,name_norm,search_key,source,created_at)
+            VALUES(901,'related','related','related','folder',0),(902,'manual','manual','manual','manual',0),
+                  (903,'unrelated','unrelated','unrelated','folder',0);
+            INSERT INTO work_series(work_id,series_id,source) SELECT work_id,901,'folder' FROM editions WHERE name='a';
+            INSERT INTO work_series(work_id,series_id,source) SELECT work_id,902,'manual' FROM editions WHERE name='a';
+            INSERT INTO folder_rules(root_id,rel_path,meaning,source,updated_at) VALUES(1,'books/ignored','ignore','manual',0)");
+        for p in [
+            "books/inner/a.zip",
+            "books/inner/b.cbz",
+            "outside/c.zip",
+            "books/ignored/d.zip",
+            "books/inner/missing.zip",
+        ] {
+            f.write(p, &empty);
+        }
+        f.write("books/inner/bad.zip", b"broken");
+        let mut data =
+            scan_support::archive(&[(b"old.jpg", &[1; 2048]), (b"extra.jpg", b"stale")], false);
+        data[..normal.len()].copy_from_slice(&normal);
+        f.write("books/inner/fixed.cbz", &data);
+        for _ in 0..2 {
+            f.scan(mode, 2, Some("books"));
+            assert_eq!(
+                f.strings("SELECT name FROM editions ORDER BY name"),
+                ["bad", "c", "d", "fixed", "keep", "missing"]
+            );
+            assert_eq!(f.num("SELECT count(*) FROM works WHERE id=900"), 1);
+            assert_eq!(f.num("SELECT count(*) FROM works w JOIN editions e ON w.id=e.work_id WHERE e.name='keep'"),1);
+            assert_eq!(
+                f.strings("SELECT name FROM series ORDER BY name"),
+                ["manual", "unrelated"]
+            );
+            assert_eq!(
+                f.num("SELECT page_count FROM editions WHERE name='fixed'"),
+                1
+            );
+            assert_eq!(
+                f.num("SELECT count(*) FROM editions WHERE name='fixed' AND fp IS NOT NULL"),
+                1
+            );
+            assert_eq!(
+                fs::read(f.root.join("books/inner/fixed.cbz")).unwrap(),
+                data
+            );
+        }
+    }
+}
+
+#[test]
+fn unchanged_directory_only_opens_historical_zero_page_archives() {
+    let f = Fixture::new();
+    let normal = scan_support::archive(&[(b"a.jpg", b"ok")], false);
+    f.write("zero.zip", &normal);
+    f.write("untouched.zip", &normal);
+    f.write("historical.zip", &normal);
+    f.write(".hidden.zip", &scan_support::archive(&[], false));
+    f.run(Full);
+    f.sql(
+        "UPDATE editions SET page_count=0 WHERE name='zero';
+           UPDATE editions SET rel_path='.hidden.zip', name='hidden', page_count=0
+           WHERE name='historical'",
+    );
+    let time = fs::metadata(&f.root).unwrap().modified().unwrap();
+    f.write("zero.zip", &scan_support::archive(&[], false));
+    f.write("untouched.zip", b"would fail if opened");
+    assert_eq!(fs::metadata(&f.root).unwrap().modified().unwrap(), time);
+    for _ in 0..2 {
+        let result = f.run(Incremental);
+        assert_eq!(result.files_listed, 0);
+        assert_eq!(result.stats.issues, 0);
+        assert_eq!(
+            f.strings("SELECT name FROM editions ORDER BY name"),
+            ["hidden", "untouched"]
+        );
+        assert_eq!(f.num("SELECT count(*) FROM works"), 2);
+    }
+}
+
+#[test]
+fn folder_series_stays_when_membership_moves_during_scan() {
+    let f = Fixture::new();
+    for dir in ["left/shared/1", "left/shared/2"] {
+        f.write(&format!("{dir}/1.jpg"), b"img");
+    }
+    f.run(Full);
+    f.sql("UPDATE series SET created_at=123 WHERE name='shared'");
+    let original_id = f.num("SELECT id FROM series WHERE name='shared'");
+    fs::create_dir_all(f.root.join("left/shared/notes")).unwrap();
+    for dir in ["right/shared/1", "right/shared/2"] {
+        f.write(&format!("{dir}/1.jpg"), b"img");
+    }
+    f.run(Full);
+    assert_eq!(
+        f.num("SELECT id FROM series WHERE name='shared'"),
+        original_id
+    );
+    assert_eq!(
+        f.num("SELECT created_at FROM series WHERE name='shared'"),
+        123
+    );
+    assert_eq!(f.num("SELECT count(*) FROM work_series WHERE series_id=(SELECT id FROM series WHERE name='shared')"), 2);
+}
+
+#[test]
+fn nested_single_work_folder_does_not_create_empty_series() {
+    use benzi_core::db::repo::tags;
+
+    let f = Fixture::new();
+    // 场景 A：父目录无图，仅含单个数字命名的子作品目录。
+    f.write("nested_single/01/001.jpg", b"img");
+    // 场景 B：父目录有图，仅含一个无图子目录（有效作品数仍为 1）。
+    f.write("parent_with_empty_sub/001.jpg", b"img");
+    fs::create_dir_all(f.root.join("parent_with_empty_sub/notes")).unwrap();
+    // 本轮没有影响这两个系列，不能跨范围清理。
+    f.sql(
+        "INSERT INTO series(id,name,name_norm,search_key,source,created_at)
+         VALUES(10,'auto_empty','auto_empty','auto_empty','folder',0),
+               (11,'manual_empty','manual_empty','manual_empty','manual',0);",
+    );
+    let summary = f.run(Full);
+    assert_eq!(summary.status, ScanOutcome::Ok);
+    assert_eq!(
+        f.strings("SELECT rel_path FROM editions ORDER BY rel_path"),
+        ["nested_single/01", "parent_with_empty_sub"]
+    );
+    assert_eq!(
+        f.strings("SELECT rel_path||'='||kind FROM dirs WHERE rel_path IN ('nested_single','parent_with_empty_sub') ORDER BY rel_path"),
+        ["nested_single=category", "parent_with_empty_sub=multivolume"]
+    );
+    assert_eq!(f.num("SELECT count(*) FROM work_series"), 0);
+    assert_eq!(
+        f.strings("SELECT name FROM series ORDER BY name"),
+        ["auto_empty", "manual_empty"]
+    );
+    // 即使库里仍残留一条 source='folder' 且 0 本的脏系列，list_series 也不应返回它。
+    f.sql(
+        "INSERT INTO series(id,name,name_norm,search_key,source,created_at)
+         VALUES(12,'legacy_zero','legacy_zero','legacy_zero','folder',0);",
+    );
+    let visible: Vec<String> =
+        f.db.read(|c| tags::list_series(c, None, 20))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+    assert_eq!(visible, ["manual_empty"]);
+}
+
 #[test]
 #[ignore = "显式检查环境变量指定的只读资料库"]
 fn configured_library_stays_read_only() {

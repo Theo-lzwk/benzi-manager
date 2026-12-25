@@ -140,6 +140,7 @@ pub fn mark(
     name: &str,
     content_hash: &str,
 ) -> Result<Vec<u32>, DbError> {
+    let before = pages(tx, id)?;
     let signature = remember(tx, hash, group(tx, id)?, Some(id), Some(page))?;
     tx.execute(
         "DELETE FROM page_marks WHERE edition_id=?1 AND page_index=?2",
@@ -150,11 +151,12 @@ pub fn mark(
         params![id, page, now_ms(), signature, name, content_hash],
     )?;
     tx.execute("UPDATE editions SET ad_rev=NULL WHERE id=?1", [id])?;
-    pages(tx, id)
+    refresh_cover(tx, id, &before)
 }
 
 /// 取消人工决定，或永久否决此页的自动判断。
 pub fn unmark(tx: &Transaction, id: EditionId, page: u32) -> Result<Vec<u32>, DbError> {
+    let before = pages(tx, id)?;
     tx.execute("INSERT OR IGNORE INTO page_marks SELECT edition_id,page_index,'not_ad','manual',?3,NULL,NULL,page_name,page_hash FROM page_marks
     WHERE edition_id=?1 AND page_index=?2 AND kind='ad' AND source='auto'",params![id,page,now_ms()])?;
     tx.execute(
@@ -162,7 +164,7 @@ pub fn unmark(tx: &Transaction, id: EditionId, page: u32) -> Result<Vec<u32>, Db
         params![id, page],
     )?;
     tx.execute("UPDATE editions SET ad_rev=NULL WHERE id=?1", [id])?;
-    pages(tx, id)
+    refresh_cover(tx, id, &before)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -589,6 +591,7 @@ pub fn check(
         {
             return pages(tx, id);
         }
+        let before = pages(tx, id)?;
         for p in rules.manual.keys().filter(|p| !manual.contains_key(p)) {
             tx.execute(
                 "DELETE FROM page_marks WHERE edition_id=?1 AND page_index=?2 AND source='manual'",
@@ -621,7 +624,7 @@ pub fn check(
                 (failure.is_none() && manual == rules.manual).then_some(checked)
             ],
         )?;
-        pages(tx, id)
+        refresh_cover(tx, id, &before)
     };
     if let Some(ctx) = ctx {
         let result = ctx.write_unless_cancelled(publish)?;
@@ -632,4 +635,39 @@ pub fn check(
     } else {
         Ok(db.write(publish)?)
     }
+}
+
+// 标记变化不改变文件指纹，显式刷新受影响的封面。
+fn refresh_cover(tx: &Transaction, id: EditionId, before: &[u32]) -> Result<Vec<u32>, DbError> {
+    let after = pages(tx, id)?;
+    if before == after {
+        return Ok(after);
+    }
+    let count = tx.query_row("SELECT page_count FROM editions WHERE id=?", [id], |r| {
+        r.get(0)
+    })?;
+    if crate::thumbs::first_content(before, count) != crate::thumbs::first_content(&after, count) {
+        enqueue_cover(tx, id)?;
+    }
+    Ok(after)
+}
+pub(crate) fn enqueue_cover(tx: &Transaction, id: EditionId) -> Result<(), DbError> {
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind='cover' AND state='queued'
+         AND target_kind='edition' AND target_id=?)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
+    let volume = tx.query_row(
+        "SELECT r.volume_id FROM editions e JOIN roots r ON r.id=e.root_id WHERE e.id=?",
+        [id],
+        |r| r.get(0),
+    )?;
+    // 当前任务可能已完成最后一次源校验，广告变动需要独立的后续任务。
+    let mut job = crate::thumbs::cover_job(id, volume, 2);
+    job.dedupe_key = None;
+    jobs::enqueue(tx, &job, now_ms())?;
+    Ok(())
 }

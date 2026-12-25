@@ -20,7 +20,7 @@ use std::{
 
 impl Service {
     pub(crate) fn roots_list(&self) -> Result<Vec<wire::RootDto>, wire::IpcError> {
-        let (roots, volumes, running, undecided) = self
+        let (roots, volumes, running, undecided, protected) = self
             .db
             .read(|conn| {
                 let view = conn.unchecked_transaction()?;
@@ -31,11 +31,14 @@ impl Service {
                 let running = stmt
                     .query_map([], |r| r.get(0))?
                     .collect::<rusqlite::Result<HashSet<RootId>>>()?;
+                let protected = view.prepare("SELECT id FROM roots JOIN settings ON key='index.restore.'||roots.id WHERE value='blocked'")?
+                        .query_map([], |r| r.get::<_, RootId>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
                 Ok((
                     roots::list(&view)?,
                     roots::list_volumes(&view)?,
                     running,
                     index_copy::undecided_copies(&view)?,
+                    protected,
                 ))
             })
             .map_err(database)?;
@@ -58,9 +61,10 @@ impl Service {
                     _ => wire::RootOfflineReason::VolumeOffline,
                 });
                 let scanning = running.contains(&root.id);
-                let pending = undecided
-                    .get(&root.id)
-                    .and_then(|summary| summary.or_else(|| path.and_then(load_index_copy_info)));
+                let pending = undecided.get(&root.id).and_then(|summary| {
+                    summary.or_else(|| path.and_then(|p| load_index_copy_info(p).ok().flatten()))
+                });
+                let blocked = protected.contains(&root.id);
                 let mut dto = root_dto(
                     root,
                     volume.info.last_mount.as_deref(),
@@ -68,6 +72,7 @@ impl Service {
                     reason,
                     scanning,
                 )?;
+                dto.index_copy_protected = blocked.then_some(true);
                 dto.pending_index_copy = pending.map(index_copy_dto);
                 Ok(dto)
             })
@@ -141,7 +146,9 @@ impl Service {
         let last_mount = path_string(&mount)?;
         let stored_mount = last_mount.clone();
         let serial = info.serial;
-        let index_copy = load_index_copy_info(&path);
+        let result = load_index_copy_info(&path);
+        let blocked = result.is_err();
+        let index_copy = result.ok().flatten();
         let root = self.write_root_change(&mut manifest, move |tx| {
             let now = now_ms();
             let volume_id = roots::upsert_volume(
@@ -169,6 +176,8 @@ impl Service {
             )?;
             if let Some(summary) = index_copy {
                 index_copy::hold_registration(tx, id, summary)?;
+            } else if blocked {
+                index_copy::protect(tx, id)?;
             }
             repo_jobs::enqueue(
                 tx,
@@ -188,6 +197,7 @@ impl Service {
         self.refresh_volume_status();
         self.wake();
         let mut dto = root_dto(root, Some(&last_mount), Some(&path), None, false)?;
+        dto.index_copy_protected = blocked.then_some(true);
         dto.index_copy = index_copy.map(index_copy_dto);
         Ok(dto)
     }
@@ -277,7 +287,7 @@ impl Service {
                     params![root, now_ms()],
                 )?;
                 tx.execute(
-                    "DELETE FROM settings WHERE key='index.pending.'||?1",
+                    "DELETE FROM settings WHERE key IN ('index.pending.'||?1,'index.restore.'||?1)",
                     [root],
                 )?;
                 let has_favorites: bool = tx.query_row(
@@ -440,24 +450,25 @@ fn root_dto(
         missing_count: root.missing_count as u64,
         last_full_scan_at: root.last_full_scan_at,
         last_check_at: root.last_check_at,
+        index_copy_protected: None,
         index_copy_at: Some(path.and_then(index_copy::modified_at)),
         scanning,
     })
 }
 
-fn load_index_copy_info(path: &Path) -> Option<CopySummary> {
+fn load_index_copy_info(path: &Path) -> std::io::Result<Option<CopySummary>> {
     match index_copy::load(path) {
-        Ok(copy) => copy.map(|copy| {
+        Ok(copy) => Ok(copy.map(|copy| {
             let (works, editions) = copy.counts();
             CopySummary {
                 written_at: copy.written_at,
                 works: works as u32,
                 editions: editions as u32,
             }
-        }),
+        })),
         Err(error) => {
-            log::warn!("忽略无法解析的索引副本 kind={:?}", error.kind());
-            None
+            log::warn!("无法解析索引副本，已保留原件 kind={:?}", error.kind());
+            Err(error)
         }
     }
 }

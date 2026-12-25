@@ -28,7 +28,7 @@ fn stats_overview_counts_healthy_editions_and_groups_in_local_time() {
              INSERT INTO works(id,title,title_norm,rating,created_at,updated_at) VALUES
                (1,'First','first',9,unixepoch('2026-11-30 23:30:00')*1000,0),
                (2,'Second','second',NULL,unixepoch('2026-12-01 04:00:00')*1000,0),
-               (3,'Third','third',0,unixepoch('2023-12-31 12:00:00')*1000,0),
+               (3,'Third','third',1,unixepoch('2023-12-31 12:00:00')*1000,0),
                (4,'Fourth','fourth',9,unixepoch('2024-01-01 12:00:00')*1000,0);
              INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
                                   page_count,status,added_at,updated_at,seen_scan_id) VALUES
@@ -77,9 +77,9 @@ fn stats_overview_counts_healthy_editions_and_groups_in_local_time() {
     assert_eq!(
         utc.ratings
             .iter()
-            .map(|row| (row.half_points, row.works))
+            .map(|row| (row.score, row.works))
             .collect::<Vec<_>>(),
-        [(None, 1), (Some(0), 1), (Some(9), 2)]
+        [(None, 1), (Some(1), 1), (Some(9), 2)]
     );
     assert_eq!(utc.tags.len(), 2);
     let author = &utc.tags[0];

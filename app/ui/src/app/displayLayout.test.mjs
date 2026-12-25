@@ -11,10 +11,10 @@ const viewerStyles = loadCss(
 
 test("开关仅移动滑块，减少动态效果时关闭过渡", () => {
   expect(styles).toMatch(
-    /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*transform: translateX\(16px\)/,
+    /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*transform: translateX\(14px\)/,
   );
   expect(styles).toMatch(
-    /\.settings-switch-track \{[^}]*width: 40px;[^}]*padding: 2px 3px/,
+    /\.settings-switch-track \{[^}]*width: 34px;[^}]*height: 14px/,
   );
   expect(styles).toMatch(
     /\.settings-switch:hover:enabled \{\s*background: transparent/,
@@ -48,15 +48,13 @@ test("深浅主题的单选、复选与开关共用强调色，开启时圆钮�
           accent,
         );
       }
-      expect(
-        getComputedStyle(group.querySelector("span")).backgroundColor,
-      ).toBe(accent);
+      expect(styles).toContain("var(--accent) 48%");
     }
     expect(styles).toMatch(
-      /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*background: #fff/,
+      /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*background: var\(--accent\)/,
     );
     expect(styles).toMatch(
-      /\.settings-switch-track::before \{[^}]*background: var\(--text-dim\)/,
+      /\.settings-switch-track::before \{[^}]*background: #fff/,
     );
   } finally {
     delete document.documentElement.dataset.theme;
@@ -72,7 +70,7 @@ test("完整标题的封面墙和列表分别限制为六行和三行", () => {
   // happy-dom 不返回厂商前缀属性，直接核对限定完整标题模式的规则。
   expect(styles).toMatch(/\.tile-title \{[^}]*-webkit-line-clamp: 2/);
   expect(styles).toMatch(
-    /\[data-full-titles="true"\] \.tile-title \{[^}]*-webkit-line-clamp: 6/,
+    /\[data-full-titles="true"\]\s+\.tile-title \{[^}]*-webkit-line-clamp: 6/,
   );
   expect(styles).toMatch(
     /\[data-full-titles="true"\] \.row-title \{[^}]*-webkit-line-clamp: 3/,
@@ -82,7 +80,20 @@ test("完整标题的封面墙和列表分别限制为六行和三行", () => {
 test("主页的进度样式不覆盖卡片标题，注音标题共用资料库行距", () => {
   expect(styles).not.toMatch(/\.recent-grid\s+p\s*\{/);
   expect(styles).toMatch(/\.recent-grid \.recent-progress\s*\{/);
-  expect(styles).toContain(":is(.library-page, .home-page) .tile-title {");
+  expect(styles).toContain(
+    ":is(.library-page, .home-page, .series-page) .tile-title {",
+  );
+});
+
+test("虚拟网格的测量子项保持自然高度，内容容器撑满父行", () => {
+  const contentRule = styles.match(/\.tile-content\s*\{[^}]*\}/g)?.join("\n");
+  expect(contentRule).toContain("flex: 1");
+  expect(contentRule).toContain("min-height: 0");
+  expect(contentRule).not.toMatch(/(?:min-)?height:\s*100%/);
+  expect(styles).toMatch(
+    /\.cover-tile \.cover-image,\s*\.tile-title,\s*\.tile-meta\s*\{[^}]*flex-shrink:\s*0/,
+  );
+  expect(styles).toMatch(/\.tile-meta\s*\{[^}]*margin-top:\s*auto/);
 });
 
 test("重复作品列表与对比栏固定封面尺寸，图片按容器裁剪", () => {

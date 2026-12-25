@@ -22,7 +22,7 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("volumes", "id:INTEGER serial:INTEGER guid_path:TEXT label:TEXT fs_name:TEXT bus_type:TEXT seek_penalty:INTEGER last_mount:TEXT last_seen_at:INTEGER"),
     ("roots", "id:INTEGER volume_id:INTEGER rel_path:TEXT display_name:TEXT enabled:INTEGER added_at:INTEGER last_full_scan_at:INTEGER last_check_at:INTEGER"),
     ("dirs", "id:INTEGER root_id:INTEGER parent_id:INTEGER rel_path:TEXT mtime_ns:INTEGER kind:TEXT image_count:INTEGER subdir_count:INTEGER seen_scan_id:INTEGER"),
-    ("works", "id:INTEGER kind:TEXT title:TEXT title_norm:TEXT rating:INTEGER rating_source:TEXT acquired_at:INTEGER created_at:INTEGER updated_at:INTEGER search_key:TEXT notes:TEXT notes_updated_at:INTEGER"),
+    ("works", "id:INTEGER kind:TEXT title:TEXT title_norm:TEXT rating_source:TEXT acquired_at:INTEGER created_at:INTEGER updated_at:INTEGER search_key:TEXT notes:TEXT notes_updated_at:INTEGER rating:INTEGER"),
     ("editions", "id:INTEGER work_id:INTEGER root_id:INTEGER dir_id:INTEGER rel_path:TEXT name:TEXT format:TEXT size_bytes:INTEGER mtime_ns:INTEGER page_count:INTEGER fp:BLOB fp_algo:INTEGER fp_at:INTEGER status:TEXT missing_since:INTEGER error_code:TEXT added_at:INTEGER updated_at:INTEGER seen_scan_id:INTEGER ad_rev:TEXT"),
     ("progress", "edition_id:INTEGER page:INTEGER page_count:INTEGER updated_at:INTEGER"),
     ("reading_sessions", "id:INTEGER edition_id:INTEGER started_at:INTEGER ended_at:INTEGER start_page:INTEGER end_page:INTEGER max_page:INTEGER page_count:INTEGER pages_turned:INTEGER"),
@@ -34,10 +34,10 @@ const LIBRARY_TABLES: &[(&str, &str)] = &[
     ("online_tag_prefs", "namespace:TEXT raw:TEXT pref:TEXT"),
     ("online_tags", "namespace:TEXT raw:TEXT alias_id:INTEGER encounters:INTEGER"),
     ("duplicate_ignores", "kind:TEXT key:TEXT members:TEXT created_at:INTEGER"),
-    ("remote_sessions", "id:INTEGER token_hash:BLOB device_name:TEXT user_agent:TEXT created_at:INTEGER last_seen_at:INTEGER expires_at:INTEGER device_id:TEXT"),
+    ("remote_sessions", "id:INTEGER token_hash:BLOB device_name:TEXT user_agent:TEXT created_at:INTEGER last_seen_at:INTEGER expires_at:INTEGER device_id:TEXT role:TEXT user_id:INTEGER"),
     ("page_favorites", "id:INTEGER work_id:INTEGER edition_id:INTEGER page_name:TEXT page_index:INTEGER created_at:INTEGER"),
     ("tag_aliases", "id:INTEGER pattern:TEXT pattern_norm:TEXT namespace:TEXT name:TEXT created_at:INTEGER updated_at:INTEGER"),
-    ("series", "id:INTEGER name:TEXT name_norm:TEXT source:TEXT created_at:INTEGER search_key:TEXT"),
+    ("series", "id:INTEGER name:TEXT name_norm:TEXT source:TEXT created_at:INTEGER search_key:TEXT cover_edition_id:INTEGER"),
     ("work_series", "work_id:INTEGER series_id:INTEGER ordinal:REAL source:TEXT"),
     ("folder_rules", "id:INTEGER root_id:INTEGER rel_path:TEXT meaning:TEXT value:TEXT source:TEXT updated_at:INTEGER"),
     ("jobs", "id:INTEGER kind:TEXT priority:INTEGER state:TEXT resource:TEXT target_kind:TEXT target_id:INTEGER dedupe_key:TEXT payload:TEXT checkpoint:TEXT attempts:INTEGER max_attempts:INTEGER not_before:INTEGER last_error:TEXT created_at:INTEGER updated_at:INTEGER started_at:INTEGER finished_at:INTEGER"),
@@ -400,7 +400,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 18);
+        assert_eq!(integer_pragma(conn, "user_version"), 21);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
@@ -487,7 +487,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 18);
+        assert_eq!(integer_pragma(conn, "user_version"), 21);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -586,7 +586,7 @@ fn tag_suggestions_migration_leaves_v3_library_empty() {
     drop(conn);
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 18);
+        assert_eq!(integer_pragma(conn, "user_version"), 21);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(
             conn.query_row("SELECT id FROM works", [], |row| row.get::<_, i64>(0))?,
@@ -622,7 +622,7 @@ fn tag_aliases_migration_leaves_v4_library_empty() {
 
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 18);
+        assert_eq!(integer_pragma(conn, "user_version"), 21);
         assert!(benzi_core::db::repo::tag_aliases::list(conn)?.is_empty());
         Ok(())
     })
@@ -657,18 +657,18 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
     assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
     assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 18);
+        assert_eq!(integer_pragma(conn, "user_version"), 21);
         for &(table, _) in LIBRARY_TABLES {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
             match table {
-                "smart_collections" | "ad_signatures" | "page_marks" | "gloss_cache"
-                | "work_online_refs" | "online_tags" | "online_tag_prefs" | "duplicate_ignores"
-                | "remote_sessions" | "page_favorites" | "reading_sessions" | "tag_suggestions"
-                | "tag_aliases" => {
+                "smart_collections" => assert_eq!(count(conn)?, 3),
+                "ad_signatures" | "page_marks" | "gloss_cache" | "work_online_refs"
+                | "online_tags" | "online_tag_prefs" | "duplicate_ignores" | "remote_sessions"
+                | "page_favorites" | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 16),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 19),
                 _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
             }
         }
@@ -848,7 +848,7 @@ fn page_identity_upgrade_keeps_unverified_marks() -> Result<(), Box<dyn std::err
          INSERT INTO page_marks VALUES(1,2,'ad','manual',7,NULL,NULL);",
     )?;
     apply_library(&mut conn, dir.path(), library_migrations())?;
-    assert_eq!(integer_pragma(&conn, "user_version"), 18);
+    assert_eq!(integer_pragma(&conn, "user_version"), 21);
     assert!(conn.query_row(
         "SELECT page_name IS NULL AND page_hash IS NULL FROM page_marks
         WHERE edition_id=1 AND page_index=2 AND kind='ad' AND source='manual' AND created_at=7",
@@ -984,7 +984,7 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 18);
+    assert_eq!(integer_pragma(&conn, "user_version"), 21);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 
@@ -1085,7 +1085,7 @@ fn migrate_work_notes_from_v15_twice() {
     .unwrap();
     for _ in 0..2 {
         apply_library(&mut db, dir.path(), library_migrations()).unwrap();
-        assert_eq!(integer_pragma(&db, "user_version"), 18);
+        assert_eq!(integer_pragma(&db, "user_version"), 21);
         assert!(db.query_row("SELECT title='合成' AND notes IS NULL AND notes_updated_at IS NULL FROM works WHERE id=1", [], |r| r.get::<_,bool>(0)).unwrap());
     }
 }
@@ -1102,14 +1102,122 @@ fn migrate_remote_device_id_from_v17_twice_preserves_sessions() {
     .unwrap();
     for _ in 0..2 {
         apply_library(&mut db, dir.path(), library_migrations()).unwrap();
-        assert_eq!(integer_pragma(&db, "user_version"), 18);
+        assert_eq!(integer_pragma(&db, "user_version"), 21);
         assert!(db
             .query_row(
-                "SELECT device_id IS NULL AND token_hash=zeroblob(32) AND device_name='phone'
+                "SELECT role='admin' AND user_id=1 AND device_id IS NULL AND token_hash=zeroblob(32) AND device_name='phone'
              AND created_at=1 AND last_seen_at=2 AND expires_at=3 FROM remote_sessions WHERE id=1",
                 [],
                 |row| row.get::<_, bool>(0),
             )
             .unwrap());
     }
+}
+
+#[test]
+fn series_cover_and_presets_once() {
+    let dir = tempdir().unwrap();
+    let mut db = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(&mut db, dir.path(), &library_migrations()[..19]).unwrap();
+    db.execute(
+        "INSERT INTO smart_collections VALUES(1,'3星喜欢','{}',0,0,0)",
+        [],
+    )
+    .unwrap();
+    apply_library(&mut db, dir.path(), library_migrations()).unwrap();
+    assert_eq!(integer_pragma(&db, "user_version"), 21);
+    assert!(db.query_row("SELECT count(*)=3 AND sum(json_extract(query,'$.ratingMin') IS NULL)=1 AND sum(json_extract(query,'$.ratingMin') IN (8,10))=2 FROM smart_collections",[],|r|r.get::<_,bool>(0)).unwrap());
+    let positions = db
+        .prepare("SELECT position FROM smart_collections ORDER BY position")
+        .unwrap()
+        .query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(positions, [0, 1, 2]);
+    db.execute("DELETE FROM smart_collections", []).unwrap();
+    apply_library(&mut db, dir.path(), library_migrations()).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM smart_collections", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn integer_ratings_backup_and_restart() {
+    let dir = tempdir().unwrap();
+    let mut db = Connection::open(dir.path().join("library.db")).unwrap();
+    apply_library(&mut db, dir.path(), &library_migrations()[..20]).unwrap();
+    for score in [
+        None,
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(17),
+        Some(19),
+        Some(20),
+    ] {
+        db.execute("INSERT INTO works(title,title_norm,rating,rating_source,created_at,updated_at) VALUES('test','test',?1,'manual',1,1)", [score]).unwrap();
+    }
+    db.execute(
+        "INSERT INTO settings VALUES('folders.heart_ratings','[1,17,20]',0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        r#"INSERT INTO smart_collections(name,query,position,created_at,updated_at)
+           VALUES('half','{"version":1,"ratingMin":7.5,"ratingMax":8.5,"unrated":false}',99,0,0)"#,
+        [],
+    )
+    .unwrap();
+    let scores = |conn: &Connection| {
+        conn.query_row(
+            "SELECT group_concat(coalesce(rating,'-'),',' ORDER BY id) FROM works",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let backups = dir.path().join("backups");
+    fs::write(&backups, b"blocked").unwrap();
+    assert!(apply_library(&mut db, dir.path(), library_migrations()).is_err());
+    assert_eq!(integer_pragma(&db, "user_version"), 20);
+    assert_eq!(scores(&db), "-,0,1,2,17,19,20");
+    fs::remove_file(backups).unwrap();
+    for _ in 0..2 {
+        db = Connection::open(dir.path().join("library.db")).unwrap();
+        apply_library(&mut db, dir.path(), library_migrations()).unwrap();
+        assert_eq!(scores(&db), "-,-,1,1,9,10,10");
+        assert_eq!(db.query_row("SELECT json_extract(query,'$.ratingMax') FROM smart_collections WHERE name='3星喜欢'",[],|r|r.get::<_, i64>(0)).unwrap(),8);
+        assert!(db.query_row("SELECT json_extract(query,'$.ratingMin')=8 AND json_extract(query,'$.ratingMax')=9 AND json_extract(query,'$.unrated')=0 FROM smart_collections WHERE name='half'", [], |r|r.get::<_,bool>(0)).unwrap());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM works WHERE (rating IS NULL AND rating_source IS NULL) OR (rating IS NOT NULL AND rating_source='manual')",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
+            7
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT value FROM settings WHERE key='folders.heart_ratings'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "[1,9,10]"
+        );
+        for bad in [0.0, 1.5, 11.0] {
+            assert!(db.execute("UPDATE works SET rating=?1", [bad]).is_err());
+        }
+    }
+    let files = backup_files(dir.path());
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        scores(&Connection::open(&files[0]).unwrap()),
+        "-,0,1,2,17,19,20"
+    );
 }

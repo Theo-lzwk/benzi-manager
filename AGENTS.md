@@ -11,9 +11,11 @@
 - Codex 程序员不修改 review/specs/ 和 review/tasks/（有疑问写进交付说明）；只改任务书允许修改的路径；不修改 review/tools/；只在本地提交，不推送、不合并 main、不打标签。
 - 路径从环境变量 BENZI_LIBRARY / BENZI_DATA_DIR 读取，不写死。
 
-## 总工程师试用交付约定
-- Release 试用构建直接覆盖 `app/target/release/benzi-manager.exe`，不新建子目录。
+## 总工程师试用交付与磁盘治理约定（S001 D1.20）
+- Release 试用构建必须带 `--features custom-protocol`（`cargo build --release -p benzi-manager --features custom-protocol`），直接覆盖 `app/target/release/benzi-manager.exe`，不新建子目录。
+- 涉及桌面端页面改版的任务书须核实目标源码是否在 `app/ui/src/features/**`，严禁漏放行目录导致绕道打补丁；桌面端与移动端 UI 改版交付前均须完成实机/截屏视觉自检。
 - 试用确认与反馈单统一使用 Markdown（`.md`）格式，直接放到 `本子管理器/反馈/`。
+- 磁盘治理红线：保留 `data/library.db*`、`data/thumbs.db*`、`data/backups/`、`app/target/release`、共享缓存（`pnpm-store`/`crates-mirror`）及最近 10 次 `data/codex-runs/` 供开发排错；禁止遗留 `cargo-home/<TASK>`、`cargo-review-*-target` 或 `data/` 下一次性测试沙箱；阶段合线/发版前巡检 `app/target/debug` 超 `15 GB` 即清理。
 
 ## 常用命令（在 app/ 目录执行；按 S001 D1.15 按改动范围执行，发版前在 main 跑全量）
 - 纯前端改动（未改 Rust 时跳过 cargo）：

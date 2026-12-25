@@ -1,6 +1,7 @@
 import {
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
@@ -24,8 +25,9 @@ import {
   type WorkId,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
-import { useUiPref } from "../../state/uiPrefs";
+import { useCardPreference } from "../../components/CardPreferences";
 import { useResource } from "../../state/useResource";
+import { bindScrollMemory, usePageMemory } from "../../state/pageMemory";
 import { historyGroups, readingDuration, readingTime } from "./historyDates";
 
 const limit = 50;
@@ -40,6 +42,11 @@ type Actions = {
 export function HistoryPage(actions: Actions) {
   const initial = useResource(firstPage);
   const scroll = useRef<HTMLElement>(null);
+  const memory = usePageMemory();
+  useLayoutEffect(() => {
+    if (memory && scroll.current)
+      return bindScrollMemory(memory, scroll.current);
+  }, [memory]);
   return (
     <section className="history-page" aria-label="阅读历史" ref={scroll}>
       {initial.value ? (
@@ -206,6 +213,7 @@ function Timeline({
                   <li
                     key={entry.sessionId}
                     className="history-row"
+                    data-scroll-anchor={entry.sessionId}
                     data-unavailable={!canRead}
                     onKeyDown={(event) => {
                       if (event.key !== "Delete" || event.repeat) return;
@@ -224,7 +232,7 @@ function Timeline({
                       });
                     }}
                   >
-                    <time dateTime={new Date(entry.startedAt).toISOString()}>
+                    <time dateTime={new Date(entry.endedAt).toISOString()}>
                       {readingTime(entry)}
                     </time>
                     <div className="history-entry-text">
@@ -242,6 +250,9 @@ function Timeline({
                         <strong>{entry.title}</strong>
                       </button>
                       <div className="history-meta">
+                        <span>
+                          第 {entry.endPage + 1} / {entry.pageCount} 页
+                        </span>
                         <span id={`history-session-${entry.sessionId}`}>
                           阅读
                           {readingDuration(entry).replace(/^([0-9])/u, " $1")}
@@ -323,7 +334,7 @@ function HistoryCover({
   entry: HistoryEntry;
   preview?: PreviewCover;
 }) {
-  const [fit] = useUiPref("coverFit");
+  const fit = useCardPreference("coverFit");
   const rev = entry.coverRev;
   return (
     <span className={`history-cover cover-fit-${fit}`} aria-hidden="true">

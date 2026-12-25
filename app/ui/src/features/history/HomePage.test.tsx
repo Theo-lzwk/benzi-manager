@@ -12,7 +12,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { writeUiPref } from "../../state/uiPrefs";
 import { App } from "../../App";
 import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
-import type { HistoryPage, WorkDetail } from "../../ipc";
+import { commands, type HistoryPage, type WorkDetail } from "../../ipc";
 
 afterEach(() => {
   cleanup();
@@ -92,6 +92,7 @@ test("启动在主页，最近看过去重后倒序且限两行，查看全部�
     screen.getByText("读到 7 / 17 页 · 刚刚").matches(".recent-progress"),
   ).toBe(true);
   expect(cards[0].querySelector(".tile-title")).toBeTruthy();
+  expect(cards[0].querySelector(".tile-meta .quick-trigger")).toBeTruthy();
   expect(cards[0].querySelector(".recent-progress")).toBeNull();
   fireEvent.click(screen.getByText("查看全部 ›"));
   expect(await screen.findByRole("heading", { name: "阅读历史" })).toBeTruthy();
@@ -264,13 +265,91 @@ test("侧栏收起时保留可访问名称，切换状态写入偏好", async ()
   expect(localStorage.getItem("benzi.ui.sidebar.collapsed")).toBe("true");
   const sidebar = document.querySelector(".sidebar")!;
   expect(
-    sidebar.querySelector("[aria-expanded]:not(.remote-trigger)"),
+    sidebar.querySelector(
+      "[aria-expanded]:not(.remote-trigger):not(.status-trigger)",
+    ),
   ).toBeNull();
   for (const item of sidebar.querySelectorAll("button")) {
     expect(item.getAttribute("aria-label")).toBeTruthy();
-    expect(item.title).toBe(item.getAttribute("aria-label"));
+    if (item.classList.contains("status-trigger")) {
+      expect(item.title).toBeTruthy();
+    } else {
+      expect(item.title).toBe(item.getAttribute("aria-label"));
+    }
   }
   fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
   expect(localStorage.getItem("benzi.ui.sidebar.collapsed")).toBe("false");
   expect(screen.getByRole("button", { name: "文件夹" })).toBeTruthy();
+});
+
+test("最近看过的旧评分请求完成时不关闭新卡片评分浮层", async () => {
+  mount();
+  let finish = () => {};
+  const pending = new Promise<null>((resolve) => {
+    finish = () => resolve(null);
+  });
+  const save = vi.spyOn(commands, "workSetRating").mockReturnValue(pending);
+  const first = await screen.findByRole("button", { name: title });
+  const second = await screen.findByRole("button", {
+    name: "サンプル作品 00002",
+  });
+  fireEvent.click(within(first).getByRole("button", { name: "快捷评分" }));
+  fireEvent.click(screen.getByRole("button", { name: "清除评分" }));
+  expect(save).toHaveBeenCalledWith({ workId: 1, rating: null });
+  fireEvent.click(within(second).getByRole("button", { name: "快捷评分" }));
+  expect(
+    within(second)
+      .getByRole("button", { name: "快捷评分" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  await act(async () => finish());
+  expect(screen.getByRole("group", { name: "快捷评分" })).toBeTruthy();
+});
+test("首页与资料库共用显示设置，Ctrl 滚轮分档且最近看过最多两行", async () => {
+  mount();
+  await screen.findByRole("button", { name: title });
+  const home = screen.getByRole("region", { name: "主页" });
+  fireEvent.click(within(home).getByRole("button", { name: "更多" }));
+  const menu = within(screen.getByRole("dialog", { name: "更多" }));
+  expect(menu.getByRole("switch", { name: "片假名终结者" })).toBeTruthy();
+  fireEvent.click(menu.getByRole("switch", { name: /净化标题/ }));
+  fireEvent.click(menu.getByLabelText("完整显示"));
+  fireEvent.click(menu.getByLabelText("中（约 3×6）"));
+  await waitFor(() =>
+    expect(home.querySelectorAll(".cover-tile")).toHaveLength(12),
+  );
+  const wheel = (ctrlKey: boolean, deltaY: number) => {
+    const event = new WheelEvent("wheel", {
+      deltaY,
+      cancelable: true,
+      bubbles: true,
+    });
+    // happy-dom 的 WheelEvent 构造函数忽略 ctrlKey。
+    Object.defineProperty(event, "ctrlKey", { value: ctrlKey });
+    return fireEvent(home.closest(".home-scroll")!, event);
+  };
+  expect(wheel(false, -100)).toBe(true);
+  expect(wheel(true, 100)).toBe(false);
+  expect(menu.getByLabelText<HTMLInputElement>("小（约 4×8）").checked).toBe(
+    true,
+  );
+  expect(wheel(true, 100)).toBe(false);
+  expect(wheel(true, -100)).toBe(false);
+  expect(menu.getByLabelText<HTMLInputElement>("中（约 3×6）").checked).toBe(
+    true,
+  );
+  expect(wheel(true, -100)).toBe(false);
+  expect(wheel(true, -100)).toBe(false);
+  await waitFor(() =>
+    expect(home.querySelectorAll(".cover-tile")).toHaveLength(10),
+  );
+  expect(home.querySelector(".cover-fit-contain")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  fireEvent.click(await screen.findByRole("button", { name: "更多" }));
+  expect(screen.getByLabelText<HTMLInputElement>("大（约 2×5）").checked).toBe(
+    true,
+  );
+  expect(screen.getByLabelText<HTMLInputElement>("完整显示").checked).toBe(
+    true,
+  );
 });

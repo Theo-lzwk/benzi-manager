@@ -1,8 +1,4 @@
 <resources>
-    <color name="background_dark">#14161D</color>
-    <color name="background_light">#F5F7FA</color>
-    <color name="window_background">@color/background_light</color>
-    <color name="app_accent">#3878A8</color>
     <bool name="light_system_bars">true</bool>
     <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>

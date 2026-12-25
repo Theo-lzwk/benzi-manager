@@ -125,7 +125,7 @@ export type HistoryCursor = { endedAt: number, id: number, };
 
 export type HistoryDeleteArgs = { sessionIds: number[], };
 
-export type HistoryEntry = { sessionId: number, editionId: EditionId, workId: WorkId, title: string, coverRev: string | null, startedAt: number, endedAt: number, startPage: number, endPage: number, maxPage: number, pageCount: number, pagesTurned: number, available: boolean, unavailable?: HistoryUnavailable | null, };
+export type HistoryEntry = { sessionId: number, sessionCount?: number, editionId: EditionId, workId: WorkId, title: string, coverRev: string | null, startedAt: number, endedAt: number, startPage: number, endPage: number, maxPage: number, pageCount: number, pagesTurned: number, available: boolean, unavailable?: HistoryUnavailable | null, };
 
 export type HistoryPage = { entries: Array<HistoryEntry>, next: HistoryCursor | null, };
 
@@ -215,6 +215,8 @@ export type PluginsSetConfigArgs = { sources: Array<PluginToggleDto>, timeoutSec
 
 export type PluginsStateDto = { onlineEnabled: boolean, timeoutSecs: number, proxyUrl: string | null, plugins: Array<PluginSourceDto>, };
 
+export type PreviewCover = { editionId: EditionId, coverRev: string | null, };
+
 export type ProgressArgs = { editionId: EditionId, page: number, };
 
 export type PruneMissingArgs = { rootId: RootId | null, };
@@ -233,19 +235,25 @@ export type RemoteAddressKind = "lan" | "tailscale" | "external" | "loopback" | 
 
 export type RemoteBindMode = "lan" | "loopback";
 
-export type RemotePairingArgs = { baseUrl: string, forceRefresh?: boolean, };
+export type RemotePairingArgs = { role?: RemoteRole, baseUrl: string, forceRefresh?: boolean, };
 
 export type RemotePairingDto = { pairUrl: string, expiresAt: number, ttlSecs: number, qr: QrMatrixDto, };
 
-export type RemotePinRegenerateArgs = { revokeSessions: boolean, };
+export type RemotePinRegenerateArgs = { role?: RemoteRole, revokeSessions: boolean, };
+
+export type RemotePinResult = { pin: string | null, };
+
+export type RemotePinRevealArgs = { role: RemoteRole, };
 
 export type RemoteRevokeArgs = { sessionId: number | null, };
 
-export type RemoteServerStatus = { running: boolean, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, hasPassword: boolean, activeSessions: number, addresses: Array<RemoteAddressCandidate>, lastError: string | null, };
+export type RemoteRole = "admin" | "reader";
 
-export type RemoteSessionDto = { id: number, deviceName: string, userAgent: string, createdAt: number, lastSeenAt: number, expiresAt: number, };
+export type RemoteServerStatus = { guestEnabled?: boolean, running: boolean, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, hasPassword: boolean, activeSessions: number, addresses: Array<RemoteAddressCandidate>, lastError: string | null, };
 
-export type RemoteSettingsArgs = { enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, newPassword: string | null, revokeSessionsOnPasswordChange: boolean, };
+export type RemoteSessionDto = { role: RemoteRole, online: boolean, permanent: boolean, deviceId: string | null, id: number, deviceName: string, userAgent: string, createdAt: number, lastSeenAt: number, expiresAt: number, };
+
+export type RemoteSettingsArgs = { guestEnabled?: boolean, guestPassword?: string, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, newPassword: string | null, revokeSessionsOnPasswordChange: boolean, };
 
 export type RemoteSettingsResult = { status: RemoteServerStatus, generatedPin: string | null, };
 
@@ -261,7 +269,7 @@ export type RestoreIndexArgs = { rootId: RootId, restore?: boolean, };
 
 export type RootCount = { rootId: RootId, count: number, };
 
-export type RootDto = { indexCopy?: IndexCopyInfo | null, pendingIndexCopy?: IndexCopyInfo | null, id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, indexCopyAt?: number | null, scanning: boolean, };
+export type RootDto = { indexCopy?: IndexCopyInfo | null, pendingIndexCopy?: IndexCopyInfo | null, id: RootId, volumeId: VolumeId, displayName: string, path: string | null, lastKnownPath: string, online: boolean, offlineReason?: RootOfflineReason | null, enabled: boolean, editionCount: number, missingCount: number, lastFullScanAt: number | null, lastCheckAt: number | null, indexCopyAt?: number | null, indexCopyProtected?: boolean | null, scanning: boolean, };
 
 export type RootId = number;
 
@@ -287,9 +295,15 @@ export type Segment = { text: string, gloss: string | null, };
 
 export type SeriesCount = { seriesId: number, name: string, count: number, };
 
-export type SeriesDto = { seriesId: number, name: string, workCount: number, };
+export type SeriesCoverArgs = { seriesId: number, editionId: EditionId | null, };
+
+export type SeriesDto = { previewCovers?: Array<PreviewCover>, coverEditionId?: EditionId | null, coverRev?: string | null, seriesId: number, name: string, workCount: number, };
 
 export type SeriesListArgs = { query: string | null, limit: number | null, };
+
+export type SeriesMembersArgs = { seriesId: number, };
+
+export type SeriesRenameArgs = { seriesId: number, name: string, };
 
 export type SeriesSource = "manual" | "folder" | "rule";
 
@@ -305,7 +319,7 @@ export type SetRatingArgs = { workId: WorkId, rating: number | null, };
 
 export type Settings = { libraryIndexCopy?: boolean, scanThreads: number | null, watchQuietSecs: number, thumbThreads: number | null, thumbSize: number, thumbQuality: number, heartRatings: [number, number, number], logLevel: LogLevel, suggestAutoAccept: Array<TagNamespace>, };
 
-export type SmartCollection = { id: number, name: string, query: LibraryQuery, tags: Array<TagDto>, seriesName: string | null, missingTags: Array<string>, count: number, };
+export type SmartCollection = { previewCovers?: Array<PreviewCover>, id: number, name: string, query: LibraryQuery, tags: Array<TagDto>, seriesName: string | null, missingTags: Array<string>, count: number, };
 
 export type SortKey = "added" | "title" | "rating" | "last_read" | "page_count" | "random";
 
@@ -476,6 +490,10 @@ export const commands = {
   workSetRating: (args: SetRatingArgs): Promise<null> => call("work_set_rating", { args }),
   workAddTag: (args: AddTagArgs): Promise<WorkTagDto> => call("work_add_tag", { args }),
   workRemoveTag: (args: RemoveTagArgs): Promise<null> => call("work_remove_tag", { args }),
+  seriesMembers: (args: SeriesMembersArgs): Promise<Array<WorkId>> => call("series_members", { args }),
+  seriesDelete: (args: SeriesMembersArgs): Promise<null> => call("series_delete", { args }),
+  seriesSetCover: (args: SeriesCoverArgs): Promise<null> => call("series_set_cover", { args }),
+  seriesRename: (args: SeriesRenameArgs): Promise<SeriesRenameArgs> => call("series_rename", { args }),
   seriesList: (args: SeriesListArgs): Promise<Array<SeriesDto>> => call("series_list", { args }),
   workSetSeries: (args: WorkSetSeriesArgs): Promise<WorkSeriesDto> => call("work_set_series", { args }),
   workRemoveSeries: (args: WorkRemoveSeriesArgs): Promise<null> => call("work_remove_series", { args }),
@@ -562,6 +580,7 @@ export const commands = {
   backupPreferences: (args: UiPreferences): Promise<null> => call("backup_preferences", { args }),
   remoteStatus: (): Promise<RemoteServerStatus> => call("remote_status"),
   remoteSettingsSet: (args: RemoteSettingsArgs): Promise<RemoteSettingsResult> => call("remote_settings_set", { args }),
+  remotePinReveal: (args: RemotePinRevealArgs): Promise<RemotePinResult> => call("remote_pin_reveal", { args }),
   remotePinRegenerate: (args: RemotePinRegenerateArgs): Promise<RemoteSettingsResult> => call("remote_pin_regenerate", { args }),
   remotePairingCreate: (args: RemotePairingArgs): Promise<RemotePairingDto> => call("remote_pairing_create", { args }),
   remoteSessionsList: (): Promise<Array<RemoteSessionDto>> => call("remote_sessions_list"),

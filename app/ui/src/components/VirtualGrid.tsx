@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { useLayoutEffect, useRef } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { WorkId } from "../ipc";
@@ -53,13 +54,21 @@ export function VirtualGrid({
     function resize() {
       const sizes = new Map<number, number>();
       tiles.forEach((tile, i) => {
-        // 扣除底栏自动留白，以自然内容高度计算行高，允许标题变短时整行收缩。
-        const meta = tile.querySelector(".tile-meta");
-        const extra = meta
-          ? parseFloat(getComputedStyle(meta).marginTop) || 0
-          : 0;
-        const h = tile.getBoundingClientRect().height - extra;
-        if (!h || !tile.querySelector(".tile-label")) return;
+        // 测量独立的自然内容高度，不能让父行的写回高度参与下一次测量。
+        const label = tile.querySelector<HTMLElement>(".tile-label");
+        if (!label) return;
+        const cover = tile.querySelector(".cover-image");
+        const title = label.querySelector(".tile-title");
+        const meta = label.querySelector(".tile-meta");
+        if (!cover || !title || !meta) return;
+        const style = getComputedStyle(label);
+        const h =
+          cover.getBoundingClientRect().height +
+          title.getBoundingClientRect().height +
+          meta.getBoundingClientRect().height +
+          (parseFloat(style.paddingTop) || 0) +
+          (parseFloat(style.paddingBottom) || 0);
+        if (!h) return;
         const row = Math.floor((start + i) / columns);
         sizes.set(
           row,
@@ -73,6 +82,9 @@ export function VirtualGrid({
       observer.observe(tile);
       const title = tile.querySelector(".tile-title");
       if (title) observer.observe(title);
+      tile
+        .querySelectorAll(".cover-image,.tile-meta")
+        .forEach((node) => observer.observe(node));
     });
     return () => observer.disconnect();
   }, [start, end, columns, measureRows, ids, cardVersion]);
@@ -131,6 +143,7 @@ export function VirtualGrid({
     <div
       ref={attach}
       className="virtual-scroll cover-scroll"
+      data-select-mode={selectMode}
       onScroll={onScroll}
       role="listbox"
       aria-label="封面墙"
@@ -190,7 +203,11 @@ export function VirtualGrid({
               )}
               {(selectMode || selected.has(id)) && (
                 <span className="selection-check" aria-hidden="true">
-                  {selected.has(id) ? "✓" : null}
+                  {selected.has(id) ? (
+                    <Icon name="checkSharp" width="16" height="16">
+                      <title>✓</title>
+                    </Icon>
+                  ) : null}
                 </span>
               )}
             </div>

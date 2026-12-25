@@ -343,14 +343,16 @@ test("封面和标题能打开详情，接受后建议进入标签区并隐藏�
   const drawer = within(
     await screen.findByRole("region", { name: "作品详情" }),
   );
-  await drawer.findByRole("heading", { name: "建议" });
+  await drawer.findByRole("button", { name: "接受建议 测试署名" });
   expect(
     drawer.queryByRole("button", { name: "筛选标签 测试署名" }),
   ).toBeNull();
   fireEvent.click(drawer.getByRole("button", { name: "接受建议 测试署名" }));
   await drawer.findByRole("button", { name: "筛选标签 测试署名" });
   await waitFor(() =>
-    expect(drawer.queryByRole("heading", { name: "建议" })).toBeNull(),
+    expect(
+      drawer.queryByRole("button", { name: "接受建议 测试署名" }),
+    ).toBeNull(),
   );
   expect(invoke).toHaveBeenCalledWith("suggestions_for_work", {
     args: { workId: 1 },

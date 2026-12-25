@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import {
   Fragment,
   useEffect,
@@ -10,6 +11,24 @@ import {
 import { createPortal } from "react-dom";
 
 import { Kbd } from "./Kbd";
+function actionIcon(label: string) {
+  if (/删除|回收站/.test(label)) return "trash";
+  if (/移出|移除/.test(label)) return "minus";
+  if (/封面/.test(label)) return "image";
+  if (/系列/.test(label) && !label.includes("重命名")) return "series";
+  if (/阅读|打开/.test(label)) return "play";
+  if (/编辑|重命名/.test(label)) return "edit";
+  if (/复制/.test(label)) return "copy";
+  if (/上移/.test(label)) return "arrowUp";
+  if (/下移/.test(label)) return "arrowDown";
+  if (/标签/.test(label)) return "tag";
+  if (/目录|文件夹/.test(label)) return "folder";
+  if (/更新/.test(label)) return "refresh";
+  if (/资源管理器/.test(label)) return "folder";
+  if (/文件/.test(label)) return "file";
+  if (/收藏/.test(label)) return "heart";
+  return "info";
+}
 type Entry = {
   group?: string;
   shortcut?: string;
@@ -283,8 +302,11 @@ export function ContextMenu({
               >
                 {item.checked !== undefined && (
                   <span className="menu-check" aria-hidden="true">
-                    {item.checked ? "✓" : ""}
+                    {item.checked ? <Icon name="checkSharp" /> : null}
                   </span>
+                )}
+                {item.checked === undefined && (
+                  <Icon name={actionIcon(item.label)} />
                 )}
                 {item.label}
                 {"children" in item && (

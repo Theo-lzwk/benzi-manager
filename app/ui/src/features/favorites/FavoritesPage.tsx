@@ -1,3 +1,8 @@
+import { BrowseToolbar } from "../../components/BrowseToolbar";
+import { MoreMenu } from "../../components/ToolbarPopover";
+import { usePageState } from "../../state/pageMemory";
+import { useCardScale, CollageScaleSwitch } from "../../components/CardScale";
+import { useCardPreference } from "../../components/CardPreferences";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
 import { EmptyState, errorMessage } from "../../components/Feedback";
@@ -34,7 +39,7 @@ export function FavoritesPage({
   openViewer,
   openDetail,
 }: Actions & { revision: number }) {
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = usePageState("favoritesOffset", 0);
   const load = useCallback(async () => {
     const result = await commands.favoritesList({ offset, limit });
     return { ...result, offset };
@@ -43,16 +48,33 @@ export function FavoritesPage({
   // 只按当前分页已接受的响应回退，过期请求不能改动页码。
   if (offset && value?.offset === offset && value.total <= offset)
     setOffset(Math.max(0, Math.floor((value.total - 1) / limit) * limit));
+  const { scale, setScale, attach } = useCardScale();
+  const fit = useCardPreference("coverFit");
   const scroll = useRef<HTMLElement>(null);
+  const connect = useCallback(
+    (node: HTMLElement | null) => {
+      scroll.current = node;
+      attach(node);
+    },
+    [attach],
+  );
   function turn(next: number) {
     setOffset(next);
     if (scroll.current) scroll.current.scrollTop = 0;
   }
   return (
-    <section className="favorites-page" aria-label="收藏" ref={scroll}>
-      <div className="page-heading">
-        <h2>收藏</h2>
-      </div>
+    <section
+      className="favorites-page"
+      aria-label="收藏"
+      ref={connect}
+      data-scale={scale}
+      data-fit={fit}
+    >
+      <BrowseToolbar title="收藏" label="收藏工具栏">
+        <MoreMenu items={[]}>
+          <CollageScaleSwitch value={scale} onChange={setScale} />
+        </MoreMenu>
+      </BrowseToolbar>
       {error ? (
         <EmptyState title={errorMessage(error)}>
           <button type="button" onClick={reload}>
@@ -186,6 +208,7 @@ function Card({
     <article
       ref={ref}
       className="favorite-card"
+      data-scroll-anchor={id}
       onContextMenu={(e) => {
         e.preventDefault();
         setAnchor({

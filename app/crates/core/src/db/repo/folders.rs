@@ -163,6 +163,9 @@ pub struct FolderRule {
 /// 建议规则无法覆盖已确认的手动规则。
 pub fn upsert_rule(tx: &Transaction<'_>, rule: &FolderRuleInput) -> Result<FolderRuleId, DbError> {
     check_path(&rule.rel_path)?;
+    if rule.meaning == FolderMeaning::Rating {
+        crate::folders::validate_value(rule.meaning, rule.value.as_deref())?;
+    }
     tx.execute(
         "INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at) VALUES (?1,?2,?3,?4,?5,?6)
          ON CONFLICT(root_id,rel_path) DO UPDATE SET meaning=excluded.meaning,value=excluded.value,

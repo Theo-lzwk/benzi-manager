@@ -1,3 +1,7 @@
+import { MoreMenu } from "../../components/ToolbarPopover";
+import { DisplayOptions } from "../library/DisplayOptions";
+import { useDensityZoom } from "../../components/CardScale";
+import { autoColumns, gridGap } from "../../components/useVirtualWindow";
 import { useUiPref } from "../../state/uiPrefs";
 import { useTitleLayout } from "../library/useTitleLayout";
 import {
@@ -17,7 +21,7 @@ import {
 } from "../../ipc";
 import { useEditionTrash, WorkMenu } from "../library/WorkMenu";
 import type { MenuAnchor } from "../../components/ContextMenu";
-import { Tile } from "../library/LibraryPage";
+import { Tile, QuickRating, type Quick } from "../../components/WorkTile";
 import { TILE_WIDTH, TILE_GAP } from "../../components/VirtualGrid";
 import { useWorkClicks } from "../../components/useWorkClicks";
 import type { PreviewCover } from "../../components/Cover";
@@ -91,31 +95,33 @@ function RecentWorks({
   openPage,
   openViewer,
 }: Props) {
+  const [quick, setQuick] = useState<Quick>();
+  const pendingRatings = useRef(new Set<WorkId>());
+  const closeQuick = useCallback(() => setQuick(undefined), []);
   const [menu, setMenu] = useState<{ card: WorkCard; anchor: MenuAnchor }>();
   const closeMenu = useCallback(() => setMenu(undefined), []);
-  const section = useRef<HTMLElement>(null);
-  const [columns, setColumns] = useState(4);
+  const [section, attach] = useState<HTMLElement | null>(null);
+  const [width, setWidth] = useState(0);
+  const automatic = width ? autoColumns(width, TILE_WIDTH, TILE_GAP) : 4;
+  const density = useDensityZoom(
+    section?.closest<HTMLElement>(".home-scroll") ?? section,
+    automatic,
+  );
+  const fixed = density === "auto" ? undefined : Number(density);
+  const columns = fixed ?? automatic;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60000);
     return () => clearInterval(timer);
   }, []);
   useLayoutEffect(() => {
-    const el = section.current!;
-    const resize = () => {
-      if (el.clientWidth)
-        setColumns(
-          Math.max(
-            1,
-            Math.floor((el.clientWidth + TILE_GAP) / (TILE_WIDTH + TILE_GAP)),
-          ),
-        );
-    };
+    if (!section) return;
+    const resize = () => setWidth(section.clientWidth);
     resize();
     const observer = new ResizeObserver(resize);
-    observer.observe(el);
+    observer.observe(section);
     return () => observer.disconnect();
-  }, []);
+  }, [section]);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), [columns, refresh]);
   const load = useCallback(() => {
@@ -144,8 +150,26 @@ function RecentWorks({
     },
   });
   return (
-    <section ref={section}>
+    <section ref={attach}>
       {trash.dialog}
+      {quick && (
+        <QuickRating
+          key={quick.card.id}
+          quick={quick}
+          pending={pendingRatings}
+          close={closeQuick}
+          saved={() => {
+            setQuick((old) => (old === quick ? undefined : old));
+            store.invalidate({
+              updated: [quick.card.id],
+              added: [],
+              removed: [],
+              reset: false,
+            });
+            reload();
+          }}
+        />
+      )}
       {menu && (
         <WorkMenu
           trash={trash.request}
@@ -161,6 +185,9 @@ function RecentWorks({
         <button className="history-link" type="button" onClick={showHistory}>
           查看全部 ›
         </button>
+        <MoreMenu items={[]}>
+          <DisplayOptions />
+        </MoreMenu>
       </div>
       {error ? (
         <EmptyState title={errorMessage(error)}>
@@ -181,11 +208,11 @@ function RecentWorks({
           className="recent-grid"
           style={{
             gridTemplateColumns: "repeat(" + columns + ",minmax(0,1fr))",
-            gap: TILE_GAP,
+            gap: gridGap(width, TILE_GAP, fixed),
           }}
         >
           {value.slice(0, columns * 2).map(({ card, entry }) => (
-            <div key={card.id}>
+            <div key={card.id} data-scroll-anchor={card.id}>
               <div
                 className="cover-tile"
                 role="button"
@@ -212,7 +239,20 @@ function RecentWorks({
                 onClick={(e) => clicks.click(e, card.id)}
                 onDoubleClick={(e) => clicks.doubleClick(e, card.id)}
               >
-                <Tile card={card} store={store} preview={preview} />
+                <Tile
+                  actions={{
+                    active: quick?.card.id,
+                    show: (next) => {
+                      if (!pendingRatings.current.has(next.card.id))
+                        setQuick((old) =>
+                          old?.card.id === next.card.id ? undefined : next,
+                        );
+                    },
+                  }}
+                  card={card}
+                  store={store}
+                  preview={preview}
+                />
               </div>
               <p className="muted recent-progress">
                 读到 {entry.endPage + 1} / {entry.pageCount} 页 ·{" "}

@@ -13,13 +13,13 @@ pub(crate) fn enum_value<T: DeserializeOwned>(value: &str) -> Result<T, IpcError
         .map_err(|e| with_cause(ErrorCode::Internal, &e))
 }
 
-pub(crate) fn rating(value: Option<f64>) -> Result<Option<i64>, IpcError> {
+pub(crate) fn rating(value: Option<i32>) -> Result<Option<i64>, IpcError> {
     value
         .map(|value| {
-            if (0.0..=10.0).contains(&value) && (value * 2.0).fract() == 0.0 {
-                Ok((value * 2.0) as i64)
+            if (1..=10).contains(&value) {
+                Ok(i64::from(value))
             } else {
-                Err(error(ErrorCode::InvalidArgument).with_detail("评分须为 0 至 10，步长为 0.5"))
+                Err(error(ErrorCode::InvalidArgument).with_detail("评分须为 1 至 10 的整数"))
             }
         })
         .transpose()
@@ -75,12 +75,15 @@ pub(crate) fn card(
     Ok(WorkCard {
         id: WorkId(row.work_id.0),
         title: row.title,
-        rating: row.rating.map(|n| n as f64 / 2.0),
+        rating: row.rating.map(|n| n as i32),
         primary_edition_id: EditionId(row.edition_id.0),
         format: enum_value(row.format.as_str())?,
         page_count: row.file.page_count as u32,
         status: edition_status(row.status, online),
-        cover_rev: rev(&row.file, row.fingerprint, settings),
+        cover_rev: thumbs::page_cover_rev(
+            rev(&row.file, row.fingerprint, settings),
+            row.cover_page,
+        ),
         tags: row
             .tags
             .into_iter()
@@ -192,7 +195,7 @@ pub(crate) fn stats_overview(
             .ratings
             .into_iter()
             .map(|row| StatsRating {
-                rating: row.half_points.map(|rating| f64::from(rating) / 2.0),
+                rating: row.score.map(i32::from),
                 works: row.works,
             })
             .collect(),

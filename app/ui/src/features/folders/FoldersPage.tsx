@@ -39,7 +39,7 @@ function sameRule(first: FolderRuleDto | null, second: FolderRuleDto) {
 
 function describe(rule: FolderRuleDto) {
   if (rule.value === null) return meanings[rule.meaning];
-  if (rule.meaning === "rating") return `评分 · ${Number(rule.value) / 4} 颗心`;
+  if (rule.meaning === "rating") return `评分 · ${rule.value} 分`;
   return meanings[rule.meaning] + "：" + rule.value;
 }
 
@@ -318,7 +318,7 @@ function FolderRow({
               const rating =
                 node.suggested?.meaning === "rating"
                   ? node.suggested.value
-                  : "12";
+                  : "6";
               void save(node, next, next === "rating" ? rating : null);
             }}
           >
@@ -333,10 +333,14 @@ function FolderRow({
           </select>
           {meaning === "rating" && (
             <Rating
-              value={Number(node.rule?.value) / 2}
+              value={Number(node.rule?.value)}
               disabled={disabled}
               onChange={(value) =>
-                void save(node, meaning, String((value ?? 0) * 2))
+                void save(
+                  node,
+                  value === null ? "none" : meaning,
+                  value === null ? null : String(value),
+                )
               }
             />
           )}

@@ -1,8 +1,33 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, createApi } from "./api";
-import { notifyTheme, deviceIdentity, savePairing } from "./native";
+import { tagLabel } from "./tags";
+import { BackButton } from "./MobileParts";
+import {
+  useRef,
+  useCallback,
+  useSyncExternalStore,
+  useLayoutEffect,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  type Detail,
+  type Card,
+  type Identity,
+  ApiError,
+  createApi,
+} from "./api";
+import {
+  scanQr,
+  isNativeAndroid,
+  notifyTheme,
+  deviceIdentity,
+  savePairing,
+  waitNativeReady,
+  subscribeQrResult,
+} from "./native";
 import {
   Context,
+  useCleanTitle,
   themes,
   defaults,
   Resource,
@@ -16,48 +41,314 @@ import { MobileSettingsView, SwitchServer } from "./MobileSettingsView";
 import { LibraryView } from "./LibraryView";
 import { CollectionsView } from "./CollectionsView";
 import { HistoryView } from "./HistoryView";
-import { FavoritesView } from "./FavoritesView";
+import { MineView } from "./MineView";
+import { usePosture } from "./posture";
+import { isShelf, Navigation, Route, scope, type Page } from "./navigation";
+import { AuthorView } from "./LibraryView";
+import { useScrollAnchor } from "./scrollAnchor";
 import { WorkDetailView } from "./WorkDetailView";
 
-import { IconButton } from "./Icon";
-import { version } from "../../package.json";
-const tabs = ["书架", "合集", "历史", "收藏"] as const;
+import { Glyph, IconButton } from "./Icon";
+const tabs = ["书架", "收藏", "历史", "我的"] as const;
+const pageTitles = ["书架", "收藏", "阅读历史", "我的"] as const;
+const BAR_HIDE_MAX = 48;
 export function MobileShell({
   tab,
   select,
   children,
   theme = "system",
   cycle,
+  status = "连接",
+  detail = false,
+  insideSeries = false,
+  shelves = [],
 }: {
   tab: number;
   select: (n: number) => void;
   children: ReactNode;
   theme?: Settings["theme"];
+  status?: "连接" | "离线" | "异常";
+  detail?: boolean;
+  insideSeries?: boolean;
+  shelves?: { key: string; hidden: boolean; content: ReactNode }[];
   cycle?: () => void;
 }) {
+  const posture = usePosture();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const shelfRoot = useRef<HTMLElement>(null);
+  const activeMain = useRef<HTMLElement | null>(null);
+  const lastTap = useRef(0);
+  const [positions] = useState(
+    () =>
+      new WeakMap<
+        HTMLElement,
+        { top: number; hide: number; lockedUntil: number; snapTimer?: number }
+      >(),
+  );
+  const pressed = useRef(false);
+  const gesture = useRef({ x: 0, y: 0, until: 0, moved: false });
+  function applyBarHide(node: HTMLElement | null, hidePx: number) {
+    const clamped = Math.max(0, Math.min(BAR_HIDE_MAX, hidePx));
+    const ratio = (clamped / BAR_HIDE_MAX).toFixed(4);
+    const shell = shellRef.current;
+    if (node) {
+      node.style.setProperty("--bar-hide", ratio);
+      if (clamped >= BAR_HIDE_MAX) node.dataset.collapsed = "true";
+      else node.removeAttribute("data-collapsed");
+    }
+    if (shell) shell.style.setProperty("--bar-hide", ratio);
+  }
+  function clearSnap(node: HTMLElement) {
+    const p = positions.get(node);
+    if (p?.snapTimer != null) {
+      window.clearTimeout(p.snapTimer);
+      p.snapTimer = undefined;
+    }
+    node.removeAttribute("data-bar-snap");
+    shellRef.current?.removeAttribute("data-bar-snap");
+  }
+  function snapBar(node: HTMLElement | null) {
+    if (!node || node.hidden || !node.isConnected) return;
+    const p = positions.get(node);
+    if (!p || p.hide <= 0 || p.hide >= BAR_HIDE_MAX) return;
+    const target = p.hide >= BAR_HIDE_MAX / 2 ? BAR_HIDE_MAX : 0;
+    p.hide = target;
+    node.dataset.barSnap = "true";
+    shellRef.current?.setAttribute("data-bar-snap", "true");
+    applyBarHide(node, target);
+    if (p.snapTimer != null) window.clearTimeout(p.snapTimer);
+    p.snapTimer = window.setTimeout(() => {
+      node.removeAttribute("data-bar-snap");
+      shellRef.current?.removeAttribute("data-bar-snap");
+      p.snapTimer = undefined;
+    }, 240);
+  }
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    shell.style.setProperty("--bar-hide", "0");
+    shell.removeAttribute("data-bar-snap");
+    const main = shell.querySelector(
+      "main:not([hidden])",
+    ) as HTMLElement | null;
+    activeMain.current = main;
+    if (main) {
+      const p = positions.get(main);
+      if (p) {
+        if (main !== shelfRoot.current) p.hide = 0;
+        p.top = Math.max(0, main.scrollTop);
+      }
+      applyBarHide(main, p?.hide ?? 0);
+    }
+  }, [tab, detail, insideSeries, positions]);
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const onScrollEnd = (e: Event) => {
+      const el = e.target as HTMLElement | null;
+      if (
+        el?.matches?.("main:not([hidden])") &&
+        (!detail || el.querySelector(".authorPage"))
+      )
+        snapBar(el);
+    };
+    shell.addEventListener("scrollend", onScrollEnd, true);
+    return () => shell.removeEventListener("scrollend", onScrollEnd, true);
+  });
+  function start(x: number, y: number) {
+    Object.assign(gesture.current, { x, y, moved: false });
+  }
+  function move(x: number, y: number) {
+    const g = gesture.current;
+    if (Math.hypot(g.x - x, g.y - y) > 10) {
+      g.moved = true;
+      g.until = Date.now() + 160;
+    }
+  }
+  function lockToolbar(target: Element) {
+    if (
+      !target.closest(".tools,.pageBar,.segments,.shelfSurface h1,.seriesTitle")
+    )
+      return;
+    const main = target.closest("main");
+    if (!main) return;
+    clearSnap(main);
+    applyBarHide(main, 0);
+    positions.set(main, {
+      top: main.scrollTop,
+      hide: 0,
+      lockedUntil: Date.now() + 400,
+    });
+  }
+  function goTop() {
+    shelfRoot.current?.scrollTo?.({ top: 0, behavior: "smooth" });
+  }
+  function scroll(node: HTMLElement) {
+    activeMain.current = node;
+    const top = Math.max(0, node.scrollTop);
+    const p = positions.get(node) ?? { top: 0, hide: 0, lockedUntil: 0 };
+    positions.set(node, p);
+    if (top === p.top) return;
+    gesture.current.until = Date.now() + 160;
+    const locked = Date.now() < p.lockedUntil;
+    if (locked || top <= 56) {
+      clearSnap(node);
+      p.hide = 0;
+      applyBarHide(node, 0);
+    } else {
+      clearSnap(node);
+      const delta = top - p.top;
+      p.hide = Math.max(0, Math.min(BAR_HIDE_MAX, p.hide + delta));
+      applyBarHide(node, p.hide);
+    }
+    p.top = top;
+  }
+  function scheduleSnap() {
+    const node = activeMain.current;
+    if (!node) return;
+    const p = positions.get(node);
+    if (!p || p.hide <= 0 || p.hide >= BAR_HIDE_MAX) return;
+    if (p.snapTimer != null) window.clearTimeout(p.snapTimer);
+    p.snapTimer = window.setTimeout(() => snapBar(node), 110);
+  }
   return (
-    <div className="shell">
-      <main key={tab}>
-        <h1>{tabs[tab]}</h1>
-        {children}
-      </main>
+    <div
+      ref={shellRef}
+      className="shell"
+      data-posture={posture}
+      onPointerDownCapture={(e) => {
+        pressed.current = true;
+        start(e.clientX, e.clientY);
+        lockToolbar(e.target as Element);
+      }}
+      onPointerUpCapture={() => {
+        pressed.current = false;
+        if (gesture.current.moved) gesture.current.until = Date.now() + 160;
+        scheduleSnap();
+      }}
+      onPointerCancelCapture={() => {
+        pressed.current = false;
+        scheduleSnap();
+      }}
+      onPointerMoveCapture={(e) => {
+        if (pressed.current) move(e.clientX, e.clientY);
+      }}
+      onTouchStartCapture={(e) => {
+        const t = e.touches[0];
+        if (t) start(t.clientX, t.clientY);
+        if (e.touches.length > 1) {
+          gesture.current.moved = true;
+          gesture.current.until = Date.now() + 160;
+        }
+      }}
+      onTouchMoveCapture={(e) => {
+        const t = e.touches[0];
+        if (t) move(t.clientX, t.clientY);
+      }}
+      onTouchEndCapture={(e) => {
+        const t = e.changedTouches?.[0];
+        if (t) move(t.clientX, t.clientY);
+        if (gesture.current.moved) gesture.current.until = Date.now() + 160;
+        scheduleSnap();
+      }}
+      onScrollCapture={(e) => {
+        const el = e.target as HTMLElement;
+        if (el.closest("main[hidden]")) return;
+        if (detail)
+          el.closest("main")?.style.setProperty(
+            "--raised",
+            String(Math.max(0, Math.min(1, el.scrollTop / 120))),
+          );
+        if (el.matches("main,.searchLayer")) {
+          if (el.classList.contains("searchLayer"))
+            gesture.current.until = Date.now() + 160;
+          else if (!detail || el.querySelector(".authorPage")) scroll(el);
+        }
+      }}
+      onChangeCapture={(e) => lockToolbar(e.target as Element)}
+      onClickCapture={(e) => {
+        const el = e.target as Element;
+        lockToolbar(el);
+        if (el.closest(".card") && Date.now() < gesture.current.until) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
+      {shelves.map(({ key, hidden, content }) => (
+        <main
+          key={key}
+          ref={hidden ? undefined : shelfRoot}
+          hidden={hidden}
+          inert={hidden}
+        >
+          {content}
+          {!hidden && children}
+        </main>
+      ))}
+      {!shelves.some((item) => !item.hidden) && (
+        <main
+          key={detail ? "detail" : insideSeries ? "series" : tab}
+          className={detail ? "workPage" : undefined}
+        >
+          {!detail && tab !== 0 && !insideSeries && (
+            <h1 className="pageBar">{pageTitles[tab]}</h1>
+          )}
+          {children}
+        </main>
+      )}
       <MiniPlayerSlot />
       <nav>
-        {tabs.map((name, i) => (
-          <IconButton
-            key={name}
-            icon={name}
-            aria-current={tab === i ? "page" : undefined}
-            onClick={() => select(i)}
-          />
-        ))}
-        <span className="spacer" />
-        <IconButton
-          icon={theme}
-          label={"切换主题 · " + themes[theme]}
-          onClick={cycle}
-        />
-        <IconButton icon="设置" onClick={() => select(4)} />
+        <div className="destinations">
+          {tabs.map((name, i) =>
+            i === 2 && posture === "outer-portrait" ? null : (
+              <button
+                key={name}
+                className="destination"
+                aria-label={name}
+                aria-current={tab === i ? "page" : undefined}
+                onDoubleClick={i === 0 ? goTop : undefined}
+                onClick={(e) => {
+                  if (i === 0) {
+                    const now = Date.now();
+                    if (
+                      lastTap.current &&
+                      now - lastTap.current < 330 &&
+                      e.detail !== 2
+                    )
+                      goTop();
+                    lastTap.current = now;
+                    if (tab === 0 && !detail) return;
+                  } else lastTap.current = 0;
+                  select(i);
+                }}
+              >
+                <Glyph icon={name} active={tab === i} />
+                <span>{name}</span>
+              </button>
+            ),
+          )}
+        </div>
+        {posture.startsWith("inner") && (
+          <div className="utilities">
+            <IconButton
+              icon={theme}
+              label={"切换主题 · " + themes[theme]}
+              onClick={cycle}
+            />
+            <IconButton icon="设置" onClick={() => select(4)} />
+            <span
+              role="status"
+              className="connection"
+              data-state={status}
+              aria-label={
+                { 连接: "已连接", 离线: "未连接", 异常: "连接异常" }[status]
+              }
+            >
+              <Glyph icon={status} />
+            </span>
+          </div>
+        )}
       </nav>
     </div>
   );
@@ -93,46 +384,144 @@ function useTheme(theme: Settings["theme"]) {
     return () => media?.removeEventListener("change", change);
   }, [media]);
   const dark = theme === "system" ? systemDark : theme === "dark";
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const background = dark ? "#1c1d1f" : "#e9e9e6";
+    document.body.style.backgroundColor = background;
+    document.documentElement.style.backgroundColor = background;
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
     notifyTheme(dark);
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", dark ? "#0d0e12" : "#f7f8fa");
+      ?.setAttribute("content", background);
   }, [dark, theme]);
   return dark ? "dark" : "light";
 }
+function MobileRoute({
+  nav,
+  page,
+  children,
+}: {
+  nav: Navigation;
+  page: Page;
+  children: ReactNode;
+}) {
+  return (
+    <Route.Provider value={{ nav, page }}>
+      <MediaPlayerProvider>{children}</MediaPlayerProvider>
+    </Route.Provider>
+  );
+}
+
 export default function App() {
   const [settings, setSettings] = useState(preferences);
   const theme = useTheme(settings.theme);
-  const [panel, setPanel] = useState(false);
-  const [backLayers] = useState(() => new Map<BackLayer, () => void>());
+  useEffect(() => {
+    const root = document.documentElement;
+    function pointer() {
+      root.dataset.pointer = "true";
+    }
+    function keyboard() {
+      delete root.dataset.pointer;
+    }
+    window.addEventListener("pointerdown", pointer, true);
+    window.addEventListener("keydown", keyboard, true);
+    return () => {
+      window.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("keydown", keyboard, true);
+      keyboard();
+    };
+  }, []);
+  const [nav] = useState(() => new Navigation());
+  const pages = useSyncExternalStore(nav.subscribe, nav.stack);
+  const page = pages.at(-1)!;
+  const {
+    panel = false,
+    reader,
+    detail,
+    author,
+    tab,
+    series,
+    segment = 0,
+  } = page;
+  const previous = pages.at(-2);
+  const [generation, renew] = useState(0);
+  useScrollAnchor(nav, page);
+  function setPanel(panel: boolean) {
+    nav.update(
+      panel
+        ? { panel }
+        : { panel, category: undefined, settingsQuery: undefined },
+    );
+  }
+  function open({ workId, editionId, page }: Target) {
+    nav.update({ reader: { workId, editionId, page } });
+  }
+  function setDetail(id: number) {
+    nav.push({ tab, detail: id });
+  }
+  const [backLayers] = useState(() => new Map<BackLayer, Set<() => void>>());
   const [serverVersion, setVersion] = useState("");
   const [name, setName] = useState("本子管理器");
+  const [identity, remember] = useState<Identity>({});
+  const [online, network] = useState(navigator.onLine);
+  useEffect(() => {
+    function sync() {
+      network(navigator.onLine);
+    }
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
+  const cleanTitle = useCleanTitle();
   const [logged, setLogged] = useState<boolean>();
-  const [tab, setTab] = useState(0);
-  const [filter, filterBy] = useState<{
-    collectionId?: number;
-    includeTags?: number[];
-    label?: string;
-  }>({});
-  const [detail, setDetail] = useState<number>();
+  const authRevision = useRef(0);
+  const pairing = useRef(false);
+  const pairRequest = useRef<Promise<unknown> | undefined>(undefined);
+  const loggingOut = useRef(false);
+  const loginPending = useRef(false);
+  const loggedRef = useRef(logged);
+  useEffect(() => {
+    loggedRef.current = logged;
+  }, [logged]);
+  const [preview, setPreview] = useState<{
+    card: Card;
+    sync: (work: Detail) => void;
+  }>();
   const [revision, refresh] = useState(0);
-  const [reader, open] = useState<Target>();
+
   const [error, report] = useState("");
   const [lockedUntil, lock] = useState(0);
   const [now, setNow] = useState(Date.now);
   const seconds = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
   const [busy, setBusy] = useState(false);
+  const [reachable, setReachable] = useState(true);
+  const authenticate = useCallback(
+    (server: Identity & { serverId: string; serverName: string }) => {
+      authRevision.current++;
+      setPreview(undefined);
+      setName(server.serverName);
+      remember({
+        role: server.role === undefined ? "admin" : server.role,
+        userId: server.userId ?? 1,
+      });
+      nav.start(scope(server));
+      renew((n) => n + 1);
+      setLogged(true);
+      report("");
+    },
+    [nav],
+  );
   function reset() {
-    setPanel(false);
+    setPreview(undefined);
+    remember({});
+    nav.start();
     report("");
     setLogged(false);
-    setDetail(undefined);
-    open(undefined);
-    setTab(0);
-    filterBy({});
   }
-  const [api] = useState(() => createApi(reset));
+  const [api] = useState(() => createApi(reset, setReachable));
   function fail(e: unknown) {
     setLogged(false);
     if (e instanceof ApiError && e.status === 429) {
@@ -148,8 +537,17 @@ export default function App() {
     const params = new URLSearchParams(location.search);
     const token = params.get("pair");
     let active = true;
+    let retry = false;
+    function reconnect() {
+      if (retry && !loggedRef.current) {
+        retry = false;
+        void start();
+      }
+    }
     async function start() {
       try {
+        if (token) await waitNativeReady();
+        if (!active) return;
         const identity = token ? deviceIdentity() : undefined;
         const server = await (token && identity
           ? api.pair(token, identity.deviceName, identity.deviceId)
@@ -161,8 +559,7 @@ export default function App() {
         }
         if ("appVersion" in server && typeof server.appVersion === "string")
           setVersion(server.appVersion);
-        setName(server.serverName);
-        setLogged(true);
+        authenticate(server);
       } catch (e) {
         if (!active) return;
         if (!token && e instanceof ApiError && e.status === 401)
@@ -170,6 +567,7 @@ export default function App() {
         else {
           if (token)
             history.replaceState(null, "", location.pathname + location.hash);
+          retry = !token && (!(e instanceof ApiError) || e.status >= 500);
           fail(e);
         }
         api
@@ -184,10 +582,115 @@ export default function App() {
       }
     }
     void start();
+    window.addEventListener("online", reconnect);
     return () => {
+      window.removeEventListener("online", reconnect);
       active = false;
     };
-  }, [api]);
+  }, [api, authenticate]);
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeQrResult(async (raw) => {
+      let url: URL;
+      try {
+        url = new URL(raw.trim());
+        if (
+          !["http:", "https:"].includes(url.protocol) ||
+          url.username ||
+          url.password ||
+          url.hash ||
+          !["/mobile", "/mobile/"].includes(url.pathname) ||
+          Array.from(url.searchParams.keys()).some(
+            (k) => k !== "pair" && k !== "name",
+          ) ||
+          url.searchParams.getAll("pair").length !== 1 ||
+          !url.searchParams.get("pair")?.trim()
+        )
+          throw Error();
+      } catch {
+        report("二维码不是有效的配对链接");
+        return;
+      }
+      if (url.origin !== location.origin) {
+        location.assign(url.href);
+        return;
+      }
+      const pairToken = url.searchParams.get("pair")!.trim();
+      if (pairing.current || loggingOut.current || loginPending.current) return;
+      pairing.current = true;
+      const attempt = ++authRevision.current;
+      setBusy(true);
+      report("");
+      try {
+        await waitNativeReady();
+        if (!active || loggingOut.current || attempt !== authRevision.current)
+          return;
+        const id = deviceIdentity();
+        const request = api.pair(pairToken, id.deviceName, id.deviceId);
+        pairRequest.current = request;
+        const server = await request;
+        if (!active || loggingOut.current || attempt !== authRevision.current)
+          return;
+        savePairing(
+          location.origin,
+          url.searchParams.get("name") || server.serverName,
+        );
+        authenticate(server);
+      } catch (e) {
+        if (!active || loggingOut.current || attempt !== authRevision.current)
+          return;
+        if (loggedRef.current)
+          report(e instanceof Error ? e.message : "扫码连接失败");
+        else fail(e);
+      } finally {
+        pairing.current = false;
+        pairRequest.current = undefined;
+        if (active && !loggingOut.current) setBusy(false);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [api, authenticate]);
+  useEffect(() => {
+    if (!logged) return;
+    let active = true;
+    function verify() {
+      if (
+        document.visibilityState !== "visible" ||
+        !navigator.onLine ||
+        pairing.current
+      )
+        return;
+      const revision = authRevision.current;
+      const session = nav.session();
+      void api
+        .me()
+        .then((server) => {
+          if (
+            active &&
+            revision === authRevision.current &&
+            session === nav.session() &&
+            !pairing.current &&
+            !nav.matches(scope(server))
+          )
+            authenticate(server);
+        })
+        .catch(() => {
+          /* 401 由 API 统一处理，网络错误保留当前位置 */
+        });
+    }
+    const id = window.setInterval(verify, 60000);
+    document.addEventListener("visibilitychange", verify);
+    window.addEventListener("online", verify);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", verify);
+      window.removeEventListener("online", verify);
+    };
+  }, [api, logged, nav, authenticate, generation]);
   useEffect(() => {
     if (!lockedUntil) return;
     const tick = () => {
@@ -212,25 +715,25 @@ export default function App() {
     }
   }
   function exitReader() {
-    open(undefined);
+    nav.update({ reader: undefined });
     refresh((v) => v + 1);
   }
-  useEffect(() => {
-    function back() {
-      if (!logged) return false;
-      if (reader) {
-        if (backLayers.has("menu")) backLayers.get("menu")?.();
-        else exitReader();
-      } else if (panel) {
-        if (backLayers.has("settings")) backLayers.get("settings")?.();
-        else setPanel(false);
-      } else if (backLayers.has("drawer")) backLayers.get("drawer")?.();
-      else if (detail !== undefined) setDetail(undefined);
-      else if (backLayers.has("library")) backLayers.get("library")?.();
-      else if (tab !== 0 || filter.label) select(0);
-      else return false;
-      return true;
-    }
+  function back() {
+    if (!logged && !panel) return false;
+    const top = (name: BackLayer) =>
+      Array.from(backLayers.get(name) ?? []).at(-1);
+    const layer = reader
+      ? top("menu")
+      : panel
+        ? top("settings")
+        : (top("drawer") ?? top("work") ?? top("library"));
+    if (layer) layer();
+    else if (reader) exitReader();
+    else if (panel) setPanel(false);
+    else return nav.pop();
+    return true;
+  }
+  useLayoutEffect(() => {
     function pressed(event: Event) {
       if (back()) event.preventDefault();
     }
@@ -241,145 +744,319 @@ export default function App() {
       window.removeEventListener("benzi:backPressed", pressed);
     };
   });
+  function chooseSeries(seriesId: number, label: string) {
+    nav.push({
+      tab: 1,
+      segment: 1,
+      series: { seriesId, name: label, workCount: 0 },
+    });
+  }
+  async function logout() {
+    if (loggingOut.current) return;
+    loggingOut.current = true;
+    authRevision.current++;
+    nav.logout();
+    setLogged(false);
+    setBusy(true);
+    try {
+      // 先等待已发出的配对请求，避免它在注销后重新签发 Cookie。
+      await pairRequest.current?.catch(() => {});
+      await api.logout();
+      reset();
+    } catch (e) {
+      reset();
+      report(e instanceof Error ? e.message : "退出登录失败");
+    } finally {
+      loggingOut.current = false;
+      setBusy(false);
+    }
+  }
+  const status = !online
+    ? "离线"
+    : !reachable || error || seconds
+      ? "异常"
+      : logged
+        ? "连接"
+        : "离线";
   function select(n: number) {
     if (n === 4) {
       setPanel(true);
       return;
     }
-    setDetail(undefined);
-    filterBy({});
-    setTab(n);
+    if (n === 0) {
+      setPreview(undefined);
+      nav.home();
+      return;
+    }
+    if (n !== tab || detail || author || series || page.filter)
+      nav.push({ tab: n });
   }
   return (
     <div className="mobile" data-theme={theme}>
-      {logged === undefined ? (
-        <p>正在连接…</p>
-      ) : !logged ? (
-        <form
-          className="login options"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (busy || Date.now() < lockedUntil) return;
-            const password = String(
-              new FormData(e.currentTarget).get("password"),
-            );
-            setBusy(true);
-            report("");
-            try {
-              const identity = deviceIdentity();
-              const server = await api.login(
-                password,
-                identity.deviceName,
-                identity.deviceId,
-              );
-              setName(server.serverName);
-              setLogged(true);
-            } catch (err) {
-              fail(err);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <h1>{name}</h1>
-          <label>
-            密码或 PIN
-            <input
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-            />
-          </label>
-          {seconds ? (
-            <p role="alert">{seconds} 秒后可重试</p>
-          ) : (
-            error && <p role="alert">{error}</p>
-          )}
-          <button className="primary" disabled={busy || seconds > 0}>
-            登录
-          </button>
-          <SwitchServer />
-        </form>
-      ) : (
-        <Context.Provider value={{ api, settings, update, open, backLayers }}>
-          <MediaPlayerProvider>
+      <Context.Provider
+        value={{
+          ...cleanTitle,
+          identity,
+          api,
+          settings,
+          resolvedTheme: theme,
+          update,
+          open,
+          backLayers,
+        }}
+      >
+        <MobileRoute key={generation} nav={nav} page={page}>
+          <div inert={panel || !!reader} style={{ height: "100%" }}>
             <MobileShell
+              insideSeries={tab === 1 && !!series}
               theme={settings.theme}
               cycle={() =>
                 update({
                   theme: (
-                    { system: "light", light: "dark", dark: "system" } as const
+                    {
+                      system: "light",
+                      light: "dark",
+                      dark: "system",
+                    } as const
                   )[settings.theme],
                 })
               }
-              tab={tab}
-              select={select}
-            >
-              {error && <p role="alert">{error}</p>}
-              {detail !== undefined ? (
-                <WorkDetailView
-                  key={revision}
-                  id={detail}
-                  back={() => setDetail(undefined)}
-                  tag={(t) => {
-                    select(0);
-                    filterBy({ includeTags: [t.id], label: t.name });
-                  }}
-                />
-              ) : tab === 0 ? (
-                <LibraryView
-                  key={JSON.stringify(filter)}
-                  initial={filter}
-                  clear={() => filterBy({})}
-                  detail={setDetail}
-                />
-              ) : tab === 1 ? (
-                <CollectionsView
-                  choose={(c) => {
-                    select(0);
-                    filterBy({ collectionId: c.id, label: c.name });
-                  }}
-                />
-              ) : tab === 2 ? (
-                <HistoryView key={revision} />
-              ) : (
-                <FavoritesView key={revision} />
+              detail={!!(detail || author)}
+              shelves={(logged ? nav.liveShelves() : []).map(
+                ([shelf, key]) => ({
+                  key: "shelf:" + key,
+                  hidden: shelf !== page,
+                  content: (
+                    <Route.Provider value={{ nav, page: shelf }}>
+                      <LibraryView
+                        initial={shelf.filter ?? {}}
+                        clear={back}
+                        hidden={shelf !== page}
+                        detail={(id, card, sync) => {
+                          setPreview({ card, sync });
+                          setDetail(id);
+                        }}
+                      />
+                    </Route.Provider>
+                  ),
+                }),
               )}
-            </MobileShell>
-            {panel && (
-              <MobileSettingsView
-                name={name}
-                version={
-                  serverVersion ? "服务端 " + serverVersion : "应用 " + version
-                }
-                close={() => setPanel(false)}
-                logout={() =>
-                  api.logout().then(reset, (e) => {
-                    setPanel(false);
-                    report(e.message);
-                  })
-                }
-              />
-            )}
-
-            {reader && (
-              <div className="viewer">
-                <IconButton icon="返回" label="退出查看" onClick={exitReader} />
-                <Resource load={() => api.getWorkDetail(reader.workId)}>
-                  {(work) => (
-                    <MediaViewerRouter
-                      work={work}
-                      target={reader}
-                      exit={exitReader}
+              status={status}
+              tab={tab}
+              select={(n) => {
+                if ((logged && (online || n === 3)) || n === 4) select(n);
+              }}
+            >
+              {logged === undefined ? (
+                <p>正在连接…</p>
+              ) : !logged ? (
+                <form
+                  className="login options"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (
+                      busy ||
+                      pairing.current ||
+                      loggingOut.current ||
+                      loginPending.current ||
+                      Date.now() < lockedUntil
+                    )
+                      return;
+                    const address = String(
+                      new FormData(e.currentTarget).get("address"),
+                    ).trim();
+                    if (address) {
+                      try {
+                        const url = new URL(address);
+                        if (
+                          !["http:", "https:"].includes(url.protocol) ||
+                          url.username ||
+                          url.password
+                        )
+                          throw Error();
+                        if (url.origin !== location.origin) {
+                          location.assign(url.origin + "/mobile/");
+                          return;
+                        }
+                      } catch {
+                        report("请输入有效的 HTTP 或 HTTPS 地址");
+                        return;
+                      }
+                    }
+                    const password = String(
+                      new FormData(e.currentTarget).get("password"),
+                    );
+                    if (!online) return;
+                    if (!password) {
+                      report("请输入密码或 PIN");
+                      return;
+                    }
+                    loginPending.current = true;
+                    setBusy(true);
+                    report("");
+                    try {
+                      const identity = deviceIdentity();
+                      const server = await api.login(
+                        password,
+                        identity.deviceName,
+                        identity.deviceId,
+                      );
+                      authenticate(server);
+                    } catch (err) {
+                      fail(err);
+                    } finally {
+                      loginPending.current = false;
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <h2>{name}</h2>
+                  {!online && (
+                    <p role="alert">网络已断开，请检查连接或切换服务器</p>
+                  )}
+                  {isNativeAndroid() && (
+                    <button type="button" onClick={scanQr}>
+                      <Glyph icon="扫码" /> 扫码连接
+                    </button>
+                  )}
+                  <label>
+                    服务器地址
+                    <input
+                      type="url"
+                      name="address"
+                      defaultValue={location.origin}
+                    />
+                  </label>
+                  <label>
+                    密码或 PIN
+                    <input
+                      name="password"
+                      type="password"
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  {seconds ? (
+                    <p role="alert">{seconds} 秒后可重试</p>
+                  ) : (
+                    error && <p role="alert">{error}</p>
+                  )}
+                  <button className="primary" disabled={busy || seconds > 0}>
+                    登录
+                  </button>
+                  <small>更换地址后将先打开目标服务器，请在那里登录。</small>
+                  <SwitchServer />
+                </form>
+              ) : (
+                <>
+                  {error && <p role="alert">{error}</p>}
+                  {author ? (
+                    <AuthorView
+                      key={pages.length}
+                      {...author}
+                      back={back}
+                      detail={setDetail}
+                    />
+                  ) : detail !== undefined ? (
+                    <WorkDetailView
+                      key={pages.length}
+                      navigateAuthor={({ id, name }) =>
+                        nav.push({ tab, author: { id, name } })
+                      }
+                      revision={revision}
+                      id={detail}
+                      deleted={(message) => {
+                        setPreview(undefined);
+                        // 详情也会因作品已失效（404/410）退回，此时没有批量删除通知。
+                        if (nav.liveShelves().length) nav.invalidateShelves();
+                        nav.pop();
+                        if (message) report(message);
+                      }}
+                      {...(tab === 0 &&
+                      preview?.card.workId === detail &&
+                      previous &&
+                      isShelf(previous)
+                        ? preview
+                        : {})}
+                      back={back}
+                      series={chooseSeries}
+                      tag={(t) => {
+                        nav.push({
+                          tab: 0,
+                          filter: { includeTags: [t.id], label: tagLabel(t) },
+                        });
+                      }}
+                    />
+                  ) : tab === 0 ? null : tab === 1 ? (
+                    <CollectionsView
+                      key={pages.length}
+                      back={back}
+                      segment={segment}
+                      change={(segment) =>
+                        nav.update({ segment, anchor: undefined, top: 0 })
+                      }
+                      selected={series}
+                      select={(s) => {
+                        if (!s) nav.pop();
+                        else if (series) nav.update({ series: s });
+                        else nav.push({ tab: 1, segment: 1, series: s });
+                      }}
+                      detail={setDetail}
+                      choose={(c) => {
+                        nav.push({
+                          tab: 0,
+                          filter: { collectionId: c.id, label: c.name },
+                        });
+                      }}
+                    />
+                  ) : tab === 2 ? (
+                    <HistoryView key={revision} />
+                  ) : (
+                    <MineView
+                      name={name}
+                      status={status}
+                      history={() => select(2)}
+                      settings={() => select(4)}
+                      logout={logout}
                     />
                   )}
-                </Resource>
-              </div>
-            )}
-          </MediaPlayerProvider>
-        </Context.Provider>
-      )}
+                </>
+              )}
+            </MobileShell>
+          </div>
+          {panel && (
+            <MobileSettingsView
+              name={name}
+              serverVersion={serverVersion}
+              close={() => setPanel(false)}
+              logout={logged ? logout : undefined}
+            />
+          )}
+
+          {reader && (
+            <div className="viewer">
+              <BackButton label="退出查看" onClick={back} />
+              <Resource
+                missing={exitReader}
+                load={async (signal) => {
+                  const work = await api.getWorkDetail(reader.workId, signal);
+                  if (
+                    reader.editionId &&
+                    !work.editions.some(
+                      (v) => v.id === reader.editionId && v.available,
+                    )
+                  )
+                    throw new ApiError(404, "missing", "版本已不可用", 0);
+                  return work;
+                }}
+              >
+                {(work) => (
+                  <MediaViewerRouter work={work} target={reader} exit={back} />
+                )}
+              </Resource>
+            </div>
+          )}
+        </MobileRoute>
+      </Context.Provider>
     </div>
   );
 }

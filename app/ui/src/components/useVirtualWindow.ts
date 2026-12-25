@@ -9,6 +9,7 @@ export function useVirtualWindow(
   gap = 0,
   fixedColumns?: number,
   dynamicItems?: readonly number[],
+  titleMode?: string,
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const [node, setNode] = useState<HTMLDivElement | null>(null);
@@ -62,9 +63,7 @@ export function useVirtualWindow(
     });
   }
 
-  const columnGap = fixedColumns
-    ? Math.min(gap, viewport.width / (fixedColumns * 2))
-    : gap;
+  const columnGap = gridGap(viewport.width, gap, fixedColumns);
   const columnWidth = fixedColumns
     ? (viewport.width - columnGap * (fixedColumns - 1)) / fixedColumns
     : (itemWidth ?? 0);
@@ -78,19 +77,13 @@ export function useVirtualWindow(
   const columns =
     fixedColumns ??
     (itemWidth
-      ? Math.max(
-          1,
-          Math.min(
-            columnLimit,
-            Math.floor((viewport.width + gap) / (itemWidth + gap)),
-          ),
-        )
+      ? Math.min(columnLimit, autoColumns(viewport.width, itemWidth, gap))
       : 1);
   const rows = Math.ceil(count / columns);
   // 仅完整标题网格测量已加载行，未加载行暂用普通卡片高度估算。
   const layout = useMemo(
-    () => ({ dynamicItems, columns, columnWidth, lineHeight }),
-    [dynamicItems, columns, columnWidth, lineHeight],
+    () => ({ dynamicItems, columns, columnWidth, lineHeight, titleMode }),
+    [dynamicItems, columns, columnWidth, lineHeight, titleMode],
   );
   const [measured, setMeasured] = useState({
     layout,
@@ -102,6 +95,7 @@ export function useVirtualWindow(
     if (
       dynamicItems &&
       old.dynamicItems &&
+      old.titleMode === titleMode &&
       old.columns === columns &&
       old.columnWidth === columnWidth &&
       old.lineHeight === lineHeight
@@ -200,6 +194,7 @@ export function useVirtualWindow(
 
   return {
     focus: () => ref.current?.focus({ preventScroll: true }),
+    node,
     attach,
     onScroll,
     columns,
@@ -207,6 +202,7 @@ export function useVirtualWindow(
     columnGap,
     rowHeight: lineHeight,
     rowTop,
+    rowAt,
     measureRows: dynamicItems ? measureRows : undefined,
     height,
     viewportHeight: viewport.height,
@@ -219,4 +215,10 @@ export function useVirtualWindow(
     setTop,
     reset: () => setTop(0),
   };
+}
+export function gridGap(width: number, gap: number, columns?: number) {
+  return columns ? Math.min(gap, width / (columns * 2)) : gap;
+}
+export function autoColumns(width: number, itemWidth: number, gap: number) {
+  return Math.max(1, Math.floor((width + gap) / (itemWidth + gap)));
 }

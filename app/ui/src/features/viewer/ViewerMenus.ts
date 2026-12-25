@@ -137,10 +137,10 @@ export function viewerMenus(
       label: "评分",
       disabled: savingRating || !work.value,
       children: [
-        ...[1, 2, 3, 4, 5].map((stars) => ({
-          label: "★" + stars,
-          checked: rating === stars * 2,
-          run: () => void rate(stars * 2),
+        ...[2, 4, 6, 8, 10].map((score, index) => ({
+          label: "★" + (index + 1),
+          checked: rating === score,
+          run: () => void rate(score),
         })),
         { label: "清除评分", run: () => void rate(null) },
       ],

@@ -5,7 +5,69 @@ import {
   useRef,
   useState,
   type ReactNode,
+  createContext,
+  Children,
+  isValidElement,
+  cloneElement,
+  type ReactElement,
 } from "react";
+import { Icon } from "./Icon";
+export const LibraryExtras = createContext<{
+  reset: () => void;
+} | null>(null);
+
+export function MoreMenu({
+  items,
+  children,
+}: {
+  children?: ReactNode;
+  items: {
+    label: string;
+    icon: React.ComponentProps<typeof Icon>["name"];
+    run: () => void;
+    disabled?: boolean;
+  }[];
+}) {
+  return (
+    <ToolbarPopover
+      label="更多"
+      className="icon-button"
+      trigger={<Icon name="moreVertical" />}
+      menu={!children}
+      fitViewport
+    >
+      {(close) => (
+        <>
+          {children}
+          {items.length > 0 && (
+            <div
+              role={children ? "menu" : undefined}
+              aria-label={children ? "操作" : undefined}
+              className="more-actions"
+            >
+              {items.map((item, i) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-popover-focus={i === 0 ? "" : undefined}
+                  key={item.label}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    close();
+                    item.run();
+                  }}
+                >
+                  <Icon name={item.icon} />
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </ToolbarPopover>
+  );
+}
 
 export function ToolbarPopover({
   label,
@@ -46,7 +108,7 @@ export function ToolbarPopover({
     );
     const last = focusLast.current
       ? panel.current?.querySelectorAll<HTMLButtonElement>(
-          '[role="menuitemradio"]',
+          '[role="menuitemradio"],[role="menuitem"]:not(:disabled)',
         )
       : undefined;
     (last?.[last.length - 1] ?? focus)?.focus();
@@ -72,22 +134,26 @@ export function ToolbarPopover({
       const width = popup.getBoundingClientRect().width;
       const viewport = document.documentElement;
       const main = popup.closest("main")?.getBoundingClientRect();
+      const prefersRight =
+        menu || anchor.left + width > viewport.clientWidth - 16;
+      const desiredLeft = prefersRight ? anchor.right - width : anchor.left;
       const left = Math.max(
         16,
-        Math.min(anchor.left, viewport.clientWidth - 16 - width),
+        Math.min(desiredLeft, viewport.clientWidth - 16 - width),
       );
       popup.style.left = left - anchor.left + "px";
+      popup.style.right = "auto";
       const bottom = Math.min(
         main?.bottom ?? viewport.clientHeight,
         viewport.clientHeight,
       );
       const top = popup.getBoundingClientRect().top;
-      popup.style.maxHeight = Math.max(0, bottom - top - 8) + "px";
+      popup.style.maxHeight = Math.max(120, bottom - top - 8) + "px";
     }
     position();
     window.addEventListener("resize", position);
     return () => window.removeEventListener("resize", position);
-  }, [open, fitViewport]);
+  }, [open, fitViewport, menu]);
 
   return (
     <div
@@ -153,6 +219,8 @@ export function ToolbarPopover({
         aria-controls={open ? id : undefined}
         onClick={() => setState(open ? "closed" : "open")}
       >
+        {label === "排序" && <Icon name="sort" />}
+        {label === "更多常用标签" && <Icon name="moreVertical" />}
         {trigger}
       </button>
       {open && (
@@ -166,7 +234,27 @@ export function ToolbarPopover({
             (fitViewport ? " viewport-popover-panel" : "")
           }
         >
-          {children(close)}
+          {label === "排序"
+            ? Children.map(children(close), (child) => {
+                if (!isValidElement(child) || child.type !== "button")
+                  return child;
+                const button = child as ReactElement<{
+                  children: ReactNode;
+                  "aria-checked"?: boolean;
+                }>;
+                const checked = button.props["aria-checked"] === true;
+                return cloneElement(
+                  button,
+                  {},
+                  <span className="sort-option-check" aria-hidden="true">
+                    {checked && (
+                      <Icon name="checkSharp" width={14} height={14} />
+                    )}
+                  </span>,
+                  button.props.children,
+                );
+              })
+            : children(close)}
         </div>
       )}
     </div>

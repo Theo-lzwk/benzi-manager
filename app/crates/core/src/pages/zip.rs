@@ -21,6 +21,8 @@ pub struct ZipEntry {
 
 #[derive(Debug)]
 pub struct ZipIndex {
+    /// 仅供读取，不能据此重写原包。
+    pub recovered: bool,
     pub entries: Vec<ZipEntry>,
     /// 自然排序后的页面在 entries 中的下标。
     pub pages: Vec<usize>,
@@ -191,13 +193,13 @@ fn directory(file: &mut File, eocd: &[u8], pos: u64) -> Result<(u64, u64, u64, u
     ))
 }
 
-/// 从文件尾定位 EOCD（含 ZIP64），只解析中央目录，不解压页面。
+/// 校验中央目录与本地头。旧包尾部残留时仅提供只读恢复索引。
 pub fn zip_index(path: &Path) -> Result<ZipIndex, ScanError> {
     let mut file = File::open(path)?;
     index_file(&mut file)
 }
 
-pub(super) fn index_file(file: &mut File) -> Result<ZipIndex, ScanError> {
+fn eof(file: &mut File) -> Result<(u64, Vec<u8>), ScanError> {
     let file_size = file.metadata()?.len();
     let end = file_size.checked_sub(22).ok_or(Corrupt)?;
     // 常见的无注释 ZIP 只需读取固定尾部；有注释时再检查最后 65,557 字节。
@@ -216,17 +218,49 @@ pub(super) fn index_file(file: &mut File) -> Result<ZipIndex, ScanError> {
         pos = file_size - (len - i) as u64;
         tail.drain(..i);
     }
-    let (off, size, count, limit) = directory(file, &tail, pos)?;
+    Ok((pos, tail))
+}
+
+fn parse(
+    file: &mut File,
+    pos: u64,
+    tail: &[u8],
+    file_size: u64,
+    recovered: bool,
+) -> Result<ZipIndex, ScanError> {
+    let (off, size, count, limit) = directory(file, tail, pos)?;
     let stop = off.checked_add(size).ok_or(Corrupt)?;
-    if stop > limit || size > 64 * 1024 * 1024 || count > size / 46 {
+    if stop != limit
+        || size > MAX_DIRECTORY
+        || count > size / 46
+        || count > MAX_ENTRIES
+        || (count == 0 && off != 0)
+    {
         return Err(Corrupt);
     }
     let central_bytes = read_at(file, off, size as usize)?;
+    build(file, central_bytes, count, off..stop, file_size, recovered)
+}
+
+fn build(
+    file: &mut File,
+    central_bytes: Vec<u8>,
+    count: u64,
+    central_range: Range<u64>,
+    file_size: u64,
+    recovered: bool,
+) -> Result<ZipIndex, ScanError> {
+    let off = central_range.start;
     let mut entries = Vec::new();
+    let mut records = Vec::new();
     let mut pages = Vec::new();
     let mut rest = central_bytes.as_slice();
     for _ in 0..count {
+        if u16le(rest, 8)? & 0x2041 != 0 {
+            return Err(Corrupt);
+        }
         let (item, used) = entry(rest, off)?;
+        records.push((item.local_header_offset, entries.len(), &rest[..used]));
         if !item.is_directory
             && item
                 .name
@@ -245,13 +279,263 @@ pub(super) fn index_file(file: &mut File) -> Result<ZipIndex, ScanError> {
     {
         return Err(Corrupt);
     }
+    // 按物理顺序校验，中央目录本身不一定按写入顺序排列。
+    records.sort_unstable_by_key(|r| r.0);
+    let mut input_budget = MAX_PREFIX;
+    let mut output_budget = MAX_PREFIX;
+    for (i, &(offset, index, record)) in records.iter().enumerate() {
+        let next = records.get(i + 1).map_or(off, |r| r.0);
+        let item = &entries[index];
+        if (i == 0 && offset != 0) || offset + 30 + item.compressed_size > next {
+            return Err(Corrupt);
+        }
+        // 小包可能保留原包的前几页，必须验证所有本地头才能排除旧尾页。
+        let local = Local::read(file, offset)?;
+        local.check(file, item, record, next)?;
+        // 空包会触发数据库清理，本地头重建则缺少可信目录。两者均须验证数据。
+        if pages.is_empty() || central_range.is_empty() {
+            input_budget = input_budget
+                .checked_sub(item.compressed_size)
+                .ok_or(Corrupt)?;
+            output_budget = output_budget.checked_sub(item.size).ok_or(Corrupt)?;
+            verify_data(file, local.data, item)?;
+        }
+    }
     pages
         .sort_unstable_by(|&a, &b| natural_cmp(&entries[a].name, &entries[b].name).then(a.cmp(&b)));
     Ok(ZipIndex {
         entries,
         pages,
-        central_range: off..stop,
+        recovered,
+        central_range,
         central_bytes,
         file_size,
     })
+}
+
+const MAX_DIRECTORY: u64 = 64 << 20;
+const MAX_ENTRIES: u64 = 200_000;
+const MAX_PREFIX: u64 = 256 << 20;
+
+struct Local {
+    header: Vec<u8>,
+    fields: Vec<u8>,
+    name_len: usize,
+    size: u64,
+    compressed: u64,
+    data: u64,
+    flags: u16,
+}
+
+impl Local {
+    fn read(file: &mut File, offset: u64) -> Result<Self, ScanError> {
+        let header = read_at(file, offset, 30)?;
+        let flags = u16le(&header, 6)?;
+        let name_len = usize::from(u16le(&header, 26)?);
+        if u32le(&header, 0)? != 0x04034b50 || flags & 0x2041 != 0 || name_len == 0 {
+            return Err(Corrupt);
+        }
+        let len = name_len + usize::from(u16le(&header, 28)?);
+        let fields = read_at(file, offset + 30, len)?;
+        let mut extra = zip64_extra(&fields[name_len..])?;
+        let size = wide(u32le(&header, 22)?, &mut extra)?;
+        let compressed = wide(u32le(&header, 18)?, &mut extra)?;
+        Ok(Self {
+            header,
+            fields,
+            name_len,
+            size,
+            compressed,
+            data: offset + 30 + len as u64,
+            flags,
+        })
+    }
+
+    fn check(
+        &self,
+        file: &mut File,
+        item: &ZipEntry,
+        record: &[u8],
+        next: u64,
+    ) -> Result<(), ScanError> {
+        let descriptor = self.flags & 8 != 0;
+        let crc = u32le(&self.header, 14)?;
+        if self.flags != u16le(record, 8)?
+            || u16le(&self.header, 8)? != item.method
+            || self.name_len != usize::from(u16le(record, 28)?)
+            || self.fields[..self.name_len] != record[46..46 + self.name_len]
+            || (item.method == 0 && item.size != item.compressed_size)
+            || (crc != item.crc32 && !(descriptor && crc == 0))
+            || (self.size != item.size && !(descriptor && self.size == 0))
+            || (self.compressed != item.compressed_size && !(descriptor && self.compressed == 0))
+        {
+            return Err(Corrupt);
+        }
+        let end = self.data.checked_add(item.compressed_size).ok_or(Corrupt)?;
+        let gap = next.checked_sub(end).ok_or(Corrupt)?;
+        if !descriptor {
+            return if gap == 0 { Ok(()) } else { Err(Corrupt) };
+        }
+        // 数据描述符可带签名，长度由下一条已知边界确定，不在压缩数据中猜签名。
+        if !matches!(gap, 12 | 16 | 20 | 24) {
+            return Err(Corrupt);
+        }
+        let bytes = read_at(file, end, gap as usize)?;
+        let body = if matches!(gap, 16 | 24) {
+            if u32le(&bytes, 0)? != 0x08074b50 {
+                return Err(Corrupt);
+            }
+            &bytes[4..]
+        } else {
+            &bytes[..]
+        };
+        let (compressed, size) = if body.len() == 20 {
+            (u64le(body, 4)?, u64le(body, 12)?)
+        } else {
+            (u64::from(u32le(body, 4)?), u64::from(u32le(body, 8)?))
+        };
+        if (u32le(body, 0)?, compressed, size) != (item.crc32, item.compressed_size, item.size) {
+            return Err(Corrupt);
+        }
+        Ok(())
+    }
+}
+
+fn checksum(mut input: impl Read, hash: &mut crc32fast::Hasher) -> Result<u64, ScanError> {
+    let mut buf = [0; 32768];
+    let mut length = 0;
+    loop {
+        let n = input.read(&mut buf).map_err(|_| Corrupt)?;
+        if n == 0 {
+            return Ok(length);
+        }
+        hash.update(&buf[..n]);
+        length += n as u64;
+    }
+}
+
+fn verify_data(file: &mut File, start: u64, item: &ZipEntry) -> Result<(), ScanError> {
+    file.seek(SeekFrom::Start(start))?;
+    let input = file.take(item.compressed_size);
+    let mut hash = crc32fast::Hasher::new();
+    let length = match item.method {
+        0 => checksum(input.take(item.size + 1), &mut hash)?,
+        8 => {
+            let mut decoder = flate2::read::DeflateDecoder::new(input);
+            let length = checksum((&mut decoder).take(item.size + 1), &mut hash)?;
+            if decoder.total_in() != item.compressed_size {
+                return Err(Corrupt);
+            }
+            length
+        }
+        _ => return Err(Corrupt),
+    };
+    if length != item.size || hash.finalize() != item.crc32 {
+        return Err(Corrupt);
+    }
+    Ok(())
+}
+
+// 只在有旧尾目录且新目录损坏时使用。顺序跳过完整数据块，遇到目录即停，
+// 不跨越未知字节搜索下一页。合成记录保留原始名称、时间、CRC、长度和偏移。
+fn local_index(file: &mut File, old: u64, file_size: u64) -> Result<ZipIndex, ScanError> {
+    let mut offset = 0;
+    let mut count = 0;
+    let mut records = Vec::new();
+    while offset < old.min(MAX_PREFIX) {
+        if read_at(file, offset, 4)? == b"PK\x01\x02" {
+            if count == 0 {
+                return Err(Corrupt);
+            }
+            let index = build(file, records, count, offset..offset, file_size, true)?;
+            // 仅凭本地头不能证明这是一个空包。
+            return if index.pages.is_empty() {
+                Err(Corrupt)
+            } else {
+                Ok(index)
+            };
+        }
+        let local = Local::read(file, offset)?;
+        let end = local.data.checked_add(local.compressed).ok_or(Corrupt)?;
+        if local.flags & 8 != 0
+            || end >= old.min(MAX_PREFIX)
+            || count >= MAX_ENTRIES
+            || records.len() + 46 + local.fields.len() > MAX_DIRECTORY as usize
+        {
+            return Err(Corrupt);
+        }
+        let mut record = [0u8; 46];
+        record[..4].copy_from_slice(b"PK\x01\x02");
+        record[6..32].copy_from_slice(&local.header[4..30]);
+        record[42..].copy_from_slice(&(offset as u32).to_le_bytes());
+        records.extend(record);
+        records.extend(local.fields);
+        count += 1;
+        offset = end;
+    }
+    Err(Corrupt)
+}
+
+pub(super) fn index_file(file: &mut File) -> Result<ZipIndex, ScanError> {
+    let file_size = file.metadata()?.len();
+    let end = eof(file);
+    let mut stale = None;
+    match end {
+        Ok((pos, tail)) => {
+            match parse(file, pos, &tail, file_size, false) {
+                Ok(index) => return Ok(index),
+                Err(Corrupt) => {}
+                Err(e) => return Err(e),
+            }
+            if let Ok((off, size, count, limit)) = directory(file, &tail, pos) {
+                if size <= MAX_DIRECTORY
+                    && off.checked_add(size) == Some(limit)
+                    && count > 0
+                    && read_at(file, off, 4)? == b"PK\x01\x02"
+                {
+                    stale = Some(off);
+                }
+            }
+        }
+        Err(Corrupt) => {}
+        Err(e) => return Err(e),
+    }
+    // 仅异常路径扫描有限前缀。每个候选必须从文件起点连续覆盖到目录，
+    // 不能把嵌套 ZIP 或旧尾中的签名当作有效索引。
+    if file_size < 22
+        || !matches!(
+            u32le(&read_at(file, 0, 4)?, 0)?,
+            0x04034b50 | 0x06054b50 | 0x06064b50
+        )
+    {
+        return Err(Corrupt);
+    }
+    let mut start = 0;
+    let limit = file_size.min(MAX_PREFIX);
+    let mut attempts = 0;
+    while start + 22 <= limit {
+        let len = (limit - start).min(1024 * 1024 + 21) as usize;
+        let buf = read_at(file, start, len)?;
+        for i in 0..=len - 22 {
+            if buf[i] != b'P' || !buf[i..].starts_with(b"PK\x05\x06") {
+                continue;
+            }
+            let pos = start + i as u64;
+            let tail = &buf[i..];
+            if pos + 22 + u64::from(u16le(tail, 20)?) >= file_size {
+                continue;
+            }
+            attempts += 1;
+            if attempts > 16 {
+                return Err(Corrupt);
+            }
+            match parse(file, pos, tail, file_size, true) {
+                Ok(index) => return Ok(index),
+                Err(Corrupt) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        start += (len - 21) as u64;
+    }
+    local_index(file, stale.ok_or(Corrupt)?, file_size)
 }

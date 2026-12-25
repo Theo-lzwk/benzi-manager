@@ -52,6 +52,15 @@ pub fn pending(c: &Connection, root: RootId) -> Result<bool, DbError> {
         |r| r.get(0),
     )?)
 }
+/// 保留未完成恢复的原件，独立于扫描和指纹任务的待决标记。
+pub fn protect(tx: &Transaction<'_>, root: RootId) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT OR REPLACE INTO settings VALUES('index.restore.'||?1,'blocked',?2)",
+        params![root, now_ms()],
+    )?;
+    Ok(())
+}
+
 /// 释放待决状态，补排文件夹规则和仍然缺指纹的可读版本，返回是否清除了标记。
 pub fn finish_registration(tx: &Transaction<'_>, root: RootId) -> Result<bool, DbError> {
     if tx.execute(
@@ -59,6 +68,7 @@ pub fn finish_registration(tx: &Transaction<'_>, root: RootId) -> Result<bool, D
         [root],
     )? != 0
     {
+        protect(tx, root)?;
         let now = now_ms();
         tx.execute("INSERT OR IGNORE INTO jobs(kind,priority,state,resource,target_kind,target_id,dedupe_key,created_at,updated_at)
             SELECT 'fingerprint',3,'queued','io:'||r.volume_id,'edition',e.id,'fingerprint:'||e.id,?2,?2
@@ -124,6 +134,7 @@ pub fn restore(
     let mut count = 0;
     let aliases = Aliases::load(tx)?;
     let mut restored = 0;
+    let all_works_matched = groups.len() == copy.works.len();
     for w in &copy.works {
         let Some(mut matches) = groups.remove(&w.key) else {
             continue;
@@ -204,13 +215,24 @@ pub fn restore(
         [root],
         |r| r.get(0),
     )?;
-    if !existing {
+    // 旧副本升级前导入缺失的规则，同一路径以本地规则为准。
+    if !existing || copy.format == 1 {
         for rule in &copy.folder_rules {
             if !crate::scan::valid_relative(&rule.rel_path) {
                 return Err(DbError::InvalidArgument("副本规则路径无效"));
             }
-            tx.prepare_cached("INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at) VALUES(?1,?2,?3,?4,?5,?6)")?
-                .execute(params![root,rule.rel_path,rule.meaning,rule.value,rule.source,rule.updated_at])?;
+            tx.prepare_cached(
+                "INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
+                VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(root_id,rel_path) DO NOTHING",
+            )?
+            .execute(params![
+                root,
+                rule.rel_path,
+                rule.meaning,
+                rule.value,
+                rule.source,
+                rule.updated_at
+            ])?;
         }
     }
     if !covers.is_empty() {
@@ -218,6 +240,20 @@ pub fn restore(
         crate::thumbs::enqueue_covers(tx, &covers, volume)?;
     }
     finish_registration(tx, root)?;
+    if count == copy.editions.len() && all_works_matched {
+        tx.execute(
+            "DELETE FROM settings WHERE key='index.restore.'||?1",
+            [root],
+        )?;
+        if let Some(identity) = &copy.legacy_id {
+            tx.execute(
+                "INSERT INTO settings VALUES('index.restore.'||?1,?2,?3)",
+                params![root, identity, now],
+            )?;
+        }
+    } else {
+        protect(tx, root)?;
+    }
     Ok((count, restored))
 }
 

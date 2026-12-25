@@ -78,7 +78,7 @@ fn card(app: &App, c: editions::CardFields, s: &settings::Settings) -> Value {
     "pageCount": c.file.page_count,
     "format": c.format.as_str(),
     "available": c.status==EditionStatus::Ok&&app.backend.volume_mount(c.volume_id).is_some(),
-    "coverRev": rev(&c.file,c.fingerprint,s),
+    "coverRev": benzi_core::thumbs::page_cover_rev(rev(&c.file,c.fingerprint,s),c.cover_page),
     "addedAt": c.added_at,
     "progress": progress(c.progress),
     "mediaProgress": media(c.progress,&c.kind),
@@ -111,6 +111,10 @@ fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
     } else {
         Value::Null
     };
+    filtered_query(app, p, facets, &base, false)
+}
+fn filtered_query(app: &App, p: &Params, facets: bool, base: &Value, preview: bool) -> ResultValue {
+    let db = app.backend.db();
     let text = [base["text"].as_str(), p.get("q").map(String::as_str)]
         .into_iter()
         .flatten()
@@ -150,7 +154,7 @@ fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
     if [min, max]
         .into_iter()
         .flatten()
-        .any(|n| !(0..=20).contains(&n))
+        .any(|n| !(1..=10).contains(&n))
         || min.zip(max).is_some_and(|(a, b)| a > b)
     {
         return Err(ApiError::Bad);
@@ -187,11 +191,18 @@ fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
         descending: opt(p, "desc")?
             .or(base["descending"].as_bool())
             .unwrap_or(true),
-        seed: opt(p, "randomSeed")?.unwrap_or(0),
+        seed: opt(p, "randomSeed")?
+            .or(base["randomSeed"].as_u64())
+            .unwrap_or(0),
     };
     let expand = opt(p, "expandAliases")?
         .or(base["expandAliases"].as_bool())
         .unwrap_or(true);
+    if preview {
+        return Ok(previews(
+            &db.read(|c| query::collection_preview(c, &q, expand))?,
+        ));
+    }
     let offset = opt(p, "offset")?.unwrap_or(0usize);
     let n = limit(p, 40, 100)? as usize;
     Ok(db.read(|c| {
@@ -207,14 +218,37 @@ fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
         if facets {
             return counts(&tx, &ids);
         }
+        let mut ordinals = std::collections::HashMap::new();
+        if let Some(series) = q.series_id {
+            let mut stmt =
+                tx.prepare("SELECT work_id, ordinal FROM work_series WHERE series_id=?")?;
+            for row in stmt.query_map([series], |r| {
+                Ok((r.get::<_, WorkId>(0)?, r.get::<_, Option<f64>>(1)?))
+            })? {
+                let (id, ordinal) = row?;
+                ordinals.insert(id, ordinal);
+            }
+            ids.sort_by(|a, b| {
+                let ordinal =
+                    |id: &WorkId| ordinals.get(id).copied().flatten().unwrap_or(f64::INFINITY);
+                ordinal(a).total_cmp(&ordinal(b)).then(a.0.cmp(&b.0))
+            });
+        }
         let total = ids.len();
         let s = settings::get(&tx)?;
         let page = ids.into_iter().skip(offset).take(n).collect::<Vec<_>>();
         let items = editions::cards_by_work_ids(&tx, &page)?
             .into_iter()
-            .map(|c| card(app, c, &s))
+            .map(|c| {
+                let id = c.work_id;
+                let mut item = card(app, c, &s);
+                if q.series_id.is_some() {
+                    item["ordinal"] = json!(ordinals.get(&id));
+                }
+                item
+            })
             .collect::<Vec<_>>();
-        Ok(json!({"items":items,"total":total}))
+        Ok(json!({"items":items,"total":total,"seriesOrdinals":q.series_id.is_some()}))
     })?)
 }
 fn counts(c: &Connection, ids: &[WorkId]) -> Result<Value, DbError> {
@@ -255,24 +289,115 @@ fn counts(c: &Connection, ids: &[WorkId]) -> Result<Value, DbError> {
         },
     )?;
     let ratings = rows(
-        "SELECT rating/2,count(*) FROM json_each(?) i JOIN works w ON w.id=i.value GROUP BY 1",
+        "SELECT rating,count(*) FROM json_each(?) i JOIN works w ON w.id=i.value GROUP BY 1",
         |r| Ok(json!({"rating":r.get::<_,Option<i64>>(0)?,"count":r.get::<_,i64>(1)?})),
     )?;
     Ok(json!({"total":ids.len(),"tags":tags,"series":series,"ratings":ratings}))
 }
+fn previews(rows: &[tags::PreviewCover]) -> Value {
+    Value::Array(
+        rows.iter()
+            .map(|r| json!({"editionId":r.edition_id.0,"coverRev":r.cover_rev}))
+            .collect(),
+    )
+}
+
+pub(super) fn delete_history(app: &App, id: i64) -> Result<(), ApiError> {
+    app.backend
+        .db()
+        .write(move |tx| history::delete_session(tx, id))?;
+    Ok(())
+}
+
+pub(super) fn decide_tag(app: &App, id: i64, tag: i64, accept: bool) -> Result<(), ApiError> {
+    let work = WorkId(id);
+    app.backend.db().write(move |tx| {
+        if !suggestions::for_work(tx, work)?
+            .iter()
+            .any(|item| item.id == tag)
+        {
+            return Err(DbError::NotFound);
+        }
+        if accept {
+            suggestions::accept(tx, &[tag], now())?;
+        } else {
+            suggestions::reject(tx, &[tag], now())?;
+        }
+        Ok(())
+    })?;
+    app.backend.notify_work_updated(work);
+    app.backend.notify_suggestions_changed();
+    Ok(())
+}
+
+pub(super) fn delete_series(app: &App, id: i64) -> Result<(), ApiError> {
+    let ids = app
+        .backend
+        .db()
+        .write(move |tx| tags::series_delete(tx, SeriesId(id)))?;
+    for work in ids {
+        app.backend.notify_work_updated(work);
+    }
+    Ok(())
+}
+pub(super) fn series_cover(app: &App, id: i64, data: Value) -> ResultValue {
+    let edition = match data.get("editionId").ok_or(ApiError::Bad)? {
+        Value::Null => None,
+        n => Some(EditionId(n.as_i64().ok_or(ApiError::Bad)?)),
+    };
+    let (row, ids) = app.backend.db().write(move |tx| {
+        let series = SeriesId(id);
+        Ok((
+            tags::series_set_cover(tx, series, edition)?,
+            tags::series_members(tx, series)?,
+        ))
+    })?;
+    for work in ids {
+        app.backend.notify_work_updated(work);
+    }
+    Ok(
+        json!({"seriesId":id,"coverEditionId":row.cover_edition_id.map(|e|e.0),"coverRev":row.cover_rev}),
+    )
+}
+pub(super) fn rename_series(app: &App, id: i64, data: Value) -> ResultValue {
+    let name = data["name"]
+        .as_str()
+        .ok_or(ApiError::Bad)?
+        .trim()
+        .to_owned();
+    let input = name.clone();
+    let ids = app
+        .backend
+        .db()
+        .write(move |tx| tags::rename_series(tx, SeriesId(id), &input))?;
+    for work in ids {
+        app.backend.notify_work_updated(work);
+    }
+    Ok(json!({"seriesId":id,"name":name}))
+}
 pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultValue {
     let db = app.backend.db();
     match what {
+        "series" => {
+            let n = limit(p, 50, 200)?;
+            let rows = db.read(|c| tags::list_series(c, p.get("q").map(String::as_str), n))?;
+            Ok(
+                json!({"items":rows.iter().map(|r|json!({"seriesId":r.id.0,"name":r.name,"workCount":r.work_count,"coverEditionId":r.cover_edition_id.map(|id|id.0),"coverRev":r.cover_rev,"previewCovers":previews(&r.preview_covers)})).collect::<Vec<_>>()}),
+            )
+        }
         "works" | "facets" => filtered(app, p, what == "facets"),
         "collections" => Ok(json!({
-        "items": db.read(collections::list)?.into_iter().map(|x|json!({
-        "id": x.id,
-        "name": x.name,
-        "query": collection_query(x.query),
-        "tags": x.tags.iter().map(tag).collect::<Vec<_>>(),
-        "seriesName": x.series_name
-        })).collect::<Vec<_>>()
-        })),
+               "items": db.read(collections::list)?.into_iter().map(|x|{
+        let covers=filtered_query(app,&Params::new(),false,&x.query,true)?;
+        Ok(json!({
+        "previewCovers":covers,
+               "id": x.id,
+               "name": x.name,
+               "query": collection_query(x.query),
+               "tags": x.tags.iter().map(tag).collect::<Vec<_>>(),
+               "seriesName": x.series_name
+               }))}).collect::<Result<Vec<_>,ApiError>>()?
+               })),
         "tags" => {
             let n = limit(p, 50, 200)?;
             let ns = p
@@ -304,7 +429,7 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
             "title": e.title,
             "coverRev": e.cover_rev,
             "startedAt": e.started_at,
-            "endedAt": e.ended_at,
+            "endedAt": e.ended_at,"sessionCount":e.session_count,
             "startPage": e.start_page,
             "endPage": e.end_page,
             "maxPage": e.max_page,
@@ -319,36 +444,36 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
             }))
         }
         "favorites" => {
-            let n = limit(p, 60, 200)?;
             let offset = opt(p, "offset")?.unwrap_or(0);
+            if p.get("groupBy").is_some_and(|v| v == "work") {
+                let work = opt(p, "workId")?.map(WorkId);
+                let max = if work.is_some() { 60 } else { 20 };
+                let n = limit(p, max, max)?;
+                return Ok(db.read(|c| {
+                    let tx = c.unchecked_transaction()?;
+                    let page = favorites::grouped(&tx, work, offset, n)?;
+                    let mut by_work = std::collections::HashMap::<i64, Vec<Value>>::new();
+                    for item in favorite_items(app, &tx, page.items)? {
+                        if let Some(id) = item["workId"].as_i64() {
+                            by_work.entry(id).or_default().push(item);
+                        }
+                    }
+                    let groups = page
+                        .groups
+                        .into_iter()
+                        .map(|(id, count)| {
+                            let items = by_work.remove(&id.0).unwrap_or_default();
+                            json!({"workId":id.0,"count":count,"items":items})
+                        })
+                        .collect::<Vec<_>>();
+                    Ok(json!({"groupedByWork":true,"workCount":page.work_count,
+                        "favoriteCount":page.favorite_count,"groups":groups}))
+                })?);
+            }
+            let n = limit(p, 60, 200)?;
             Ok(db.read(|c| {
                 let (total, items) = favorites::list(c, offset, n)?;
-                let settings = settings::get(c)?;
-                let mut out = vec![];
-                let ids = items.iter().filter_map(|f| f.edition).collect::<Vec<_>>();
-                let cards = editions::cards_by_edition_ids(c, &ids)?
-                    .into_iter()
-                    .map(|c| (c.edition_id, c))
-                    .collect::<std::collections::HashMap<_, _>>();
-                for f in items {
-                    let card = f.edition.and_then(|id| cards.get(&id));
-                    let available = card.is_some_and(|x| {
-                        x.status == EditionStatus::Ok
-                            && app.backend.volume_mount(x.volume_id).is_some()
-                    });
-                    out.push(json!({
-                    "id": f.id,
-                    "workId": f.work.0,
-                    "editionId": f.edition.map(|e|e.0),
-                    "pageIndex": f.page,
-                    "title": f.title,
-                    "pageName": filename(&f.name),
-                    "createdAt": f.created,
-                    "available": available,
-                    "coverRev": card.map(|x|rev(&x.file,x.fingerprint,&settings))
-                    }));
-                }
-                Ok(json!({"total":total,"items":out}))
+                Ok(json!({"total":total,"items":favorite_items(app,c,items)?}))
             })?)
         }
         "gloss" => {
@@ -386,11 +511,14 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
 pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultValue {
     let db = app.backend.db();
     let result = match rest {
-        ["rating"] => {
+        ["rating" | "rating-v2"] => {
+            if data["ratingVersion"] != 2 {
+                return Err(ApiError::Bad);
+            }
             let rating: Option<i64> =
                 serde_json::from_value(data.get("rating").ok_or(ApiError::Bad)?.clone())
                     .map_err(|_| ApiError::Bad)?;
-            if rating.is_some_and(|r| !(0..=20).contains(&r)) {
+            if rating.is_some_and(|r| !(1..=10).contains(&r)) {
                 return Err(ApiError::Bad);
             }
             if db
@@ -401,7 +529,7 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
             {
                 return Err(ApiError::Missing);
             }
-            json!({"workId":id.0,"rating":rating})
+            json!({"workId":id.0,"rating":rating,"ratingVersion":2})
         }
         ["notes"] => {
             let notes: Option<String> =
@@ -415,6 +543,7 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
             return Ok(db.read(|c| {
                 let tx = c.unchecked_transaction()?;
                 let d = query::work_detail(&tx, id)?;
+let last_read:Option<i64>=tx.query_row("SELECT max(p.updated_at) FROM progress p JOIN editions e ON e.id=p.edition_id WHERE e.work_id=?",[id],|r|r.get(0))?;
                 let s = settings::get(&tx)?;
                 let mut editions = vec![];
                 for (e, v) in d.editions {
@@ -428,13 +557,14 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
                     };
                     editions.push(json!({
                     "id": e.id.0,
+                    "adPages":benzi_core::ads::pages(&tx,e.id)?,
                     "name": filename(&e.location.name),
                     "format": e.format.as_str(),
                     "pageCount": e.file.page_count,
                     "sizeBytes": e.file.size_bytes,
                     "available": reason.is_none(),
                     "unavailableReason": reason,
-                    "coverRev": rev(&e.file,e.fingerprint,&s),
+                    "coverRev": benzi_core::thumbs::page_cover_rev(rev(&e.file,e.fingerprint,&s),benzi_core::thumbs::cover_page(&tx,e.id,e.file.page_count)?),
                     "progress": progress(p),
                     "mediaProgress": media(p,&d.kind)
                     }))
@@ -442,12 +572,15 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
                 Ok(json!({
                 "workId": id.0,
                 "kind": d.kind,
-                "title": d.card.title,
+                "title": d.card.title,"addedAt":d.card.added_at,"lastReadAt":last_read,
                 "rating": d.card.rating,
                 "ratingSource": d.rating_source,
                 "acquiredAt": d.acquired_at,
                 "notes": d.notes,
                 "notesUpdatedAt": d.notes_updated_at,
+                "suggestions": suggestions::for_work(&tx,id)?.iter().map(|item|json!({
+                    "id":item.id,"namespace":item.namespace,"name":item.name,"source":item.origin.as_str(),"confidence":item.confidence
+                })).collect::<Vec<_>>(),
                 "editions": editions,
                 "tags": d.tags.iter().map(|t|json!({
                 "id": t.tag.id.0,
@@ -468,4 +601,84 @@ pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultV
     };
     app.backend.notify_work_updated(id);
     Ok(result)
+}
+
+pub(super) fn manage(app: &App, op: &str, data: Value) -> ResultValue {
+    let raw = data["workIds"].as_array().ok_or(ApiError::Bad)?;
+    if raw.is_empty() || raw.len() > if op == "trash" { 100 } else { 200 } {
+        return Err(ApiError::Bad);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    for value in raw {
+        let id = value.as_i64().filter(|id| *id > 0).ok_or(ApiError::Bad)?;
+        if seen.insert(id) {
+            ids.push(WorkId(id))
+        }
+    }
+    if op == "trash" {
+        let (trashed, failed) = app
+            .backend
+            .trash_works(&ids)
+            .map_err(|_| ApiError::Internal)?;
+        return Ok(json!({"trashed":trashed,"failed":failed}));
+    }
+    let name = data["name"]
+        .as_str()
+        .ok_or(ApiError::Bad)?
+        .trim()
+        .to_owned();
+    if !(1..=128).contains(&name.chars().count()) {
+        return Err(ApiError::Bad);
+    }
+    let auto = match data.get("autoOrdinal") {
+        Some(v) => v.as_bool().ok_or(ApiError::Bad)?,
+        None => false,
+    };
+    let (row, assigned) = app.backend.db().write(move |tx| {
+        works::add_series_batch(
+            tx,
+            &works::WorkSelection::new(ids.clone())?,
+            &ids,
+            &name,
+            auto,
+            now(),
+        )
+    })?;
+    for id in &assigned {
+        app.backend.notify_work_updated(*id)
+    }
+    Ok(json!({"seriesId":row.id.0,"name":row.name,"assigned":assigned.len()}))
+}
+
+fn favorite_items(
+    app: &App,
+    c: &Connection,
+    items: Vec<favorites::Favorite>,
+) -> Result<Vec<Value>, DbError> {
+    let settings = settings::get(c)?;
+    let mut out = vec![];
+    let ids = items.iter().filter_map(|f| f.edition).collect::<Vec<_>>();
+    let cards = editions::cards_by_edition_ids(c, &ids)?
+        .into_iter()
+        .map(|c| (c.edition_id, c))
+        .collect::<std::collections::HashMap<_, _>>();
+    for f in items {
+        let card = f.edition.and_then(|id| cards.get(&id));
+        let available = card.is_some_and(|x| {
+            x.status == EditionStatus::Ok && app.backend.volume_mount(x.volume_id).is_some()
+        });
+        out.push(json!({
+                    "id": f.id,
+                    "workId": f.work.0,
+                    "editionId": f.edition.map(|e|e.0),
+                    "pageIndex": f.page,
+                    "title": f.title,
+                    "pageName": filename(&f.name),
+                    "createdAt": f.created,
+                    "available": available,
+                    "coverRev": card.map(|x|benzi_core::thumbs::page_cover_rev(rev(&x.file,x.fingerprint,&settings),x.cover_page))
+                    }));
+    }
+    Ok(out)
 }
