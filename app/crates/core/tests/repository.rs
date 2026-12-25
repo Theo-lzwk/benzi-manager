@@ -170,7 +170,7 @@ fn settings_accept_inclusive_bounds_and_reject_out_of_range_values() {
         thumb_threads: Some(1),
         thumb_size: 128,
         thumb_quality: 1,
-        heart_ratings: [0; 3],
+        heart_ratings: [1; 3],
         log_level: settings::LogLevel::Info,
         suggest_auto_accept: vec![],
     };
@@ -181,7 +181,7 @@ fn settings_accept_inclusive_bounds_and_reject_out_of_range_values() {
         thumb_threads: Some(64),
         thumb_size: 1024,
         thumb_quality: 100,
-        heart_ratings: [20; 3],
+        heart_ratings: [10; 3],
         log_level: settings::LogLevel::Debug,
         suggest_auto_accept: vec![],
     };
@@ -381,7 +381,7 @@ fn editions_relink_latest_missing_and_keep_work_rating_tags_and_progress() {
             assert_eq!(editions::mark_missing_subtree(tx, old, "合成%_🐈", 20)?, 1);
             let work = editions::get(tx, ids[1])?.unwrap().work_id;
             tx.execute(
-                "UPDATE works SET rating=17,rating_source='manual' WHERE id=?1",
+                "UPDATE works SET rating=9,rating_source='manual' WHERE id=?1",
                 [work],
             )?;
             let tag = tags::get_or_create(tx, TagNamespace::Personal, " テスト中文Ａ🎨 ", 5)?;
@@ -475,7 +475,7 @@ fn editions_relink_latest_missing_and_keep_work_rating_tags_and_progress() {
     assert_eq!(cards.len(), 2);
     assert_eq!(cards[0], cards[1]);
     assert_eq!(cards[0].title, "ＡＢＣ测试テスト🎨");
-    assert_eq!(cards[0].rating, Some(17));
+    assert_eq!(cards[0].rating, Some(9));
     assert_eq!(cards[0].tags[0].id, tag);
     assert_eq!(cards[0].progress, Some(proc));
     let (title_norm, search_key): (String, String) = db

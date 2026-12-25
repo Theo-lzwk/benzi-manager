@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { coverUrl, type EditionId, type WorkCard } from "../ipc";
 import type { LibraryStore } from "../state/libraryStore";
-import { useUiPref } from "../state/uiPrefs";
+import { useCardPreference } from "./CardPreferences";
 import { formatLabels, statusLabels } from "./displays";
 import { Icon } from "./Icon";
 
@@ -18,7 +18,7 @@ export function Cover({
   preview?: PreviewCover;
   large?: boolean;
 }) {
-  const [fit] = useUiPref("coverFit");
+  const fit = useCardPreference("coverFit");
   return (
     <div className={`cover-image cover-${card.status} cover-fit-${fit}`}>
       <CoverPicture
@@ -53,7 +53,7 @@ export function CoverPicture({
   id: EditionId;
   rev: string;
   title: string;
-  format: WorkCard["format"];
+  format?: WorkCard["format"];
   store: LibraryStore;
   preview?: PreviewCover;
   large?: boolean;
@@ -84,7 +84,7 @@ export function CoverPicture({
     return (
       <div className="cover-placeholder" aria-label="封面暂不可用">
         <Icon name={format === "folder" ? "folder" : "file"} />
-        <span>{formatLabels[format]}</span>
+        <span>{format ? formatLabels[format] : "封面暂不可用"}</span>
       </div>
     );
   }

@@ -47,7 +47,7 @@ fn seed(data: &Path) -> Result<()> {
     )?;
     tx.execute_batch(
         "INSERT INTO works(id,title,title_norm,rating,created_at,updated_at)
-         SELECT id, title, lower(title), CASE WHEN id%7<>0 THEN id%21 END, 0, 0 FROM (
+         SELECT id, title, lower(title), NULL, 0, 0 FROM (
            SELECT id, printf('%s ＡＢＣ カタカナ %05d', CASE WHEN id%3=0 THEN 'Journal' ELSE 'Atlas' END,id) AS title
            FROM synthetic_ids);
          INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
@@ -73,6 +73,30 @@ fn seed(data: &Path) -> Result<()> {
     tx.commit()?;
     // 单独应用 DDL，后续各轮打开同一版本的副本，测量包含回填的打开耗时。
     apply_library(&mut conn, data, library_migrations())?;
+    // 初始版本使用旧评分单位，升级后再填充十档整数分，避免被迁移折半。
+    conn.execute("UPDATE works SET rating=1+id%10 WHERE id%7<>0", [])?;
+    ensure!(
+        conn.query_row(
+            "SELECT count(*) FROM works WHERE rating NOT BETWEEN 1 AND 10",
+            [],
+            |r| r.get::<_, i64>(0)
+        )? == 0,
+        "查询基准出现非法评分"
+    );
+    Ok(())
+}
+
+#[test]
+fn query_bench_ratings() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    seed(temp.path())?;
+    let conn = Connection::open(temp.path().join("library.db"))?;
+    let counts: (i64, i64, i64) = conn.query_row(
+        "SELECT count(rating),count(*),count(DISTINCT rating) FROM works",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(counts, (BOOKS - BOOKS / 7, BOOKS, 10));
     Ok(())
 }
 

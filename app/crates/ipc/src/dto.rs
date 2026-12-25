@@ -73,6 +73,7 @@ macro_rules! wire_enums {
 }
 
 wire_enums! {
+    RemoteRole { Admin, Reader }
     RemoteBindMode { Lan, Loopback }
     RemoteAddressKind { Lan, Tailscale, External, Loopback, Other }
     PageMatch { Exact, Near, Different, Unknown }
@@ -141,15 +142,17 @@ fn default_expand() -> bool {
 
 wire_structs! {
     RemoteAddressCandidate {label:String,url:String,kind:RemoteAddressKind,recommended:bool}
-    RemoteServerStatus {running:bool,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,has_password:bool,active_sessions:u32,addresses:Vec<RemoteAddressCandidate>,last_error:Option<String>}
-    RemoteSettingsArgs {enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,new_password:Option<String>,revoke_sessions_on_password_change:bool}
+    RemoteServerStatus {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] guest_enabled:Option<bool>,running:bool,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,has_password:bool,active_sessions:u32,addresses:Vec<RemoteAddressCandidate>,last_error:Option<String>}
+    RemoteSettingsArgs {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] guest_enabled:Option<bool>,#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] guest_password:Option<String>,enabled:bool,bind_mode:RemoteBindMode,port:u16,external_url:Option<String>,trust_proxy:bool,server_name:String,new_password:Option<String>,revoke_sessions_on_password_change:bool}
     RemoteSettingsResult {status:RemoteServerStatus,generated_pin:Option<String>}
-    RemotePairingArgs {base_url:String,#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] force_refresh:Option<bool>}
-    RemotePinRegenerateArgs {revoke_sessions:bool}
+    RemotePairingArgs {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] role:Option<RemoteRole>,base_url:String,#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] force_refresh:Option<bool>}
+    RemotePinRevealArgs {role:RemoteRole}
+    RemotePinResult {pin:Option<String>}
+    RemotePinRegenerateArgs {#[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional)] role:Option<RemoteRole>,revoke_sessions:bool}
     RemotePairingDto {pair_url:String,#[ts(type="number")] expires_at:i64,ttl_secs:u32,qr:QrMatrixDto}
     QrMatrixDto {size:u32,modules:String}
     RemoteRevokeArgs {#[ts(type="number | null")] session_id:Option<i64>}
-    RemoteSessionDto {#[ts(type="number")] id:i64,device_name:String,user_agent:String,#[ts(type="number")] created_at:i64,#[ts(type="number")] last_seen_at:i64,#[ts(type="number")] expires_at:i64}
+    RemoteSessionDto {role:RemoteRole,online:bool,permanent:bool,device_id:Option<String>,#[ts(type="number")] id:i64,device_name:String,user_agent:String,#[ts(type="number")] created_at:i64,#[ts(type="number")] last_seen_at:i64,#[ts(type="number")] expires_at:i64}
     UpdateCheckResult {
         status: UpdateStatus, current_version: String, version: Option<String>, date: Option<String>, body: Option<String>, install_mode: InstallMode,
     }
@@ -217,6 +220,9 @@ wire_structs! {
         #[serde(default, deserialize_with = "present_copy_time", skip_serializing_if = "Option::is_none")]
         #[ts(optional = nullable, type = "number | null")]
         index_copy_at: Option<Option<i64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        index_copy_protected: Option<bool>,
         scanning: bool,
     }
     CollectionArgs {
@@ -240,7 +246,10 @@ wire_structs! {
         #[ts(optional = nullable)]
         query: Option<LibraryQuery>,
     }
+    PreviewCover { edition_id: EditionId, cover_rev: Option<String> }
     SmartCollection {
+        #[ts(optional)]
+        preview_covers: Option<Vec<PreviewCover>>,
         #[ts(type = "number")]
         id: i64,
         name: String,
@@ -261,9 +270,9 @@ wire_structs! {
         include_tags: Vec<TagId>,
         exclude_tags: Vec<TagId>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
-        rating_min: Option<f64>,
+        rating_min: Option<i32>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
-        rating_max: Option<f64>,
+        rating_max: Option<i32>,
         unrated: bool,
         formats: Vec<EditionFormat>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -332,7 +341,7 @@ wire_structs! {
     WorkCard {
         id: WorkId,
         title: String,
-        rating: Option<f64>,
+        rating: Option<i32>,
         primary_edition_id: EditionId,
         format: EditionFormat,
         page_count: u32,
@@ -390,7 +399,28 @@ wire_structs! {
         confirmed: bool,
     }
     SeriesListArgs { query: Option<String>, limit: Option<u32> }
+    SeriesMembersArgs {
+        #[ts(type = "number")]
+        series_id: i64,
+    }
+    SeriesCoverArgs {
+        #[ts(type = "number")]
+        series_id: i64,
+        edition_id: Option<EditionId>,
+    }
+    SeriesRenameArgs {
+        #[ts(type = "number")]
+        series_id: i64,
+        name: String,
+    }
     SeriesDto {
+        #[ts(optional)]
+        preview_covers: Option<Vec<PreviewCover>>,
+        // 旧调用方可省略封面，实际响应始终包含值或 null。
+        #[ts(optional = nullable)]
+        cover_edition_id: Option<EditionId>,
+        #[ts(optional = nullable)]
+        cover_rev: Option<String>,
         #[ts(type = "number")]
         series_id: i64,
         name: String,
@@ -615,7 +645,7 @@ wire_structs! {
         rel_path: String,
         #[ts(type = "number")]
         added_at: i64,
-        rating: Option<f64>,
+        rating: Option<i32>,
         cover_rev: String,
     }
     StatsArgs { utc_offset_minutes: i32 }
@@ -644,7 +674,7 @@ wire_structs! {
         bytes: u64,
     }
     StatsRating {
-        rating: Option<f64>,
+        rating: Option<i32>,
         #[ts(type = "number")]
         works: u64,
     }
@@ -714,7 +744,7 @@ wire_structs! {
     SetRatingArgs {
         work_id: WorkId,
         #[serde(deserialize_with = "Deserialize::deserialize")]
-        rating: Option<f64>,
+        rating: Option<i32>,
     }
     AddTagArgs { work_id: WorkId, namespace: TagNamespace, name: String }
     RemoveTagArgs { work_id: WorkId, tag_id: TagId }
@@ -724,7 +754,7 @@ wire_structs! {
     WorksRatingArgs {
         work_ids: Vec<WorkId>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
-        rating: Option<f64>,
+        rating: Option<i32>,
     }
     TagsListArgs {
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -858,6 +888,7 @@ wire_structs! {
     HistoryEntry {
         #[ts(type = "number")]
         session_id: i64,
+        #[serde(default, skip_serializing_if="Option::is_none")] #[ts(optional,type="number")] session_count:Option<i64>,
         edition_id: EditionId,
         work_id: WorkId,
         title: String,

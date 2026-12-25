@@ -85,7 +85,14 @@ test("多选按钮切换勾选，取消或 Esc 退出", async () => {
   expect(mode.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(mode);
   fireEvent.click(tile);
-  fireEvent.click(screen.getByText("取消选择"));
+  fireEvent.click(screen.getByText("取消"));
+  fireEvent.click(tile, { ctrlKey: true });
+  expect(mode.getAttribute("aria-pressed")).toBe("true");
+  expect(tile.querySelector(".selection-check")).toBeTruthy();
+  for (const text of ["归入系列", "加 Tag", "移除 Tag", "评分", "取消"]) {
+    expect(screen.getByText(text).querySelector("svg")).toBeTruthy();
+  }
+  fireEvent.click(mode);
   expect(mode.getAttribute("aria-pressed")).toBe("false");
 });
 test.each(["封面墙", "文字列表"])(
@@ -130,14 +137,16 @@ test("跨页保留滚动，双击侧栏资料库立即回顶", async () => {
   expect(next.scrollTop).toBe(0);
 });
 
-test("卡片快捷评分独立于打开操作，键盘半分、清除与滚动收起", async () => {
+test("卡片快捷评分独立于打开操作，键盘每次一分、清除与滚动收起", async () => {
   const { invoke, grid } = await library();
   const trigger = () =>
     within(grid.querySelector<HTMLElement>("#work-2")!).getByRole("button", {
       name: "快捷评分",
     });
   expect(trigger().title).toBe("快捷评分");
-  expect(trigger().querySelector("path")?.getAttribute("fill")).toBe("none");
+  expect(trigger().querySelector("path")?.getAttribute("fill")).toBe(
+    "currentColor",
+  );
   expect(trigger().querySelector("linearGradient")).toBeNull();
   fireEvent.click(trigger());
   fireEvent.doubleClick(trigger());
@@ -150,9 +159,9 @@ test("卡片快捷评分独立于打开操作，键盘半分、清除与滚动�
   fireEvent.keyDown(screen.getByRole("button", { name: "1 颗心" }), {
     key: "ArrowLeft",
   });
-  await waitFor(() => expect(trigger().textContent).toBe("9.5"));
+  await waitFor(() => expect(trigger().textContent).toBe("9"));
   expect(invoke).toHaveBeenCalledWith("work_set_rating", {
-    args: { workId: 2, rating: 9.5 },
+    args: { workId: 2, rating: 9 },
   });
   fireEvent.click(trigger());
   fireEvent.click(screen.getByRole("button", { name: "清除评分" }));
@@ -294,9 +303,10 @@ function measureFirstRow() {
   );
   return () => {
     const tile = document.querySelector("#work-2 .tile-content")!;
-    vi.spyOn(tile, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 178, 382),
-    );
+    vi.spyOn(
+      tile.querySelector(".cover-image")!,
+      "getBoundingClientRect",
+    ).mockReturnValue(new DOMRect(0, 0, 178, 382));
     act(() => resizeTiles?.());
     expect(
       document.querySelector<HTMLElement>("#work-6")!.style.transform,
@@ -562,14 +572,14 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
   expect(grid.getAttribute("aria-activedescendant")).toBe("work-6");
   fireEvent.keyDown(grid, { key: "ArrowUp" });
 
-  const display = screen.getByRole("button", { name: "显示" });
+  const display = screen.getByRole("button", { name: "更多" });
   for (const [columns, label] of [
     [5, "大（约 2×5）"],
     [6, "中（约 3×6）"],
     [8, "小（约 4×8）"],
   ] as const) {
     fireEvent.click(display);
-    const panel = screen.getByRole("dialog", { name: "显示" });
+    const panel = screen.getByRole("dialog", { name: "更多" });
     fireEvent.click(within(panel).getByRole("radio", { name: label }));
     fireEvent.keyDown(panel, { key: "Escape" });
     const width = (1024 - (columns - 1) * 16) / columns;
@@ -627,9 +637,9 @@ test("显示浮层设为完整显示后，封面墙和详情都应用偏好", as
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   await within(grid).findByText("サンプル作品 00001");
   expect(grid.querySelector(".cover-fit-crop img")).toBeTruthy();
-  const display = screen.getByRole("button", { name: "显示" });
+  const display = screen.getByRole("button", { name: "更多" });
   fireEvent.click(display);
-  const panel = screen.getByRole("dialog", { name: "显示" });
+  const panel = screen.getByRole("dialog", { name: "更多" });
   const fit = within(panel).getByRole("radio", { name: "完整显示" });
   fireEvent.click(fit);
   fireEvent.keyDown(fit, { key: "Escape" });
@@ -841,7 +851,7 @@ test("隐藏失效只影响实际查询，可主动查看失效，清除后恢�
   fireEvent.click(screen.getByText("全部清除"));
   await waitFor(() => expect(queries.at(-1)).toBe("ok"));
 });
-test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快捷项与取消", async () => {
+test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7 分、快捷项与取消", async () => {
   const mock = createLibraryMock(20, lifetime.signal);
   const limits: LibraryQuery["ratingMin"][] = [];
   mockIPC(
@@ -908,25 +918,25 @@ test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7.5 分、快
   await waitFor(closed);
   await open();
   fireEvent.keyDown(slider(), { key: "ArrowLeft" });
-  expect(slider().getAttribute("aria-valuenow")).toBe("7.5");
+  expect(slider().getAttribute("aria-valuenow")).toBe("7");
   fireEvent.keyDown(slider(), { key: "ArrowRight" });
   expect(slider().getAttribute("aria-valuenow")).toBe("8");
   fireEvent.keyDown(slider(), { key: "ArrowLeft" });
   fireEvent.keyDown(slider(), { key: "Enter" });
-  await waitFor(() => expect(limits.at(-1)).toBe(7.5));
+  await waitFor(() => expect(limits.at(-1)).toBe(7));
   closed();
-  expect(trigger.textContent).toContain("≥ 7.5");
+  expect(trigger.textContent).toContain("≥ 7");
 
   await open();
   fireEvent.keyDown(slider(), { key: "ArrowRight" });
   fireEvent.keyDown(slider(), { key: "Escape" });
   closed();
-  expect(limits.at(-1)).toBe(7.5);
+  expect(limits.at(-1)).toBe(7);
 
   await open();
   fireEvent.click(screen.getByRole("combobox", { name: "搜索作品" }));
   closed();
-  expect(limits.at(-1)).toBe(7.5);
+  expect(limits.at(-1)).toBe(7);
   for (const next of [6, 7, 8, 9, null]) {
     await open();
     fireEvent.click(
@@ -1043,7 +1053,11 @@ test("文字列表虚拟化，列标题排序，搜索防抖后重置滚动", as
     expect(within(table).queryByText("サンプル作品 00001")).toBeNull(),
   );
   expect(within(table).getAllByRole("row").length).toBeLessThan(50);
-  expect(table.querySelector("img")).toBeNull();
+  await waitFor(() =>
+    expect(table.querySelector(".row-book img")?.getAttribute("loading")).toBe(
+      "lazy",
+    ),
+  );
 
   fireEvent.click(within(table).getByRole("button", { name: "页数" }));
   await waitFor(() =>
@@ -1460,8 +1474,13 @@ test("thumb:ready 只重试当前失败的封面并使用事件中的修订号",
   expect(unaffected.src).toMatch(/\/cover\/2\?v=1$/u);
 
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
+  const listCover = document.querySelector("#work-3 img")!;
+  fireEvent.error(listCover);
   await act(() =>
     emitMockEvent(EVENTS.thumbReady, { items: [{ editionId: 3, rev: "3c" }] }),
+  );
+  expect(document.querySelector<HTMLImageElement>("#work-3 img")?.src).toMatch(
+    /3c$/u,
   );
   fireEvent.click(screen.getByRole("button", { name: "封面墙" }));
   const remounted = screen.getByRole("listbox", { name: "封面墙" });
@@ -1611,9 +1630,9 @@ test("侧键只在按下时关闭最上层或切换历史，阅读器松开不�
   expect(settings.getAttribute("aria-current")).toBe("page");
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByText("サンプル作品 00001");
-  fireEvent.click(screen.getByRole("button", { name: "显示" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
   side(3);
-  expect(screen.queryByRole("dialog", { name: "显示" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "更多" })).toBeNull();
   fireEvent.contextMenu(within(wall()).getAllByRole("option")[0]);
   screen.getByRole("menu");
   side(3);
@@ -1650,7 +1669,7 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
       disconnect() {}
     },
   );
-  const title = "合成标题・長いタイトル".repeat(30);
+  const title = "[作者] " + "合成标题・長いタイトル".repeat(30);
   const mock = createLibraryMock(20, lifetime.signal);
   mockIPC(
     (name, payload) => {
@@ -1687,15 +1706,42 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
   expect(secondLine()).toBe("translate(0px, 330px)");
   const contents = document.querySelectorAll<HTMLElement>(".tile-content");
   contents.forEach((node, index) => {
-    vi.spyOn(node, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 178, index === 1 ? 350 : 290),
-    );
+    vi.spyOn(
+      node.querySelector(".cover-image")!,
+      "getBoundingClientRect",
+    ).mockReturnValue(new DOMRect(0, 0, 178, index === 1 ? 350 : 290));
   });
   act(() => resizeTiles?.());
   expect(contents[0].parentElement?.style.height).toBe("352px");
   expect(contents[1].parentElement?.style.height).toBe("352px");
   expect(contents[5].parentElement?.style.height).toBe("292px");
-  expect(secondLine()).toBe("translate(0px, 368px)");
+  for (let i = 0; i < 5; i++) {
+    act(() => resizeTiles?.());
+    expect(secondLine()).toBe("translate(0px, 368px)");
+  }
+  for (const value of ["true", "false"] as const) {
+    act(() => writeUiPref("display.titleOnly", value));
+    expect(document.querySelector(".tile-title")?.textContent).toBe(
+      value === "true" ? title.slice(5) : title,
+    );
+    check(".tile-title", true);
+    expect(secondLine()).toBe("translate(0px, 330px)");
+    act(() => resizeTiles?.());
+    expect(secondLine()).toBe("translate(0px, 368px)");
+  }
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  await screen.findByText(title);
+  expect(secondLine()).toBe("translate(0px, 330px)");
+  const restored = document.querySelector("#work-2 .tile-content")!;
+  vi.spyOn(
+    restored.querySelector(".cover-image")!,
+    "getBoundingClientRect",
+  ).mockReturnValue(new DOMRect(0, 0, 178, 350));
+  for (let i = 0; i < 3; i++) {
+    act(() => resizeTiles?.());
+    expect(secondLine()).toBe("translate(0px, 368px)");
+  }
   act(() => writeUiPref("display.katakanaGloss", "true"));
   expect(secondLine()).toBe("translate(0px, 346px)");
   act(() => writeUiPref("display.katakanaGloss", "false"));
@@ -1706,17 +1752,23 @@ test("完整标题同步虚拟高度、行数和悬停全文，关闭恢复默�
   await screen.findByText(title);
   toggle(true);
   check(".row-title", true);
-  expect(space()).toBe("1280px");
+  act(() => writeUiPref("display.titleOnly", "true"));
+  expect(document.querySelector(".row-title")?.textContent).toBe(
+    title.slice(5),
+  );
+  check(".row-title", true);
+  act(() => writeUiPref("display.titleOnly", "false"));
+  expect(space()).toBe("1520px");
   const second = () =>
     document.querySelectorAll<HTMLElement>(".work-row:not(.work-head)")[1];
-  expect(second().style.transform).toBe("translateY(64px)");
+  expect(second().style.transform).toBe("translateY(76px)");
   act(() => writeUiPref("display.katakanaGloss", "true"));
   expect(second().style.height).toBe("86px");
   expect(space()).toBe("1720px");
   toggle(false);
   check(".row-title", false);
-  expect(second().style.transform).toBe("translateY(52px)");
-  expect(space()).toBe("1040px");
+  expect(second().style.transform).toBe("translateY(76px)");
+  expect(space()).toBe("1520px");
 });
 
 test("侧栏只保留最近二十次跳转，后退后新跳转清空前进记录", async () => {
@@ -1738,4 +1790,19 @@ test("侧栏只保留最近二十次跳转，后退后新跳转清空前进记�
   fireEvent.mouseDown(window, { button: 4 });
   expect(settings.getAttribute("aria-current")).toBe("page");
   await screen.findByRole("heading", { name: "日志" });
+});
+
+test("显示选项可切换净化标题（隐藏括号内标签）", async () => {
+  const { grid } = await library();
+  const tile = grid.querySelector("#work-2")!;
+  expect(tile.querySelector(".tile-meta")).toBeTruthy();
+  fireEvent.click(screen.getByTitle("更多"));
+  const toggle = screen.getByRole("switch", {
+    name: "净化标题（隐藏括号内标签）",
+  });
+  fireEvent.click(toggle);
+  expect(tile.querySelector(".tile-meta")).toBeTruthy();
+  expect(tile.querySelector(".tile-title")).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(tile.querySelector(".tile-meta")).toBeTruthy();
 });

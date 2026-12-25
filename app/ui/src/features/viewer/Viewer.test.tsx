@@ -1556,9 +1556,9 @@ test("右键菜单完整、组合键分开显示、键盘选择与执行", async
   await act(() => vi.advanceTimersByTimeAsync(1));
   vi.useRealTimers();
   const sub = within(screen.getByRole("menu", { name: "视图" }));
-  expect(
-    sub.getByRole("menuitemcheckbox", { name: "单页" }).textContent,
-  ).toContain("✓");
+  const singleItem = sub.getByRole("menuitemcheckbox", { name: "单页" });
+  expect(singleItem.getAttribute("aria-checked")).toBe("true");
+  expect(singleItem.querySelector('svg[data-icon="checkSharp"]')).toBeTruthy();
   expect(
     Array.from(
       sub.getByRole("menuitem", { name: "回到适应" }).querySelectorAll("kbd"),

@@ -3,7 +3,9 @@ mod files;
 pub use files::modified_at;
 mod restore;
 pub mod tracking;
-pub use restore::{finish_registration, hold_registration, pending, restore, undecided_copies};
+pub use restore::{
+    finish_registration, hold_registration, pending, protect, restore, undecided_copies,
+};
 
 use crate::{
     db::{repo::RootId, LibraryDb},
@@ -29,9 +31,11 @@ pub struct CopySummary {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-/// 已解析的格式 1 副本。
+/// 已校验的副本，评分已统一为整数。
 pub struct IndexCopy {
     format: u32,
+    #[serde(skip)]
+    legacy_id: Option<String>,
     #[serde(rename = "appVersion")]
     _app_version: String,
     pub written_at: i64,
@@ -149,7 +153,7 @@ impl IndexCopy {
             .iter()
             .map(|e| (e.rel_path.as_str(), e.work))
             .collect();
-        self.format == 1
+        matches!(self.format, 1 | 2)
             && keys.len() == self.works.len()
             && paths.len() == self.editions.len()
             && self.editions.iter().all(|e| {
@@ -161,7 +165,7 @@ impl IndexCopy {
                     && e.page_count >= 0
             })
             && self.works.iter().all(|w| {
-                w.rating.is_none_or(|rating| (0..=20).contains(&rating))
+                w.rating.is_none_or(|rating| (1..=10).contains(&rating))
                     && matches!(w.rating_source.as_deref(), None | Some("manual" | "folder"))
                     && w.tags.iter().all(|tag| {
                         TagSource::parse(&tag.source).is_some() && !tag.tag.name.trim().is_empty()
@@ -183,6 +187,12 @@ impl IndexCopy {
                 crate::scan::valid_relative(&r.rel_path)
                     && rule_paths.insert(&r.rel_path)
                     && FolderMeaning::parse(&r.meaning).is_some()
+                    && (r.meaning != "rating"
+                        || crate::folders::validate_value(
+                            FolderMeaning::Rating,
+                            r.value.as_deref(),
+                        )
+                        .is_ok())
                     && RuleSource::parse(&r.source).is_some()
             })
     }
@@ -206,7 +216,38 @@ pub fn load(root: &Path) -> io::Result<Option<IndexCopy>> {
     if data.len() as u64 > MAX_JSON_BYTES {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    let copy: IndexCopy = serde_json::from_slice(&data)?;
+    let mut copy: IndexCopy =
+        serde_json::from_slice(&data).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    if copy.format == 1 {
+        let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+        copy.legacy_id = Some(format!("{:032x}", twox_hash::XxHash3_128::oneshot(&data)));
+        for work in &mut copy.works {
+            work.rating = match work.rating {
+                None | Some(0) => {
+                    work.rating_source = None;
+                    None
+                }
+                Some(n @ 1..=20) => Some((n + 1) / 2),
+                _ => return Err(invalid()),
+            };
+        }
+        for rule in &mut copy.folder_rules {
+            if rule.meaning == "rating" {
+                let n = rule
+                    .value
+                    .as_deref()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&n| n <= 20)
+                    .ok_or_else(invalid)?;
+                if n == 0 {
+                    rule.meaning = "none".into();
+                    rule.value = None;
+                } else {
+                    rule.value = Some(n.div_ceil(2).to_string());
+                }
+            }
+        }
+    }
     if !copy.valid() {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
@@ -226,18 +267,44 @@ pub fn save_guarded<'a>(
     root: &Path,
     enter: impl Fn() -> Option<RwLockReadGuard<'a, ()>>,
 ) -> Result<(), DbError> {
-    let json=db.read(|c|{
-        let view=c.unchecked_transaction()?;
-        let allowed:bool=view.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='library.index_copy' AND value='true') AND EXISTS(SELECT 1 FROM roots WHERE id=?1)",[id],|r|r.get(0))?;
-        if !allowed || pending(&view,id)? {return Ok(None)}
-        Ok(Some(view.query_row(include_str!("snapshot.sql"),rusqlite::params![id,env!("CARGO_PKG_VERSION"),now_ms()],|r|r.get::<_,String>(0))?))
+    let json = db.read(|c| {
+        let view = c.unchecked_transaction()?;
+        let allowed: bool = view.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='library.index_copy' AND value='true')
+                AND EXISTS(SELECT 1 FROM roots WHERE id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !allowed || pending(&view, id)? {
+            return Ok(None);
+        }
+        let state: Option<String> = view.query_row(
+            "SELECT (SELECT value FROM settings WHERE key='index.restore.'||?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if state.as_deref() == Some("blocked") {
+            return Ok(None);
+        }
+        let json: String = view.query_row(
+            include_str!("snapshot.sql"),
+            rusqlite::params![id, env!("CARGO_PKG_VERSION"), now_ms()],
+            |r| r.get(0),
+        )?;
+        Ok(Some((state, json)))
     })?;
-    if let Some(json) = json {
+    if let Some((state, json)) = json {
         // 保留上一份可读取的副本，避免发布超过读取上限的自生成副本。
         if json.len() as u64 > MAX_JSON_BYTES {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
         files::replace(root, enter, |file| {
+            // 持有独占临时文件时复核原件，只有完整恢复过的同一份旧副本可升级。
+            if let Some(previous) = load(root)? {
+                if previous.format == 1 && previous.legacy_id != state {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
             use std::io::Write;
             let mut gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
             gzip.write_all(json.as_bytes())?;

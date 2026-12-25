@@ -1,5 +1,5 @@
 SELECT json_object(
- 'format',1,'appVersion',?2,'writtenAt',?3,
+ 'format',2,'appVersion',?2,'writtenAt',?3,
  'editions',(SELECT json_group_array(json_object(
    'relPath',rel_path,'format',format,'sizeBytes',size_bytes,'mtimeNs',mtime_ns,
    'pageCount',page_count,'fp',CASE WHEN fp IS NOT NULL THEN lower(hex(fp)) END,

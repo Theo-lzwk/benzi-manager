@@ -33,7 +33,7 @@ const initial: Settings = {
   watchQuietSecs: 3,
   thumbSize: 256,
   thumbQuality: 80,
-  heartRatings: [12, 16, 20],
+  heartRatings: [6, 8, 10],
   logLevel: "info",
   suggestAutoAccept: ["ip"],
 };
@@ -195,6 +195,7 @@ const fields = [
   ["duplicates.confirmDelete", "删除重复作品前确认", null, "false"],
   ["duplicates.size", "对比缩略图大小", "大", "large"],
   ["coverFit", "封面显示方式", "完整", "contain"],
+  ["display.titleOnly", "净化标题（隐藏括号内标签）", null, "true"],
   ["display.fullTitles", "显示完整标题", null, "true"],
   ["search.expandIp", "搜索包括关联原作", null, "false"],
   ["display.katakanaGloss", "片假名终结者", null, "true"],
@@ -371,14 +372,15 @@ test("恢复界面偏好时同步关闭后端注音", async () => {
   });
   expect(localStorage.getItem("benzi.ui.display.katakanaGloss")).toBeNull();
 });
-test("设置组收起和展开写入偏好，重新挂载后保留，开关显示开或关", async () => {
+test("设置组收起和展开写入偏好，重新挂载后保留，开关保留可访问状态且无文字", async () => {
   const { unmount } = mount();
   const toggle = () => screen.getByRole("button", { name: "阅读器" });
   const switchControl = () => screen.getByRole("switch", { name: "翻页动画" });
   await screen.findByRole("heading", { name: "日志" });
-  expect(switchControl().textContent).toBe("开");
+  expect(switchControl().textContent).toBe("");
+  expect(switchControl().getAttribute("aria-checked")).toBe("true");
   fireEvent.click(switchControl());
-  expect(switchControl().textContent).toBe("关");
+  expect(switchControl().getAttribute("aria-checked")).toBe("false");
   fireEvent.click(toggle());
   expect(toggle().getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("switch", { name: "翻页动画" })).toBeNull();
@@ -391,7 +393,7 @@ test("设置组收起和展开写入偏好，重新挂载后保留，开关显�
   expect(toggle().getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(toggle());
   expect(toggle().getAttribute("aria-expanded")).toBe("true");
-  expect(switchControl().textContent).toBe("关");
+  expect(switchControl().getAttribute("aria-checked")).toBe("false");
   expect(localStorage.getItem("benzi.ui.settings.expanded")).toBe(
     '{"reader":true}',
   );
@@ -462,7 +464,7 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
   change("封面线程数", "");
   change("监控静默秒数", "5");
   enter("监控静默秒数");
-  change("1 颗心对应分数", "7.5");
+  change("1 颗心对应分数", "7");
   fireEvent.blur(screen.getByLabelText("1 颗心对应分数"));
   change("日志级别", "debug");
   await waitFor(() => expect(set).toHaveBeenCalledTimes(5));
@@ -476,7 +478,7 @@ test("保存发送完整设置，显示后端生效值，错误标在对应项�
       scanThreads: 8,
       thumbThreads: 6,
       watchQuietSecs: 5,
-      heartRatings: [15, 16, 20],
+      heartRatings: [7, 8, 10],
       logLevel: "debug",
     },
   });
@@ -674,7 +676,7 @@ test("数字编辑仅提交合法值，回车后失焦不重复提交", async ()
   });
   change("1 颗心对应分数", "2.1");
   enter("1 颗心对应分数");
-  expect(screen.getByRole("alert").textContent).toContain("0.5");
+  expect(screen.getByRole("alert").textContent).toContain("整数");
   expect(set).toHaveBeenCalledTimes(1);
 });
 

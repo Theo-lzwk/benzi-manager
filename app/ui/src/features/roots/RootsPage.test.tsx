@@ -26,6 +26,7 @@ function renderRoots(report = vi.fn(), withRoot = false) {
             ? [
                 {
                   ...root,
+                  indexCopyProtected: true,
                   volumeId: 1,
                   path,
                   lastKnownPath: path,
@@ -48,6 +49,11 @@ function renderRoots(report = vi.fn(), withRoot = false) {
   );
   return reload;
 }
+
+test("未完成恢复时提示已保护原副本", () => {
+  renderRoots(vi.fn(), true);
+  expect(screen.getByText(/已暂停覆盖/)).toBeTruthy();
+});
 
 afterEach(() => {
   cleanup();

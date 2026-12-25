@@ -1,7 +1,7 @@
 import { useId, useState, type KeyboardEvent, type MouseEvent } from "react";
 
-const heartPath =
-  "M12 21C10 19.4 1.5 13.6 1.5 7.9C1.5 2.1 8.5 0.8 12 5.7C15.5 0.8 22.5 2.1 22.5 7.9C22.5 13.6 14 19.4 12 21Z";
+import { Icon } from "./Icon";
+import { materialIconPaths } from "./materialIcons";
 
 export function heartScore(event: MouseEvent<HTMLElement>, index: number) {
   const { left, width } = event.currentTarget.getBoundingClientRect();
@@ -35,19 +35,11 @@ export function Heart({
           <rect width={fill * 24} height="24" />
         </clipPath>
       </defs>
-      <path
-        d={heartPath}
-        fill="none"
-        stroke="currentColor"
-        strokeOpacity=".68"
-        strokeWidth="1.65"
-      />
+      <path d={materialIconPaths.heart} fill="currentColor" opacity=".68" />
       {fill > 0 && (
         <path
-          d={heartPath}
+          d={materialIconPaths.heartFilled}
           fill="var(--heart)"
-          strokeWidth="1.65"
-          stroke="var(--heart)"
           opacity={preview ? 0.6 : undefined}
           clipPath={"url(#" + mask + ")"}
         />
@@ -60,11 +52,13 @@ export function Rating({
   value,
   fromFolder,
   disabled,
+  hideReset,
   onChange,
 }: {
   value: number | null;
   fromFolder?: boolean;
   disabled?: boolean;
+  hideReset?: boolean;
   onChange: (value: number | null) => void;
 }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -77,14 +71,14 @@ export function Rating({
     switch (event.key) {
       case "ArrowRight":
       case "ArrowUp":
-        toggleOrSet(Math.min(10, current + 0.5));
+        toggleOrSet(Math.min(10, current + 1));
         break;
       case "ArrowLeft":
       case "ArrowDown":
-        toggleOrSet(Math.max(0, current - 0.5));
+        toggleOrSet(Math.max(1, current - 1));
         break;
       case "Home":
-        toggleOrSet(0);
+        toggleOrSet(1);
         break;
       case "End":
         toggleOrSet(10);
@@ -153,6 +147,20 @@ export function Rating({
       <output aria-label="当前评分">
         {shown === null ? "未评分" : shown + " / 10"}
       </output>
+      {!hideReset && value !== null && !disabled && (
+        <button
+          type="button"
+          className="icon-action rating-reset"
+          title="重置评分"
+          aria-label="重置评分"
+          onClick={() => {
+            setHover(null);
+            onChange(null);
+          }}
+        >
+          <Icon name="reset" width={15} height={15} />
+        </button>
+      )}
       {fromFolder && <span className="muted">来自文件夹</span>}
     </div>
   );

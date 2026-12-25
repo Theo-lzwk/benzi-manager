@@ -79,9 +79,9 @@ function makeDraft(settings: Settings) {
     watchQuietSecs: String(settings.watchQuietSecs),
     thumbSize: String(settings.thumbSize),
     thumbQuality: String(settings.thumbQuality),
-    "heart-1": String(settings.heartRatings[0] / 2),
-    "heart-2": String(settings.heartRatings[1] / 2),
-    "heart-3": String(settings.heartRatings[2] / 2),
+    "heart-1": String(settings.heartRatings[0]),
+    "heart-2": String(settings.heartRatings[1]),
+    "heart-3": String(settings.heartRatings[2]),
     logLevel: settings.logLevel,
   };
 }
@@ -226,18 +226,13 @@ export function BackendSettings({
       if (!dirty.current.delete(name)) return;
       const raw = draft[name];
       const value = Number(raw);
-      if (
-        !raw ||
-        !Number.isInteger(heart === undefined ? value : value * 2) ||
-        value < min ||
-        value > max
-      ) {
+      if (!raw || !Number.isInteger(value) || value < min || value > max) {
         setErrors((old) => ({
           ...old,
           [name]:
             heart === undefined
               ? `请输入 ${min}–${max} 的整数`
-              : "请输入 0–10 分，步长为 0.5 分",
+              : "请输入 1–10 的整数",
         }));
         return;
       }
@@ -253,7 +248,7 @@ export function BackendSettings({
         const heartRatings: Settings["heartRatings"] = [
           ...current.heartRatings,
         ];
-        heartRatings[heart] = value * 2;
+        heartRatings[heart] = value;
         return { ...current, heartRatings };
       });
     }
@@ -343,11 +338,11 @@ export function BackendSettings({
               <input
                 id={name}
                 type="number"
-                min={0}
+                min={1}
                 max={10}
-                step={0.5}
+                step={1}
                 value={draft[name]}
-                {...numberInput(name, 0, 10, index)}
+                {...numberInput(name, 1, 10, index)}
               />
             </SettingField>
           );

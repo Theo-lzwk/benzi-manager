@@ -69,7 +69,7 @@ test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最�
     formats: [{ format: "cbz", editions: 5, bytes: 2048 }],
     ratings: [
       { rating: null, works: 1230 },
-      { rating: 8.5, works: 4 },
+      { rating: 9, works: 4 },
     ],
     addedByMonth: [{ month: "2026-12", works: 1234 }],
     reading: {
@@ -144,8 +144,8 @@ test("统计卡片和图表摘要、悬停数值、时区、刷新及打开最�
 test("格式和评分图表的每根柱子都显示类别和数值，包括全部评分档位", async () => {
   const ratings = [
     { rating: null, works: 5 },
-    ...Array.from({ length: 21 }, (_, index) => ({
-      rating: index / 2,
+    ...Array.from({ length: 10 }, (_, index) => ({
+      rating: index + 1,
       works: index + 1,
     })),
   ];

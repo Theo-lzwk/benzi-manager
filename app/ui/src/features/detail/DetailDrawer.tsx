@@ -14,7 +14,13 @@ import {
 import { errorMessage, Modal } from "../../components/Feedback";
 import { GlossTitle } from "../../components/GlossTitle";
 import { Icon } from "../../components/Icon";
-import { commands, type EditionId, type TagDto, type WorkId } from "../../ipc";
+import {
+  commands,
+  type EditionId,
+  type TagDto,
+  type TagNamespace,
+  type WorkId,
+} from "../../ipc";
 import type { LibraryStore } from "../../state/libraryStore";
 
 import { writeUiPref } from "../../state/uiPrefs";
@@ -24,6 +30,13 @@ import {
   useSuggestionAction,
 } from "../suggestions/suggestionActions";
 import { tagNames } from "./tagNames";
+
+const META_NAMESPACES = new Set<TagNamespace>([
+  "author",
+  "circle",
+  "ip",
+  "language",
+]);
 
 function useSummaryAds(currentId: EditionId | undefined, refresh: number) {
   const loadAds = useCallback(
@@ -112,6 +125,11 @@ export function DetailDrawer({
     );
   }
   const card = detail?.card;
+  const extraTags =
+    detail?.tags.filter(({ tag }) => !META_NAMESPACES.has(tag.namespace)) ?? [];
+  const extraSuggestions =
+    suggestions.value?.filter((item) => !META_NAMESPACES.has(item.namespace)) ??
+    [];
   const current = detail?.editions.find(
     (e) => e.id === (editionId ?? card?.primaryEditionId),
   );
@@ -162,8 +180,61 @@ export function DetailDrawer({
                     onChange={rate}
                   />
                 </dd>
-                <dt>版本</dt>
-                <dd>{detail.editions.length}</dd>
+                {(["author", "circle", "ip", "language"] as const).map((ns) => {
+                  const label = ns === "ip" ? "原作" : tagNames[ns];
+                  const confirmed = detail.tags.filter(
+                    (entry) => entry.tag.namespace === ns,
+                  );
+                  const pending =
+                    suggestions.value?.filter(
+                      (item) => item.namespace === ns,
+                    ) ?? [];
+                  return (
+                    <div key={ns} style={{ display: "contents" }}>
+                      <dt>{label}</dt>
+                      <dd className="detail-meta-tags">
+                        {!confirmed.length && !pending.length ? (
+                          <span className="muted">—</span>
+                        ) : (
+                          <>
+                            {confirmed.map(({ tag }) => (
+                              <TagChip
+                                key={tag.id}
+                                variant="readonly"
+                                name={tag.name}
+                                label={tag.name}
+                                onActivate={() => onFilterTag(tag)}
+                              />
+                            ))}
+                            {pending.map((item) => (
+                              <ul
+                                key={item.id}
+                                aria-label="建议标签"
+                                className="suggestion-tags inline-suggestion"
+                              >
+                                <TagChip
+                                  variant="pending"
+                                  name={item.name}
+                                  label={item.name}
+                                  summary
+                                  lowConfidence={item.confidence < 0.7}
+                                  busy={action.busy}
+                                  onDecide={(accept) => decide(item.id, accept)}
+                                />
+                              </ul>
+                            ))}
+                          </>
+                        )}
+                      </dd>
+                    </div>
+                  );
+                })}
+                {detail.editions.length > 1 && (
+                  <>
+                    <dt>版本</dt>
+                    <dd>{detail.editions.length}</dd>
+                  </>
+                )}
                 <dt>页数</dt>
                 <dd>{current?.pageCount ?? card.pageCount}</dd>
                 <dt>格式</dt>
@@ -178,9 +249,11 @@ export function DetailDrawer({
               <dl className="summary-tags">
                 <dt>标签</dt>
                 <dd>
-                  {detail.tags.length === 0
-                    ? "暂无标签"
-                    : detail.tags.map(({ tag }) => (
+                  {extraTags.length === 0
+                    ? detail.tags.length === 0
+                      ? "暂无标签"
+                      : "—"
+                    : extraTags.map(({ tag }) => (
                         <TagChip
                           key={tag.id}
                           variant="readonly"
@@ -197,10 +270,10 @@ export function DetailDrawer({
                       ))}
                 </dd>
               </dl>
-              {!!suggestions.value?.length && (
+              {extraSuggestions.length > 0 && (
                 <SuggestionTags
                   summary
-                  items={suggestions.value}
+                  items={extraSuggestions}
                   busy={action.busy}
                   decide={decide}
                 />

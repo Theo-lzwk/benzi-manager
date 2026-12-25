@@ -31,9 +31,12 @@ test("从侧栏收藏打开指定页，收藏菜单返回收藏页", async () =>
   vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
   render(<App />);
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
-  const history = nav.getByRole("button", { name: "阅读历史" });
   const favorites = nav.getByRole("button", { name: "收藏" });
-  expect(history.nextElementSibling).toBe(favorites);
+  const links = nav.getAllByRole("button");
+  const order = ["主页", "资料库", "阅读历史", "系列", "合集", "收藏"].map(
+    (name) => links.indexOf(nav.getByRole("button", { name })),
+  );
+  expect(order).toEqual([...order].sort((a, b) => a - b));
   fireEvent.click(favorites);
   fireEvent.click(
     await screen.findByRole("button", { name: /00001.*第 7 页/ }),

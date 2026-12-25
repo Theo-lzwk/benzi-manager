@@ -187,7 +187,7 @@ fn rating(value: Option<&str>) -> Option<i64> {
         .filter(|s| digits(s))?
         .parse()
         .ok()
-        .filter(|n| (0..=20).contains(n))
+        .filter(|n| (1..=10).contains(n))
 }
 
 /// 校验并规范化用户输入的规则值。
@@ -198,7 +198,7 @@ pub fn validate_value(
     match meaning {
         FolderMeaning::Rating => rating(value)
             .map(|n| Some(n.to_string()))
-            .ok_or(DbError::InvalidArgument("评分须为 0 至 20 的整数字符串")),
+            .ok_or(DbError::InvalidArgument("评分须为 1 至 10 的整数字符串")),
         FolderMeaning::PersonalTag | FolderMeaning::Series => Ok(value
             .map(str::trim)
             .filter(|s| !s.is_empty())

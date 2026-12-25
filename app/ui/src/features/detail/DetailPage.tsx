@@ -341,6 +341,57 @@ export function DetailPage({
                 onChange={rate}
               />
               <dl className="metadata">
+                {(["author", "circle", "ip", "language"] as const).map((ns) => {
+                  const label = ns === "ip" ? "原作" : tagNames[ns];
+                  const confirmed =
+                    detail.tags.filter((entry) => entry.tag.namespace === ns) ??
+                    [];
+                  const pending =
+                    suggestions.value?.filter(
+                      (item) => item.namespace === ns,
+                    ) ?? [];
+                  return (
+                    <div key={ns} style={{ display: "contents" }}>
+                      <dt>{label}</dt>
+                      <dd className="detail-meta-tags">
+                        {!confirmed.length && !pending.length ? (
+                          <span className="muted">—</span>
+                        ) : (
+                          <>
+                            {confirmed.map((entry) => (
+                              <button
+                                key={entry.tag.id}
+                                type="button"
+                                className="tag tag-readonly"
+                                onClick={() => onFilterTag(entry.tag)}
+                              >
+                                {entry.tag.name}
+                              </button>
+                            ))}
+                            {pending.map((item) => (
+                              <ul
+                                key={item.id}
+                                className="suggestion-tags inline-suggestion"
+                              >
+                                <TagChip
+                                  variant="pending"
+                                  name={item.name}
+                                  label={item.name}
+                                  summary={false}
+                                  lowConfidence={item.confidence < 0.7}
+                                  busy={suggestionAction.busy || !!optimistic}
+                                  onDecide={(accept) =>
+                                    decideSuggestion(item.id, accept)
+                                  }
+                                />
+                              </ul>
+                            ))}
+                          </>
+                        )}
+                      </dd>
+                    </div>
+                  );
+                })}
                 <dt>页数</dt>
                 <dd>{card.pageCount}</dd>
                 <dt>格式</dt>
@@ -423,16 +474,30 @@ export function DetailPage({
               </section>
             </div>
           </div>
-          {suggestions.value && suggestions.value.length > 0 && (
-            <section className="detail-section">
-              <h3>建议</h3>
-              <SuggestionTags
-                items={suggestions.value}
-                busy={suggestionAction.busy || !!optimistic}
-                decide={decideSuggestion}
-              />
-            </section>
-          )}
+          {(() => {
+            const metaNs = new Set<TagNamespace>([
+              "author",
+              "circle",
+              "ip",
+              "language",
+            ]);
+            const rest =
+              suggestions.value?.filter(
+                (item) => !metaNs.has(item.namespace),
+              ) ?? [];
+            return (
+              rest.length > 0 && (
+                <section className="detail-section">
+                  <h3>建议</h3>
+                  <SuggestionTags
+                    items={rest}
+                    busy={suggestionAction.busy || !!optimistic}
+                    decide={decideSuggestion}
+                  />
+                </section>
+              )
+            );
+          })()}
           <WorkNotes
             key={card.id}
             detail={detail}
@@ -444,36 +509,38 @@ export function DetailPage({
               )
             }
           />
-          <section className="detail-section">
-            <h3>
-              版本 <span className="muted">{detail.editions.length}</span>
-            </h3>
-            {detail.editions.map((e) => (
-              <HiddenAds
-                allowRemoval={e.status === "ok"}
-                key={e.id}
-                editionId={e.id}
-                rev={
-                  e.id === card.primaryEditionId
-                    ? card.coverRev
-                    : e.addedAt.toString(16)
-                }
-                onLoad={updateAds}
-                onChange={onAdsChanged}
-              />
-            ))}
-            <ul className="detail-entries detail-editions">
-              {detail.editions.map((edition) => (
-                <li key={edition.id}>
-                  <span>{edition.relPath}</span>
-                  <span className={"status-" + edition.status}>
-                    {statusLabels[edition.status]}
-                  </span>
-                  <code>{edition.fingerprint?.slice(0, 8) ?? "—"}</code>
-                </li>
-              ))}
-            </ul>
-          </section>
+          {detail.editions.map((e) => (
+            <HiddenAds
+              allowRemoval={e.status === "ok"}
+              key={e.id}
+              editionId={e.id}
+              rev={
+                e.id === card.primaryEditionId
+                  ? card.coverRev
+                  : e.addedAt.toString(16)
+              }
+              onLoad={updateAds}
+              onChange={onAdsChanged}
+            />
+          ))}
+          {detail.editions.length > 1 && (
+            <section className="detail-section">
+              <h3>
+                版本 <span className="muted">{detail.editions.length}</span>
+              </h3>
+              <ul className="detail-entries detail-editions">
+                {detail.editions.map((edition) => (
+                  <li key={edition.id}>
+                    <span>{edition.relPath}</span>
+                    <span className={"status-" + edition.status}>
+                      {statusLabels[edition.status]}
+                    </span>
+                    <code>{edition.fingerprint?.slice(0, 8) ?? "—"}</code>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {openViewer && current && (
             <section className="detail-section browse-pages">
               <h3>翻看</h3>

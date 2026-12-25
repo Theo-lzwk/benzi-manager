@@ -207,6 +207,41 @@ fn remote_lifecycle_and_port_conflict() {
         assert!(result.status.running);
         assert_eq!(result.status.active_sessions, u32::from(!revoke));
     }
+    let off: RemoteSettingsResult = call(
+        &window,
+        "remote_settings_set",
+        json!({"args":{"enabled":false,"guestEnabled":true,"bindMode":"loopback","port":addr.port(),"externalUrl":null,"trustProxy":false,"serverName":"测试","newPassword":null,"revokeSessionsOnPasswordChange":false}}),
+    );
+    assert!(!off.status.running && off.status.guest_enabled == Some(true));
+    let fresh: RemoteSettingsResult = call(
+        &window,
+        "remote_pin_regenerate",
+        json!({"args":{"role":"reader","revokeSessions":false}}),
+    );
+    assert!(fresh.generated_pin.is_some());
+    #[cfg(windows)]
+    {
+        let shown: RemotePinResult = call(
+            &window,
+            "remote_pin_reveal",
+            json!({"args":{"role":"reader"}}),
+        );
+        let config = service.db.read(benzi_core::db::repo::remote::get).unwrap();
+        if config.guest_pin_protected.is_some() {
+            assert_eq!(shown.pin, fresh.generated_pin);
+        } else {
+            assert!(benzi_platform::protect_secret("probe").is_err());
+            assert!(shown.pin.is_none());
+        }
+        assert_eq!(
+            fail(
+                &window,
+                "remote_settings_set",
+                json!({"args":{"enabled":false,"guestEnabled":true,"bindMode":"loopback","port":addr.port(),"externalUrl":null,"trustProxy":false,"serverName":"测试","newPassword":fresh.generated_pin,"revokeSessionsOnPasswordChange":false}})
+            ),
+            ErrorCode::InvalidArgument
+        );
+    }
     drop(service);
     let sessions: Vec<RemoteSessionDto> = call(&window, "remote_sessions_list", json!({}));
     assert!(sessions.is_empty());
@@ -248,6 +283,7 @@ fn invokes_every_command_through_the_registered_handler() {
                 json!({"args":{"enabled":false,"bindMode":"loopback","port":18420,"externalUrl":null,"trustProxy":false,"serverName":"Test","newPassword":null,"revokeSessionsOnPasswordChange":true}})
             }
             Some(args) if args == "RemoteRevokeArgs" => json!({"args":{"sessionId":null}}),
+            Some(args) if args == "RemotePinRevealArgs" => json!({"args":{"role":"admin"}}),
             Some(args) if args == "RemotePinRegenerateArgs" => {
                 json!({"args":{"revokeSessions":true}})
             }
@@ -276,6 +312,9 @@ fn invokes_every_command_through_the_registered_handler() {
                 json!({"args":{"editionId":1,"page":0,"dir":"synthetic"}})
             }
             Some(args) if args == "PageCopyResult" => json!({"args":{"path":"synthetic"}}),
+            Some(args) if args == "SeriesCoverArgs" => {
+                json!({"args":{"seriesId":1,"editionId":null}})
+            }
             Some(args) if args == "PruneMissingArgs" => json!({"args":{"rootId":null}}),
             Some(args) => {
                 json!({ "args": fixtures.get(&args).unwrap_or_else(|| panic!("缺少 {args} 的测试数据")) })
@@ -342,7 +381,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        18
+        21
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -420,7 +459,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        18
+        21
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -700,9 +739,9 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
             .db
             .write(|tx| {
                 Ok(tx.execute_batch(
-                    "UPDATE works SET rating=14,rating_source='manual';
+                    "UPDATE works SET rating=7,rating_source='manual';
                      INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
-                     SELECT id,'评分样本','rating','16','manual',0 FROM roots;
+                     SELECT id,'评分样本','rating','8','manual',0 FROM roots;
                      INSERT INTO tags(id,namespace,name,name_norm,created_at)
                      VALUES(987,'ip','合成确认标签','合成确认标签',0);
                      INSERT INTO work_tags(work_id,tag_id,source,confirmed,created_at)
@@ -730,7 +769,7 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
                 .write(|tx| {
                     Ok(tx.execute_batch(
                         "INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
-                     SELECT id,'评分样本','rating','18','manual',0 FROM roots",
+                     SELECT id,'评分样本','rating','9','manual',0 FROM roots",
                     )?)
                 })
                 .unwrap();
@@ -749,7 +788,7 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
                 })
                 .unwrap()
         });
-        let new_rating = if restore { 16 } else { 18 };
+        let new_rating = if restore { 8 } else { 9 };
         wait_for(|| {
             service.db.read(|c| Ok(c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM works w JOIN editions e ON e.work_id=w.id
@@ -761,7 +800,7 @@ fn optional_index_copy_survives_fresh_app_and_runs_before_fingerprints() {
             .db
             .read(|c| {
                 Ok(c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM works WHERE rating=14 AND rating_source='manual'),
+                    "SELECT EXISTS(SELECT 1 FROM works WHERE rating=7 AND rating_source='manual'),
                     EXISTS(SELECT 1 FROM jobs j JOIN editions e ON j.target_id=e.id
                            WHERE j.kind='fingerprint' AND e.name='合成作品'),
                     EXISTS(SELECT 1 FROM work_tags t JOIN tags ON t.tag_id=tags.id
@@ -988,7 +1027,7 @@ fn missing_selected_index_copy_releases_fingerprints_and_folder_rules() {
             assert!(deferred);
             tx.execute(
                 "INSERT INTO folder_rules(root_id,rel_path,meaning,value,source,updated_at)
-                 VALUES(?1,'合成分组','rating','18','manual',0)",
+                 VALUES(?1,'合成分组','rating','9','manual',0)",
                 [root_id],
             )?;
             Ok(())
@@ -1006,14 +1045,33 @@ fn missing_selected_index_copy_releases_fingerprints_and_folder_rules() {
             let continued: bool = c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?1 AND attempts>0 AND last_error='not_found')
                  AND EXISTS(SELECT 1 FROM editions WHERE root_id=?2 AND fp IS NOT NULL)
-                 AND EXISTS(SELECT 1 FROM works WHERE rating=18 AND rating_source='folder')",
+                 AND EXISTS(SELECT 1 FROM works WHERE rating=9 AND rating_source='folder')",
                 (job.0, root_id),
                 |r| r.get(0),
             )?;
             Ok(continued && !benzi_core::index_copy::pending(c, root_id)?)
         }).unwrap()
     });
+    let listed: Vec<RootDto> = call(&window, "roots_list", json!({}));
+    assert_eq!(listed[0].index_copy_protected, Some(true));
     state.shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn corrupt_index_copy_is_visible_and_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("synthetic");
+    fs::create_dir_all(library.join(".benzi")).unwrap();
+    let file = library.join(".benzi/index.json.gz");
+    fs::write(&file, b"broken").unwrap();
+    let (app, window) = open_app(&temp.path().join("data"));
+    let root: RootDto = call(&window, "roots_add", json!({"args":{"path":library}}));
+    assert_eq!(root.index_copy_protected, Some(true));
+    let listed: Vec<RootDto> = call(&window, "roots_list", json!({}));
+    assert_eq!(listed[0].index_copy_protected, Some(true));
+    app.state::<AppState>().shutdown();
+    assert_eq!(fs::read(&file).unwrap(), b"broken");
 }
 
 #[cfg(windows)]
@@ -1106,7 +1164,7 @@ fn queries_multiple_works_and_keeps_card_status_when_only_root_is_unavailable() 
     query["args"]["randomSeed"] = json!(2741);
     assert_ne!(random, query_ids(query.clone()));
 
-    for (id, rating) in [(fourth, 2.5), (second, 8.5)] {
+    for (id, rating) in [(fourth, 3), (second, 9)] {
         call::<()>(
             &window,
             "work_set_rating",
@@ -1686,7 +1744,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        18
+        21
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -1725,8 +1783,10 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
         json!({"args":{"name":"合成合集","query":query["args"]}}),
     );
     let rows = call::<Vec<SmartCollection>>(&window, "collections_list", json!({}));
-    assert_eq!(rows[0].count, result.total);
-    assert_eq!(rows[0].id, saved.id);
+    assert_eq!(rows.len(), 4);
+    let collection = rows.iter().find(|row| row.id == saved.id).unwrap();
+    assert_eq!(collection.preview_covers.as_ref().unwrap().len(), 1);
+    assert_eq!(collection.count, result.total);
     call::<()>(
         &window,
         "collections_update",
@@ -1760,10 +1820,22 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
 
     let rating = |value| json!({"args": {"workId": work, "rating": value}});
     assert_eq!(
-        fail(&window, "work_set_rating", rating(8.25)),
+        fail(&window, "work_set_rating", rating(json!(8.25))),
         benzi_ipc::ErrorCode::InvalidArgument
     );
-    call::<()>(&window, "work_set_rating", rating(8.5));
+    for (score, counts) in [
+        (5, [0, 0, 0]),
+        (6, [1, 0, 0]),
+        (7, [1, 0, 0]),
+        (8, [0, 1, 0]),
+        (9, [0, 1, 0]),
+        (10, [0, 0, 1]),
+    ] {
+        call::<()>(&window, "work_set_rating", rating(json!(score)));
+        let rows = call::<Vec<SmartCollection>>(&window, "collections_list", json!({}));
+        assert_eq!(rows.iter().map(|row| row.count).collect::<Vec<_>>(), counts);
+    }
+    call::<()>(&window, "work_set_rating", rating(json!(9)));
     let tag: WorkTagDto = call(
         &window,
         "work_add_tag",
@@ -1779,7 +1851,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     assert_eq!(listed, std::slice::from_ref(&tag.tag));
 
     query["args"]["includeTags"] = json!([tag.tag.id, tag.tag.id]);
-    query["args"]["ratingMin"] = json!(8.5);
+    query["args"]["ratingMin"] = json!(9);
     query["args"]["sort"] = json!("random");
     query["args"]["randomSeed"] = json!(123456);
     assert_eq!(
@@ -1804,7 +1876,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     assert!(saved.notes_updated_at.is_some());
     let detail_body = json!({"args": {"workId": work}});
     let detail: WorkDetail = call(&window, "work_get", detail_body.clone());
-    assert_eq!(detail.card.rating, Some(8.5));
+    assert_eq!(detail.card.rating, Some(9));
     assert_eq!(detail.notes, saved.notes);
     assert_eq!(detail.notes_updated_at, saved.notes_updated_at);
     let cleared = save_notes(Value::Null);
@@ -2034,6 +2106,14 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     );
     let cached = protocol::handle(protocol::parse("GET", &cover_url).unwrap(), &context);
     assert_eq!(cached.status, 200);
+    // 模拟迁移时离线版本已有首页广告标记，旧首图缓存不能作为回退封面。
+    service.db.write(move |tx| {
+        tx.execute("UPDATE editions SET page_count=2 WHERE id=?", [core_edition])?;
+        tx.execute("INSERT INTO page_marks (edition_id,page_index,kind,source,created_at) VALUES(?,0,'ad','auto',1)", [core_edition])?;
+        Ok(())
+    }).unwrap();
+    let cached_ad = protocol::handle(protocol::parse("GET", &cover_url).unwrap(), &context);
+    assert_ne!(cached_ad.status, 200);
     assert_eq!(
         call::<LibraryQueryResult>(&window, "library_query", missing).ids,
         [work]
@@ -2225,6 +2305,7 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
     );
     assert_eq!(batch.series_id, saved.series_id);
     assert_eq!(batch.work_count, 2);
+    assert_eq!(batch.preview_covers.as_ref().unwrap().len(), 2);
     let list = || {
         call::<Vec<SeriesDto>>(
             &window,
@@ -2233,12 +2314,46 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
         )
     };
     assert_eq!(list(), [batch]);
+    let renamed: SeriesRenameArgs = call(
+        &window,
+        "series_rename",
+        json!({"args":{"seriesId":saved.series_id,"name":" 测试系列新名 "}}),
+    );
+    assert_eq!(renamed.name, "测试系列新名");
+    assert_eq!(list()[0].name, renamed.name);
+    let members: Vec<WorkId> = call(
+        &window,
+        "series_members",
+        json!({"args":{"seriesId":saved.series_id}}),
+    );
+    assert_eq!(members.len(), 2);
+    let _: SeriesRenameArgs = call(
+        &window,
+        "series_rename",
+        json!({"args":{"seriesId":saved.series_id,"name":saved.name}}),
+    );
     let mut manual_filter = query_body();
     manual_filter["args"]["seriesId"] = json!(saved.series_id);
     assert_eq!(
         call::<LibraryQueryResult>(&window, "library_query", manual_filter).total,
         2
     );
+    let second_detail: WorkDetail = call(&window, "work_get", json!({"args":{"workId":second}}));
+    let default_cover = list()[0].cover_edition_id;
+    let second_edition = second_detail.card.primary_edition_id;
+    assert_ne!(default_cover, Some(second_edition));
+    call::<()>(
+        &window,
+        "series_set_cover",
+        json!({"args":{"seriesId":saved.series_id,"editionId":second_edition}}),
+    );
+    assert_eq!(list()[0].cover_edition_id, Some(second_edition));
+    call::<()>(
+        &window,
+        "series_set_cover",
+        json!({"args":{"seriesId":saved.series_id,"editionId":null}}),
+    );
+    assert_eq!(list()[0].cover_edition_id, default_cover);
     for (work, ordinal) in [(first, 2.5), (second, 3.0)] {
         let detail: WorkDetail = call(&window, "work_get", json!({"args":{"workId":work}}));
         let series = detail
@@ -2255,6 +2370,31 @@ fn series_suggestion_can_be_confirmed_and_used_as_a_library_filter() {
         );
     }
     assert!(list().is_empty());
+    let recreated: SeriesDto = call(
+        &window,
+        "works_add_series",
+        json!({"args":{"workIds":[first,second],"name":saved.name,"autoOrdinal":true}}),
+    );
+    call::<()>(
+        &window,
+        "series_delete",
+        json!({"args":{"seriesId":recreated.series_id}}),
+    );
+    assert!(list().is_empty());
+    for work in [first, second] {
+        let detail: WorkDetail = call(&window, "work_get", json!({"args":{"workId":work}}));
+        assert!(!detail
+            .series
+            .iter()
+            .any(|s| s.series_id == recreated.series_id));
+        assert_eq!(detail.card.status, EditionStatus::Ok);
+        assert!(temp
+            .path()
+            .join("library")
+            .join(&detail.editions[0].rel_path)
+            .join("synthetic.bmp")
+            .is_file());
+    }
     app.state::<AppState>().shutdown();
 }
 
@@ -2313,7 +2453,7 @@ fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
     assert!(children[0].has_children);
     assert_eq!(
         children[0].suggested.as_ref().unwrap().value.as_deref(),
-        Some("16")
+        Some("8")
     );
     let publication = folders(Some("C199/♥♥"));
     assert_eq!(publication.len(), 1);
@@ -2337,7 +2477,7 @@ fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
         benzi_ipc::ErrorCode::InvalidArgument
     );
     call::<JobId>(&window, "folder_rule_set", event);
-    call::<JobId>(&window, "folder_rule_set", rating("14"));
+    call::<JobId>(&window, "folder_rule_set", rating("7"));
     call::<JobId>(
         &window,
         "folder_rule_set",
@@ -2347,7 +2487,7 @@ fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
     );
     wait_for(|| {
         let work = detail();
-        work.card.rating == Some(7.0)
+        work.card.rating == Some(7)
             && work.tags.iter().any(|tag| {
                 tag.tag.namespace == TagNamespace::Source
                     && tag.tag.name == "C199"
@@ -2366,10 +2506,10 @@ fn folder_rules_list_save_and_apply_through_ipc_after_scan() {
         after[0].rule.as_ref().unwrap().source,
         FolderRuleSource::Manual
     );
-    assert_eq!(after[0].rule.as_ref().unwrap().value.as_deref(), Some("14"));
+    assert_eq!(after[0].rule.as_ref().unwrap().value.as_deref(), Some("7"));
     assert_eq!(
         after[0].suggested.as_ref().unwrap().value.as_deref(),
-        Some("16")
+        Some("8")
     );
     call::<JobId>(
         &window,
@@ -2492,14 +2632,14 @@ fn removing_root_reprojects_shared_work_from_surviving_editions() {
         };
         let summary = || call::<JobsSummary>(&window, "jobs_summary", json!({}));
         pause(true);
-        save(a, "合成系列甲", "202302xx", "C197", "12");
+        save(a, "合成系列甲", "202302xx", "C197", "6");
         if surviving_rules {
-            save(b, "合成系列乙", "202304xx", "C198", "16");
+            save(b, "合成系列乙", "202304xx", "C198", "8");
         }
         pause(false);
         wait_for(|| !summary().applying_folder_rules);
         let before = detail();
-        assert_eq!(before.card.rating, Some(6.0));
+        assert_eq!(before.card.rating, Some(6));
         assert_eq!(before.series[0].name, "合成系列甲");
         assert!(before.acquired_at.is_some());
         assert!(before.tags.iter().any(|tag| tag.tag.name == "C197"));
@@ -2535,7 +2675,7 @@ fn removing_root_reprojects_shared_work_from_surviving_editions() {
         }));
         assert!(!after.tags.iter().any(|tag| tag.tag.name == "C197"));
         if surviving_rules {
-            assert_eq!(after.card.rating, Some(8.0));
+            assert_eq!(after.card.rating, Some(8));
             assert_eq!(after.rating_source, Some(RatingSource::Folder));
             assert_eq!(after.series.len(), 1);
             assert_eq!(after.series[0].name, "合成系列乙");
@@ -3059,7 +3199,7 @@ fn batch_commands_share_manual_rules_and_emit_one_library_change() {
         .unwrap();
 
     for (rating, stored, source) in [
-        (json!(8.5), Some(17), Some("manual")),
+        (json!(9), Some(9), Some("manual")),
         (Value::Null, None, None),
     ] {
         call::<()>(
@@ -3301,7 +3441,7 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
     let default: Settings = call(&window, "settings_get", json!({}));
     let valid = json!({
         "scanThreads": 64, "watchQuietSecs": 1, "thumbThreads": 1,
-        "thumbSize": 1024, "thumbQuality": 100, "heartRatings": [0, 10, 20],
+        "thumbSize": 1024, "thumbQuality": 100, "heartRatings": [1, 5, 10],
         "logLevel": "debug", "suggestAutoAccept": ["ip"], "libraryIndexCopy": true
     });
     for (field, key, invalid) in [

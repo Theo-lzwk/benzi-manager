@@ -100,6 +100,21 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "remote_device_id",
         sql: include_str!("../../migrations/library/0018_remote_device_id.sql"),
     },
+    Migration {
+        version: 19,
+        name: "remote_roles",
+        sql: include_str!("../../migrations/library/0019_remote_roles.sql"),
+    },
+    Migration {
+        version: 20,
+        name: "series_cover_and_presets",
+        sql: include_str!("../../migrations/library/0020_series_cover_and_presets.sql"),
+    },
+    Migration {
+        version: 21,
+        name: "integer_ratings",
+        sql: include_str!("integer_ratings.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
@@ -224,9 +239,11 @@ pub(super) fn apply(
         return Err(DbError::MigrationOrder);
     }
     let mut backed_up = false;
+    let mut fresh_library = false;
     loop {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = inspect(&tx, kind, migrations)?;
+        fresh_library |= kind == Kind::Library && version == 0;
         let applied = version as usize;
         if kind == Kind::Library && applied > 0 {
             validate_history(&tx, &migrations[..applied]).map_err(migration_error)?;
@@ -263,6 +280,22 @@ pub(super) fn apply(
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![migration.version, migration.name, migration.checksum(), now_ms(), env!("CARGO_PKG_VERSION")],
                 )?;
+            }
+            // 新库没有历史成员，默认三档互斥。升级库保留旧半分边界映射。
+            if fresh_library && migration.name == "integer_ratings" {
+                tx.execute_batch(
+                    "UPDATE smart_collections SET query=json_set(query,'$.ratingMax',
+                    CASE name WHEN '3星喜欢' THEN 7 ELSE 9 END)
+                    WHERE name IN ('3星喜欢','4星喜欢')",
+                )?;
+            }
+            if kind == Kind::Library && migration.name == "series_cover_and_presets" {
+                let mut marked = tx.prepare(
+                    "SELECT edition_id FROM page_marks WHERE page_index=0 AND kind='ad'",
+                )?;
+                for id in marked.query_map([], |r| r.get(0))? {
+                    crate::ads::enqueue_cover(&tx, id?)?;
+                }
             }
             tx.pragma_update(None, "user_version", migration.version)?;
             tx.commit()?;

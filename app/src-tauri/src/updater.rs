@@ -114,6 +114,23 @@ async fn check<R: Runtime>(
         .map_err(update_error)
 }
 
+// 只读检查，不替换桌面等待用户确认的更新包。
+pub(crate) async fn remote_check(app: &AppHandle) -> Result<serde_json::Value, IpcError> {
+    let manager = manager(app)?;
+    let _guard = manager.enter()?;
+    let state = app.state::<AppState>();
+    let update = check(app, &state).await?;
+    let current = state.info.version;
+    let version = update.as_ref().map_or(current, |u| u.version.as_str());
+    let releases = "https://github.com/Theo-lzwk/benzi-manager/releases";
+    Ok(serde_json::json!({
+        "serverVersion":current,"latestVersion":version,"hasUpdate":update.is_some(),
+        "releaseUrl":format!("{releases}/latest"),
+        "apkUrl":format!("{releases}/download/v{version}/benzi-manager-{version}-android.apk"),
+        "notes":update.as_ref().and_then(|u|u.body.as_ref())
+    }))
+}
+
 pub(crate) async fn app_update_check<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,

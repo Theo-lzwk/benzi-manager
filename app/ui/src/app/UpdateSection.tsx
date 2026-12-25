@@ -80,7 +80,8 @@ export function UpdateView({
   progress,
   check,
   install,
-}: ReturnType<typeof useUpdates>) {
+  blocked,
+}: ReturnType<typeof useUpdates> & { blocked?: boolean }) {
   const available = result?.status === "available";
   const percent = progress?.total
     ? Math.min(100, Math.floor((progress.downloaded * 100) / progress.total))
@@ -150,7 +151,7 @@ export function UpdateView({
               disabled={!!action}
               onClick={() => void check()}
             >
-              检查更新
+              {blocked ? "立即检查更新并升级" : "检查更新"}
             </button>
           )}
         </div>

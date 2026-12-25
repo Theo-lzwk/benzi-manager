@@ -463,6 +463,15 @@ pub fn apply_rules(
             return Ok(false);
         }
         if batch.is_empty() {
+            db.write(|tx| {
+                tx.execute(
+                    "DELETE FROM series
+                     WHERE source='folder'
+                       AND NOT EXISTS(SELECT 1 FROM work_series WHERE series_id=series.id)",
+                    [],
+                )?;
+                Ok(())
+            })?;
             return Ok(true);
         }
         db.write(move |tx| write_batch(tx, &batch, now))?;

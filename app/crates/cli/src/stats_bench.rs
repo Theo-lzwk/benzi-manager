@@ -14,6 +14,28 @@ const SESSIONS_PER_BOOK: i64 = 4;
 const ROUNDS: usize = 10;
 const DAY_MS: i64 = 86_400_000;
 
+const RATED_WORKS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+             INSERT INTO works(id,title,title_norm,rating,created_at,updated_at)
+             SELECT i,printf('Synthetic book %05d',i),printf('synthetic book %05d',i),
+                    CASE WHEN i%5<>0 THEN 1+(i-1)/5%10 END,?2-(i%1100)*?3,?2 FROM n";
+
+#[test]
+fn stats_bench_ratings() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = LibraryDb::open(temp.path())?;
+    db.write(|tx| {
+        tx.execute(RATED_WORKS, (50, 100 * DAY_MS, DAY_MS))?;
+        let counts: (i64, i64) = tx.query_row(
+            "SELECT count(DISTINCT rating),count(rating) FROM works",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(counts, (10, 40));
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub(super) fn run(opts: Args) -> Result<()> {
     opts.finish()?;
     let protected = env::var_os("BENZI_LIBRARY")
@@ -38,13 +60,7 @@ pub(super) fn run(opts: Args) -> Result<()> {
              SELECT i,CASE WHEN i%2=0 THEN 'author' ELSE 'language' END,
                     printf('Synthetic tag %03d',i),printf('synthetic tag %03d',i),0 FROM n;",
         )?;
-        tx.execute(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
-             INSERT INTO works(id,title,title_norm,rating,created_at,updated_at)
-             SELECT i,printf('Synthetic book %05d',i),printf('synthetic book %05d',i),
-                    CASE WHEN i%5<>0 THEN i%21 END,?2-(i%1100)*?3,?2 FROM n",
-            (BOOKS, now, DAY_MS),
-        )?;
+        tx.execute(RATED_WORKS, (BOOKS, now, DAY_MS))?;
         tx.execute_batch(
             "INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
                                   page_count,status,added_at,updated_at,seen_scan_id)
@@ -78,6 +94,13 @@ pub(super) fn run(opts: Args) -> Result<()> {
         let start = Instant::now();
         let overview = db.read(|conn| stats::overview(conn, 0, now))?;
         runs.push(start.elapsed().as_secs_f64() * 1_000.0);
+        ensure!(
+            overview
+                .ratings
+                .iter()
+                .all(|bucket| bucket.score.is_none_or(|score| (1..=10).contains(&score))),
+            "统计基准出现非法评分"
+        );
         ensure!(
             overview.editions == 22_500 && overview.reading.sessions == 90_000,
             "合成库统计异常"

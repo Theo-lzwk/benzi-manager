@@ -85,7 +85,7 @@ impl Default for Settings {
             thumb_threads: None,
             thumb_size: 400,
             thumb_quality: 80,
-            heart_ratings: [12, 16, 20],
+            heart_ratings: [6, 8, 10],
             log_level: LogLevel::Info,
             suggest_auto_accept: Vec::new(),
         }
@@ -134,7 +134,7 @@ fn valid_quality(quality: &u32) -> bool {
 }
 
 fn valid_ratings(ratings: &[u32; 3]) -> bool {
-    ratings.iter().all(|rating| *rating <= 20)
+    ratings.iter().all(|rating| (1..=10).contains(rating))
 }
 
 /// 在读连接上读取同一快照中的设置；缺省或非法的键单独回退到默认值。

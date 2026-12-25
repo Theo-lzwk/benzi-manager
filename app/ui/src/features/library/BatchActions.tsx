@@ -1,5 +1,9 @@
+import { Icon } from "../../components/Icon";
+import { Modal } from "../../components/Feedback";
+import { SettingsSwitch } from "../../components/SettingsCards";
+import { suggestSeries } from "./suggestSeries";
 import { OnlineLookup } from "../tags/OnlineLookup";
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Rating } from "../../components/Rating";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
 import { CountedOption } from "../../components/WorkCount";
@@ -40,7 +44,9 @@ export function BatchActions({
   }
 
   // 自动接受会刷新筛选结果，此时仍保留用户已经启动的队列。
+  const [series, setSeries] = useState<WorkId[] | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
+  if (series && series !== workIds) setSeries(null);
   if (!workIds.length && !lookingUp) return null;
 
   return (
@@ -52,9 +58,20 @@ export function BatchActions({
     >
       <output aria-live="polite">已选 {count}</output>
       <OnlineLookup ids={workIds} batch onOpenChange={setLookingUp} />
-      <ToolbarPopover label="批量归入系列" trigger={<>归入系列</>}>
-        {(close) => (
+      <button aria-label="批量归入系列" onClick={() => setSeries(workIds)}>
+        <Icon name="series" />
+        归入系列
+      </button>
+      {series === workIds && (
+        <Modal
+          title="归入系列"
+          className="batch-series-dialog"
+          onClose={() => setSeries(null)}
+        >
+          <h2>归入系列 · {count}</h2>
           <BatchSeries
+            workIds={workIds}
+            close={() => setSeries(null)}
             busy={busy}
             save={async (name, autoOrdinal) => {
               if (
@@ -63,12 +80,19 @@ export function BatchActions({
                   "已将 " + count + "归入系列「" + name + "」",
                 )
               )
-                close();
+                setSeries(null);
             }}
           />
-        )}
-      </ToolbarPopover>
-      <ToolbarPopover label="批量加标签" trigger={<>加标签</>}>
+        </Modal>
+      )}
+      <ToolbarPopover
+        label="批量加标签"
+        trigger={
+          <>
+            <Icon name="tag" />加 Tag
+          </>
+        }
+      >
         {(close) => (
           <TagEditor
             disabled={busy}
@@ -83,7 +107,15 @@ export function BatchActions({
           />
         )}
       </ToolbarPopover>
-      <ToolbarPopover label="批量移除标签" trigger={<>移除标签</>}>
+      <ToolbarPopover
+        label="批量移除标签"
+        trigger={
+          <>
+            <Icon name="minus" />
+            移除 Tag
+          </>
+        }
+      >
         {(close) => (
           <RemoveOptions
             workIds={workIds}
@@ -101,7 +133,15 @@ export function BatchActions({
           />
         )}
       </ToolbarPopover>
-      <ToolbarPopover label="批量设评分" trigger={<>设评分</>}>
+      <ToolbarPopover
+        label="批量设评分"
+        trigger={
+          <>
+            <Icon name="heart" />
+            评分
+          </>
+        }
+      >
         {(close) => (
           <BatchRating
             busy={busy}
@@ -119,8 +159,9 @@ export function BatchActions({
           />
         )}
       </ToolbarPopover>
-      <button type="button" onClick={clear}>
-        取消选择
+      <button type="button" aria-label="取消选择" onClick={clear}>
+        <Icon name="close" />
+        取消
       </button>
     </div>
   );
@@ -175,13 +216,40 @@ export function SeriesNameInput({
 }
 
 function BatchSeries({
+  workIds,
+  close,
   busy,
   save,
 }: {
+  workIds: WorkId[];
+  close: () => void;
   busy: boolean;
   save: (name: string, autoOrdinal: boolean) => Promise<void>;
 }) {
   const [name, setName] = useState("");
+  const { report } = useFeedback();
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      const titles: string[] = [];
+      try {
+        for (let i = 0; i < workIds.length && active; i += 200) {
+          const cards = await commands.libraryCards({
+            ids: workIds.slice(i, i + 200),
+          });
+          titles.push(...cards.map((c) => c.title));
+        }
+        if (active) setSuggestions(suggestSeries(titles));
+      } catch (error) {
+        if (active) report(error);
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [workIds, report]);
   const [auto, setAuto] = useState(true);
   return (
     <form
@@ -192,15 +260,30 @@ function BatchSeries({
       }}
     >
       <SeriesNameInput name={name} change={setName} disabled={busy} />
-      <label>
-        <input
-          type="checkbox"
+      <div className="series-suggestions">
+        {suggestions.map((title) => (
+          <button
+            key={title}
+            type="button"
+            disabled={busy}
+            onClick={() => setName(title)}
+          >
+            {title}
+          </button>
+        ))}
+      </div>
+      <div>
+        自动按顺序分配卷号（续排）
+        <SettingsSwitch
+          label="自动按顺序分配卷号（续排）"
           checked={auto}
           disabled={busy}
-          onChange={(event) => setAuto(event.target.checked)}
+          onChange={setAuto}
         />
-        自动按顺序分配卷号（续排）
-      </label>
+      </div>
+      <button type="button" onClick={close}>
+        取消
+      </button>
       <button className="primary" disabled={busy || !name.trim()}>
         确认归入
       </button>

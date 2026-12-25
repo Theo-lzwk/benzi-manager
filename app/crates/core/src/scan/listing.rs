@@ -77,6 +77,7 @@ pub(super) struct Listing {
     pub kind: DirKind,
     pub children: BTreeSet<String>,
     pub editions: Vec<Found>,
+    pub skipped_empty_archives: BTreeSet<String>,
     pub issues: Vec<ScanIssue>,
     pub images: i64,
     pub files: usize,
@@ -100,7 +101,7 @@ pub(super) fn archive(path: &Path, mut found: Found, defer: bool) -> Found {
         Ok(idx) => {
             found.pages = idx.pages.len() as i64;
             found.bytes = idx.file_size as i64;
-            found.fp = (!defer).then(|| index_fp(&idx));
+            found.fp = (!defer || idx.recovered).then(|| index_fp(&idx));
         }
         Err(e) => found.error = Some(e.code()),
     }
@@ -117,6 +118,7 @@ pub(super) fn list(root: &Path, rel: &str, defer: bool) -> Result<Listing, ScanE
     let modified = mtime(&meta)?;
     let mut children = BTreeSet::new();
     let mut editions = Vec::new();
+    let mut skipped_empty_archives = BTreeSet::new();
     let mut issues = Vec::new();
     let (mut images, mut bytes, mut files, mut unsupported) = (0, 0i64, 0, 0);
     for entry in fs::read_dir(&dir)? {
@@ -194,6 +196,9 @@ pub(super) fn list(root: &Path, rel: &str, defer: bool) -> Result<Listing, ScanE
             let mut problem = issue(&found.path, code);
             problem.detail = Some("文件".into());
             issues.push(problem);
+        } else if found.pages == 0 {
+            skipped_empty_archives.insert(found.path);
+            continue;
         }
         editions.push(found);
     }
@@ -203,7 +208,7 @@ pub(super) fn list(root: &Path, rel: &str, defer: bool) -> Result<Listing, ScanE
         } else {
             DirKind::Other
         }
-    } else if images > 0 || children.iter().all(|s| volume_name(s).0) {
+    } else if images > 0 || (children.len() >= 2 && children.iter().all(|s| volume_name(s).0)) {
         DirKind::Multivolume
     } else {
         DirKind::Category
@@ -225,6 +230,7 @@ pub(super) fn list(root: &Path, rel: &str, defer: bool) -> Result<Listing, ScanE
         kind,
         children,
         editions,
+        skipped_empty_archives,
         issues,
         images,
         files,

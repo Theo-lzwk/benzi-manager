@@ -1,5 +1,10 @@
+import {
+  BrowseToolbar,
+  MultiSelectButton,
+  ViewButtons,
+} from "../../components/BrowseToolbar";
 import { Icon } from "../../components/Icon";
-import { ToolbarPopover } from "../../components/ToolbarPopover";
+import { MoreMenu, ToolbarPopover } from "../../components/ToolbarPopover";
 import type { LibraryQuery, SortKey } from "../../ipc";
 import { DisplayOptions } from "./DisplayOptions";
 import type { SearchAssist } from "../../ipc";
@@ -30,6 +35,7 @@ export function LibraryToolbar({
   filterCount,
   filterId,
   toggleFilters,
+  onReset,
 }: {
   selectMode: boolean;
   toggleSelectMode: () => void;
@@ -44,25 +50,19 @@ export function LibraryToolbar({
   filterCount: number;
   filterId: string;
   toggleFilters: () => void;
+  onReset?: () => void;
 }) {
   return (
-    <div className="library-toolbar" role="group" aria-label="资料库工具栏">
-      <button
-        type="button"
-        aria-pressed={selectMode}
-        title="进入或退出多选模式（也可按住 Ctrl/Shift 选择）"
-        onClick={toggleSelectMode}
-      >
-        多选
-      </button>
+    <BrowseToolbar label="资料库工具栏">
       <LibrarySearch assist={assist} value={search} onChange={setSearch} />
+      <MultiSelectButton active={selectMode} toggle={toggleSelectMode} />
       <button
         type="button"
         aria-expanded={filterOpen}
         aria-controls={filterOpen ? filterId : undefined}
         onClick={toggleFilters}
       >
-        <Icon name="filter" />
+        <Icon name="filterFunnel" />
         筛选
         {filterCount > 0 && <span className="filter-count">{filterCount}</span>}
       </button>
@@ -100,27 +100,20 @@ export function LibraryToolbar({
           {query.descending ? "↓" : "↑"}
         </button>
       </div>
-      <div className="view-switch" role="group" aria-label="视图">
-        <button
-          type="button"
-          aria-label="封面墙"
-          title="封面墙"
-          aria-pressed={view === "grid"}
-          onClick={() => setView("grid")}
-        >
-          <Icon name="library" />
-        </button>
-        <button
-          type="button"
-          aria-label="文字列表"
-          title="文字列表"
-          aria-pressed={view === "list"}
-          onClick={() => setView("list")}
-        >
-          <Icon name="list" />
-        </button>
-      </div>
-      <DisplayOptions />
-    </div>
+      <ViewButtons
+        list={view === "list"}
+        change={(list) => setView(list ? "list" : "grid")}
+      />
+
+      <MoreMenu
+        items={
+          onReset
+            ? [{ label: "重置搜索和筛选", icon: "reset", run: onReset }]
+            : []
+        }
+      >
+        <DisplayOptions />
+      </MoreMenu>
+    </BrowseToolbar>
   );
 }

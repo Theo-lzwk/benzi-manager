@@ -96,14 +96,18 @@ function RatingOptions({
           switch (event.key) {
             case "ArrowLeft":
             case "ArrowDown":
-              setDraft(Math.max(0, current - 0.5));
+              setDraft(current <= 1 ? null : current - 1);
               break;
             case "ArrowRight":
             case "ArrowUp":
-              setDraft(Math.min(10, current + 0.5));
+              setDraft(Math.min(10, current + 1));
               break;
             case "Home":
-              setDraft(0);
+              setDraft(1);
+              break;
+            case "Delete":
+            case "Backspace":
+              setDraft(null);
               break;
             case "End":
               setDraft(10);

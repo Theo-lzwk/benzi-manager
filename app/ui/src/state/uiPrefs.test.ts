@@ -2,6 +2,8 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   readUiPref,
+  readLibraryQuery,
+  writeLibraryQuery,
   usePreloadSeconds,
   useUiPref,
   writeUiPref,
@@ -13,6 +15,27 @@ afterEach(() => {
   // 恢复一次成功写入，清除异常测试留下的内存值。
   writeUiPref("theme", "dark");
   localStorage.clear();
+});
+
+test("旧半分筛选与作品同步取整，新偏好只接受整数", () => {
+  const key = "benzi.ui.libraryQuery";
+  localStorage.setItem(
+    key,
+    JSON.stringify({ ratingMin: 7.5, ratingMax: 8.5, includeTags: [2] }),
+  );
+  const query = readLibraryQuery();
+  expect(query).toMatchObject({ ratingMin: 8, ratingMax: 9, includeTags: [2] });
+  writeLibraryQuery(query, []);
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+    ratingVersion: 2,
+    ratingMin: 8,
+    ratingMax: 9,
+  });
+  localStorage.setItem(
+    key,
+    JSON.stringify({ ratingVersion: 2, ratingMin: 7.5, ratingMax: 9 }),
+  );
+  expect(readLibraryQuery()).toMatchObject({ ratingMin: null, ratingMax: 9 });
 });
 
 test("预加载兼容旧值，保存即时、关闭、预设与自定义，拒绝越界和小数", () => {

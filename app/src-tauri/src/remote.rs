@@ -23,11 +23,22 @@ use benzi_server::{
 };
 use std::{
     path::PathBuf,
-    sync::{Arc, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, MutexGuard,
+    },
 };
 
-struct TauriServerBackend(Arc<Service>);
+struct TauriServerBackend(Arc<Service>, Arc<AtomicBool>, Option<tauri::AppHandle>);
 impl ServerBackend for TauriServerBackend {
+    fn check_update(&self) -> Option<serde_json::Value> {
+        if !self.1.load(Ordering::Acquire) {
+            return None;
+        }
+        // 停服会持有 manager 锁等待请求结束，请求不能再获取该锁。
+        let app = self.2.as_ref()?;
+        tauri::async_runtime::block_on(crate::updater::remote_check(app)).ok()
+    }
     fn db(&self) -> Arc<LibraryDb> {
         self.0.db.clone()
     }
@@ -46,8 +57,55 @@ impl ServerBackend for TauriServerBackend {
     fn root_mount(&self, s: &EditionSource) -> Result<PathBuf, ErrorCode> {
         self.0.root_mount(s)
     }
+    fn trash_works(&self, work_ids: &[WorkId]) -> Result<(usize, usize), ErrorCode> {
+        let mut trashed = 0;
+        let mut failed = 0;
+        for work in work_ids {
+            if !self.1.load(Ordering::Acquire) {
+                return Err(ErrorCode::Cancelled);
+            }
+            let ids = self.0.db.read(|c| {
+                let mut stmt =
+                    c.prepare("SELECT id FROM editions WHERE work_id=? AND status='ok'")?;
+                let ids = stmt
+                    .query_map([work], |r| r.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ids)
+            });
+            let Ok(ids) = ids else {
+                failed += 1;
+                continue;
+            };
+            if ids.is_empty() {
+                failed += 1
+            }
+            for id in ids {
+                if !self.1.load(Ordering::Acquire) {
+                    return Err(ErrorCode::Cancelled);
+                }
+                if self
+                    .0
+                    .edition_trash_for(
+                        wire::EditionArgs {
+                            edition_id: wire::EditionId(id),
+                        },
+                        Some(*work),
+                    )
+                    .is_ok()
+                {
+                    trashed += 1
+                } else {
+                    failed += 1
+                }
+            }
+        }
+        Ok((trashed, failed))
+    }
     fn notify_work_updated(&self, id: WorkId) {
         self.0.events.updated(wire::WorkId(id.0))
+    }
+    fn notify_suggestions_changed(&self) {
+        self.0.events.suggestions_changed(&self.0.db)
     }
     fn notify_favorites_changed(&self) {
         self.0.events.send(Event::Favorites)
@@ -55,20 +113,39 @@ impl ServerBackend for TauriServerBackend {
 }
 #[derive(Default)]
 pub(crate) struct RemoteServerManager {
+    app: Option<tauri::AppHandle>,
     handle: Option<RemoteServerHandle>,
+    active: Option<Arc<AtomicBool>>,
     last_error: Option<String>,
     closed: bool,
     ready: bool,
     pin: Option<String>,
 }
 impl RemoteServerManager {
+    fn stop_handle(&mut self) {
+        if let Some(flag) = self.active.take() {
+            flag.store(false, Ordering::Release);
+        }
+        self.handle.take();
+    }
     fn launch(&mut self, service: &Arc<Service>, cfg: Config) {
         self.last_error = None;
         if self.closed || !self.ready || !cfg.enabled {
             return;
         }
-        match RemoteServerHandle::start(cfg, Arc::new(TauriServerBackend(service.clone()))) {
-            Ok(h) => self.handle = Some(h),
+        let flag = Arc::new(AtomicBool::new(true));
+        match RemoteServerHandle::start(
+            cfg,
+            Arc::new(TauriServerBackend(
+                service.clone(),
+                flag.clone(),
+                self.app.clone(),
+            )),
+        ) {
+            Ok(h) => {
+                self.active = Some(flag);
+                self.handle = Some(h);
+            }
             Err(e) => self.last_error = Some(e.to_string()),
         }
     }
@@ -103,6 +180,7 @@ impl RemoteServerManager {
             external_url: cfg.external_url,
             trust_proxy: cfg.trust_proxy,
             server_name: cfg.server_name,
+            guest_enabled: Some(cfg.guest_enabled),
             has_password: cfg.password_hash.is_some(),
             active_sessions: service.remote_sessions_list()?.len() as u32,
             addresses,
@@ -120,13 +198,61 @@ fn password(cfg: &mut Config, new: Option<&str>) -> Result<Option<String>, IpcEr
         None
     };
     if let Some(p) = new.or(pin.as_deref()) {
-        cfg.password_hash = Some(benzi_server::hash_password(p).map_err(|_| invalid())?)
+        set_password(cfg, p, false)?;
     }
     Ok(pin)
 }
+fn set_password(cfg: &mut Config, p: &str, reader: bool) -> Result<(), IpcError> {
+    let other = if reader {
+        &cfg.password_hash
+    } else {
+        &cfg.guest_password_hash
+    };
+    if other
+        .as_deref()
+        .is_some_and(|hash| benzi_server::verify_password(hash, p))
+    {
+        return Err(IpcError::new(
+            wire::ErrorCode::InvalidArgument,
+            "访客密码不能与管理员密码相同",
+        ));
+    }
+    let hash = Some(benzi_server::hash_password(p).map_err(|_| invalid())?);
+    // 用户配置文件未加载时 DPAPI 可能不可用。仍保存慢哈希，清除旧密文，绝不回退到明文。
+    let protected = benzi_platform::protect_secret(p).ok();
+    if reader {
+        cfg.guest_password_hash = hash;
+        cfg.guest_pin_protected = protected
+    } else {
+        cfg.password_hash = hash;
+        cfg.pin_protected = protected
+    }
+    Ok(())
+}
 impl Service {
+    pub(crate) fn remote_pin_reveal(
+        &self,
+        args: wire::RemotePinRevealArgs,
+    ) -> Result<wire::RemotePinResult, IpcError> {
+        let cfg = self.db.read(remote::get).map_err(database)?;
+        let blob = match args.role {
+            wire::RemoteRole::Admin => cfg.pin_protected,
+            wire::RemoteRole::Reader if cfg.guest_enabled => cfg.guest_pin_protected,
+            _ => return Err(invalid()),
+        };
+        Ok(wire::RemotePinResult {
+            pin: blob
+                .as_deref()
+                .and_then(|s| benzi_platform::unprotect_secret(s).ok().flatten()),
+        })
+    }
     fn manager(&self) -> Result<MutexGuard<'_, RemoteServerManager>, IpcError> {
         self.remote.lock().map_err(|_| error(ErrorCode::Internal))
+    }
+    pub(crate) fn attach_updater(&self, app: tauri::AppHandle) {
+        if let Ok(mut m) = self.manager() {
+            m.app = Some(app);
+        }
     }
     pub(crate) fn start_remote(self: &Arc<Self>) {
         if let Ok(mut m) = self.manager() {
@@ -158,7 +284,8 @@ impl Service {
     pub(crate) fn stop_remote(&self) {
         if let Ok(mut m) = self.manager() {
             m.closed = true;
-            m.handle.take();
+            m.app = None;
+            m.stop_handle();
         }
     }
     pub(crate) fn remote_status(&self) -> Result<RemoteServerStatus, IpcError> {
@@ -185,11 +312,22 @@ impl Service {
             external_url: a.external_url,
             trust_proxy: a.trust_proxy,
             server_name: a.server_name,
-            password_hash: old.password_hash.clone(),
+            guest_enabled: a.guest_enabled.unwrap_or(old.guest_enabled),
+            ..old.clone()
         };
         cfg.normalize().map_err(database)?;
         let generated_pin = password(&mut cfg, a.new_password.as_deref())?;
-        let revoke = a.new_password.is_some() && a.revoke_sessions_on_password_change;
+        if let Some(p) = a.guest_password.as_deref() {
+            if !cfg.guest_enabled {
+                return Err(invalid());
+            }
+            set_password(&mut cfg, p, true)?;
+        } else if cfg.guest_enabled && cfg.guest_password_hash.is_none() {
+            let guest = benzi_server::generate_pin().map_err(|_| error(ErrorCode::Internal))?;
+            set_password(&mut cfg, &guest, true)?;
+        }
+        let revoke = (a.new_password.is_some() || a.guest_password.is_some())
+            && a.revoke_sessions_on_password_change;
         self.save_remote(
             &mut m,
             old,
@@ -211,7 +349,11 @@ impl Service {
         let old = self.db.read(remote::get).map_err(database)?;
         let mut cfg = old.clone();
         let pin = benzi_server::generate_pin().map_err(|_| error(ErrorCode::Internal))?;
-        password(&mut cfg, Some(&pin))?;
+        let reader = args.role == Some(wire::RemoteRole::Reader);
+        if reader && !cfg.guest_enabled {
+            return Err(invalid());
+        }
+        set_password(&mut cfg, &pin, reader)?;
         self.save_remote(&mut m, old, cfg, Some(pin), args.revoke_sessions, true)
     }
 
@@ -224,10 +366,13 @@ impl Service {
         revoke: bool,
         changed: bool,
     ) -> Result<RemoteSettingsResult, IpcError> {
-        // 先等旧口令请求结束，再原子写入新口令和注销会话。
-        m.handle.take();
+        // 先发取消信号并等旧口令请求结束，再原子写入新口令和注销会话。
+        m.stop_handle();
         let saved = cfg.clone();
         if let Err(e) = self.db.write(move |tx| {
+            if !saved.guest_enabled {
+                tx.execute("DELETE FROM remote_sessions WHERE role='reader'", [])?;
+            }
             remote::set(tx, saved, now_ms())?;
             if revoke {
                 remote::revoke(tx, None)?;
@@ -258,7 +403,11 @@ impl Service {
             .handle
             .as_ref()
             .ok_or_else(invalid)?
-            .pairing(&args.base_url, args.force_refresh.unwrap_or_default())
+            .pairing_for(
+                &args.base_url,
+                args.force_refresh.unwrap_or_default(),
+                args.role == Some(wire::RemoteRole::Reader),
+            )
             .map_err(|_| invalid())?;
         Ok(wire::RemotePairingDto {
             pair_url: pair.url,
@@ -271,13 +420,22 @@ impl Service {
         })
     }
     pub(crate) fn remote_sessions_list(&self) -> Result<Vec<wire::RemoteSessionDto>, IpcError> {
+        let now = now_ms();
         Ok(self
             .db
-            .read(|c| remote::list(c, now_ms()))
+            .read(move |c| remote::list(c, now))
             .map_err(database)?
             .into_iter()
             .map(|s| wire::RemoteSessionDto {
                 id: s.id,
+                role: if s.role == "reader" {
+                    wire::RemoteRole::Reader
+                } else {
+                    wire::RemoteRole::Admin
+                },
+                online: remote::is_online(s.last_seen_at, now),
+                permanent: remote::is_permanent(s.expires_at),
+                device_id: s.device_id,
                 device_name: s.device_name,
                 user_agent: s.user_agent,
                 created_at: s.created_at,

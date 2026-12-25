@@ -768,13 +768,17 @@ fn fingerprint(service: &Service, job: &Job, ctx: &JobContext) -> Result<JobOutc
         let opts = settings::get(tx)?;
         let quality = u8::try_from(opts.thumb_quality)
             .map_err(|_| DbError::InvalidArgument("封面质量超出范围"))?;
+        let page = thumbs::cover_page(tx, id, current.file.page_count)?;
         let rev = |fingerprint| {
-            thumbs::cover_rev(
-                fingerprint,
-                current.file.size_bytes,
-                current.file.mtime_ns,
-                opts.thumb_size,
-                quality,
+            thumbs::page_cover_rev(
+                thumbs::cover_rev(
+                    fingerprint,
+                    current.file.size_bytes,
+                    current.file.mtime_ns,
+                    opts.thumb_size,
+                    quality,
+                ),
+                page,
             )
         };
         let previous = rev(None);

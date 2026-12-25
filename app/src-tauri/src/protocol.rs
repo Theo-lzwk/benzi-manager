@@ -3,7 +3,7 @@ use crate::{
     state::{AppState, Service},
 };
 use benzi_core::{
-    db::repo::{thumbs, EditionId, VolumeId},
+    db::repo::{editions, thumbs, EditionId, VolumeId},
     error::ErrorCode,
     jobs::{JobSpec, WaitResult},
     pages::{self, EditionLocation, EditionSource, PageBytes, PageError},
@@ -41,9 +41,26 @@ impl ProtocolContext for Context {
     }
 
     fn cover(&self, id: EditionId, _: Instant) -> Result<Option<thumbs::Cover>, ErrorCode> {
+        let page = self
+            .0
+            .db
+            .read(|conn| {
+                let Some(edition) = editions::get(conn, id)? else {
+                    return Ok(None);
+                };
+                Ok(Some(benzi_core::thumbs::cover_page(
+                    conn,
+                    id,
+                    edition.file.page_count,
+                )?))
+            })
+            .map_err(|e| e.code())?;
+        let Some(page) = page else {
+            return Ok(None);
+        };
         self.0
             .thumbs
-            .read(|conn| thumbs::get(conn, id))
+            .read(|conn| thumbs::get_for_page(conn, id, page))
             .map_err(|e| e.code())
     }
 

@@ -35,6 +35,17 @@ const PAGE_CHANGED: DbError = DbError::Recycle(
 const INVALID: DbError = DbError::Recycle(ErrorCode::InvalidArgument, "广告页路径或页码无效");
 const BAD: DbError = DbError::Recycle(ErrorCode::Io, "压缩包复制或校验失败，未替换原包");
 
+fn writable_index(path: &Path) -> Result<pages::ZipIndex, DbError> {
+    match pages::zip_index(path) {
+        Ok(index) if !index.recovered => Ok(index),
+        Err(crate::scan::ScanError::Io(_)) => Err(BAD),
+        _ => Err(DbError::Recycle(
+            ErrorCode::InvalidArgument,
+            "压缩包受保护、损坏或仅可恢复读取，不能改写",
+        )),
+    }
+}
+
 /// 只供界面核对，实际操作始终重新从数据库生成完整计划。
 #[derive(PartialEq, Debug, Clone)]
 pub struct Plan {
@@ -58,7 +69,7 @@ fn snapshot(
             files.len(),
         )
     } else {
-        let index = pages::zip_index(path).map_err(|_| BAD)?;
+        let index = writable_index(path)?;
         (
             fingerprint::index_fp(&index),
             index.file_size as i64,
@@ -267,7 +278,7 @@ fn replace_archive(
     validate: impl FnOnce(&Path) -> Result<(), DbError>,
 ) -> Result<(), DbError> {
     let path = &plan.path;
-    let index = pages::zip_index(path).map_err(|_| BAD)?;
+    let index = writable_index(path)?;
     let skip = plan
         .pages
         .iter()
@@ -316,7 +327,7 @@ fn replace_archive(
     }
     writer.finish().map_err(|_| BAD)?.sync_all()?;
 
-    let result = pages::zip_index(&temp.0).map_err(|_| BAD)?;
+    let result = writable_index(&temp.0)?;
     if result.entries.len() + skip.len() != index.entries.len()
         || result.pages.len() + skip.len() != index.pages.len()
     {
@@ -541,6 +552,14 @@ mod tests {
         assert!(replace_archive(&plan, &Never, |_| Err(BAD)).is_err());
         assert_eq!(before, fs::read(&path).unwrap());
         assert!(!dir.join("sample.zip.benzi-tmp").exists());
+        let mut stale = before.clone();
+        stale.extend_from_slice(&[0; 256]);
+        fs::write(&path, &stale).unwrap();
+        assert!(pages::zip_index(&path).unwrap().recovered);
+        assert!(replace_archive(&plan, &Never, |_| panic!("恢复包禁止改写")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), stale);
+        assert!(!dir.join("sample.zip.benzi-tmp").exists());
+        fs::write(&path, &before).unwrap();
         struct LateError;
         impl Recycle for LateError {
             fn recycle(&self, path: &Path) -> io::Result<()> {

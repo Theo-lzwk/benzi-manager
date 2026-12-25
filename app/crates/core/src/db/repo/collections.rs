@@ -16,10 +16,30 @@ pub struct Collection {
 const INVALID: DbError = DbError::InvalidArgument("合集查询无效");
 const TAG_FIELDS: [&str; 2] = ["includeTags", "excludeTags"];
 
+fn validate_ratings(query: &Value) -> Result<(), DbError> {
+    let bound = |key: &str| match &query[key] {
+        Value::Null => Ok(None),
+        value => value
+            .as_i64()
+            .filter(|n| (1..=10).contains(n))
+            .map(Some)
+            .ok_or(INVALID),
+    };
+    let min = bound("ratingMin")?;
+    let max = bound("ratingMax")?;
+    if min.zip(max).is_some_and(|(low, high)| low > high)
+        || (query["unrated"] == true && (min.is_some() || max.is_some()))
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
 fn encode(conn: &Connection, mut query: Value) -> Result<String, DbError> {
+    validate_ratings(&query)?;
     let fields = query.as_object_mut().ok_or(INVALID)?;
     fields.remove("randomSeed");
-    fields.insert("version".into(), json!(1));
+    fields.insert("version".into(), json!(2));
     let mut names = json!({});
     for key in TAG_FIELDS {
         for value in fields.get(key).and_then(Value::as_array).ok_or(INVALID)? {
@@ -33,8 +53,9 @@ fn encode(conn: &Connection, mut query: Value) -> Result<String, DbError> {
 
 fn decode(conn: &Connection, id: i64, name: String, raw: String) -> Result<Collection, DbError> {
     let mut query: Value = serde_json::from_str(&raw).map_err(|_| INVALID)?;
+    validate_ratings(&query)?;
     let fields = query.as_object_mut().ok_or(INVALID)?;
-    if fields.remove("version").is_some_and(|v| v != 1) {
+    if fields.remove("version") != Some(json!(2)) {
         return Err(INVALID);
     }
     let deleted = fields.remove("deletedTags").unwrap_or_default();

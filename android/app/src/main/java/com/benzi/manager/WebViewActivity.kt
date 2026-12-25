@@ -1,5 +1,6 @@
 package com.benzi.manager
 
+import android.app.ActivityOptions
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -22,34 +23,54 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.journeyapps.barcodescanner.ScanContract
 import org.json.JSONObject
 import java.util.UUID
+import java.net.URI
+import android.provider.Settings
+import android.net.http.SslError
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class WebViewActivity : AppCompatActivity() {
     private val store by lazy { ServerStore(this) }
     private val tracker by lazy { FoldTracker(this, web) }
     private val bridge by lazy { BenziBridge(this, store.deviceId, tracker.current()) }
     private lateinit var web: WebView
-    private lateinit var offline: LinearLayout
+    private lateinit var connectionLayer: FrameLayout
     private lateinit var base: String
     private lateinit var entry: String
-    private lateinit var cover: ImageView
-    private val reveal = Runnable { revealPage() }
-    private var revealing = false
-    private var statusHeight = 0f
+    private var stage: Stage? = Stage.CHECK
+    private var notice: WifiNotice? = null
+    private var failure: String? = null
+    private var check: Job? = null
+    private var mainUrl: String? = null
+    private val settings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (notice != null && !isFinishing) connect()
+    }
+    private var safeArea: SafeInsets? = null
     private var pageDark: Boolean? = null
     private var exitGuard = BackExitGuard()
     private var exitToast: Toast? = null
     internal var volumePageTurnEnabled = false
     private var scanDocument: String? = null
-    private val timeout = Runnable { fail() }
+    private val timeout = Runnable { fail(TIMEOUT) }
     private val scanner = registerForActivityResult(ScanContract()) { result ->
         val current = scanDocument != null && scanDocument == bridge.document
         scanDocument = null
         if (current && trusted()) result.contents?.let {
-            event("qrResult", JSONObject().put("raw", it).toString())
+            val pair = PairingParser.parse(it)
+            if (pair != null && pair.pairToken != null && pair.baseUrl != base) {
+                store.update { save(pair.baseUrl, pair.serverName ?: pair.baseUrl) }
+                launch(pair)
+            } else {
+                event("qrResult", JSONObject().put("raw", it).toString())
+            }
         }
     }
 
-    internal fun trusted() = !isFinishing && !isDestroyed && offline.visibility == View.GONE &&
+    internal fun trusted() = !isFinishing && !isDestroyed && failure == null && notice == null &&
         OriginGuard.allows(web.url, base) && store.read().entries.any { it.baseUrl == base }
 
     internal fun saveCurrent(url: String, name: String) {
@@ -63,21 +84,60 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     internal fun manage() {
-        fadeTo(Intent(this, ServerListActivity::class.java).putExtra("manage", true))
+        leave(false)
+    }
+
+    private fun leave(scan: Boolean) {
+        if (isFinishing) return
+        val manager = Intent(this, ServerListActivity::class.java).putExtra("manage", true).putExtra("scan", scan)
+        // 保留已就绪的 WebView，服务器列表中选回同源时直接恢复该文档。
+        if (::web.isInitialized && stage == null && trusted()) {
+            val options = ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out)
+            startActivity(manager, options.toBundle())
+            return
+        }
+        check?.cancel()
+        if (::web.isInitialized) {
+            web.removeCallbacks(timeout)
+            bridge.document = ""
+            web.stopLoading()
+        }
+        fadeTo(manager)
+    }
+
+    private fun resolve(source: Intent) = WebLaunch.resolve(
+        source.getStringExtra("base").orEmpty(), source.getStringExtra("ticket"),
+        store.read().entries.map { it.baseUrl }.toSet()
+    )
+
+    private fun launch(pair: Pairing) {
+        fadeTo(Intent(this, WebViewActivity::class.java)
+            .putExtra("base", pair.baseUrl).putExtra("ticket", WebLaunch.prepare(pair)))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val next = resolve(intent) ?: return
+        if (::web.isInitialized && failure == null && WebLaunch.keep(base, next)) {
+            setIntent(intent)
+            resetBack()
+            return
+        }
+        // 切源或显式配对时隔离旧文档和异步回调。
+        launch(next)
     }
 
     @Suppress("SetJavaScriptEnabled", "DEPRECATION")
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        base = intent.getStringExtra("base").orEmpty()
-        entry = intent.getStringExtra("url").orEmpty()
-        if (!OriginGuard.allows(entry, base) || store.read().entries.none { it.baseUrl == base }) {
-            manage()
-            return
-        }
+        val target = resolve(intent) ?: return manage()
+        base = target.baseUrl
+        entry = target.mobileUrl()
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        web = WebView(this)
-        web.setBackgroundColor(getColor(R.color.window_background))
+        configureCutout()
+        web = WebView(this).apply { isSaveEnabled = false }
+        // 页面未绘制时透出窗口底色，切换主题无需重置 WebView 背景。
+        web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         if (Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
@@ -97,38 +157,34 @@ class WebViewActivity : AppCompatActivity() {
         }
         web.addJavascriptInterface(bridge, "__BenziAndroidBridge")
         web.webViewClient = Client()
-        offline = LinearLayout(this).apply {
-            safeInsets()
-            orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
-            visibility = View.GONE
-            addView(TextView(context).apply { text = "无法连接服务器，请检查网络或电脑端服务。" })
-            addView(Button(context).apply { text = "重试"; setOnClickListener { connect() } })
-            addView(Button(context).apply { text = "切换服务器"; setOnClickListener { manage() } })
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                // 收到主文档后加载子资源，部分系统的可见提交回调晚于完成回调。
+                if (stage == Stage.CONNECT && newProgress >= 20 && bridge.document.isNotEmpty() && trusted()) {
+                    stage = Stage.LOAD
+                    renderOverlay()
+                }
+            }
         }
-        cover = ImageView(this).apply {
-            setBackgroundColor(getColor(R.color.window_background))
-            setImageResource(R.mipmap.ic_launcher)
-            scaleType = ImageView.ScaleType.CENTER
-            isClickable = true
-        }
+        connectionLayer = FrameLayout(this).apply { isClickable = true }
         setContentView(FrameLayout(this).apply {
             ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-                val top = insets.getInsets(WindowInsetsCompat.Type.statusBars() or
-                    WindowInsetsCompat.Type.displayCutout()).top
-                statusHeight = top / resources.displayMetrics.density
-                updateStatusHeight()
+                fun edges(types: Int) = insets.getInsets(types).run { Edges(top, right, bottom, left) }
+                safeArea = SafeInsets.fromPixels(
+                    edges(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()),
+                    edges(WindowInsetsCompat.Type.navigationBars()),
+                    resources.displayMetrics.density
+                )
+                updateSafeArea()
                 insets
             }
             addView(web)
-            addView(offline)
-            addView(cover)
+            addView(connectionLayer)
         })
         applyThemeStyle(null)
-        cover.postDelayed(reveal, 1200)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (offline.visibility == View.VISIBLE) manage()
+                if (connectionLayer.visibility == View.VISIBLE) manage()
                 else handlePageBack()
             }
         })
@@ -137,11 +193,11 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     private fun revealPage() {
-        if (revealing) return
-        revealing = true
-        cover.removeCallbacks(reveal)
-        cover.animate().alpha(0f).setDuration(220).withEndAction {
-            cover.visibility = View.GONE
+        if (stage == null) return
+        stage = null
+        connectionLayer.animate().alpha(0f).setDuration(220).withEndAction {
+            connectionLayer.visibility = View.GONE
+            connectionLayer.removeAllViews()
         }.start()
     }
 
@@ -180,10 +236,54 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     private fun connect() {
-        offline.visibility = View.GONE
-        web.visibility = View.VISIBLE
+        check?.cancel()
+        notice = null
+        stage = Stage.CHECK
+        renderOverlay()
+        check = lifecycleScope.launch {
+            val network = withContext(Dispatchers.IO) { networkState() }
+            if (isFinishing) return@launch
+            val previous = store.read().entries.find { it.baseUrl == base }?.wifiPrefix
+            notice = wifiNotice(URI(base).host, network, previous)
+            when {
+                notice != null -> renderOverlay()
+                !network.online -> fail(NO_NETWORK)
+                else -> load()
+            }
+        }
+    }
+
+    private fun load() {
+        notice = null
+        stage = Stage.CONNECT
+        renderOverlay()
         armTimeout()
         web.loadUrl(entry)
+    }
+
+    private fun wifiSettings() {
+        runCatching { settings.launch(Intent(Settings.ACTION_WIFI_SETTINGS)) }.onFailure {
+            Toast.makeText(this, "请在系统设置中开启 Wi-Fi", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun renderOverlay() {
+        val error = failure
+        val warning = notice
+        val page = when {
+            error != null -> offlinePage(error, {
+                // 新实例隔离前一次导航迟到的 WebView 回调。
+                launch(PairingParser.parse(entry) ?: Pairing(base, null, null))
+            }, ::manage) { leave(true) }
+            warning != null -> noticePage(warning, ::wifiSettings, ::load, ::manage)
+            else -> progressPage(stage ?: return, base, ::manage)
+        }
+        connectionLayer.animate().cancel()
+        connectionLayer.alpha = 1f
+        connectionLayer.visibility = View.VISIBLE
+        connectionLayer.removeAllViews()
+        connectionLayer.addView(page)
+        connectionLayer.requestApplyInsets()
     }
 
     private fun armTimeout() {
@@ -205,20 +305,28 @@ class WebViewActivity : AppCompatActivity() {
         exitToast = null
     }
 
-    private fun fail() {
-        revealPage()
+    private fun fail(reason: String) {
+        if (isFinishing || isDestroyed || failure != null) return
+        failure = reason
+        bridge.document = ""
+        check?.cancel()
+        stage = null
         applyThemeStyle(null)
         web.removeCallbacks(timeout)
-        offline.visibility = View.VISIBLE
-        offline.requestApplyInsets()
+        renderOverlay()
         web.visibility = View.GONE
         resetReader()
         web.stopLoading()
     }
 
     private inner class Client : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-            !OriginGuard.allows(request.url.toString(), base)
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val blocked = !OriginGuard.allows(request.url.toString(), base)
+            if (blocked && request.isForMainFrame && stage != null) {
+                fail("服务器跳转到了不受信任的地址。")
+            }
+            return blocked
+        }
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             if (OriginGuard.allows(request.url.toString(), base)) return null
@@ -226,9 +334,11 @@ class WebViewActivity : AppCompatActivity() {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            if (!OriginGuard.allows(url, base)) return fail()
+            if (failure != null || isFinishing || isDestroyed) return
+            if (!OriginGuard.allows(url, base)) return fail("服务器跳转到了不受信任的地址。")
             resetReader()
-            armTimeout()
+            if (stage == null) armTimeout()
+            mainUrl = url
             bridge.document = UUID.randomUUID().toString()
             inject()
         }
@@ -236,42 +346,68 @@ class WebViewActivity : AppCompatActivity() {
         override fun onPageCommitVisible(view: WebView, url: String) {
             if (OriginGuard.allows(url, base) && trusted()) {
                 inject()
-                revealPage()
+                if (stage == Stage.CONNECT) {
+                    stage = Stage.LOAD
+                    renderOverlay()
+                }
             }
         }
 
         override fun onPageFinished(view: WebView, url: String) {
             if (!OriginGuard.allows(url, base) || !trusted()) return
-            web.removeCallbacks(timeout)
-            entry = "$base/mobile/"
+            // 配对页面会通过 history.replaceState 清除查询参数。
+            if (url != mainUrl && url != view.url) return
+            val document = bridge.document
+            if (document.isEmpty()) return
             inject()
+            if (stage == null) {
+                completeLoad()
+                return
+            }
+            // 页面完成回调不保证当前文档已可绘制，保留进度与取消直到可见状态就绪。
+            view.postVisualStateCallback(SystemClock.elapsedRealtime(), object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    if (stage != null && bridge.document == document && trusted()) completeLoad()
+                }
+            })
+        }
+
+        private fun completeLoad() {
+            web.removeCallbacks(timeout)
+            val prefix = networkState().prefix
+            if (prefix != null) store.update { connected(base, prefix) }
+            revealPage()
+            entry = "$base/mobile/"
             CookieManager.getInstance().flush()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) fail()
+            if (request.isForMainFrame) fail(connectionError(error.errorCode, networkState().online))
+        }
+
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            handler.cancel()
+            if (error.url == mainUrl || error.url == view.url || error.url == entry) fail(TLS_ERROR)
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-            if (request.isForMainFrame) fail()
+            if (request.isForMainFrame) fail(httpError(response.statusCode))
         }
     }
 
     private fun inject() {
         if (trusted()) {
             bridge.fold = tracker.current()
-            updateStatusHeight()
+            updateSafeArea()
+            window.decorView.requestApplyInsets()
             web.evaluateJavascript(bridge.script(base), null)
         }
     }
 
-    private fun updateStatusHeight() {
+    private fun updateSafeArea() {
+        val area = safeArea ?: return
         if (bridge.document.isEmpty() || !trusted()) return
-        web.evaluateJavascript("""
-            if (window === window.top && window.location.origin === ${JSONObject.quote(base)} && document.documentElement) {
-              document.documentElement.style.setProperty('--benzi-status-bar-height', '${statusHeight}px');
-            }
-        """.trimIndent(), null)
+        web.evaluateJavascript(area.script(JSONObject.quote(base)), null)
     }
 
     internal fun applyThemeStyle(dark: Boolean?) {
@@ -279,8 +415,7 @@ class WebViewActivity : AppCompatActivity() {
         val isDark = dark ?: !resources.getBoolean(R.bool.light_system_bars)
         val color = getColor(if (isDark) R.color.background_dark else R.color.background_light)
         window.setBackgroundDrawable(ColorDrawable(color))
-        web.setBackgroundColor(color)
-        cover.setBackgroundColor(color)
+        // 页面自行绘制主题，避免在切换时重置 WebView 和启动遮罩的背景。
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !isDark
             isAppearanceLightNavigationBars = !isDark
@@ -302,27 +437,51 @@ class WebViewActivity : AppCompatActivity() {
     override fun onConfigurationChanged(config: Configuration) {
         super.onConfigurationChanged(config)
         if (!::web.isInitialized) return
+        if (connectionLayer.visibility == View.VISIBLE) renderOverlay()
         applyThemeStyle(pageDark)
         window.decorView.requestApplyInsets()
         window.decorView.doOnPreDraw { sendFold() }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::web.isInitialized) {
+            if (store.read().entries.none { it.baseUrl == base }) {
+                manage()
+                return
+            }
+            web.onResume()
+        }
+    }
+
     override fun onPause() {
+        if (::web.isInitialized) {
+            web.onPause()
+            CookieManager.getInstance().flush()
+        }
         resetBack()
         super.onPause()
     }
 
-    internal fun immersive(enabled: Boolean) {
+    private fun configureCutout() {
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = if (enabled) LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    else LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
+                    LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+    }
+
+    internal fun immersive(enabled: Boolean) {
+        configureCutout()
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (enabled) controller.hide(WindowInsetsCompat.Type.systemBars())
-        else controller.show(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        if (enabled) {
+            // 阅读区域仍延伸至透明导航栏下方，保留 Android 系统侧滑返回。
+            controller.show(WindowInsetsCompat.Type.navigationBars())
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else controller.show(WindowInsetsCompat.Type.systemBars())
         window.decorView.requestApplyInsets()
     }
 
@@ -347,8 +506,9 @@ class WebViewActivity : AppCompatActivity() {
     override fun onDestroy() {
         if (::web.isInitialized) {
             exitToast?.cancel()
-            cover.removeCallbacks(reveal)
-            cover.animate().cancel()
+            check?.cancel()
+            bridge.document = ""
+            connectionLayer.animate().cancel()
             web.removeCallbacks(timeout)
             (web.parent as? FrameLayout)?.removeView(web)
             web.destroy()

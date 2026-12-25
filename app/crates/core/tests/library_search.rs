@@ -20,15 +20,15 @@ fn seed() -> (TempDir, LibraryDb) {
              INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
              VALUES (1,1,'a','Synthetic A',0),(2,1,'b','Synthetic B',0),(3,1,'c','Empty',0);
              INSERT INTO works(id,title,title_norm,search_key,rating,created_at,updated_at) VALUES
-             (1,'ＡＢＣ　カタカナ','abc カタカナ','abc かたかな',17,0,0),
+             (1,'ＡＢＣ　カタカナ','abc カタカナ','abc かたかな',8,0,0),
              (2,'Blue sky','blue sky',NULL,5,0,0),
              (3,'unused:word','unused:word',NULL,NULL,0,0),
-             (4,'Four','four','four',17,0,0),
-             (5,'Five','five','five',17,0,0),
-             (6,'Six','six','six',17,0,0),
-             (7,'Seven','seven','seven',17,0,0),
-             (8,'Eight','eight','eight',3,0,0),
-             (9,'Nine','nine','nine',17,0,0),
+             (4,'Four','four','four',8,0,0),
+             (5,'Five','five','five',8,0,0),
+             (6,'Six','six','six',8,0,0),
+             (7,'Seven','seven','seven',8,0,0),
+             (8,'Eight','eight','eight',1,0,0),
+             (9,'Nine','nine','nine',8,0,0),
              (10,'Ten','ten','ten',NULL,0,0);
              INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,
                                   page_count,status,added_at,updated_at,seen_scan_id)
@@ -198,8 +198,8 @@ fn query_filters_by_rating_format_series_and_tags() {
     );
     let combined = LibraryQuery {
         root: Some(RootId(1)),
-        rating_min: Some(16),
-        rating_max: Some(17),
+        rating_min: Some(8),
+        rating_max: Some(9),
         formats: &[EditionFormat::Zip],
         series_id: Some(SeriesId(4)),
         status: StatusFilter::Ok,
@@ -232,8 +232,8 @@ fn query_filters_by_rating_format_series_and_tags() {
             ..query()
         },
         LibraryQuery {
-            rating_min: Some(12),
-            rating_max: Some(11),
+            rating_min: Some(9),
+            rating_max: Some(8),
             ..query()
         },
     ] {
@@ -292,8 +292,8 @@ fn facets_ignore_only_their_own_filter_count_positive_buckets_and_limit_results(
     let (_dir, db) = seed();
     let q = LibraryQuery {
         root: Some(RootId(1)),
-        rating_min: Some(16),
-        rating_max: Some(17),
+        rating_min: Some(8),
+        rating_max: Some(9),
         formats: &[EditionFormat::Zip],
         series_id: Some(SeriesId(4)),
         status: StatusFilter::Ok,

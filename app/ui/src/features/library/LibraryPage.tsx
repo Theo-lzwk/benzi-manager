@@ -1,9 +1,17 @@
-import { createPortal } from "react-dom";
-import { Heart, Rating } from "../../components/Rating";
+import { useGridZoom } from "../../components/CardScale";
+import { cleanWorkTitle } from "../../components/cleanTitle";
+import {
+  Tile,
+  QuickRating,
+  RatingCaption,
+  type Quick,
+  type QuickActions,
+  type WorkListProps,
+} from "../../components/WorkTile";
+
 import { useTitleLayout } from "./useTitleLayout";
 import { GlossTitle } from "../../components/GlossTitle";
 import {
-  memo,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -20,7 +28,7 @@ import {
 } from "react";
 import { useEditionTrash, WorkMenu } from "./WorkMenu";
 import { ContextMenu, type MenuAnchor } from "../../components/ContextMenu";
-import { Cover, type PreviewCover } from "../../components/Cover";
+import { Cover } from "../../components/Cover";
 import {
   displayDate,
   formatLabels,
@@ -39,14 +47,13 @@ import {
 import { LIST_ROW_HEIGHT, VirtualList } from "../../components/VirtualList";
 import {
   commands,
-  type EditionId,
   type LibraryQuery,
   type RootDto,
   type WorkCard,
   type WorkId,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
-import type { LibraryStore } from "../../state/libraryStore";
+
 import { useResource } from "../../state/useResource";
 import {
   defaultLibraryQuery,
@@ -69,177 +76,12 @@ const emptyIds: WorkId[] = [];
 const noSelection = new Set<WorkId>();
 const skipQuery = () => undefined;
 
-type Quick = { card: WorkCard; trigger: HTMLButtonElement };
-type QuickActions = { active?: WorkId; show: (next: Quick) => void };
-
-function RatingCaption({
-  card,
-  actions,
-}: {
-  card: WorkCard;
-  actions?: QuickActions;
-}) {
-  const caption = (
-    <span className="rating-caption">
-      <Heart fill={card.rating === null ? 0 : 1} />
-      {card.rating}
-    </span>
-  );
-  if (!actions) return card.rating === null ? null : caption;
-  return (
-    <button
-      type="button"
-      className="quick-trigger"
-      title="快捷评分"
-      aria-label="快捷评分"
-      data-empty={card.rating === null}
-      aria-expanded={actions.active === card.id}
-      onKeyDown={(event) => event.stopPropagation()}
-      onDoubleClick={(event) => event.stopPropagation()}
-      onClick={(event) => {
-        event.stopPropagation();
-        actions.show({ card, trigger: event.currentTarget });
-      }}
-    >
-      {caption}
-    </button>
-  );
-}
-
-function QuickRating({
-  quick,
-  close,
-  saved,
-  pending,
-}: {
-  quick: Quick;
-  close: () => void;
-  saved: () => void;
-  pending: React.RefObject<Set<WorkId>>;
-}) {
-  const { card, trigger } = quick;
-  const panel = useRef<HTMLDivElement>(null);
-  const [busy, setBusy] = useState(false);
-  const { report } = useFeedback();
-  useLayoutEffect(() => {
-    const popup = panel.current!;
-    const rect = trigger.getBoundingClientRect();
-    const { width, height } = popup.getBoundingClientRect();
-    popup.style.left =
-      Math.max(8, Math.min(rect.left, innerWidth - width - 8)) + "px";
-    popup.style.top =
-      Math.max(
-        8,
-        rect.bottom + height + 12 > innerHeight
-          ? rect.top - height - 4
-          : rect.bottom + 4,
-      ) + "px";
-    popup.querySelector("button")?.focus({ preventScroll: true });
-    function outside(event: Event) {
-      if (
-        event.target instanceof Node &&
-        !trigger.contains(event.target) &&
-        !popup.contains(event.target)
-      )
-        close();
-    }
-    function escape(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        close();
-        trigger.focus({ preventScroll: true });
-      }
-    }
-    document.addEventListener("keydown", escape, true);
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("click", outside, true);
-    window.addEventListener("resize", close);
-    return () => {
-      document.removeEventListener("keydown", escape, true);
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("click", outside, true);
-      window.removeEventListener("resize", close);
-    };
-  }, [trigger, close]);
-  async function save(rating: number | null) {
-    if (pending.current.has(card.id)) return;
-    pending.current.add(card.id);
-    setBusy(true);
-    try {
-      await commands.workSetRating({ workId: card.id, rating });
-      saved();
-    } catch (error) {
-      report(error);
-      setBusy(false);
-    } finally {
-      pending.current.delete(card.id);
-    }
-  }
-  return createPortal(
-    <div
-      ref={panel}
-      className="quick-rating"
-      role="group"
-      aria-label="快捷评分"
-    >
-      <Rating
-        disabled={busy}
-        value={card.rating}
-        onChange={(value) => void save(value)}
-      />
-      <button
-        type="button"
-        className="icon-action"
-        title="清除评分"
-        aria-label="清除评分"
-        disabled={busy}
-        onClick={() => void save(null)}
-      >
-        <Icon name="broom" />
-      </button>
-    </div>,
-    document.body,
-  );
-}
-
-export const Tile = memo(function Tile({
-  card,
-  store,
-  preview,
-  actions,
-}: {
-  actions?: QuickActions;
-  card?: WorkCard | null;
-  store: LibraryStore;
-  preview?: PreviewCover;
-}) {
-  if (!card)
-    return (
-      <div
-        className="tile-skeleton"
-        aria-label={card === null ? "作品已移除" : "正在读取卡片"}
-      />
-    );
-  return (
-    <>
-      <Cover card={card} store={store} preview={preview} />
-      <div className="tile-label">
-        <span className="tile-title" title={card.title}>
-          <GlossTitle text={card.title} />
-        </span>
-        <span className="tile-meta">
-          <span>
-            {formatLabels[card.format]} <span aria-hidden="true">·</span>{" "}
-            {card.pageCount} 页
-          </span>
-          <RatingCaption card={card} actions={actions} />
-        </span>
-      </div>
-    </>
-  );
-});
-
-export type LibraryPosition = { view: LibraryView; top: number };
+export type LibraryPosition = {
+  view: LibraryView;
+  top: number;
+  id?: WorkId;
+  offset: number;
+};
 
 export function LibraryPage({
   readPosition,
@@ -263,7 +105,7 @@ export function LibraryPage({
   preview,
 }: {
   readPosition?: React.Ref<() => LibraryPosition>;
-  pendingRatings: React.RefObject<Set<WorkId>>;
+
   restorePosition?: LibraryPosition;
   reading?: boolean;
   topRequest?: number;
@@ -274,23 +116,13 @@ export function LibraryPage({
     ready: boolean;
   };
   cancelReveal?: () => void;
-  store: LibraryStore;
-  refresh: number;
+
   roots?: RootDto[];
   filters: LibraryFilters;
   collectionActions?: (hasConditions: boolean) => React.ReactNode;
   scanningFound?: number;
   goToRoots: () => void;
-  openPage?: (id: WorkId) => void;
-  open: (id: WorkId | undefined) => void;
-  openViewer: (
-    id: EditionId,
-    title: string,
-    startPage?: number,
-    workId?: WorkId,
-  ) => void;
-  preview?: PreviewCover;
-}) {
+} & WorkListProps) {
   const { report } = useFeedback();
   const [view, setView] = useState<LibraryView>(() => {
     if (restorePosition) return restorePosition.view;
@@ -303,14 +135,6 @@ export function LibraryPage({
     }
   });
   const section = useRef<HTMLElement>(null);
-  useImperativeHandle(
-    readPosition,
-    () => () => ({
-      view,
-      top: section.current?.querySelector(".virtual-scroll")?.scrollTop ?? 0,
-    }),
-    [view],
-  );
   const { query, ready, request } = filters;
   const { expandAliases } = query;
   const [search, setSearch] = useState(query.text ?? "");
@@ -434,6 +258,7 @@ export function LibraryPage({
       return;
     }
     if (!currentResults) return;
+    setSelectMode(true);
     setSelection((current) => {
       const start =
         current.anchor === undefined ? -1 : ids.indexOf(current.anchor);
@@ -473,6 +298,7 @@ export function LibraryPage({
     ) {
       cancelClick();
       if (currentResults) {
+        setSelectMode(true);
         setSelection({
           resultIds: ids,
           selected: new Set(ids),
@@ -639,11 +465,14 @@ export function LibraryPage({
   }, []);
   const grid = view === "grid";
   const { full, lineHeight, glossTop, titleProps } = useTitleLayout();
+  const [titleOnly] = useUiPref("display.titleOnly");
   const [density] = useUiPref("gridDensity");
   const [visibleColumns, setColumns] = useListColumns();
   // 网格基准高度含两行 16px 的标题，列表多行时另留上下边距。
   const tileHeight = TILE_HEIGHT - 32 + 2 * lineHeight + glossTop;
-  const listHeight = full ? 3 * lineHeight + 16 + glossTop : LIST_ROW_HEIGHT;
+  const listHeight = full
+    ? Math.max(LIST_ROW_HEIGHT, 3 * lineHeight + 16 + glossTop)
+    : LIST_ROW_HEIGHT;
   const window = useVirtualWindow(
     ids.length,
     grid ? tileHeight : listHeight,
@@ -651,12 +480,30 @@ export function LibraryPage({
     TILE_GAP,
     grid && density !== "auto" ? Number(density) : undefined,
     grid && full ? ids : undefined,
+    titleOnly,
   );
+  useGridZoom(window, ids, grid && !reading);
   const { start, end, visibleStart, visibleEnd, top, columns, setTop, rowTop } =
     window;
   useLayoutEffect(() => {
     hovered.current = null;
   }, [ids, query, view, reading]);
+  useImperativeHandle(
+    readPosition,
+    () => () => {
+      const actual =
+        section.current?.querySelector(".virtual-scroll")?.scrollTop ?? top;
+      // 滚动事件尚未进入下一帧时，以实际像素位置计算锚点所在行。
+      const row = window.rowAt(actual);
+      return {
+        view,
+        top: actual,
+        id: ids[row * columns],
+        offset: actual - rowTop(row),
+      };
+    },
+    [columns, ids, rowTop, top, view, window],
+  );
   const previous = useRef({
     value: result.value,
     ids,
@@ -665,9 +512,9 @@ export function LibraryPage({
     offset: top - rowTop(visibleStart / columns),
   });
 
-  // 历史位置只用于初始查询。等虚拟列表按实际视口宽度算好总高度再定位；
-  // 完整标题模式在行高测量后总高度可能增长，若暂估高度截断了偏移则随高度增长补定位。
+  // 历史位置只用于初始查询；切换视图时保留当前可见首项/选中项位置。
   const initialTopRequest = useRef(topRequest);
+  const pendingViewAnchor = useRef<number | undefined>(undefined);
   const pendingPosition = useRef({
     query,
     view,
@@ -683,14 +530,31 @@ export function LibraryPage({
       topRequest !== initialTopRequest.current
     )
       pending.top = undefined;
+    if (pendingViewAnchor.current !== undefined) return;
     setTop(0);
   }, [query, view, setTop, topRequest]);
+  useLayoutEffect(() => {
+    const anchor = pendingViewAnchor.current;
+    if (anchor === undefined || !ids.length) return;
+    pendingViewAnchor.current = undefined;
+    const clamped = Math.max(0, Math.min(ids.length - 1, anchor));
+    const targetTop = rowTop(Math.floor(clamped / columns));
+    setTop(targetTop);
+  }, [view, columns, rowTop, ids.length, setTop]);
   useLayoutEffect(() => {
     const pending = pendingPosition.current;
     if (!currentResults || !pending.top) return;
     const frame = requestAnimationFrame(() => {
-      const target = pending.top;
-      if (!target) return;
+      if (!pending.top) return;
+      const index =
+        restorePosition?.id === undefined
+          ? -1
+          : ids.indexOf(restorePosition.id);
+      const target =
+        index < 0
+          ? pending.top
+          : rowTop(Math.floor(index / columns)) +
+            (restorePosition?.offset ?? 0);
       const scroller = section.current?.querySelector(".virtual-scroll");
       if (
         pending.applied !== undefined &&
@@ -710,7 +574,19 @@ export function LibraryPage({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [currentResults, full, grid, query, view, setTop, window.height]);
+  }, [
+    currentResults,
+    full,
+    grid,
+    query,
+    view,
+    setTop,
+    window.height,
+    ids,
+    columns,
+    rowTop,
+    restorePosition,
+  ]);
 
   useLayoutEffect(() => {
     const old = previous.current;
@@ -848,8 +724,12 @@ export function LibraryPage({
 
   function changeView(next: LibraryView) {
     if (next === view) return;
-    resetNavigation();
-    window.reset();
+    const anchor =
+      active >= visibleStart && active < visibleEnd ? active : visibleStart;
+    pendingViewAnchor.current = ids.length ? anchor : undefined;
+    stopPositioning();
+    pendingOpen.current = undefined;
+    closeMenu();
     setView(next);
     try {
       localStorage.setItem("benzi.ui.libraryView", next);
@@ -901,18 +781,15 @@ export function LibraryPage({
     store.ensure(ids.slice(start, end));
   }, [store, ids, start, end, cardVersion, result.value]);
 
-  const visibleEditions = grid
-    ? ids
-        .slice(visibleStart, visibleEnd)
-        .flatMap((id) => {
-          const card = displayCard(id);
-          return card ? [card.primaryEditionId] : [];
-        })
-        .join(",")
-    : "";
+  const visibleEditions = ids
+    .slice(visibleStart, visibleEnd)
+    .flatMap((id) => {
+      const card = displayCard(id);
+      return card ? [card.primaryEditionId] : [];
+    })
+    .join(",");
 
   useEffect(() => {
-    if (!grid) return;
     const timer = setTimeout(() => {
       store.setViewport(
         visibleEditions ? visibleEditions.split(",").map(Number) : [],
@@ -922,8 +799,8 @@ export function LibraryPage({
   }, [grid, store, top, visibleEditions]);
 
   useEffect(() => {
-    if (grid) return () => store.setViewport([]);
-  }, [grid, store]);
+    return () => store.setViewport([]);
+  }, [store]);
 
   return (
     <section
@@ -1056,6 +933,15 @@ export function LibraryPage({
           filterCount={conditions.length}
           toggleFilters={toggleFilters}
           setView={changeView}
+          onReset={() => {
+            setSearch("");
+            update({
+              ...defaultLibraryQuery,
+              sort: query.sort,
+              descending: query.descending,
+              randomSeed: query.randomSeed,
+            });
+          }}
         />
       )}
       {ready && expandAliases && !!assist?.related.length && (
@@ -1155,13 +1041,22 @@ export function LibraryPage({
                 );
               const cells = {
                 title: (
-                  <button
-                    className="row-title"
-                    type="button"
-                    title={card.title}
-                  >
-                    <GlossTitle text={card.title} />
-                  </button>
+                  <div className="row-book">
+                    <Cover card={card} store={store} preview={preview} />
+                    <button
+                      className="row-title"
+                      type="button"
+                      title={card.title}
+                    >
+                      <GlossTitle
+                        text={
+                          titleOnly === "true"
+                            ? cleanWorkTitle(card.title)
+                            : card.title
+                        }
+                      />
+                    </button>
+                  </div>
                 ),
                 rating: <RatingCaption card={card} actions={actions} />,
                 page_count: card.pageCount,

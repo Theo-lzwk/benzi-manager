@@ -13,6 +13,10 @@ pub struct Config {
     pub external_url: Option<String>,
     pub trust_proxy: bool,
     pub server_name: String,
+    pub guest_enabled: bool,
+    pub guest_password_hash: Option<String>,
+    pub pin_protected: Option<String>,
+    pub guest_pin_protected: Option<String>,
     pub password_hash: Option<String>,
 }
 impl Default for Config {
@@ -24,6 +28,10 @@ impl Default for Config {
             external_url: None,
             trust_proxy: false,
             server_name: "本子管理器".into(),
+            guest_enabled: false,
+            guest_password_hash: None,
+            pin_protected: None,
+            guest_pin_protected: None,
             password_hash: None,
         }
     }
@@ -72,7 +80,7 @@ impl Config {
                 return Err(DbError::InvalidArgument("remote.external_url"));
             }
         }
-        if let Some(h) = &self.password_hash {
+        for h in self.password_hash.iter().chain(&self.guest_password_hash) {
             let parts: Vec<_> = h.split('$').collect();
             if !matches!(parts.as_slice(),["pbkdf2","sha256","100000",salt,key] if salt.len()==24 && key.len()==44)
             {
@@ -96,7 +104,7 @@ pub fn get(c: &Connection) -> Result<Config, DbError> {
     config.normalize()?;
     Ok(config)
 }
-/// 在同一事务写入七个键。
+/// 在同一事务写入跨端配置。
 pub fn set(tx: &Transaction<'_>, mut cfg: Config, now: i64) -> Result<(), DbError> {
     cfg.normalize()?;
     if let Value::Object(obj) = json!(cfg) {
@@ -107,9 +115,29 @@ pub fn set(tx: &Transaction<'_>, mut cfg: Config, now: i64) -> Result<(), DbErro
     Ok(())
 }
 pub const TTL: i64 = 2_592_000_000;
+/// 管理员永久会话哨兵过期时间（2100-01-01T00:00:00Z，Unix 毫秒，兼容 JS 安全整数）。
+pub const ADMIN_PERMANENT_EXPIRES_AT: i64 = 4_102_444_800_000;
+/// 活跃时间刷新最小间隔（30 秒）。
+pub const TOUCH_INTERVAL_MS: i64 = 30_000;
+/// 判定设备在线的时间窗口（2 分钟）。
+pub const ONLINE_WINDOW_MS: i64 = 120_000;
+
+/// 判断设备是否在线（最近 2 分钟内有活跃请求）。
+pub fn is_online(last_seen_at: i64, now: i64) -> bool {
+    now.saturating_sub(last_seen_at) <= ONLINE_WINDOW_MS
+}
+
+/// 判断会话是否为永久有效会话。
+pub fn is_permanent(expires_at: i64) -> bool {
+    expires_at >= ADMIN_PERMANENT_EXPIRES_AT
+}
+
 #[derive(Clone)]
 pub struct Session {
+    pub role: String,
+    pub user_id: i64,
     pub id: i64,
+    pub device_id: Option<String>,
     pub device_name: String,
     pub user_agent: String,
     pub created_at: i64,
@@ -118,6 +146,9 @@ pub struct Session {
 }
 fn row(r: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
+        role: r.get(6)?,
+        user_id: r.get(7)?,
+        device_id: r.get(8)?,
         id: r.get(0)?,
         device_name: r.get(1)?,
         user_agent: r.get(2)?,
@@ -135,31 +166,67 @@ pub fn create_session(
     device_id: Option<&str>,
     now: i64,
 ) -> Result<Session, DbError> {
+    create_role_session(tx, hash, name, agent, device_id, now, "admin")
+}
+/// 按认证结果签发会话，同一设备跨角色替换，兼容无设备 ID 的旧会话。
+pub fn create_role_session(
+    tx: &Transaction<'_>,
+    hash: [u8; 32],
+    name: &str,
+    agent: &str,
+    device_id: Option<&str>,
+    now: i64,
+    role: &str,
+) -> Result<Session, DbError> {
     cleanup(tx, now)?;
     let device_id = device_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(|id| id.chars().take(128).collect::<String>());
-    if let Some(id) = &device_id {
-        tx.execute("DELETE FROM remote_sessions WHERE device_id=?1", [id])?;
-    }
+    tx.execute(
+        "DELETE FROM remote_sessions WHERE device_id=?1 OR
+         (?4 AND device_name=?2 AND user_agent=?3)",
+        (
+            &device_id,
+            name,
+            agent,
+            !name.trim().is_empty() && !agent.trim().is_empty(),
+        ),
+    )?;
+    let expires_at = if role == "admin" {
+        ADMIN_PERMANENT_EXPIRES_AT
+    } else {
+        now + TTL
+    };
     Ok(tx.query_row(
-        "INSERT INTO remote_sessions(token_hash,device_name,user_agent,created_at,last_seen_at,expires_at,device_id)
-         VALUES(?1,?2,?3,?4,?4,?5,?6) RETURNING id,device_name,user_agent,created_at,last_seen_at,expires_at",
-        (hash,name,agent,now,now+TTL,device_id),row)?)
+        "INSERT INTO remote_sessions(token_hash,device_name,user_agent,created_at,last_seen_at,expires_at,device_id,role)
+         VALUES(?1,?2,?3,?4,?4,?5,?6,?7) RETURNING id,device_name,user_agent,created_at,last_seen_at,expires_at,role,user_id,device_id",
+        (hash,name,agent,now,expires_at,device_id,role),row)?)
 }
 /// 过期会话不可用于鉴权。
 pub fn lookup(c: &Connection, hash: [u8; 32], now: i64) -> Result<Option<Session>, DbError> {
-    Ok(c.query_row("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at FROM remote_sessions WHERE token_hash=?1 AND expires_at>?2",(hash,now),row).optional()?)
+    Ok(c.query_row("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at,role,user_id,device_id FROM remote_sessions WHERE token_hash=?1 AND expires_at>?2",(hash,now),row).optional()?)
 }
-/// 至少间隔五分钟才续期。
+/// 至少间隔 30 秒才刷新活跃时间；管理员会话保持永久有效。
 pub fn touch(tx: &Transaction<'_>, id: i64, now: i64) -> Result<(), DbError> {
-    tx.execute("UPDATE remote_sessions SET last_seen_at=?2,expires_at=?3 WHERE id=?1 AND expires_at>?2 AND last_seen_at<=?2-300000",(id,now,now+TTL))?;
+    tx.execute(
+        "UPDATE remote_sessions
+         SET last_seen_at=?2,
+             expires_at=CASE WHEN role='admin' THEN ?3 ELSE ?4 END
+         WHERE id=?1 AND expires_at>?2 AND last_seen_at<=?2-?5",
+        (
+            id,
+            now,
+            ADMIN_PERMANENT_EXPIRES_AT,
+            now + TTL,
+            TOUCH_INTERVAL_MS,
+        ),
+    )?;
     Ok(())
 }
 /// 按活跃时间倒序列出。
 pub fn list(c: &Connection, now: i64) -> Result<Vec<Session>, DbError> {
-    let mut s=c.prepare("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at FROM remote_sessions WHERE expires_at>?1 ORDER BY last_seen_at DESC")?;
+    let mut s=c.prepare("SELECT id,device_name,user_agent,created_at,last_seen_at,expires_at,role,user_id,device_id FROM remote_sessions WHERE expires_at>?1 ORDER BY last_seen_at DESC")?;
     let rows = s.query_map([now], row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -197,13 +264,29 @@ fn remote_roundtrip() {
         let s = create_session(tx, [1; 32], "phone", "", Some("phone"), 1)?;
         assert!(lookup(tx, [2; 32], 1)?.is_none());
         assert_eq!(list(tx, 1)?.len(), 1);
-        touch(tx, s.id, 50)?;
-        assert_eq!(list(tx, 51)?[0].last_seen_at, 1);
-        touch(tx, s.id, 300001)?;
-        assert!(lookup(tx, [1; 32], TTL + 1)?.is_some());
-        assert!(lookup(tx, [1; 32], TTL + 300001)?.is_none());
-        cleanup(tx, TTL + 300001)?;
-        assert_eq!(revoke(tx, None)?, 0);
+        assert_eq!(s.device_id.as_deref(), Some("phone"));
+        assert!(is_permanent(s.expires_at));
+        assert!(is_online(s.last_seen_at, 1 + ONLINE_WINDOW_MS));
+        assert!(!is_online(s.last_seen_at, 1 + ONLINE_WINDOW_MS + 1));
+        touch(tx, s.id, 29_999)?;
+        assert_eq!(list(tx, 30_000)?[0].last_seen_at, 1);
+        touch(tx, s.id, 30_001)?;
+        let touched = list(tx, 30_002)?;
+        assert_eq!(touched[0].last_seen_at, 30_001);
+        assert!(is_permanent(touched[0].expires_at));
+        // 管理员会话永久有效，超过 30 天仍可鉴权。
+        assert!(lookup(tx, [1; 32], TTL + 300_001)?.is_some());
+        // 访客会话维持 30 天有效期，且 30 秒间隔滚动续期。
+        let reader = create_role_session(tx, [7; 32], "guest", "", Some("guest-1"), 1, "reader")?;
+        assert!(!is_permanent(reader.expires_at));
+        assert_eq!(reader.expires_at, 1 + TTL);
+        touch(tx, reader.id, 30_001)?;
+        assert!(lookup(tx, [7; 32], TTL + 1)?.is_some());
+        assert!(lookup(tx, [7; 32], TTL + 30_001)?.is_none());
+        cleanup(tx, TTL + 30_001)?;
+        assert!(lookup(tx, [7; 32], 1)?.is_none());
+        assert!(lookup(tx, [1; 32], TTL + 300_001)?.is_some());
+        assert_eq!(revoke(tx, None)?, 1);
         create_session(tx, [3; 32], "a", "", None, 1)?;
         create_session(tx, [4; 32], "b", "", Some("  "), 1)?;
         let long = "机".repeat(128);
@@ -214,4 +297,31 @@ fn remote_roundtrip() {
         Ok(())
     })
     .unwrap()
+}
+
+#[test]
+fn remote_sessions_replace_across_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::db::LibraryDb::open(dir.path()).unwrap();
+    db.write(|tx| {
+        for device in [Some("phone"), None] {
+            create_role_session(tx, [1; 32], "phone", "agent", device, 1, "admin")?;
+            create_role_session(tx, [2; 32], "phone", "agent", device, 2, "reader")?;
+            assert_eq!(list(tx, 3)?.len(), 1);
+            assert!(lookup(tx, [1; 32], 3)?.is_none());
+            revoke(tx, None)?;
+        }
+        create_role_session(tx, [1; 32], "phone", "agent", None, 1, "admin")?;
+        create_role_session(tx, [2; 32], "phone", "agent", Some("phone"), 2, "reader")?;
+        assert_eq!(list(tx, 3)?.len(), 1);
+        assert!(lookup(tx, [1; 32], 3)?.is_none());
+        create_role_session(tx, [3; 32], "phone", "agent", Some("other"), 3, "admin")?;
+        assert_eq!(list(tx, 4)?.len(), 1);
+        assert!(lookup(tx, [2; 32], 4)?.is_none());
+        create_role_session(tx, [4; 32], "tablet", "agent", Some("tablet"), 4, "admin")?;
+        create_role_session(tx, [5; 32], "phone", "browser", Some("web"), 5, "reader")?;
+        assert_eq!(list(tx, 6)?.len(), 3);
+        Ok(())
+    })
+    .unwrap();
 }

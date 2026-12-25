@@ -23,10 +23,6 @@
   min-width: 0;
 }
 :where(.library-page) .library-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-8);
   margin-bottom: 18px;
 }
 :where(.library-page) .filter-count {
@@ -337,17 +333,66 @@
 }
 .display-options {
   display: grid;
-  gap: var(--space-8);
+  padding-inline: 8px;
+  gap: 4px;
 }
 .display-options fieldset {
   margin: 0;
-  border: 1px solid var(--border);
+  padding: 0;
+  border: 0;
 }
 .display-options label {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   min-height: var(--control-height-sm);
+  cursor: pointer;
+}
+.display-options fieldset {
+  min-width: 0;
+}
+.display-options legend {
+  padding: 0;
+}
+.display-options fieldset > label {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 8px;
+  min-height: 30px;
+}
+.display-options fieldset > label input {
+  justify-self: center;
+  width: 14px;
+  height: 14px;
+}
+.density-options {
+  display: flex;
+  gap: 4px;
+}
+.density-options label {
+  position: relative;
+  justify-content: center;
+  flex: 1;
+  border-radius: var(--radius);
+  padding: 4px;
+}
+.density-options label:hover {
+  background: var(--raised);
+}
+.density-options label:has(:checked) {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.density-options label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.density-options input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
   cursor: pointer;
 }
 .display-options input {
@@ -375,8 +420,8 @@
   flex-direction: column;
 }
 .tile-content {
-  flex-shrink: 0;
-  min-height: 100%;
+  flex: 1;
+  min-height: 0;
 }
 .cover-tile .cover-image,
 .tile-title,
@@ -390,7 +435,7 @@
   cursor: pointer;
   border: 1px solid var(--glass-border);
   background: var(--glass-surface);
-  box-shadow: inset 0 1px var(--glass-highlight);
+  box-shadow: none;
   contain: layout paint;
 }
 .cover-tile:hover {
@@ -404,12 +449,17 @@
   .cover-tile[data-active="true"] {
   border-color: var(--accent);
 }
-.cover-tile[aria-selected="true"],
 :where(.library-page) .work-row[aria-selected="true"] {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
-.cover-tile[aria-selected="true"] {
-  border-color: var(--accent);
+.cover-tile[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  z-index: 2;
 }
 .library-page[data-select-mode="true"] .work-row[id] {
   padding-inline-start: 32px;
@@ -435,14 +485,16 @@
   font-size: 12px;
   font-weight: 700;
 }
-.library-page[data-select-mode="true"] .selection-check,
+:is(.library-page, .cover-scroll)[data-select-mode="true"] .selection-check,
 .library-page[data-select-mode="true"]
   .work-row[id][aria-selected="false"]::before {
   inset-inline: 6px auto;
   border: 1px solid var(--border);
   border-radius: 5px;
 }
-.library-page[data-select-mode="true"] [aria-selected="false"] .selection-check,
+:is(.library-page, .cover-scroll)[data-select-mode="true"]
+  [aria-selected="false"]
+  .selection-check,
 .library-page[data-select-mode="true"]
   .work-row[id][aria-selected="false"]::before {
   background: var(--panel);
@@ -452,7 +504,7 @@
   position: relative;
   width: 100%;
   aspect-ratio: 180 / 256;
-  background: var(--raised);
+  background: transparent;
   overflow: hidden;
 }
 .cover-picture {
@@ -460,9 +512,6 @@
   height: 100%;
   object-fit: cover;
   display: block;
-}
-.cover-fit-contain {
-  background: var(--panel);
 }
 .cover-fit-contain .cover-picture {
   object-fit: contain;
@@ -507,12 +556,14 @@
   height: 34px;
 }
 .tile-label {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   flex: 1;
   padding: 6px 9px;
 }
 .tile-title {
+  flex-shrink: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -574,7 +625,7 @@
   gap: 3px;
   line-height: 14px;
   color: var(--text-dim);
-  font: 12px var(--font-mono);
+  font: 10.5px var(--font-mono);
 }
 .tile-meta > :first-child {
   min-width: 0;
@@ -682,11 +733,12 @@
 .tile-skeleton {
   border-radius: var(--radius);
 }
-:is(.library-page, .home-page) .tile-title {
+:is(.library-page, .home-page, .series-page) .tile-title {
   line-height: 16px;
   min-height: calc(2 * var(--title-line));
 }
-:is(.library-page, .home-page)[data-full-titles="true"] .tile-title {
+:is(.library-page, .home-page, .series-page)[data-full-titles="true"]
+  .tile-title {
   -webkit-line-clamp: 6;
   min-height: 0;
 }
@@ -702,4 +754,84 @@
   .library-page {
     padding-inline: 12px;
   }
+}
+
+.library-page[data-select-mode="true"] .work-row[id] .selection-check,
+.library-page[data-select-mode="true"]
+  .work-row[id][aria-selected="false"]::before {
+  width: 16px;
+  height: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  inset-inline: 8px auto;
+  line-height: 1;
+}
+.library-toolbar [aria-pressed="true"][title="多选"] {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+.batch-actions button:has(svg) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+dialog.batch-series-dialog {
+  width: min(560px, 90vw);
+  padding: 26px;
+}
+.batch-series-dialog .batch-series {
+  gap: 16px;
+}
+.batch-series input[list] {
+  width: 100%;
+  min-width: 0;
+}
+.series-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.series-suggestions button {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  overflow-wrap: anywhere;
+}
+
+.tile-meta .quick-trigger,
+.tile-meta .rating-caption {
+  font-size: inherit;
+}
+
+.tile-meta .quick-trigger,
+.rating-caption {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  gap: 3px;
+}
+.rating-caption .heart {
+  margin-right: 0;
+}
+
+.row-book {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.row-book .cover-image {
+  flex: 0 0 36px;
+  height: 50px;
+  border-radius: 6px;
+}
+.row-book .row-title {
+  min-width: 0;
+}
+.row-book .cover-status,
+.row-book .cover-placeholder span {
+  display: none;
+}
+.row-book .cover-placeholder svg {
+  width: 18px;
 }

@@ -13,6 +13,8 @@
 #   运行前：本脚本检查当前分支（T-P0-001 为 main，其余为 task/<任务>），T-P0-001 以外要求工作区干净；
 #   运行中：Codex 把提交信息写入日志目录的 commit-msg.txt；
 #   运行后：本脚本执行 git add -A，检查暂存区没有禁止的路径，再以 Codex 的提交信息提交（不推送）。
+# 整段预解析，确保运行期间文件更新不会令 Bash 从旧偏移读取新脚本。
+run_dispatch_stage() {
 set -euo pipefail
 
 usage() { echo "用法: $0 -t <任务编号> -m <型号> [-e 推理档位] [-r 轮次] [-w 工作目录] [-x 附加说明] [-k impl|review] [-s 自审型号[/档位]] [-S all|ui|rust]" >&2; exit 2; }
@@ -80,7 +82,8 @@ DATA="$(cygpath -u "$BENZI_DATA_DIR")"
 SUFFIX=""; [[ "$KIND" == "review" ]] && SUFFIX="-review"
 [[ -n "$RESUME" ]] && SUFFIX="$SUFFIX-resume"
 LOG="$DATA/codex-runs/${TASK}-r${ROUND}${SUFFIX}-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$LOG"
+mkdir -p "$DATA/codex-runs"
+mkdir "$LOG" || die "不能复用已有日志目录 $LOG"
 MSGFILE="$LOG/commit-msg.txt"
 WMSGFILE="$(cygpath -w "$MSGFILE")"
 
@@ -94,6 +97,26 @@ mkdir -p "$DATA/cache/pnpm-store" "$DATA/cache/corepack"
 # 每个任务独立的端口和 CARGO_HOME，并行任务互不干扰。纯前端任务（-S ui）跳过镜像与 cargo 预取。
 MIRROR_PID=""
 MIRROR_PORT=""
+CH=""
+cleanup_runtime() {
+  [[ -n "$MIRROR_PID" ]] && kill "$MIRROR_PID" 2>/dev/null || true
+  # S001 D1.20：退出时回收本次任务临时 cargo-home 与自审 target，并仅保留最近 10 次 codex-runs 供排错。
+  if [[ -n "$CH" && -d "$CH" ]]; then
+    rm -rf "$CH" 2>/dev/null || true
+  fi
+  rm -rf "$DATA"/cache/cargo-review-"$TASK"-* 2>/dev/null || true
+  if [[ -d "$DATA/codex-runs" ]]; then
+    local old_runs
+    old_runs="$(ls -1dt "$DATA/codex-runs"/T-*-r*/ 2>/dev/null | tail -n +11 || true)"
+    if [[ -n "$old_runs" ]]; then
+      while IFS= read -r dir; do
+        if grep -Fqx "$(basename "$dir")" "$DATA"/codex-runs/*.quota 2>/dev/null; then continue; fi
+        [[ -n "$dir" && -f "$dir/meta.txt" ]] && grep -q '^commit=' "$dir/meta.txt" && rm -rf "$dir" 2>/dev/null || true
+      done <<< "$old_runs"
+    fi
+  fi
+}
+trap cleanup_runtime EXIT
 if [[ "$SCOPE" != "ui" ]]; then
   MIRROR_PORT=$((18700 + $(printf '%s' "$TASK" | cksum | cut -d' ' -f1) % 200))
   CH="$DATA/cache/cargo-home/$TASK"
@@ -102,7 +125,6 @@ if [[ "$SCOPE" != "ui" ]]; then
   export CARGO_HOME="$(cygpath -w "$CH")"
   python "$(cygpath -w "$ROOT/review/tools/crates-mirror.py")" "$MIRROR_PORT" "$WDATA\\cache\\crates-mirror" > "$LOG/crates-mirror.log" 2>&1 &
   MIRROR_PID=$!
-  trap '[[ -n "$MIRROR_PID" ]] && kill "$MIRROR_PID" 2>/dev/null || true' EXIT
   for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$MIRROR_PORT/config.json" && break; sleep 0.5; done
 
   # 在沙箱外预取依赖：沙箱里经镜像拉索引很慢，先在这里准备好（失败不阻塞，写进日志）
@@ -119,7 +141,13 @@ if (( ROUND > 1 )); then
   PREV="3. 先阅读上一轮审查记录 review/reviews/${TASK}-r$((ROUND-1))-审查.md，逐条处理其中的「必须修改」，并在交付说明里逐条说明处理方式。"
 fi
 
-BASE="$(G merge-base main HEAD 2>/dev/null || echo main)"
+# 预览分支派单时由总工程师固定任务起点，自动复审沿用同一提交。
+if [[ -n "${BENZI_TASK_BASE:-}" ]]; then
+  BASE="$(G rev-parse --verify --end-of-options "${BENZI_TASK_BASE}^{commit}")" || die "无效任务起点"
+  G merge-base --is-ancestor "$BASE" HEAD || die "任务起点不在当前分支历史中"
+else
+  BASE="$(G merge-base main HEAD 2>/dev/null || echo main)"
+fi
 COMMON_ENV="$(cat <<EOF
 运行环境说明（重要）：
 - 你在 Codex 沙箱中运行。工作目录可写；工作目录之外（包括资料库、用户目录 ~/.cargo、~/.rustup）只读。
@@ -131,6 +159,7 @@ COMMON_ENV="$(cat <<EOF
 - 若启用了 Rust 镜像，cargo 的 crates.io 已替换为本机镜像（http://127.0.0.1:${MIRROR_PORT:-0}/，由总工程师在沙箱外运行）。照常使用 cargo 即可，
   **不要**修改 CARGO_HOME/config.toml，也不要自己写下载脚本绕过；Cargo.lock 里仍是标准的 crates.io 源。镜像不可用时写进「已知问题」。
 - 不要同时运行多个 cargo 命令（会互相等待包缓存锁），依次执行。
+- 磁盘治理（S001 D1.20）：不要在 data/cache 下新建持久化 target 目录，不要在 data/ 下遗留一次性测试目录（测试请使用 tempfile 自动清理）。
 
 **节省额度：限制命令输出（S001 D1.6，必须遵守）**。你每执行一步，之前的全部输出都会被重新发送，大段输出会迅速耗尽额度：
 - 测试用 \`cargo test -q\`（或加 \`2>&1 | Select-String -Pattern 'test result|FAILED|panicked|error' \`）；失败时只单独重跑失败的那几项看细节。
@@ -143,7 +172,8 @@ EOF
 
 if [[ -n "$RESUME" ]]; then
 cat > "$LOG/prompt.md" <<EOF
-刚才的运行因为 Codex 额度用完被打断，现在额度已恢复。请从中断处继续完成同一个任务（${TASK} 第 ${ROUND} 轮，$( [[ "$KIND" == "review" ]] && echo "自审" || echo "实现" )），之前的全部指示不变。
+请从中断处继续完成同一个任务（${TASK} 第 ${ROUND} 轮，$( [[ "$KIND" == "review" ]] && echo "自审" || echo "实现" )），之前的全部指示不变。
+${EXTRA}
 工作区保留了你中断前的改动，先用 git status / git diff 确认当前状态，再接着做；已经完成的部分不要重做。
 **注意：提交信息文件的位置变了**，请写入 ${WMSGFILE}（之前那个路径作废）。
 **节省额度**：命令输出尽量少——\`cargo test -q\`、只看失败项和最后几十行、按行号范围读文件、\`git diff\` 先看 \`--stat\`（S001 D1.6）。
@@ -162,7 +192,7 @@ cat > "$LOG/prompt.md" <<EOF
    c. 正确性：边界条件、错误处理、并发与取消、资源释放、Windows 路径（长路径、非 ASCII）。
    d. 测试是否真的覆盖验收标准；有没有为了通过而写的空测试或被跳过的测试。
    e. 新增依赖的许可证是否在 S001 允许的范围内。
-   f. 依次运行 AGENTS.md「常用命令」里的全部质量关卡，记录结果。
+   f. 按 S001 §6 和本轮 -S 范围依次运行相关质量关卡，记录结果。
 4. 处理发现的问题：
    - 明确、局部、在任务书允许的路径内就能改好的：直接修改，并重跑相关检查。
    - 涉及设计取舍、和规格冲突、或者改动较大的：不改，写进自审报告。
@@ -207,7 +237,7 @@ ADD_DIR=()
 case "$DATA/" in "$WORKDIR"/*) ;; *) ADD_DIR=(--add-dir "$WDATA") ;; esac
 
 {
-  echo "task=$TASK round=$ROUND kind=$KIND model=$MODEL effort=$EFFORT branch=$BRANCH selfreview=${SELFREVIEW:--} resume=${RESUME:--}"
+  echo "task=$TASK round=$ROUND kind=$KIND model=$MODEL effort=$EFFORT branch=$BRANCH selfreview=${SELFREVIEW:--} resume=${RESUME:--} scope=$SCOPE base=$BASE"
   echo "workdir=$WORKDIR"
   echo "codex=$CODEX ($("$CODEX" --version 2>/dev/null | tr -d '\r'))"
   echo "start=$(date -Iseconds)"
@@ -253,7 +283,7 @@ echo "thread=$THREAD" >> "$LOG/meta.txt"
 COMMIT="未提交"
 FORBID='^(本子管理器/|data/|review/samples/|review/reviews/.*-审查\.md$)'
 [[ "$TASK" != "T-P0-001" ]] && FORBID='^(本子管理器/|data/|review/samples/|review/reviews/.*-审查\.md$|review/specs/|review/tasks/|review/tools/)'
-if [[ -s "$MSGFILE" ]]; then
+if [[ $RC -eq 0 && -s "$MSGFILE" ]]; then
   G add -A
   BAD="$(G diff --cached --name-only | grep -E "$FORBID" || true)"
   if [[ -n "$BAD" ]]; then
@@ -269,7 +299,12 @@ if [[ -s "$MSGFILE" ]]; then
     COMMIT="已提交 $(G log -1 --format='%h %s') 到 $BRANCH"
   fi
 fi
-echo "commit=$COMMIT" >> "$LOG/meta.txt"
+if [[ $RC -ne 0 ]]; then
+  python "$(cygpath -w "$ROOT/review/tools/dispatch-result.py")" --failure "$(cygpath -w "$LOG")" "$RC" || RC=$?
+else
+  python "$(cygpath -w "$ROOT/review/tools/dispatch-result.py")" "$(cygpath -w "$LOG")" "$(cygpath -w "$WORKDIR")" || RC=$?
+fi
+printf 'commit=%s\nresult=%s\n' "$COMMIT" "$RC" >> "$LOG/meta.txt"
 
 echo "退出码: $RC"
 echo "日志: $LOG"
@@ -291,3 +326,6 @@ if [[ "$KIND" == "impl" && -n "$SELFREVIEW" && $RC -eq 0 && ( "$COMMIT" == 已�
   exec "$BASH" "$ROOT/review/tools/codex-dispatch.sh" -t "$TASK" -m "$SR_MODEL" -e "$SR_EFFORT" -r "$ROUND" -w "$WORKDIR" -k review -S "$SCOPE"
 fi
 exit "$RC"
+
+}
+run_dispatch_stage "$@"

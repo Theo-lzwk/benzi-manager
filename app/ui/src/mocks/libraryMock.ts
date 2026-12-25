@@ -331,7 +331,7 @@ export function createLibraryMock(
     thumbThreads: 6,
     thumbSize: 360,
     thumbQuality: 80,
-    heartRatings: [4, 6, 8],
+    heartRatings: [6, 8, 10],
     logLevel: "info",
     libraryIndexCopy: false,
     suggestAutoAccept: [],
@@ -391,7 +391,7 @@ export function createLibraryMock(
           : id % 29 === 0
             ? "unreadable"
             : "ok";
-      const rating = id % 3 === 0 ? null : 4 + (id % 13) / 2;
+      const rating = id % 3 === 0 ? null : 4 + (id % 7);
       if (rating !== null) sources.set(id, "folder");
       root.editionCount += 1;
       if (status === "missing") root.missingCount += 1;
@@ -809,7 +809,7 @@ export function createLibraryMock(
       ),
       ratings: group(
         { unrated: false, ratingMin: null, ratingMax: null },
-        ({ rating }) => (rating === null ? null : Math.floor(rating)),
+        ({ rating }) => rating,
       ).map(([bucket, count]) => ({ bucket, count })),
       series: seriesCounts(matching({ ...args, seriesId: null })).map(
         ({ seriesId, name, workCount }) => ({
@@ -892,9 +892,9 @@ export function createLibraryMock(
   function rate(ids: WorkId[], rating: SetRatingArgs["rating"]) {
     if (
       rating !== null &&
-      (rating < 0 || rating > 10 || !Number.isInteger(rating * 2))
+      (rating < 1 || rating > 10 || !Number.isInteger(rating))
     )
-      fail("invalid_argument", "评分应为 0 到 10 分，步长 0.5");
+      fail("invalid_argument", "评分须为 1 至 10 的整数");
     for (const id of ids) {
       const card = required(cards.get(id), "找不到示例作品");
       card.rating = rating;

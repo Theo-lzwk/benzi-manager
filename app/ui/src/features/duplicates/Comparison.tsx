@@ -1,3 +1,4 @@
+import { CollageScaleSwitch } from "../../components/CardScale";
 import { Icon } from "../../components/Icon";
 import { useRef, useState, type ReactNode } from "react";
 import type { DuplicateMember } from "../../ipc";
@@ -46,27 +47,7 @@ export function Comparison({
         >
           <Icon name="previous" />
         </button>
-        <div role="group" aria-label="缩略图大小">
-          {(
-            [
-              ["small", "小", "gridSmall"],
-              ["medium", "中", "gridMedium"],
-              ["large", "大", "gridLarge"],
-            ] as const
-          ).map(([key, label, icon]) => (
-            <button
-              className="icon-action"
-              aria-label={label + "缩略图"}
-              title={label + "缩略图"}
-              type="button"
-              aria-pressed={size === key}
-              key={key}
-              onClick={() => setSize(key)}
-            >
-              <Icon name={icon} />
-            </button>
-          ))}
-        </div>
+        <CollageScaleSwitch subject="缩略图" value={size} onChange={setSize} />
         <label>
           <input
             type="checkbox"

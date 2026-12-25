@@ -148,7 +148,7 @@ fn snapshot(conn: &Connection) -> Result<(Vec<Member>, Ignores), DbError> {
     }
     let mut stmt = view.prepare(
         "SELECT e.id,e.work_id,w.title,e.format,e.page_count,e.size_bytes,r.display_name,
-                e.rel_path,e.added_at,w.rating,e.fp,e.fp_algo,e.mtime_ns
+                e.rel_path,e.added_at,w.rating,e.fp,e.fp_algo,e.mtime_ns,EXISTS(SELECT 1 FROM page_marks m WHERE m.edition_id=e.id AND page_index=0 AND kind='ad')
          FROM editions e JOIN works w ON e.work_id=w.id JOIN roots r ON e.root_id=r.id
          WHERE e.status='ok' ORDER BY e.id",
     )?;
@@ -173,12 +173,19 @@ fn snapshot(conn: &Connection) -> Result<(Vec<Member>, Ignores), DbError> {
                 path: row.get(7)?,
                 added: row.get(8)?,
                 rating: row.get(9)?,
-                rev: cover_rev(
-                    fp,
-                    size,
-                    row.get(12)?,
-                    opts.thumb_size,
-                    opts.thumb_quality as u8,
+                rev: crate::thumbs::page_cover_rev(
+                    cover_rev(
+                        fp,
+                        size,
+                        row.get(12)?,
+                        opts.thumb_size,
+                        opts.thumb_quality as u8,
+                    ),
+                    if row.get::<_, bool>(13)? {
+                        crate::thumbs::cover_page(&view, row.get(0)?, row.get(4)?)?
+                    } else {
+                        0
+                    },
                 ),
                 fp,
                 hash: None,

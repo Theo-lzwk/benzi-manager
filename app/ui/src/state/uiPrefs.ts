@@ -14,6 +14,7 @@ export const uiPrefValues = {
   "ads.confirmDelete": ["true", "false"],
   "duplicates.confirmDelete": ["true", "false"],
   "duplicates.size": ["medium", "small", "large"],
+  "display.titleOnly": ["false", "true"],
   "display.fullTitles": ["false", "true"],
   "search.expandIp": ["true", "false"],
   "display.katakanaGloss": ["false", "true"],
@@ -174,11 +175,21 @@ function ids(value: unknown) {
   return Array.isArray(value) ? [...new Set(value.filter(validId))] : [];
 }
 
-function rating(value: unknown) {
+function rating(value: unknown, version: unknown) {
+  // 未标版本的桌面偏好使用 0–10 显示分，允许半分。
+  if (version === undefined || version === 1) {
+    return typeof value === "number" &&
+      value >= 0 &&
+      value <= 10 &&
+      Number.isInteger(value * 2)
+      ? Math.max(1, Math.round(value))
+      : null;
+  }
+  if (version !== 2) return null;
   return typeof value === "number" &&
-    value >= 0 &&
+    value >= 1 &&
     value <= 10 &&
-    Number.isInteger(value * 2)
+    Number.isInteger(value)
     ? value
     : null;
 }
@@ -189,11 +200,19 @@ export function readLibraryQuery(): LibraryQuery {
       unsavedQuery ?? localStorage.getItem("benzi.ui.libraryQuery") ?? "null",
     );
     if (!raw || typeof raw !== "object") return defaultLibraryQuery;
-    const value = raw as Partial<Record<keyof LibraryQuery, unknown>>;
+    const value = raw as Partial<
+      Record<keyof LibraryQuery | "ratingVersion", unknown>
+    >;
     const includeTags = ids(value.includeTags);
     const included = new Set(includeTags);
-    const ratingMin = value.unrated === true ? null : rating(value.ratingMin);
-    const ratingMax = value.unrated === true ? null : rating(value.ratingMax);
+    const ratingMin =
+      value.unrated === true
+        ? null
+        : rating(value.ratingMin, value.ratingVersion);
+    const ratingMax =
+      value.unrated === true
+        ? null
+        : rating(value.ratingMax, value.ratingVersion);
     const sort = value.sort;
     return {
       expandAliases: readUiPref("search.expandIp") === "true",
@@ -279,7 +298,7 @@ export function writeLibraryQuery(query: LibraryQuery, tags: TagDto[]) {
   const saved: Partial<LibraryQuery> = { ...query };
   delete saved.expandAliases;
   delete saved.randomSeed;
-  const serialized = JSON.stringify(saved);
+  const serialized = JSON.stringify({ ...saved, ratingVersion: 2 });
   const labels = JSON.stringify(tags);
   try {
     localStorage.setItem("benzi.ui.libraryQuery", serialized);

@@ -168,7 +168,7 @@ test("固定本地时区下按今天、昨天、本年日期和跨年日期分�
         endedAt: Date.parse("2026-12-03T12:40:00Z"),
       }),
     ),
-  ).toBe("21:05");
+  ).toBe("21:40");
 });
 
 test.each([
@@ -217,11 +217,11 @@ test("滚到底按 50 条游标分页，继续阅读、右键详情、删除与�
   });
   expect(blocked.getAttribute("aria-disabled")).toBe("true");
   const row = within(read.closest("li")!);
-  expect(row.getByText("09:17").getAttribute("datetime")).toBe(
-    startedAt.toISOString(),
+  expect(row.getByText("09:42").getAttribute("datetime")).toBe(
+    new Date(first.endedAt).toISOString(),
   );
   expect(row.getByText("阅读 25 分钟")).toBeTruthy();
-  expect(row.queryByText(/读到|6 \/ 20|09:42/u)).toBeNull();
+  expect(row.getByText(/第 6 \/ 20 页/u)).toBeTruthy();
   expect(row.queryByRole("button", { name: /记录操作/u })).toBeNull();
   expect(
     within(blocked.closest("li")!).getByText("阅读不到 1 分钟"),

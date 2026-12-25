@@ -92,6 +92,7 @@ pub enum Unavailable {
 /// 会话及其版本当前的展示信息。
 #[derive(Debug)]
 pub struct HistoryEntry {
+    pub session_count: i64,
     pub session_id: i64,
     pub edition_id: EditionId,
     pub work_id: WorkId,
@@ -118,12 +119,15 @@ pub struct HistoryPage {
 macro_rules! list_sql {
     ($before:literal) => {
         concat!(
-            "WITH page AS (
-               SELECT * FROM reading_sessions WHERE ended_at - started_at >= 10000 ", $before,
+            "WITH ranked AS (
+ SELECT s.*,row_number() OVER (PARTITION BY e.work_id ORDER BY s.ended_at DESC,s.id DESC) AS rn,
+ count(*) OVER (PARTITION BY e.work_id) AS session_count
+ FROM reading_sessions s JOIN editions e ON e.id=s.edition_id WHERE s.ended_at-s.started_at>=10000
+), page AS (SELECT * FROM ranked WHERE rn=1 ", $before,
             "  ORDER BY ended_at DESC, id DESC LIMIT ?1
              )
              SELECT p.id,p.edition_id,w.id,w.title,p.started_at,p.ended_at,p.start_page,p.end_page,
-                    p.max_page,p.page_count,p.pages_turned,e.status,r.volume_id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,r.id
+                    p.max_page,p.page_count,p.pages_turned,e.status,r.volume_id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,r.id,p.session_count,e.page_count
              FROM page p JOIN editions e ON e.id=p.edition_id
              JOIN works w ON w.id=e.work_id JOIN roots r ON r.id=e.root_id
              ORDER BY p.ended_at DESC, p.id DESC"
@@ -174,6 +178,7 @@ pub fn list_with_availability(
                 Some(Unavailable::Missing)
             };
         entries.push(HistoryEntry {
+            session_count: row.get(18)?,
             session_id: row.get(0)?,
             edition_id: row.get(1)?,
             work_id: row.get(2)?,
@@ -187,12 +192,15 @@ pub fn list_with_availability(
             pages_turned: row.get(10)?,
             available: unavailable.is_none(),
             unavailable,
-            cover_rev: thumbs::cover_rev(
-                editions::fingerprint(row, 15, 16)?,
-                row.get(13)?,
-                row.get(14)?,
-                opts.thumb_size,
-                opts.thumb_quality as u8,
+            cover_rev: crate::thumbs::page_cover_rev(
+                thumbs::cover_rev(
+                    editions::fingerprint(row, 15, 16)?,
+                    row.get(13)?,
+                    row.get(14)?,
+                    opts.thumb_size,
+                    opts.thumb_quality as u8,
+                ),
+                crate::thumbs::cover_page(&view, row.get(1)?, row.get(19)?)?,
             ),
         });
     }
@@ -207,15 +215,21 @@ pub fn list_with_availability(
     Ok(HistoryPage { entries, next })
 }
 
-/// 在写事务内删除指定的会话，忽略未找到的 ID。
+/// 在写事务内删除指定会话所属作品的全部历史，忽略未找到的 ID。
 pub fn delete(tx: &Transaction<'_>, session_ids: &[i64]) -> Result<(), DbError> {
     if !(1..=10_000).contains(&session_ids.len()) {
         return Err(DbError::InvalidArgument("每次须删除 1 至 10000 条历史记录"));
     }
     tx.execute(
-        "DELETE FROM reading_sessions WHERE id IN (SELECT value FROM json_each(?1))",
+        "DELETE FROM reading_sessions WHERE edition_id IN (SELECT id FROM editions WHERE work_id IN (SELECT e.work_id FROM reading_sessions s JOIN editions e ON s.edition_id=e.id JOIN json_each(?1) j ON j.value=s.id))",
         [serde_json::json!(session_ids).to_string()],
     )?;
+    Ok(())
+}
+
+/// 仅删除指定阅读会话，保留同作品的其他会话和进度。重复删除无副作用。
+pub fn delete_session(tx: &Transaction<'_>, session_id: i64) -> Result<(), DbError> {
+    tx.execute("DELETE FROM reading_sessions WHERE id=?1", [session_id])?;
     Ok(())
 }
 

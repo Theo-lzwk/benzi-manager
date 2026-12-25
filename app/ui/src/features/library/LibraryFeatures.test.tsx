@@ -11,8 +11,10 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { displayDate } from "../../components/displays";
 import { App } from "../../App";
+import { BatchActions } from "./BatchActions";
 import { CountedOption, WorkCountWidth } from "../../components/WorkCount";
 import {
+  commands,
   EVENTS,
   type IpcError,
   type LibraryFacets,
@@ -553,7 +555,7 @@ test("恢复开合与查询偏好，保留合法引用并丢弃非法字段和�
       excludeTags: [1, 997],
       rootId: 999,
       seriesId: 1,
-      ratingMin: 7.5,
+      ratingMin: 8,
       ratingMax: 6,
       unrated: false,
       formats: ["zip", "rar", "zip"],
@@ -572,7 +574,7 @@ test("恢复开合与查询偏好，保留合法引用并丢弃非法字段和�
       includeTags: [1],
       seriesId: 1,
       formats: ["zip"],
-      ratingMin: 7.5,
+      ratingMin: 8,
       sort: "random",
     }),
   );
@@ -644,6 +646,8 @@ test.each(["封面墙", "文字列表"] as const)(
     fireEvent.change(search(), { target: { value: "" } });
     await screen.findByText(sample(1));
     expect(selected(1)).toBe("false");
+    expect(button("多选").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.keyDown(viewport, { key: "Escape" });
     fireEvent.click(item(1), { detail: 1 });
     const drawer = await screen.findByRole("dialog", { name: "作品摘要" });
     await within(drawer).findByRole("heading", { name: sample(1) });
@@ -839,7 +843,7 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
     await screen.findByRole("region", { name: "作品详情" }),
   );
   expect(await drawer.findByRole("heading", { name: "标签" })).toBeTruthy();
-  expect(drawer.getByRole("heading", { name: "版本 1" })).toBeTruthy();
+  expect(drawer.queryByRole("heading", { name: /^版本/ })).toBeNull();
   const input = drawer.getByRole("combobox", { name: "标签名称" });
   fireEvent.change(input, { target: { value: "示例" } });
   const all = await drawer.findByRole("listbox", { name: "标签名称建议" });
@@ -935,12 +939,16 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
   const pending = await nav.findByRole("button", { name: /待确认\s*\d+/ });
   const total = pending.querySelector(".sidebar-count")?.textContent;
   expect(
-    nav.getAllByRole("button").map((el) => el.textContent?.replace(/\d+/g, "")),
+    nav
+      .getAllByRole("button")
+      .filter((el) => !el.classList.contains("sidebar-collection-toggle"))
+      .map((el) => el.textContent?.replace(/\d+/g, "")),
   ).toEqual([
     "主页",
     "资料库",
-    "合集",
     "阅读历史",
+    "系列",
+    "合集",
     "收藏",
     "标签",
     "待确认",
@@ -1019,8 +1027,8 @@ test("正在筛选在面板外同步所有条件，单项移除和全部清除�
     strip.getByLabelText("移除条件 评分 ≥ 7"),
     button("移除条件 搜索：合成搜索"),
   ]) {
-    expect(control.querySelector("svg path")?.getAttribute("d")).toBe(
-      "M5 5l14 14 M19 5L5 19",
+    expect(control.querySelector("svg")?.getAttribute("data-icon")).toBe(
+      "close",
     );
     expect(control.textContent).not.toContain("×");
   }
@@ -1106,7 +1114,7 @@ test("合集保存、重名提示、计数、替换筛选与侧键历史、更�
   await waitFor(() =>
     expect(screen.getByTitle("压缩包").textContent).toBe("压缩包8"),
   );
-  fireEvent.click(button("合集"));
+  fireEvent.click(button("收起合集"));
   expect(screen.queryByTitle("压缩包")).toBeNull();
 });
 
@@ -1229,7 +1237,7 @@ test("展开合集才计算数量，资料库变化后刷新", async () => {
     },
   });
   expect(calls).toBe(0);
-  fireEvent.click(button("合集"));
+  fireEvent.click(button("展开合集"));
   expect((await screen.findByTitle("新作集")).textContent).toBe("新作集1");
   count = 5;
   await act(async () => {
@@ -1259,7 +1267,7 @@ test.each([true, false])("批量归入系列，续排 %s", async (autoOrdinal) =
   fireEvent.click(button("批量归入系列"));
   const toggle =
     screen.getByLabelText<HTMLInputElement>("自动按顺序分配卷号（续排）");
-  expect(toggle.checked).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   if (!autoOrdinal) fireEvent.click(toggle);
   fireEvent.change(screen.getByLabelText("系列名"), {
     target: { value: " 新系列 " },
@@ -1270,4 +1278,261 @@ test.each([true, false])("批量归入系列，续排 %s", async (autoOrdinal) =
     args: { workIds: [1, 2, 3, 4, 5, 6, 7, 8], name: "新系列", autoOrdinal },
   });
   expect(screen.queryByLabelText("系列名")).toBeNull();
+});
+
+test("系列页按卷进入并重命名，不修改资料库筛选", async () => {
+  const { sent } = setup({
+    invoke: (name) => {
+      if (name === "series_list")
+        return [
+          {
+            seriesId: 1,
+            name: "示例系列",
+            workCount: 2,
+            coverEditionId: 1,
+            coverRev: "abc",
+          },
+        ];
+      if (name === "series_members") return [2, 1];
+      if (name === "series_rename") return { seriesId: 1, name: "新名称" };
+    },
+  });
+  const nav = within(screen.getByRole("navigation", { name: "主导航" }));
+  fireEvent.click(nav.getByRole("button", { name: "系列" }));
+  expect(nav.queryByTitle("示例系列")).toBeNull();
+  const book = await screen.findByText("示例系列");
+  const seriesCard = book.closest("button")!;
+  const cover = seriesCard.querySelector("img")!;
+  expect(cover.src).toMatch(/\/cover\/1\?v=abc$/u);
+  fireEvent.error(cover);
+  expect(within(seriesCard).getByLabelText("封面暂不可用")).toBeTruthy();
+  await act(() =>
+    emitMockEvent(EVENTS.thumbReady, {
+      items: [{ editionId: 1, rev: "def" }],
+    }),
+  );
+  expect(seriesCard.querySelector("img")?.src).toMatch(/\/cover\/1\?v=def$/u);
+  const search = screen.getByLabelText("搜索系列");
+  fireEvent.change(search, { target: { value: "无匹配" } });
+  expect(screen.queryByText("示例系列")).toBeNull();
+  fireEvent.change(search, { target: { value: "示例" } });
+  fireEvent.contextMenu(screen.getByText("示例系列"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "重命名系列" }));
+  fireEvent.click(button("取消"));
+  fireEvent.click(screen.getByText("示例系列"));
+  await screen.findByText(sample(2));
+  expect(
+    within(screen.getByRole("listbox", { name: "封面墙" }))
+      .getAllByRole("option")
+      .map((x) => x.id),
+  ).toEqual(["work-2", "work-1"]);
+  fireEvent.contextMenu(document.querySelector("#work-2")!);
+  fireEvent.click(screen.getByRole("menuitem", { name: "作品详情" }));
+  await screen.findByRole("region", { name: "作品详情" });
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByText(sample(2));
+  fireEvent.mouseDown(window, { button: 3 });
+  expect(screen.getByLabelText("搜索系列")).toBeTruthy();
+  fireEvent.click(await screen.findByText("示例系列"));
+  await screen.findByText(sample(2));
+  fireEvent.click(button("重命名"));
+  fireEvent.change(screen.getByLabelText("系列名"), {
+    target: { value: "新名称" },
+  });
+  fireEvent.click(button("保存"));
+  await screen.findByText("新名称");
+  expect(sent("series_rename")).toEqual([{ seriesId: 1, name: "新名称" }]);
+  expect(
+    sent<LibraryQuery>("library_query").some((q) => q.seriesId === 1),
+  ).toBe(false);
+});
+
+test("系列右键换封面、恢复默认与确认解散", async () => {
+  let cover = 1;
+  let deleted = false;
+  const { sent } = setup({
+    invoke: (name) => {
+      if (name === "series_list")
+        return deleted
+          ? []
+          : [
+              {
+                seriesId: 7,
+                name: "合成书架",
+                workCount: 2,
+                coverEditionId: cover,
+                coverRev: "1",
+              },
+            ];
+      if (name === "series_members") return [1, 2];
+      if (name === "series_set_cover") {
+        cover = cover === 1 ? 2 : 1;
+        return Promise.resolve(null);
+      }
+      if (name === "series_delete") {
+        deleted = true;
+        return Promise.resolve(null);
+      }
+    },
+  });
+  fireEvent.click(button("系列"));
+  const manage = async (name: string) => {
+    fireEvent.contextMenu(await screen.findByText("合成书架"));
+    fireEvent.click(screen.getByRole("menuitem", { name }));
+  };
+  await manage("更换封面");
+  fireEvent.click(await screen.findByText(sample(2)));
+  await waitFor(() =>
+    expect(sent("series_set_cover")).toEqual([{ seriesId: 7, editionId: 2 }]),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector<HTMLImageElement>(".series-book img")?.src,
+    ).toContain("/cover/2?"),
+  );
+  await manage("更换封面");
+  fireEvent.click(button("恢复默认"));
+  await waitFor(() =>
+    expect(sent("series_set_cover").at(-1)).toEqual({
+      seriesId: 7,
+      editionId: null,
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector<HTMLImageElement>(".series-book img")?.src,
+    ).toContain("/cover/1?"),
+  );
+  await manage("删除系列");
+  expect(sent("series_delete")).toHaveLength(0);
+  fireEvent.click(button("确认删除"));
+  await waitFor(() => expect(sent("series_delete")).toEqual([{ seriesId: 7 }]));
+  await screen.findByText("暂无系列");
+});
+
+test("系列成员多选移出、设封面与详情内解散", async () => {
+  let members = [1, 2, 3];
+  let failed = false;
+  const { sent } = setup({
+    invoke: (name, payload) => {
+      if (name === "series_list")
+        return members.length
+          ? [{ seriesId: 7, name: "合成书架", workCount: members.length }]
+          : [];
+      if (name === "series_members") return members;
+      if (name === "work_remove_series") {
+        const { workId } = (payload as { args: { workId: number } }).args;
+        if (workId === 2 && !failed) {
+          failed = true;
+          return Promise.reject({ code: "internal", message: "合成错误" });
+        }
+        members = members.filter((id) => id !== workId);
+        return Promise.resolve(null);
+      }
+      if (name === "series_delete") members = [];
+      if (["series_set_cover", "series_delete"].includes(name))
+        return Promise.resolve(null);
+    },
+  });
+  fireEvent.click(button("系列"));
+  fireEvent.click(await screen.findByText("合成书架"));
+  await screen.findByText(sample(1));
+  fireEvent.contextMenu(screen.getByText(sample(3)));
+  fireEvent.click(screen.getByRole("menuitem", { name: "设为系列封面" }));
+  await waitFor(() =>
+    expect(sent("series_set_cover")).toEqual([{ seriesId: 7, editionId: 3 }]),
+  );
+  fireEvent.click(button("多选"));
+  for (const id of [1, 2]) fireEvent.click(screen.getByText(sample(id)));
+  fireEvent.contextMenu(screen.getByText(sample(1)));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移出系列" }));
+  await waitFor(() =>
+    expect(sent("work_remove_series")).toEqual([
+      { seriesId: 7, workId: 1 },
+      { seriesId: 7, workId: 2 },
+    ]),
+  );
+  await waitFor(() => expect(screen.queryByText(sample(1))).toBeNull());
+  fireEvent.contextMenu(await screen.findByText(sample(2)));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移出系列" }));
+  await waitFor(() => expect(screen.queryByText(sample(2))).toBeNull());
+  expect(sent("work_remove_series").at(-1)).toEqual({ seriesId: 7, workId: 2 });
+  fireEvent.click(button("更多"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除系列" }));
+  fireEvent.click(button("确认删除"));
+  await screen.findByLabelText("搜索系列");
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByRole("combobox", { name: "搜索作品" });
+});
+
+test("系列页评分进行中关闭、切换作品和滚动时正确处理浮层", async () => {
+  let finish: (() => void) | undefined;
+  const { sent } = setup({
+    invoke: (name) => {
+      if (name === "series_list")
+        return [{ seriesId: 1, name: "示例系列", workCount: 2 }];
+      if (name === "series_members") return [2, 1];
+      if (name === "work_set_rating")
+        return new Promise((resolve) => {
+          finish = () => resolve(null);
+        });
+    },
+  });
+  fireEvent.click(button("系列"));
+  fireEvent.click(await screen.findByText("示例系列"));
+  await screen.findByText(sample(2));
+  let grid = screen.getByRole("listbox", { name: "封面墙" });
+  let triggers = within(grid).getAllByRole("button", { name: "快捷评分" });
+  fireEvent.click(triggers[0]);
+  fireEvent.keyDown(button("1 颗心"), { key: "End" });
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(triggers[0]);
+  expect(screen.queryByRole("group", { name: "快捷评分" })).toBeNull();
+  expect(sent("work_set_rating")).toEqual([{ workId: 2, rating: 10 }]);
+
+  fireEvent.click(button("返回"));
+  fireEvent.click(await screen.findByText("示例系列"));
+  await screen.findByText(sample(2));
+  grid = screen.getByRole("listbox", { name: "封面墙" });
+  triggers = within(grid).getAllByRole("button", { name: "快捷评分" });
+  fireEvent.click(triggers[0]);
+  expect(screen.queryByRole("group", { name: "快捷评分" })).toBeNull();
+
+  fireEvent.click(triggers[1]);
+  expect(triggers[1].getAttribute("aria-expanded")).toBe("true");
+  await act(async () => finish?.());
+  expect(triggers[1].getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("group", { name: "快捷评分" })).toBeTruthy();
+  fireEvent.scroll(grid);
+  expect(screen.queryByRole("group", { name: "快捷评分" })).toBeNull();
+});
+
+test("归入系列弹窗在选中作品变化后关闭且不会自行重开", async () => {
+  mockIPC(createLibraryMock(8, lifetime.signal));
+  const clear = vi.fn();
+  let finish = () => {};
+  const pending = new Promise<
+    Awaited<ReturnType<typeof commands.libraryCards>>
+  >((resolve) => {
+    finish = () => resolve([]);
+  });
+  const cards = vi.spyOn(commands, "libraryCards").mockReturnValue(pending);
+  const { rerender } = render(
+    <BatchActions
+      workIds={Array.from({ length: 201 }, (_, i) => i + 1)}
+      refresh={0}
+      clear={clear}
+    />,
+  );
+  fireEvent.click(button("批量归入系列"));
+  expect(screen.getByRole("dialog", { name: "归入系列" })).toBeTruthy();
+  await act(async () => {
+    rerender(<BatchActions workIds={[]} refresh={1} clear={clear} />);
+  });
+  await act(async () => finish());
+  expect(cards).toHaveBeenCalledTimes(1);
+  rerender(<BatchActions workIds={[3]} refresh={1} clear={clear} />);
+  expect(screen.queryByRole("dialog", { name: "归入系列" })).toBeNull();
+  fireEvent.click(button("批量归入系列"));
+  expect(screen.getByRole("heading", { name: "归入系列 · 1 本" })).toBeTruthy();
 });

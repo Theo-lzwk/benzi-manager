@@ -14,6 +14,32 @@ function native<T>(fn: (bridge: BenziNativeBridge) => T) {
     /* 原生接口未就绪时按浏览器处理 */
   }
 }
+export const appVersion = () => native((b) => b.device.getAppInfo().appVersion);
+export function openRelease(url: string) {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  if (
+    target.origin !== "https://github.com" ||
+    target.username ||
+    target.password ||
+    !target.pathname.startsWith("/Theo-lzwk/benzi-manager/releases/")
+  )
+    return false;
+  if (isNativeAndroid())
+    return (
+      native((b) => {
+        if (!b.app) return false;
+        b.app.openReleaseUrl(target.href);
+        return true;
+      }) ?? false
+    );
+  window.open(target.href, "_blank", "noopener,noreferrer");
+  return true;
+}
 export const isNativeAndroid = () => native(() => true) ?? false;
 export const setImmersive = (value: boolean) =>
   native((b) => b.display.setImmersive(value));
@@ -21,6 +47,7 @@ export const setKeepScreenOn = (value: boolean) =>
   native((b) => b.display.setKeepScreenOn(value));
 export const setVolumePageTurn = (value: boolean) =>
   native((b) => b.input.setVolumePageTurn(value));
+export const scanQr = () => native((b) => b.server.scanQr());
 export const openServerManager = () =>
   native((b) => b.server.openServerManager());
 export const savePairing = (url: string, name: string) =>
@@ -93,9 +120,18 @@ export function subscribeVolumeKey(cb: (direction: "up" | "down") => void) {
   window.addEventListener("benzi:volumeKey", update);
   return () => window.removeEventListener("benzi:volumeKey", update);
 }
+export function subscribeQrResult(cb: (raw: string) => void) {
+  const update = (e: Event) => {
+    const raw = (e as CustomEvent).detail?.raw;
+    if (typeof raw === "string" && raw.trim()) cb(raw.trim());
+  };
+  window.addEventListener("benzi:qrResult", update);
+  return () => window.removeEventListener("benzi:qrResult", update);
+}
 export interface BenziNativeBridge {
   readonly apiVersion: 1;
   readonly platform: "android";
+  app?: { deviceId?(): string; openReleaseUrl(url: string): void };
   device: {
     getFoldState(): FoldState;
     getAppInfo(): {
@@ -140,6 +176,30 @@ export interface FoldState {
   viewportHeightDp: number;
 }
 
+export function waitNativeReady(timeoutMs = 250): Promise<void> {
+  if (
+    window.BenziNative ||
+    !("__BenziAndroidBridge" in window) ||
+    !(window as { __BenziAndroidBridge?: unknown }).__BenziAndroidBridge
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("benzi:nativeReady", finish);
+      window.removeEventListener("benzi:foldState", finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    window.addEventListener("benzi:nativeReady", finish, { once: true });
+    window.addEventListener("benzi:foldState", finish, { once: true });
+  });
+}
+
 let temporaryDeviceId: string | undefined;
 export function deviceIdentity() {
   const info = native((b) => b.device.getAppInfo());
@@ -147,8 +207,10 @@ export function deviceIdentity() {
     (typeof info?.deviceModel === "string" && info.deviceModel.trim()) ||
     (isNativeAndroid() ? "Android" : "移动浏览器");
   const key = "benzi.mobile.deviceId";
+  const stable = native((b) => b.app?.deviceId?.()?.trim());
   let deviceId =
-    typeof info?.deviceId === "string" ? info.deviceId.trim() : undefined;
+    stable ||
+    (typeof info?.deviceId === "string" ? info.deviceId.trim() : undefined);
   if (!deviceId) {
     try {
       deviceId = localStorage.getItem(key) || undefined;

@@ -13,7 +13,7 @@ mod names_tests;
 mod search;
 
 pub use library::{
-    library_count, library_facets, library_facets_with_aliases, library_query,
+    collection_preview, library_count, library_facets, library_facets_with_aliases, library_query,
     library_query_with_aliases, FacetStatus, LibraryFacets, LibraryQuery, SeriesCount, SortKey,
     StatusFilter,
 };

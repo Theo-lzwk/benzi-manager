@@ -378,7 +378,9 @@ test("感想保存失败报告错误并保留草稿，刷新后仍能重试", as
   fireEvent.blur(input);
   await screen.findByText("感想保存失败");
   await refresh(1);
-  await page.findByRole("heading", { name: /版本 1/ });
+  await waitFor(() =>
+    expect(page.queryByRole("heading", { name: /版本/ })).toBeNull(),
+  );
   expect(input.value).toBe("待重试");
   fireEvent.click(page.getByRole("button", { name: "保存" }));
   await page.findByText(/^更新于 /);

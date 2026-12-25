@@ -157,7 +157,7 @@ pub fn list(
         " GROUP BY work_id ORDER BY work_id DESC LIMIT ?4
          )
          SELECT w.id,w.title,e.id,e.size_bytes,e.mtime_ns,e.fp,e.fp_algo,
-                s.id,s.namespace,s.name,s.confidence,s.origin,s.source_provider
+                s.id,s.namespace,s.name,s.confidence,s.origin,s.source_provider,e.page_count
          FROM page p CROSS JOIN works w ON w.id=p.work_id
          LEFT JOIN editions e ON e.id=(
            SELECT id FROM editions WHERE work_id=w.id ORDER BY id LIMIT 1
@@ -187,13 +187,16 @@ pub fn list(
             break;
         }
         let edition_id: Option<EditionId> = row.get(2)?;
-        let cover_rev = if edition_id.is_some() {
-            Some(thumbs::cover_rev(
-                editions::fingerprint(row, 5, 6)?,
-                row.get(3)?,
-                row.get(4)?,
-                opts.thumb_size,
-                opts.thumb_quality as u8,
+        let cover_rev = if let Some(id) = edition_id {
+            Some(crate::thumbs::page_cover_rev(
+                thumbs::cover_rev(
+                    editions::fingerprint(row, 5, 6)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    opts.thumb_size,
+                    opts.thumb_quality as u8,
+                ),
+                crate::thumbs::cover_page(&view, id, row.get(13)?)?,
             ))
         } else {
             None

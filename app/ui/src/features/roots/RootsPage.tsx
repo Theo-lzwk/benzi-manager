@@ -281,7 +281,11 @@ export function RootsPage({
               </div>
               <div>
                 <dt>索引副本</dt>
-                <dd>{displayDate(root.indexCopyAt ?? null)}</dd>
+                <dd>
+                  {root.indexCopyProtected
+                    ? "副本无法读取或未完整恢复，已暂停覆盖"
+                    : displayDate(root.indexCopyAt ?? null)}
+                </dd>
               </div>
             </dl>
             <div className="root-actions">

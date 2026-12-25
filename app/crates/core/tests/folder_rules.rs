@@ -31,7 +31,7 @@ fn suggestion_table() {
         ("紅楼夢", None, Meaning::Event, None),
         ("♡", None, Meaning::Rating, Some("2")),
         ("♥️❤︎", None, Meaning::Rating, Some("5")),
-        ("♥♥♥♡", None, Meaning::Rating, Some("19")),
+        ("♥♥♥♡", None, Meaning::Rating, Some("10")),
         ("3. 单行本", None, Meaning::Type, None),
         ("3.单行本", None, Meaning::Type, None),
         ("作者", None, Meaning::AuthorContainer, None),
@@ -52,7 +52,7 @@ fn suggestion_table() {
             "合成根",
             parent,
             NOW,
-            [2, 5, 19],
+            [2, 5, 10],
             SuggestionContents {
                 direct_books: 2,
                 in_single: false,
@@ -89,7 +89,7 @@ fn suggestion_table() {
                 "合成根",
                 None,
                 NOW,
-                [12, 16, 20],
+                [6, 8, 10],
                 SuggestionContents::default()
             )
             .is_none(),
@@ -102,7 +102,7 @@ fn suggestion_table() {
         "合成根",
         Some(Meaning::None),
         NOW,
-        [12, 16, 20],
+        [6, 8, 10],
         SuggestionContents::default(),
     )
     .is_none());
@@ -113,7 +113,7 @@ fn suggestion_table() {
             "合成根",
             None,
             NOW,
-            [12, 16, 20],
+            [6, 8, 10],
             SuggestionContents::default()
         )
         .is_none());
@@ -124,7 +124,7 @@ fn suggestion_table() {
         "合成根",
         None,
         NOW,
-        [12, 16, 20],
+        [6, 8, 10],
         SuggestionContents::default(),
     )
     .is_some());
@@ -140,7 +140,7 @@ fn series_suggestion_requires_direct_books_and_respects_existing_meanings() {
             "合成根",
             parent,
             NOW,
-            [12, 16, 20],
+            [6, 8, 10],
             SuggestionContents {
                 direct_books,
                 in_single,
@@ -186,7 +186,7 @@ fn validates_values() {
     ] {
         assert!(validate_value(Meaning::Rating, value).is_err());
     }
-    for value in ["0", "20"] {
+    for value in ["1", "10"] {
         assert_eq!(
             validate_value(Meaning::Rating, Some(value))
                 .unwrap()
@@ -238,7 +238,7 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
             (9,1,8,'2024/02.28-29/C199/模拟主题/合成Ａ（画师Ｂ）/近评分/合成册/Vol.2',0,'book',1),
             (10,1,8,'2024/02.28-29/C199/模拟主题/合成Ａ（画师Ｂ）/近评分/合成册/第３巻',0,'book',1);
           INSERT INTO works(id,title,title_norm,rating,rating_source,created_at,updated_at) VALUES
-            (1,'模拟一','模拟一',NULL,NULL,1,1),(2,'模拟二','模拟二',18,'manual',1,1);
+            (1,'模拟一','模拟一',NULL,NULL,1,1),(2,'模拟二','模拟二',9,'manual',1,1);
           INSERT INTO editions(work_id,root_id,dir_id,rel_path,name,format,size_bytes,mtime_ns,page_count,added_at,updated_at,seen_scan_id)
               SELECT id,1,id+8,'book-'||id,title,'folder',1,0,1,1,1,1 FROM works;
           INSERT INTO tags(id,namespace,name,name_norm,created_at) VALUES
@@ -255,7 +255,7 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
             (4, Meaning::Event, None),
             (5, Meaning::TopicContainer, None),
             (6, Meaning::Circle, None),
-            (7, Meaning::Rating, Some("12")),
+            (7, Meaning::Rating, Some("6")),
         ] {
             let path = tx.query_row("SELECT rel_path FROM dirs WHERE id=?1", [dir], |r| r.get(0))?;
             folders::upsert_rule(tx, &FolderRuleInput {
@@ -295,8 +295,8 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
     assert_eq!(
         first.0,
         [
-            format!("1:12:folder:{date}:{NOW}"),
-            format!("2:18:manual:{date}:{NOW}")
+            format!("1:6:folder:{date}:{NOW}"),
+            format!("2:9:manual:{date}:{NOW}")
         ]
     );
     assert_eq!(
@@ -334,7 +334,7 @@ fn projection_is_idempotent_and_preserves_manual_values_and_vetoes() {
     assert!(apply_rules(&db, RootId(1), NOW + 2, || false).unwrap());
     db.read(|conn| {
         assert_eq!(conn.query_row("SELECT count(*) FROM works WHERE acquired_at IS NULL AND
-            ((id=1 AND rating IS NULL AND rating_source IS NULL) OR (id=2 AND rating=18 AND rating_source='manual'))",
+            ((id=1 AND rating IS NULL AND rating_source IS NULL) OR (id=2 AND rating=9 AND rating_source='manual'))",
             [], |r| r.get::<_, i64>(0))?, 2);
         Ok(())
     }).unwrap();
@@ -359,7 +359,7 @@ fn cancellation_during_projection_leaves_works_unchanged() {
                 root_id: RootId(1),
                 rel_path: String::new(),
                 meaning: Meaning::Rating,
-                value: Some("16".into()),
+                value: Some("8".into()),
                 source: RuleSource::Manual,
                 updated_at: NOW,
             },
@@ -414,7 +414,7 @@ fn applies_25k_works_with_50_rules_under_five_seconds() {
             tx.execute("INSERT INTO dirs(id,root_id,parent_id,rel_path,mtime_ns,kind,seen_scan_id)
                         VALUES (?1,1,1,?2,0,'category',1),(?1+1,1,?1,?3,0,'category',1)",
                         params![event_id, event, path])?;
-            for (rel_path, meaning, value) in [(event, Meaning::Event, None), (path, Meaning::Rating, Some("16".into()))] {
+            for (rel_path, meaning, value) in [(event, Meaning::Event, None), (path, Meaning::Rating, Some("8".into()))] {
                 folders::upsert_rule(tx, &FolderRuleInput {
                     root_id: RootId(1), rel_path, meaning, value,
                     source: RuleSource::Manual, updated_at: NOW,
@@ -436,7 +436,7 @@ fn applies_25k_works_with_50_rules_under_five_seconds() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
     db.read(|conn| {
         assert_eq!(
-            conn.query_row("SELECT count(*) FROM works WHERE rating=16", [], |r| r
+            conn.query_row("SELECT count(*) FROM works WHERE rating=8", [], |r| r
                 .get::<_, i64>(0))?,
             25_000
         );

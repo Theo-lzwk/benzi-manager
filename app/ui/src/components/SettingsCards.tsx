@@ -31,7 +31,7 @@ export function SettingsGroup({
   const hint = useId();
   const heading = useId();
   return (
-    <section className="settings-group">
+    <section className="settings-group" data-group={id}>
       <h3 aria-labelledby={heading}>
         <button
           type="button"
@@ -166,7 +166,6 @@ export function SettingsSwitch({
       onClick={() => onChange(!checked)}
     >
       <span className="settings-switch-track" aria-hidden="true" />
-      <span aria-hidden="true">{checked ? "开" : "关"}</span>
     </button>
   );
 }

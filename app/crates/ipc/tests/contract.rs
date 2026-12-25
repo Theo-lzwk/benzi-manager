@@ -115,6 +115,9 @@ fn dto_json_round_trips_match_wire_fixtures() {
         WorkDetail,
         TagDto,
         WorkTagDto,
+        SeriesDto,
+        SeriesRenameArgs,
+        SeriesMembersArgs,
         WorkSeriesDto,
         FolderRuleDto,
         FolderNodeDto,
@@ -198,6 +201,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
 
 #[test]
 fn nullable_command_fields_must_be_present() {
+    assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3, "rating": 8.5})).is_err());
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3})).is_err());
     assert!(serde_json::from_value::<SetRatingArgs>(json!({"workId": 3, "rating": null})).is_ok());
     assert!(serde_json::from_value::<WorksRatingArgs>(json!({"workIds": [3]})).is_err());
@@ -289,7 +293,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 130);
+    assert_eq!(COMMANDS.len(), 135);
     assert_eq!(EVENTS.len(), 12);
     let mut names = HashSet::new();
     for command in COMMANDS {

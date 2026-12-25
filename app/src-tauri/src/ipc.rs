@@ -210,6 +210,18 @@ macro_rules! tauri_command {
             .await
         }
     };
+    // 评分小数无法反序列化为整数，仍须按 IPC 契约返回结构化参数错误。
+    (rating_command $name:ident($args:ty) -> $returns:ty) => {
+        #[tauri::command]
+        async fn $name(
+            state: State<'_, AppState>,
+            args: serde_json::Value,
+        ) -> Result<$returns, IpcError> {
+            let args: $args =
+                serde_json::from_value(args).map_err(|_| error(CoreCode::InvalidArgument))?;
+            background(state.service()?, move |service| service.$name(args)).await
+        }
+    };
     (state $name:ident() -> $returns:ty) => {
         #[tauri::command]
         fn $name(state: State<'_, AppState>) -> Result<$returns, IpcError> {
