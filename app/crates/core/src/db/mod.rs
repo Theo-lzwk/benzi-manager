@@ -7,7 +7,7 @@ mod search;
 
 use crate::{error::DbError, online::Dictionary, query::mapped};
 use migrate::{timestamp, Kind};
-use rusqlite::{Connection, OpenFlags, Transaction};
+use rusqlite::{config::DbConfig, Connection, OpenFlags, Transaction};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -60,8 +60,19 @@ impl Drop for ReadLease<'_> {
 impl Database {
     fn prepare(data_dir: &Path, kind: Kind) -> Result<Connection, DbError> {
         let mut connection = open_sqlite(&data_dir.join(kind.file_name()), OpenFlags::default())?;
+        // 先禁用关闭时的隐式回写，只有重新核验通过的连接才可执行关闭检查点。
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        if let Err(error) = Self::initialize(&mut connection, data_dir, kind) {
+            // 版本或结构不兼容时，仍应正常清理 SQLite 新建的空伴随文件再隔离。
+            allow_close_checkpoint(&connection)?;
+            return Err(error);
+        }
+        Ok(connection)
+    }
+
+    fn initialize(connection: &mut Connection, data_dir: &Path, kind: Kind) -> Result<(), DbError> {
         connection.busy_timeout(Duration::from_secs(5))?;
-        migrate::inspect(&connection, kind, kind.migrations())?;
+        migrate::inspect(connection, kind, kind.migrations())?;
         if kind == Kind::Thumbs {
             let result: String =
                 connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
@@ -77,8 +88,8 @@ impl Database {
         if !journal.eq_ignore_ascii_case("wal") {
             return Err(DbError::Sqlite(rusqlite::Error::InvalidQuery));
         }
-        configure(&connection)?;
-        migrate::apply(&mut connection, data_dir, kind, kind.migrations())?;
+        configure(connection)?;
+        migrate::apply(connection, data_dir, kind, kind.migrations())?;
         if kind == Kind::Library {
             // 打开主库与恢复备份均核实身份。已初始化的库不得重新分配 UID。
             let valid: bool = connection.query_row(
@@ -98,7 +109,7 @@ impl Database {
             )?;
             connection.prepare("SELECT edition_id,rev,code,failed_at FROM cover_failures")?;
         }
-        Ok(connection)
+        Ok(())
     }
 
     fn start(path: &Path, writer: Connection, name: &str) -> Result<Self, DbError> {
@@ -120,6 +131,10 @@ impl Database {
             let mut writer = writer;
             for request in requests {
                 request(&mut writer);
+            }
+            // 即使没有新请求，最后一次写入后也可能有人给主库或伴随文件添加了硬链接。
+            if let Err(error) = allow_close_checkpoint(&writer) {
+                log::warn!("关闭数据库时保留 WAL code={}", error.code().as_str());
             }
         })?;
         Ok(Self {
@@ -161,7 +176,8 @@ impl Database {
         }
         let (result, receiver) = mpsc::channel();
         let request = Box::new(move |connection: &mut Connection| {
-            let _ = result.send(f(connection));
+            // 排队期间也可能新增硬链接，在写线程真正领取请求时复核。
+            let _ = result.send(check_connection_files(connection).and_then(|()| f(connection)));
         });
         self.writes
             .as_ref()
@@ -183,6 +199,8 @@ impl Database {
             destination: &self.return_reader,
         };
         let reader = lease.connection.as_mut().ok_or(DbError::Closed)?;
+        // SELECT 也可能更新共享内存中的 WAL 读取标记。
+        check_connection_files(&reader.conn)?;
         if !reader.conn.is_autocommit() {
             // 上一次归还时回滚失败，不能把旧快照交给新的读者。
             reader.conn.execute_batch("ROLLBACK")?;
@@ -208,15 +226,22 @@ impl Drop for Database {
     }
 }
 
-fn open_sqlite(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+fn open_sqlite(path: &Path, flags: OpenFlags) -> Result<Connection, DbError> {
+    check_database_files(path)?;
     #[cfg(windows)]
-    {
-        Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")
-    }
+    let connection = Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")?;
     #[cfg(not(windows))]
-    {
-        Connection::open_with_flags(path, flags)
+    let connection = Connection::open_with_flags(path, flags)?;
+    if flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     }
+    Ok(connection)
+}
+
+fn allow_close_checkpoint(connection: &Connection) -> Result<(), DbError> {
+    check_connection_files(connection)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+    Ok(())
 }
 
 fn configure(connection: &Connection) -> Result<(), DbError> {
@@ -233,39 +258,100 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
 
 const DATABASE_SUFFIXES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
 
-fn check_database_files(data_dir: &Path, kind: Kind) -> Result<(), DbError> {
+fn check_connection_files(connection: &Connection) -> Result<(), DbError> {
+    match connection.path() {
+        Some("") => Ok(()), // 内存或临时数据库
+        Some(path) => verify_database_files(Path::new(path), true),
+        None => Err(DbError::InvalidArgument("无法确认数据库文件路径")),
+    }
+}
+
+fn database_path(database: &Path, suffix: &str) -> PathBuf {
+    let mut path = database.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
+/// SQLite 可能写入或清理伴随文件，哪怕主文件尚未创建。禁止通过别名改写资料库。
+pub fn check_database_files(database: &Path) -> Result<(), DbError> {
+    verify_database_files(database, false)
+}
+
+fn verify_database_files(database: &Path, require_main: bool) -> Result<(), DbError> {
     for suffix in DATABASE_SUFFIXES {
-        let path = data_dir.join(format!("{}{suffix}", kind.file_name()));
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(DbError::InvalidArgument("数据库及其附属文件须为普通文件"));
+        let path = database_path(database, suffix);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            // 已打开连接若丢失主文件，不能再依据空路径判断可以回写。
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && !(require_main && suffix.is_empty()) =>
+            {
+                continue
             }
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
+            Err(error) => return Err(error.into()),
+        };
+        if !metadata.is_file() || !single_link(&path, &metadata)? {
+            return Err(DbError::InvalidArgument(
+                "数据库及其附属文件须为无其他硬链接的普通文件",
+            ));
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn single_link(path: &Path, _: &fs::Metadata) -> std::io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x0400;
+    // 只查询元数据，保留默认的读、写、删除共享，不能干扰 SQLite 已持有的锁。
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = winapi_util::file::information(file)?;
+    Ok(info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 && info.number_of_links() == 1)
+}
+
+#[cfg(unix)]
+fn single_link(_: &Path, metadata: &fs::Metadata) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // 不另开句柄，避免关闭句柄时释放本进程已有的 SQLite 文件锁。
+    Ok(metadata.nlink() == 1)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn single_link(_: &Path, _: &fs::Metadata) -> std::io::Result<bool> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 fn quarantine_thumbs(data_dir: &Path) -> Result<(), DbError> {
     let instant = OffsetDateTime::now_utc();
     let mut offset = time::Duration::ZERO;
     let original = data_dir.join(Kind::Thumbs.file_name());
-    let archive = loop {
+    let archive = 'candidate: loop {
         let archive = data_dir.join(format!("thumbs.db.broken-{}", timestamp(instant + offset)));
-        if !archive.try_exists()? {
-            break archive;
+        // 避开残留的伴随文件，防止改名时覆盖同名文件或链接。
+        for suffix in DATABASE_SUFFIXES {
+            match fs::symlink_metadata(database_path(&archive, suffix)) {
+                Ok(_) => {
+                    offset += time::Duration::SECOND;
+                    continue 'candidate;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
-        offset += time::Duration::SECOND;
+        break archive;
     };
 
     // WAL 可能含有尚未检查点的缓存数据，保留与原库相同的后缀。
+    check_database_files(&original)?;
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     for suffix in DATABASE_SUFFIXES {
-        let from = data_dir.join(format!("{}{suffix}", Kind::Thumbs.file_name()));
-        let mut archive_name = archive.as_os_str().to_os_string();
-        archive_name.push(suffix);
-        let to = PathBuf::from(archive_name);
+        let from = database_path(&original, suffix);
+        let to = database_path(&archive, suffix);
         match fs::rename(&from, &to) {
             Ok(()) => moved.push((from, to)),
             Err(error) if from != original && error.kind() == std::io::ErrorKind::NotFound => {}
@@ -352,7 +438,6 @@ impl LibraryDb {
         let data_dir = data_dir.as_ref();
         fs::create_dir_all(data_dir)?;
         let data_dir = fs::canonicalize(data_dir)?;
-        check_database_files(&data_dir, Kind::Library)?;
         let writer = Database::prepare(&data_dir, Kind::Library)?;
         if repo::settings::get(&writer)?.library_index_copy {
             crate::index_copy::tracking::configure(&writer, true)?;
@@ -391,10 +476,11 @@ impl ThumbsDb {
         fs::create_dir_all(data_dir)?;
         let data_dir = fs::canonicalize(data_dir)?;
         let path = data_dir.join(Kind::Thumbs.file_name());
-        check_database_files(&data_dir, Kind::Thumbs)?;
         let existing = path.try_exists()?;
         let writer = match Database::prepare(&data_dir, Kind::Thumbs) {
             Ok(writer) => writer,
+            // 目标文件未通过检查时不能按缓存损坏处理。
+            Err(error @ (DbError::InvalidArgument(_) | DbError::Io(_))) => return Err(error),
             Err(error) if existing && error.code() != crate::error::ErrorCode::Busy => {
                 log::warn!("缩略图库将归档并重建 code={}", error.code().as_str());
                 quarantine_thumbs(&data_dir)?;

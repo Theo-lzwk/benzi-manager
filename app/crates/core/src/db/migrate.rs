@@ -195,6 +195,7 @@ pub const fn library_migrations() -> &'static [Migration<'static>] {
 
 /// 在主库写连接上应用指定迁移列表。
 /// 调用方需提供该连接对应的数据目录，并在启动写线程前调用。
+/// 若文件检查失败，将禁用该连接关闭时的自动回写。调用方应关闭连接并排除异常后重新打开。
 pub fn apply_library(
     connection: &mut Connection,
     data_dir: &Path,
@@ -246,6 +247,14 @@ pub(super) fn apply(
     let mut backed_up = false;
     let mut fresh_library = false;
     loop {
+        if let Err(error) = super::check_connection_files(connection) {
+            // apply_library 的调用方也可能传入已有 WAL 的外部连接。
+            connection.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )?;
+            return Err(error);
+        }
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = inspect(&tx, kind, migrations)?;
         fresh_library |= kind == Kind::Library && version == 0;

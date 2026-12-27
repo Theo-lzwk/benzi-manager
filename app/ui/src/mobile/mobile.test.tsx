@@ -5893,6 +5893,7 @@ it("翻页中刷新取消旧分页、新增被筛选过滤时仍准确完成，�
     </Wrapper>,
   );
   await screen.findByText("分页作品1");
+  await waitFor(() => expect(triggerSecondPage).toBeTypeOf("function"));
   act(() => triggerSecondPage());
   await waitFor(() =>
     expect(listWorks.mock.calls.some(([p]) => p?.offset === 40)).toBe(true),

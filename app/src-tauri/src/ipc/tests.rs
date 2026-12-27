@@ -3479,6 +3479,60 @@ fn copied_roots_manifest_boots_an_empty_library() {
 }
 
 #[test]
+fn startup_rejects_hardlinked_databases_before_v21_upgrade() {
+    use benzi_core::db::migrate::{apply_library, library_migrations};
+
+    for name in ["library.db", "thumbs.db"] {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = tmp.path().join("data");
+            let root = tmp.path().join("synthetic-root");
+            fs::create_dir(&data).unwrap();
+            fs::create_dir(&root).unwrap();
+            let library = data.join("library.db");
+            let mut conn = rusqlite::Connection::open(&library).unwrap();
+            apply_library(&mut conn, &data, &library_migrations()[..21]).unwrap();
+            drop(conn);
+            let before = fs::read(&library).unwrap();
+            let file = format!("{name}{suffix}");
+            let target = data.join(&file);
+            if target != library {
+                fs::write(&target, b"synthetic").unwrap();
+            }
+            let protected = root.join("protected");
+            fs::hard_link(&target, &protected).unwrap();
+            let bytes = fs::read(&protected).unwrap();
+            let entries = fs::read_dir(&data).unwrap().count();
+            let mut config = app_config(&data);
+            config.library = Some(root.clone());
+            config.library_readable = true;
+            let state = AppState::open_for_window(
+                config,
+                |_| {},
+                Arc::new(benzi_core::volumes::PlatformVolumeProbe),
+                std::time::Instant::now(),
+                |_| {},
+                |_, _| {},
+            );
+            let code = state.service().err().map(|e| e.code);
+            drop(state);
+            let actual = fs::read(&protected).unwrap();
+            assert!(
+                bytes == actual,
+                "{file} 硬链接内容已改写，原长度 {}，现长度 {}，启动错误 {code:?}",
+                bytes.len(),
+                actual.len()
+            );
+            assert_eq!(code, Some(ErrorCode::PathNotAllowed), "{file}");
+            assert!(before == fs::read(&library).unwrap());
+            assert!(bytes == fs::read(target).unwrap());
+            assert_eq!(fs::read_dir(&data).unwrap().count(), entries);
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        }
+    }
+}
+
+#[test]
 fn startup_preflight_failure_reaches_app_info_with_log_step() {
     let data = tempfile::tempdir().unwrap();
     fs::create_dir(data.path().join("library.db")).unwrap();

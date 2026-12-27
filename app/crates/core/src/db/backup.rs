@@ -102,7 +102,9 @@ fn validate(stage: &Path, kind: Kind, version: i32) -> Result<(), DbError> {
     drop(conn);
     // 直接走迁移，避免缩略图库打开失败时自动重建而掩盖损坏。
     let connection = Database::prepare(stage, kind)?;
+    super::check_connection_files(&connection)?;
     connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    super::allow_close_checkpoint(&connection)?;
     connection.close().map_err(|(_, e)| DbError::from(e))?;
     Ok(())
 }

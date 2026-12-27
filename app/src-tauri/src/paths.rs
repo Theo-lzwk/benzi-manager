@@ -1,7 +1,6 @@
 use crate::error::{database, error, io as io_error, platform, with_cause};
 use benzi_core::{
-    db::repo::roots,
-    db::LibraryDb,
+    db::{check_database_files, repo::roots, LibraryDb},
     error::{DbError, ErrorCode},
     volumes::VolumeProbe,
 };
@@ -148,6 +147,7 @@ impl std::ops::Deref for ReadOnlyDb {
 }
 
 pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
+    check_database_files(path)?;
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(DbError::InvalidArgument("主库文件须为普通文件"));
     }
@@ -191,6 +191,10 @@ pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
     let connection = Connection::open_with_flags_and_vfs(uri, flags, "win32-longpath")?;
     #[cfg(not(windows))]
     let connection = Connection::open_with_flags(uri, flags)?;
+    connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
     Ok(ReadOnlyDb {
         connection,
         #[cfg(windows)]
@@ -247,6 +251,18 @@ pub(crate) enum DataPreflight {
     },
 }
 
+pub(crate) fn check_databases(data: &Path) -> Result<(), IpcError> {
+    for name in ["library.db", "thumbs.db"] {
+        check_database_files(&data.join(name)).map_err(|e| match e {
+            DbError::InvalidArgument(reason) => {
+                error(ErrorCode::PathNotAllowed).with_detail(reason)
+            }
+            other => database(other),
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn check_data_dir(
     data: &Path,
     configured_library: Option<&Path>,
@@ -268,12 +284,7 @@ pub(crate) fn check_data_dir(
     if !within(&webview, data) || webview == data {
         return Err(error(ErrorCode::PathNotAllowed));
     }
-    // 即使主库文件不存在，SQLite 仍可能打开或修改这些文件。
-    for name in ["library.db", "thumbs.db"] {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            check_file_destination(&data.join(format!("{name}{suffix}")))?;
-        }
-    }
+    check_databases(data)?;
     let db = data.join("library.db");
     let manifest = data.join(ROOTS_FILE);
     check_file_destination(&manifest)?;

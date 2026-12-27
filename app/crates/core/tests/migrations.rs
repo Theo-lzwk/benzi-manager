@@ -539,6 +539,48 @@ fn v2(sql: &'static str) -> Vec<Migration<'static>> {
 }
 
 #[test]
+fn rejected_migration_preserves_open_wal_on_caller_close() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("library.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    apply_library(&mut db, tmp.path(), &library_migrations()[..21]).unwrap();
+    let protected = tmp.path().join("protected");
+    fs::hard_link(&path, &protected).unwrap();
+    let before = fs::read(&protected).unwrap();
+    let error = apply_library(&mut db, tmp.path(), library_migrations()).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    drop(db);
+    assert!(before == fs::read(&protected).unwrap());
+    assert!(tmp.path().join("library.db-wal").is_file());
+    fs::remove_file(protected).unwrap();
+    let reopened = Connection::open(&path).unwrap();
+    assert_eq!(integer_pragma(&reopened, "user_version"), 21);
+}
+
+#[test]
+fn direct_migration_rejects_hardlinked_v21_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("synthetic-root");
+    fs::create_dir(&root).unwrap();
+    let path = tmp.path().join("library.db");
+    let mut db = Connection::open(&path).unwrap();
+    apply_library(&mut db, tmp.path(), &library_migrations()[..21]).unwrap();
+    drop(db);
+    let protected = root.join("protected");
+    fs::hard_link(&path, &protected).unwrap();
+    let before = fs::read(&protected).unwrap();
+    assert!(LibraryDb::open(tmp.path()).is_err());
+    let mut db = Connection::open(&path).unwrap();
+    assert!(apply_library(&mut db, tmp.path(), library_migrations()).is_err());
+    assert_eq!(integer_pragma(&db, "user_version"), 21);
+    drop(db);
+    assert!(before == fs::read(&protected).unwrap());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[test]
 fn search_migration_backs_up_and_backfills_without_changing_identity() {
     let dir = tempdir().unwrap();
     let v1 = open_v1(dir.path());

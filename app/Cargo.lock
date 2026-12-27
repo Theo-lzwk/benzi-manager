@@ -330,6 +330,7 @@ dependencies = [
  "twox-hash",
  "unicode-normalization",
  "webp",
+ "winapi-util",
  "zip 2.4.2",
 ]
 

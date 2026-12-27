@@ -430,7 +430,7 @@ fn prepare(
     ))
 }
 
-/// 替换失败的两种结果：已经回退到原样，或者回退也失败、数据目录不再可信。
+/// 替换失败的两种结果：已经回退到原样，或者文件检查或回退失败、数据目录不再可信。
 enum ReplaceError {
     RolledBack(IpcError),
     Broken(IpcError),
@@ -448,6 +448,10 @@ pub(crate) enum Restore {
 
 /// 首先移走旧库和所有 WAL 伴随文件。所有改名都在同一个卷内，失败逆序回退。
 fn replace(data: &Path, stage: &Path) -> std::result::Result<(), ReplaceError> {
+    // 解包、迁移可能耗时，首次移走旧文件前复核两端。身份不明时保留待恢复包并停写。
+    paths::check_databases(data)
+        .and_then(|()| paths::check_databases(stage))
+        .map_err(ReplaceError::Broken)?;
     let original = TempDir::new_in(data).map_err(|e| ReplaceError::RolledBack(io(e)))?;
     let mut moves = Vec::new();
     let mut move_one = |from: PathBuf, to: PathBuf| -> Result<()> {
@@ -501,6 +505,9 @@ pub(crate) fn apply_pending(data: &Path, probe: &dyn VolumeProbe) -> Restore {
         Ok(false) => return Restore::Nothing,
         Ok(true) => {}
         Err(e) => return Restore::Fatal(e),
+    }
+    if let Err(e) = paths::check_databases(data) {
+        return Restore::Fatal(e);
     }
     let failure = match prepare(&marker, data, probe) {
         Err(e) => e,
@@ -569,6 +576,45 @@ mod tests {
                 .file_name()
                 .to_string_lossy()
                 .ends_with("-before-restore.bzbak")));
+    }
+
+    #[test]
+    fn pending_restore_refuses_hardlinks_before_moving_any_files() {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("source");
+        {
+            let state = open(&source);
+            let s = state.service().unwrap();
+            let mut config = s.backup_settings().unwrap();
+            config.thumbnails = true;
+            s.backup_configure(config).unwrap();
+            queue_restore(&s);
+        }
+        let pending = fs::read(source.join(PENDING)).unwrap();
+        for name in ["library.db", "thumbs.db"] {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let dir = TempDir::new_in(tmp.path()).unwrap();
+                let data = dir.path().join("data");
+                let root = dir.path().join("synthetic-root");
+                fs::create_dir(&data).unwrap();
+                fs::create_dir(&root).unwrap();
+                fs::write(data.join(PENDING), &pending).unwrap();
+                let protected = root.join("protected");
+                fs::write(&protected, b"synthetic").unwrap();
+                let file = format!("{name}{suffix}");
+                fs::hard_link(&protected, data.join(&file)).unwrap();
+                let result = apply_pending(&data, &benzi_core::volumes::PlatformVolumeProbe);
+                assert!(
+                    matches!(result, Restore::Fatal(e) if e.code == benzi_ipc::ErrorCode::PathNotAllowed),
+                    "{file}"
+                );
+                assert!(pending == fs::read(data.join(PENDING)).unwrap());
+                assert_eq!(fs::read(&protected).unwrap(), b"synthetic");
+                assert_eq!(fs::read(data.join(&file)).unwrap(), b"synthetic");
+                assert_eq!(fs::read_dir(&data).unwrap().count(), 2);
+                assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            }
+        }
     }
 
     #[test]

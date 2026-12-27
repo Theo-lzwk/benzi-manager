@@ -260,6 +260,145 @@ const REV1: &str = "0123456789abcdef";
 const REV2: &str = "fedcba9876543210";
 
 #[test]
+fn direct_open_rejects_hardlinks_before_creation_or_quarantine() {
+    for name in ["library.db", "thumbs.db"] {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let tmp = tempdir().unwrap();
+            let data = tmp.path().join("data");
+            let root = tmp.path().join("synthetic-root");
+            fs::create_dir(&data).unwrap();
+            fs::create_dir(&root).unwrap();
+            let protected = root.join("protected");
+            fs::write(&protected, b"synthetic").unwrap();
+            let file = format!("{name}{suffix}");
+            let path = data.join(&file);
+            fs::hard_link(&protected, &path).unwrap();
+            // 主库缺失时也要拒绝伴随文件。损坏的缓存库则不能进入隔离重建。
+            let corrupt_cache = name == "thumbs.db" && !suffix.is_empty();
+            if corrupt_cache {
+                fs::write(data.join(name), b"corrupt").unwrap();
+            }
+            let error = if name == "library.db" {
+                LibraryDb::open(&data).err()
+            } else {
+                ThumbsDb::open(&data).err()
+            };
+            assert_eq!(error.unwrap().code(), ErrorCode::InvalidArgument, "{file}");
+            assert_eq!(fs::read(&protected).unwrap(), b"synthetic");
+            assert_eq!(fs::read(&path).unwrap(), b"synthetic");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            if corrupt_cache {
+                assert_eq!(fs::read(data.join(name)).unwrap(), b"corrupt");
+            }
+            assert_eq!(
+                fs::read_dir(&data).unwrap().count(),
+                1 + usize::from(corrupt_cache)
+            );
+        }
+    }
+}
+
+#[test]
+fn closing_with_hardlinks_preserves_wal_and_protected_files() {
+    fn exercise<D>(
+        name: &str,
+        open: impl Fn(&std::path::Path) -> D,
+        write: impl Fn(&D) -> Result<(), DbError>,
+        read: impl Fn(&D) -> Result<i64, DbError>,
+    ) {
+        for suffix in ["", "-shm", "-wal", "-journal"] {
+            for (try_write, try_read) in [(false, false), (true, false), (true, true)] {
+                let tmp = tempdir().unwrap();
+                let data = tmp.path().join("data");
+                let root = tmp.path().join("synthetic-root");
+                fs::create_dir(&root).unwrap();
+                let db = open(&data);
+                write(&db).unwrap();
+                let path = data.join(format!("{name}{suffix}"));
+                if suffix == "-journal" {
+                    fs::write(&path, b"synthetic").unwrap();
+                }
+                let protected = root.join("protected");
+                fs::hard_link(&path, &protected).unwrap();
+                let before = fs::read(&protected).unwrap();
+                let assert_unchanged = |step: &str| {
+                    let after = fs::read(&protected).unwrap();
+                    assert!(
+                        before == after,
+                        "{name}{suffix} {step} 内容改变，长度 {} → {}",
+                        before.len(),
+                        after.len()
+                    );
+                    assert!(before == fs::read(&path).unwrap());
+                    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+                };
+                if try_write {
+                    assert_eq!(write(&db).unwrap_err().code(), ErrorCode::InvalidArgument);
+                    assert_unchanged("拒绝写入后");
+                }
+                if try_read {
+                    let result = read(&db);
+                    assert_unchanged("读取后");
+                    assert_eq!(result.unwrap_err().code(), ErrorCode::InvalidArgument);
+                }
+                drop(db);
+                assert_unchanged("关闭后");
+                assert!(data.join(format!("{name}-wal")).exists());
+                assert!(data.join(format!("{name}-shm")).exists());
+                // 模拟用户解除合成链接。仅删除受保护侧的测试别名，数据侧保留待恢复 WAL。
+                fs::remove_file(protected).unwrap();
+                if suffix == "-journal" {
+                    fs::remove_file(path).unwrap();
+                }
+                let reopened = open(&data);
+                assert_eq!(read(&reopened).unwrap(), 1);
+                write(&reopened).unwrap();
+                drop(reopened);
+                assert!(!data.join(format!("{name}-wal")).exists());
+                assert!(!data.join(format!("{name}-shm")).exists());
+                assert_eq!(read(&open(&data)).unwrap(), 2);
+            }
+        }
+    }
+
+    fn insert(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS z(n); INSERT INTO z VALUES(1)")?;
+        Ok(())
+    }
+    fn count(c: &Connection) -> Result<i64, DbError> {
+        Ok(c.query_row("SELECT count(*) FROM z", [], |r| r.get(0))?)
+    }
+    exercise(
+        "library.db",
+        |p| LibraryDb::open(p).unwrap(),
+        |db| db.write(insert),
+        |db| db.read(count),
+    );
+    exercise(
+        "thumbs.db",
+        |p| ThumbsDb::open(p).unwrap(),
+        |db| db.write(insert),
+        |db| db.read(count),
+    );
+}
+
+#[test]
+fn writer_rechecks_links_after_open() {
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let db = LibraryDb::open(&data).unwrap();
+    let protected = tmp.path().join("protected");
+    let journal = data.join("library.db-journal");
+    fs::write(&protected, b"synthetic").unwrap();
+    fs::hard_link(&protected, &journal).unwrap();
+    let error = db.write::<()>(|_| panic!("不应启动写事务")).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(fs::read(&protected).unwrap(), b"synthetic");
+    fs::remove_file(journal).unwrap();
+    db.write(|_| Ok(())).unwrap();
+}
+
+#[test]
 fn library_rejects_directories_at_database_paths_before_opening() {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let dir = tempdir().unwrap();
