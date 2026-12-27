@@ -853,7 +853,13 @@ test("评分写入失败时乐观值回滚，并恢复文件夹来源", async ()
 });
 
 test("扫描与任务事件更新顶栏，扫描结束后清除扫描状态", async () => {
-  mockIPC(createLibraryMock(10, lifetime.signal), { shouldMockEvents: true });
+  const mock = createLibraryMock(10, lifetime.signal);
+  // 扫描状态由下方事件驱动，避免封面墙异步提交视口时插入模拟的空闲摘要。
+  mockIPC(
+    (name, payload) =>
+      name === "covers_set_viewport" ? null : mock(name, payload),
+    { shouldMockEvents: true },
+  );
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByRole("listbox", { name: "封面墙" });

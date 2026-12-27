@@ -422,6 +422,10 @@ fn allows_app_info_when_migration_history_is_invalid() {
 }
 
 fn uncheckpointed_db() -> (tempfile::TempDir, PathBuf) {
+    uncheckpointed_db_with("")
+}
+
+fn uncheckpointed_db_with(extra: &str) -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let original = temp.path().join("original");
     drop(LibraryDb::open(&original).unwrap());
@@ -433,6 +437,7 @@ fn uncheckpointed_db() -> (tempfile::TempDir, PathBuf) {
          INSERT INTO synthetic_wal_marker VALUES (42);",
         )
         .unwrap();
+    writer.execute_batch(extra).unwrap();
     let data = temp.path().join("data");
     fs::create_dir(&data).unwrap();
     for name in ["library.db", "library.db-wal"] {
@@ -451,6 +456,250 @@ fn file_metadata(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
             (file.path(), (meta.len(), meta.modified().unwrap()))
         })
         .collect()
+}
+
+#[test]
+#[cfg(windows)]
+fn startup_stale_manifest_cannot_hide_persisted_root() {
+    assert_stale_manifest_rejected(false, false);
+}
+
+#[test]
+#[cfg(windows)]
+fn startup_stale_manifest_cannot_hide_committed_wal_root() {
+    if std::env::var_os("BENZI_TEST_WAL_TEMP_CHILD").is_some() {
+        // 父进程已把 TEMP 定向到只有 WAL 登记的根下。在探测卷时捕捉创建后又清理的临时文件。
+        struct Probe;
+        impl VolumeProbe for Probe {
+            fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
+                assert_eq!(fs::read_dir(std::env::temp_dir()).unwrap().count(), 0);
+                benzi_core::volumes::PlatformVolumeProbe.mounted_volumes()
+            }
+
+            fn volume_of(&self, path: &Path) -> Result<VolumeInfo, PlatformError> {
+                benzi_core::volumes::PlatformVolumeProbe.volume_of(path)
+            }
+        }
+        let data = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let temp = std::env::temp_dir();
+        let temp = temp.canonicalize().unwrap();
+        let root = temp.parent().unwrap();
+        let before = fs::metadata(&temp).unwrap().modified().unwrap();
+        let result = crate::paths::check_data_dir(&data, None, &Probe);
+        if crate::paths::within(&data, root) {
+            assert_eq!(result.unwrap_err().code, ErrorCode::PathNotAllowed);
+        } else {
+            assert!(
+                matches!(result.unwrap(), crate::paths::DataPreflight::Verified(ref entries)
+                if entries.len() == 1 && entries[0].path == root)
+            );
+        }
+        assert_eq!(fs::metadata(&temp).unwrap().modified().unwrap(), before);
+        return;
+    }
+    assert_stale_manifest_rejected(true, false);
+}
+
+#[test]
+#[cfg(windows)]
+fn startup_stale_manifest_cannot_hide_wal_root_with_shm() {
+    assert_stale_manifest_rejected(true, true);
+}
+
+#[cfg(windows)]
+fn assert_stale_manifest_rejected(wal: bool, shm: bool) {
+    use benzi_core::db::migrate::{apply_library, library_migrations};
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let root = tmp.path().join("synthetic-root");
+    let data = root.join("data");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let (mount, relative) = benzi_platform::split_volume_path(&root).unwrap();
+    let volume = benzi_platform::volume_of(&mount).unwrap();
+    let mut conn = rusqlite::Connection::open(source.join("library.db")).unwrap();
+    apply_library(&mut conn, &source, &library_migrations()[..21]).unwrap();
+    if wal {
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO volumes(id,serial,last_mount,last_seen_at) VALUES(1,?1,?2,0)",
+        rusqlite::params![volume.serial, mount.to_string_lossy()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES(1,1,?1,'合成根',0)",
+        [relative],
+    )
+    .unwrap();
+    fs::copy(source.join("library.db"), data.join("library.db")).unwrap();
+    if wal {
+        fs::copy(source.join("library.db-wal"), data.join("library.db-wal")).unwrap();
+        if shm {
+            fs::copy(source.join("library.db-shm"), data.join("library.db-shm")).unwrap();
+        }
+    }
+    drop(conn);
+    crate::paths::write_roots_file(&data, &[]).unwrap();
+    let before = file_metadata(&data);
+    let files: Vec<_> = before.keys().map(|p| (p, fs::read(p).unwrap())).collect();
+    let ready = std::cell::Cell::new(false);
+    let state = AppState::open_for_window(
+        app_config(&data),
+        |_| {},
+        Arc::new(benzi_core::volumes::PlatformVolumeProbe),
+        std::time::Instant::now(),
+        |_| ready.set(true),
+        |_, _| {},
+    );
+    let code = state.service().err().map(|e| e.code);
+    let has_webview = state.webview_data_dir().is_some();
+    drop(state);
+    assert!(
+        !ready.get(),
+        "预检未阻断，启动错误 {code:?}，数据目录项目数 {} → {}",
+        before.len(),
+        fs::read_dir(&data).unwrap().count()
+    );
+    assert!(!has_webview);
+    assert_eq!(code, Some(ErrorCode::PathNotAllowed));
+    assert_eq!(file_metadata(&data), before);
+    for (path, bytes) in files {
+        assert!(fs::read(path).unwrap() == bytes);
+    }
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+    // 同一份旧库改放到根目录外，允许读取遗漏的登记、合并 WAL、迁移并修复清单。
+    let safe = tmp.path().join("safe-data");
+    fs::create_dir(&safe).unwrap();
+    for path in before.keys() {
+        fs::copy(path, safe.join(path.file_name().unwrap())).unwrap();
+    }
+    if wal && !shm {
+        let temp = root.join("temp");
+        fs::create_dir(&temp).unwrap();
+        for location in [&data, &safe] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ipc::tests::startup_stale_manifest_cannot_hide_committed_wal_root",
+                    "--nocapture",
+                ])
+                .current_dir(location)
+                .env("BENZI_TEST_WAL_TEMP_CHILD", "1")
+                .env("TEMP", &temp)
+                .env("TMP", &temp)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+        }
+    }
+
+    for _ in 0..2 {
+        let state = AppState::open(app_config(&safe), |_| {}).unwrap();
+        assert!(state.service().is_ok());
+        assert_eq!(state.schema_version, 22);
+        let repaired: Vec<crate::paths::RegisteredRoot> =
+            serde_json::from_slice(&fs::read(safe.join("roots.json")).unwrap()).unwrap();
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(repaired[0].path, root.canonicalize().unwrap());
+        assert_eq!(repaired[0].volume_serial, volume.serial);
+    }
+    assert_eq!(file_metadata(&data), before);
+}
+
+#[test]
+#[cfg(windows)]
+fn wal_preflight_rejects_an_active_writer_and_releases_its_handles() {
+    let (_tmp, data) = uncheckpointed_db();
+    crate::paths::write_roots_file(&data, &[]).unwrap();
+    let data = data.canonicalize().unwrap();
+    let probe = benzi_core::volumes::PlatformVolumeProbe;
+    let before = file_metadata(&data);
+    for name in ["library.db", "library.db-wal"] {
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .open(data.join(name))
+            .unwrap();
+        assert!(
+            matches!(crate::paths::check_data_dir(&data,None,&probe).unwrap(),
+            crate::paths::DataPreflight::DatabaseFault {error,..} if error.code == ErrorCode::Busy)
+        );
+        drop(held);
+        assert!(matches!(
+            crate::paths::check_data_dir(&data, None, &probe).unwrap(),
+            crate::paths::DataPreflight::Verified(_)
+        ));
+        let path = data.join(name);
+        let protected = data.join("renamed");
+        fs::rename(&path, &protected).unwrap();
+        fs::rename(&protected, &path).unwrap();
+    }
+    assert_eq!(file_metadata(&data), before);
+}
+
+#[test]
+#[cfg(windows)]
+fn wal_preflight_supports_read_only_long_paths_and_offline_manifest() {
+    let (tmp, original) = uncheckpointed_db_with(
+        r"INSERT INTO volumes(id,serial,last_mount,last_seen_at) VALUES(1,42,'Z:\',0);
+        INSERT INTO roots(id,volume_id,rel_path,display_name,added_at)
+        VALUES(1,1,'synthetic-offline','离线根',0);",
+    );
+    let data = (0..6).fold(tmp.path().to_path_buf(), |p, _| {
+        p.join("合成資料庫".repeat(10))
+    });
+    fs::create_dir_all(&data).unwrap();
+    let data = data.canonicalize().unwrap();
+    for name in ["library.db", "library.db-wal"] {
+        fs::copy(original.join(name), data.join(name)).unwrap();
+    }
+    crate::paths::write_roots_file(
+        &data,
+        &[crate::paths::RegisteredRoot {
+            path: PathBuf::from(r"Z:\synthetic-offline"),
+            volume_serial: 42,
+            rel_path: "synthetic-offline".into(),
+        }],
+    )
+    .unwrap();
+    let mut permissions = Vec::new();
+    for path in file_metadata(&data).into_keys() {
+        let old = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = old.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        permissions.push((path, old));
+    }
+    let before = file_metadata(&data);
+    let bytes: Vec<_> = before.keys().map(|p| (p, fs::read(p).unwrap())).collect();
+    let result =
+        crate::paths::check_data_dir(&data, None, &benzi_core::volumes::PlatformVolumeProbe);
+    for (path, old) in permissions {
+        fs::set_permissions(path, old).unwrap();
+    }
+    assert!(
+        matches!(result, Ok(crate::paths::DataPreflight::Verified(ref roots)) if roots.len() == 1 && roots[0].volume_serial == 42),
+        "{result:?}"
+    );
+    assert_eq!(file_metadata(&data), before);
+    for (path, snapshot) in bytes {
+        assert!(fs::read(path).unwrap() == snapshot);
+    }
+    let manifest = fs::read(data.join("roots.json")).unwrap();
+    for _ in 0..2 {
+        let state = AppState::open(app_config(&data), |_| {}).unwrap();
+        assert!(state.service().is_ok());
+        assert_eq!(fs::read(data.join("roots.json")).unwrap(), manifest);
+    }
 }
 
 #[test]

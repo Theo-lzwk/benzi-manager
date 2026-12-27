@@ -2162,7 +2162,7 @@ it("移动预解码窗口保留前两页和后五页，跳过广告并回收离�
       .sort();
   const urls = (pages: number[]) =>
     pages.map((p) => api.comicPageUrl(3, p, comic.rev, "medium")).sort();
-  expect(active()).toEqual(urls([1, 2, 3, 4, 6, 7, 8, 9]));
+  await waitFor(() => expect(active()).toEqual(urls([1, 2, 3, 4, 6, 7, 8, 9])));
   const hit = created.find((img) => img.getAttribute("src") === urls([4])[0])!;
   volume("down");
   expect(container.querySelector(".decoded img")).toBe(hit);

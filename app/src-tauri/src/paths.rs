@@ -14,6 +14,7 @@ use std::{
 };
 
 const ROOTS_FILE: &str = "roots.json";
+mod preflight;
 
 // 规范化已有前缀，保留尚待创建的每段目录。
 pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
@@ -167,6 +168,27 @@ pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
             "主库有未合并的 WAL，且缺少只读检查所需的共享内存文件",
         ));
     }
+    let mode = if has_shm {
+        ReadMode::ExistingShm
+    } else {
+        ReadMode::Immutable
+    };
+    let connection = read_only_connection(&path, mode)?;
+    Ok(ReadOnlyDb {
+        connection,
+        #[cfg(windows)]
+        _shm: shm,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReadMode {
+    Immutable,
+    ExistingShm,
+    PrivateWal,
+}
+
+fn read_only_connection(path: &Path, mode: ReadMode) -> Result<Connection, DbError> {
     let path = path
         .to_str()
         .ok_or(DbError::InvalidArgument("主库路径须为有效的 Unicode"))?;
@@ -183,23 +205,38 @@ pub(crate) fn read_existing_db(path: &Path) -> Result<ReadOnlyDb, DbError> {
         }
     }
     uri.push_str("?mode=ro&readonly_shm=1");
-    if !has_shm {
+    if mode == ReadMode::Immutable {
         uri.push_str("&immutable=1");
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-    #[cfg(windows)]
-    let connection = Connection::open_with_flags_and_vfs(uri, flags, "win32-longpath")?;
-    #[cfg(not(windows))]
-    let connection = Connection::open_with_flags(uri, flags)?;
+    let connection = if mode == ReadMode::PrivateWal {
+        // 上层已持有两个原件的只读共享句柄。关闭 SQLite 文件锁，避免只读连接请求写锁。
+        #[cfg(windows)]
+        let vfs = "win32-longpath-none";
+        #[cfg(not(windows))]
+        let vfs = "unix-none";
+        Connection::open_with_flags_and_vfs(uri, flags, vfs)?
+    } else {
+        #[cfg(windows)]
+        let conn = Connection::open_with_flags_and_vfs(uri, flags, "win32-longpath")?;
+        #[cfg(not(windows))]
+        let conn = Connection::open_with_flags(uri, flags)?;
+        conn
+    };
     connection.set_db_config(
         rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
         true,
     )?;
-    Ok(ReadOnlyDb {
-        connection,
-        #[cfg(windows)]
-        _shm: shm,
-    })
+    if mode == ReadMode::PrivateWal {
+        // 首次读库前设置 EXCLUSIVE，使 SQLite 在内存构建独立 WAL 索引，不接触原 SHM。
+        let mode: String =
+            connection.query_row("PRAGMA locking_mode=EXCLUSIVE", [], |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("exclusive") {
+            return Err(recovery_needed("无法启用只读 WAL 内存索引"));
+        }
+        connection.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")?;
+    }
+    Ok(connection)
 }
 
 fn sibling(db: &Path, suffix: &str) -> PathBuf {
@@ -285,9 +322,9 @@ pub(crate) fn check_data_dir(
         return Err(error(ErrorCode::PathNotAllowed));
     }
     check_databases(data)?;
-    let db = data.join("library.db");
     let manifest = data.join(ROOTS_FILE);
     check_file_destination(&manifest)?;
+    let mut registered = None;
     match fs::read(&manifest) {
         Ok(bytes) => {
             let manifest = match serde_json::from_slice(&bytes) {
@@ -301,47 +338,23 @@ pub(crate) fn check_data_dir(
             match manifest {
                 RootPaths::Registered(roots) => {
                     check_registered_roots(data, &roots, probe)?;
-                    // 清单用于写入前的路径防护。新库没有可继承的根目录登记。
-                    let roots = if db.is_file() { roots } else { Vec::new() };
-                    return Ok(DataPreflight::Verified(roots));
+                    registered = Some(roots);
                 }
                 RootPaths::Legacy(paths) => {
-                    for path in paths {
-                        check_root(data, &path, Some(&path))?;
+                    for path in &paths {
+                        check_root(data, path, Some(path))?;
                     }
-                    // 旧清单没有卷身份，仍需从只读主库检查当前挂载点。
                 }
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Ok(database_fault(0, io_error(e))),
     }
-    match fs::symlink_metadata(&db) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(DataPreflight::Verified(Vec::new()));
-        }
-        Err(e) => return Ok(database_fault(0, io_error(e))),
-        Ok(_) => {}
+    // 清单即使语法正确也可能漏项，须与主库和已提交的 WAL 核对。
+    match preflight::inspect(data, registered.as_deref(), probe) {
+        Err(e) if e.code != benzi_ipc::ErrorCode::PathNotAllowed => Ok(database_fault(0, e)),
+        result => result,
     }
-    let conn = match read_existing_db(&db) {
-        Ok(conn) => conn,
-        Err(DbError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-            return Ok(database_fault(0, with_cause(ErrorCode::Busy, &e)));
-        }
-        Err(e) => return Ok(database_fault(0, database(e))),
-    };
-    let version = match schema_version(&conn) {
-        Ok(version) => version,
-        Err(e) => return Ok(database_fault(0, database(e))),
-    };
-    let paths = match registered_roots(&conn, probe, &[]) {
-        Ok(paths) => paths,
-        Err(e) => return Ok(database_fault(version, e)),
-    };
-    for root in &paths {
-        check_root(data, &root.path, None)?;
-    }
-    Ok(DataPreflight::Verified(paths))
 }
 
 fn database_fault(schema_version: u32, error: IpcError) -> DataPreflight {
@@ -403,10 +416,10 @@ pub(crate) fn check_registered_roots(
     let mounted = probe.mounted_volumes().map_err(platform)?;
     for root in roots {
         check_root(data, &root.path, Some(&root.path))?;
-        if let Some(volume) = mounted
+        for volume in mounted
             .volumes
             .iter()
-            .find(|v| v.serial == root.volume_serial)
+            .filter(|v| v.serial == root.volume_serial)
         {
             let current = benzi_platform::volume_path(&volume.mount, &root.rel_path)
                 .map_err(|e| manifest_root_error(platform(e), &root.path))?;
