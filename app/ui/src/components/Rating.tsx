@@ -10,7 +10,6 @@ export function heartScore(event: MouseEvent<HTMLElement>, index: number) {
 
 export function Heart({
   fill,
-  preview,
   hovered,
   bounce,
 }: {
@@ -35,12 +34,12 @@ export function Heart({
           <rect width={fill * 24} height="24" />
         </clipPath>
       </defs>
-      <path d={materialIconPaths.heart} fill="currentColor" opacity=".68" />
+      {fill < 1 && <path d={materialIconPaths.heart} fill="currentColor" />}
       {fill > 0 && (
         <path
           d={materialIconPaths.heartFilled}
-          fill="var(--heart)"
-          opacity={preview ? 0.6 : undefined}
+          color="var(--heart)"
+          fill="currentColor"
           clipPath={"url(#" + mask + ")"}
         />
       )}
@@ -53,17 +52,23 @@ export function Rating({
   fromFolder,
   disabled,
   hideReset,
+  dragPreview,
   onChange,
 }: {
   value: number | null;
   fromFolder?: boolean;
   disabled?: boolean;
   hideReset?: boolean;
+  dragPreview?: number | null;
   onChange: (value: number | null) => void;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const [bounce, setBounce] = useState<{ index: number; sequence: number }>();
-  const preview = disabled ? null : hover;
+  const preview = disabled
+    ? null
+    : dragPreview === undefined
+      ? hover
+      : dragPreview;
   const shown = preview ?? value;
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -98,6 +103,11 @@ export function Rating({
     if (value !== next) onChange(next);
   }
 
+  function previewHalf(event: MouseEvent<HTMLButtonElement>, index: number) {
+    if (!disabled && dragPreview === undefined)
+      setHover(heartScore(event, index));
+  }
+
   function clickHalf(event: MouseEvent<HTMLButtonElement>, index: number) {
     const next = event.detail ? heartScore(event, index) : (index + 1) * 2;
     setHover(null);
@@ -124,11 +134,8 @@ export function Rating({
             aria-disabled={disabled}
             title={`左半 ${index * 2 + 1} 分，右半 ${index * 2 + 2} 分`}
             aria-label={index + 1 + " 颗心"}
-            onMouseMove={
-              disabled
-                ? undefined
-                : (event) => setHover(heartScore(event, index))
-            }
+            onMouseEnter={(event) => previewHalf(event, index)}
+            onMouseMove={(event) => previewHalf(event, index)}
             onMouseLeave={() => setHover(null)}
             onClick={(event) => {
               if (!disabled) clickHalf(event, index);
@@ -137,7 +144,6 @@ export function Rating({
             <Heart
               key={bounce?.index === index ? bounce.sequence : 0}
               fill={Math.max(0, Math.min(1, (shown ?? 0) / 2 - index))}
-              preview={preview !== null}
               hovered={preview !== null && Math.ceil(preview / 2) === index + 1}
               bounce={!disabled && bounce?.index === index}
             />

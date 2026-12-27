@@ -35,6 +35,7 @@ import {
   useGridZoom,
 } from "../components/CardScale";
 import { MoreMenu } from "../components/ToolbarPopover";
+import { SortMenu, type SortOption } from "../components/SortMenu";
 import { VirtualList, LIST_ROW_HEIGHT } from "../components/VirtualList";
 import { Cover } from "../components/Cover";
 import { Modal } from "../components/Feedback";
@@ -55,6 +56,22 @@ import {
   type WorkListProps as Props,
 } from "../components/WorkTile";
 import "../features/series/series.css";
+
+type SeriesSortKey = "count" | "name";
+type MemberSortKey = "ordinal" | "title" | "rating" | "added" | "page_count";
+
+const SERIES_SORT_OPTIONS: readonly SortOption<SeriesSortKey>[] = [
+  { value: "count", label: "作品数量" },
+  { value: "name", label: "名称" },
+];
+
+const MEMBER_SORT_OPTIONS: readonly SortOption<MemberSortKey>[] = [
+  { value: "ordinal", label: "系列顺序" },
+  { value: "title", label: "标题" },
+  { value: "rating", label: "评分" },
+  { value: "added", label: "最近添加" },
+  { value: "page_count", label: "页数" },
+];
 
 export function SeriesPage(
   props: Props & {
@@ -242,17 +259,12 @@ export function SeriesPage(
                 check([]);
               }}
             />
-            <div className="browse-sort">
-              <Icon name="sort" />
-              <select
-                aria-label="系列排序"
-                value={sort}
-                onChange={(e) => setSort(e.target.value)}
-              >
-                <option value="count">作品数量</option>
-                <option value="name">名称</option>
-              </select>
-            </div>
+            <SortMenu
+              label="系列排序"
+              value={sort === "name" ? "name" : "count"}
+              options={SERIES_SORT_OPTIONS}
+              onChange={(next) => setSort(next)}
+            />
             <ViewButtons list={list} change={setList} />
             {multi && <span>已选 {selectedRows.length}</span>}
             <MoreMenu
@@ -683,20 +695,12 @@ function Members({
             }}
           />
         )}
-        <div className="browse-sort">
-          <Icon name="sort" />
-          <select
-            aria-label="作品排序"
-            value={sort}
-            onChange={(e) => setSort(e.target.value as typeof sort)}
-          >
-            <option value="ordinal">系列顺序</option>
-            <option value="title">标题</option>
-            <option value="rating">评分</option>
-            <option value="added">最近添加</option>
-            <option value="page_count">页数</option>
-          </select>
-        </div>
+        <SortMenu
+          label="作品排序"
+          value={sort}
+          options={MEMBER_SORT_OPTIONS}
+          onChange={(next) => setSort(next)}
+        />
         {!picker && (
           <>
             <ViewButtons list={list} change={setList} />

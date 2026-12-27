@@ -70,10 +70,10 @@ test("侧栏显示初始建议数，并在建议变更和作品移除时重新�
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
   const pending = await nav.findByRole("button", { name: "待确认 4" });
   expect(pending.parentElement?.previousElementSibling).toBe(
-    nav.getByRole("button", { name: "标签" }),
+    nav.getByRole("button", { name: "Tag" }),
   );
   expect(pending.nextElementSibling).toBe(
-    nav.getByRole("button", { name: "标签设置" }),
+    nav.getByRole("button", { name: "Tag 设置" }),
   );
   total = 8;
   await act(() => emitMockEvent(EVENTS.suggestionsChanged, { total }));
@@ -194,7 +194,7 @@ test("筛选批量接受先确认条数，取消不提交，确认提交整个�
   const bulk = screen.getByRole("button", { name: "接受当前筛选下的全部" });
   fireEvent.click(bulk);
   let dialog = within(screen.getByRole("dialog"));
-  expect(dialog.getByText("将接受 2 条标签建议。继续吗？")).toBeTruthy();
+  expect(dialog.getByText("将接受 2 条 Tag 建议。继续吗？")).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "取消" }));
   expect(
     invoke.mock.calls.some(([name]) => name === "suggestions_accept_where"),
@@ -202,7 +202,7 @@ test("筛选批量接受先确认条数，取消不提交，确认提交整个�
   fireEvent.click(bulk);
   dialog = within(screen.getByRole("dialog"));
   fireEvent.click(dialog.getByRole("button", { name: "接受全部" }));
-  await screen.findByText("没有待确认的标签");
+  await screen.findByText("没有待确认的 Tag");
   expect(invoke).toHaveBeenCalledWith("suggestions_accept_where", {
     args: { namespace: "content", highOnly: false },
   });
@@ -222,7 +222,7 @@ test("滚动加载下一页，保留上一页的作品", async () => {
   await openSuggestions();
   await screen.findByRole("article", { name: title(2) });
   expect(screen.queryByRole("article", { name: title(1) })).toBeNull();
-  fireEvent.scroll(screen.getByRole("region", { name: "待确认的标签" }));
+  fireEvent.scroll(screen.getByRole("region", { name: "待确认的 Tag" }));
   await screen.findByRole("article", { name: title(1) });
   expect(invoke).toHaveBeenCalledWith("suggestions_list", {
     args: { namespace: null, highOnly: false, cursor: 2, limit: 50 },
@@ -233,7 +233,7 @@ test("滚动加载下一页，保留上一页的作品", async () => {
 test("没有待确认项时显示空状态", async () => {
   mount(0);
   await openSuggestions();
-  await screen.findByText("没有待确认的标签");
+  await screen.findByText("没有待确认的 Tag");
   expect(
     screen.getByRole<HTMLButtonElement>("button", {
       name: "接受当前筛选下的全部",
@@ -343,12 +343,21 @@ test("封面和标题能打开详情，接受后建议进入标签区并隐藏�
   const drawer = within(
     await screen.findByRole("region", { name: "作品详情" }),
   );
-  await drawer.findByRole("button", { name: "接受建议 测试署名" });
+  const accept = await drawer.findByRole("button", {
+    name: "接受建议 测试署名",
+  });
+  const pending = drawer
+    .getByRole("heading", { name: "待选" })
+    .closest(".tag-group");
+  expect(pending).toBe(accept.closest(".detail-tags")?.lastElementChild);
+  expect(pending?.contains(accept)).toBe(true);
+  expect(drawer.getAllByText(/测试署名/)).toHaveLength(1);
   expect(
-    drawer.queryByRole("button", { name: "筛选标签 测试署名" }),
+    drawer.queryByRole("button", { name: "筛选 Tag 测试署名" }),
   ).toBeNull();
   fireEvent.click(drawer.getByRole("button", { name: "接受建议 测试署名" }));
-  await drawer.findByRole("button", { name: "筛选标签 测试署名" });
+  await drawer.findByRole("button", { name: "筛选 Tag 测试署名" });
+  expect(drawer.queryByText("待选")).toBeNull();
   await waitFor(() =>
     expect(
       drawer.queryByRole("button", { name: "接受建议 测试署名" }),
@@ -374,8 +383,8 @@ test("设置页调用重新识别，后台状态随 jobs:summary 变化", async 
   const invoke = mount();
   fireEvent.click(screen.getByRole("button", { name: "设置" }));
   const rebuild = await screen.findByRole("button", {
-    name: "重新识别标签",
-    description: "按内置词典重新识别全部作品的标签建议，已拒绝的不会再出现",
+    name: "重新识别 Tag",
+    description: "按内置词典重新识别全部作品的 Tag 建议，已拒绝的不会再出现",
   });
   fireEvent.click(rebuild);
   expect(invoke).toHaveBeenCalledWith("suggestions_rebuild", {});

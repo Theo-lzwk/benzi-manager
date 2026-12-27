@@ -261,7 +261,7 @@ pub(super) fn login(
         "expiresAt": s.expires_at,
         "deviceName": s.device_name,
         "serverId": app.uuid,
-        "capabilities": ["comic", "integerRatings"],
+        "capabilities": app.capabilities(),
         "serverName": app.cfg.server_name
         })),
     )

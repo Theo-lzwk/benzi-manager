@@ -6,10 +6,10 @@ use crate::{
 };
 use benzi_core::{
     db::{
-        repo::{remote, VolumeId, WorkId},
+        repo::{jobs as repo_jobs, remote, roots, JobId, RootId, VolumeId, WorkId},
         LibraryDb, ThumbsDb,
     },
-    error::ErrorCode,
+    error::{DbError, ErrorCode},
     pages::{CatalogCache, EditionSource},
     thumbs::PageThumbCache,
 };
@@ -19,8 +19,9 @@ use benzi_ipc::{
 };
 use benzi_server::{
     network::{self, Kind},
-    Config, RemoteServerHandle, ServerBackend,
+    Config, LibraryRefreshState, LibraryRefreshStatus, RemoteServerHandle, ServerBackend,
 };
+use rusqlite::{params, OptionalExtension};
 use std::{
     path::PathBuf,
     sync::{
@@ -110,6 +111,228 @@ impl ServerBackend for TauriServerBackend {
     fn notify_favorites_changed(&self) {
         self.0.events.send(Event::Favorites)
     }
+    fn supports_library_refresh(&self) -> bool {
+        true
+    }
+    fn trigger_library_refresh(&self) -> Result<LibraryRefreshStatus, ErrorCode> {
+        if !self.1.load(Ordering::Acquire) {
+            return Err(ErrorCode::Cancelled);
+        }
+        let availability = collect_root_availability(&self.0)?;
+        if availability.online.is_empty() {
+            return Err(ErrorCode::LibraryOffline);
+        }
+        let online_roots = availability.online;
+        let roots_offline = availability.offline;
+        let active = self.1.clone();
+        let removing = self.0.removing_roots.clone();
+        let now = now_ms();
+        let outcome = self
+            .0
+            .db
+            .write(move |tx| {
+                if !active.load(Ordering::Acquire) {
+                    return Ok(Err(ErrorCode::Cancelled));
+                }
+                let mut job_ids = Vec::with_capacity(online_roots.len());
+                let mut reused = 0usize;
+                let mut any_running = false;
+                for (root_id, volume_id) in online_roots {
+                    if !crate::jobs::root_is_active(&removing, root_id) {
+                        continue;
+                    }
+                    if !roots::get(tx, root_id)?.is_some_and(|r| r.enabled) {
+                        continue;
+                    }
+                    let spec = crate::jobs::scan_job(
+                        root_id,
+                        volume_id,
+                        wire::ScanMode::Incremental,
+                        None,
+                    );
+                    let queued_full: Option<JobId> = tx
+                        .query_row(
+                            "SELECT id FROM jobs WHERE kind='scan_full' AND state='queued'
+                             AND target_kind='root' AND target_id=?1 ORDER BY id LIMIT 1",
+                            [root_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let active_inc = spec
+                        .dedupe_key
+                        .as_deref()
+                        .map(|key| repo_jobs::active_id(tx, key))
+                        .transpose()?
+                        .flatten();
+                    let was_active = queued_full.is_some() || active_inc.is_some();
+                    let job_id = repo_jobs::enqueue(tx, &spec, now)?;
+                    if repo_jobs::get(tx, job_id)?
+                        .is_some_and(|job| job.state == repo_jobs::JobState::Running)
+                    {
+                        any_running = true;
+                    }
+                    if was_active {
+                        reused += 1;
+                    }
+                    job_ids.push(job_id.0);
+                }
+                if job_ids.is_empty() {
+                    return Ok(Err(ErrorCode::LibraryOffline));
+                }
+                let total_jobs = job_ids.len() as u32;
+                let roots_online = total_jobs;
+                Ok(Ok(LibraryRefreshStatus {
+                    state: if any_running {
+                        LibraryRefreshState::Running
+                    } else {
+                        LibraryRefreshState::Queued
+                    },
+                    deduped: reused == job_ids.len(),
+                    job_ids,
+                    roots_total: roots_online.saturating_add(roots_offline),
+                    roots_online,
+                    roots_offline,
+                    completed_jobs: 0,
+                    total_jobs,
+                    failed_jobs: 0,
+                    added_works: None,
+                }))
+            })
+            .map_err(|e| e.code())?;
+        let status = outcome?;
+        self.0.wake();
+        Ok(status)
+    }
+    fn library_refresh_status(&self, job_ids: &[i64]) -> Result<LibraryRefreshStatus, ErrorCode> {
+        if !self.1.load(Ordering::Acquire) {
+            return Err(ErrorCode::Cancelled);
+        }
+        if job_ids.is_empty() || job_ids.len() > 64 || job_ids.iter().any(|id| *id <= 0) {
+            return Err(ErrorCode::InvalidArgument);
+        }
+        let availability = collect_root_availability(&self.0)?;
+        let roots_total = availability.total;
+        let roots_offline = availability.offline;
+        let roots_online = availability.online.len() as u32;
+        let mut ids = job_ids.to_vec();
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        self.0
+            .db
+            .read(move |conn| {
+                let mut running = 0u32;
+                let mut queued = 0u32;
+                let mut done = 0u32;
+                let mut failed = 0u32;
+                let mut had_partial = false;
+                let mut added_works = Some(0u64);
+                for &id in &ids {
+                    let Some(job) = repo_jobs::get(conn, JobId(id))? else {
+                        return Err(DbError::NotFound);
+                    };
+                    if !matches!(
+                        job.task.kind,
+                        repo_jobs::JobKind::ScanIncremental | repo_jobs::JobKind::ScanFull
+                    ) {
+                        return Err(DbError::NotFound);
+                    }
+                    match job.state {
+                        repo_jobs::JobState::Running => running = running.saturating_add(1),
+                        repo_jobs::JobState::Queued => queued = queued.saturating_add(1),
+                        repo_jobs::JobState::Done => {
+                            done = done.saturating_add(1);
+                            // 旧任务或已回收的扫描记录无法确定计数，不能借用同根的后续扫描。
+                            let checkpoint = job.checkpoint.as_ref();
+                            let scan_id = checkpoint.and_then(|c| c["scanId"].as_i64());
+                            let scan_status: Option<String> = match (job.task.target, scan_id) {
+                                (Some(repo_jobs::JobTarget::Root(root)), Some(scan)) => conn
+                                    .query_row(
+                                        "SELECT status FROM scan_runs WHERE id=?1 AND root_id=?2",
+                                        params![scan, root],
+                                        |row| row.get(0),
+                                    )
+                                    .optional()?,
+                                _ => None,
+                            };
+                            had_partial |= scan_status.as_deref() == Some("partial");
+                            added_works = added_works.and_then(|sum| {
+                                if scan_status.as_deref() != Some("ok") {
+                                    return None;
+                                }
+                                sum.checked_add(checkpoint?["addedWorks"].as_u64()?)
+                            });
+                        }
+                        repo_jobs::JobState::Failed | repo_jobs::JobState::Cancelled => {
+                            failed = failed.saturating_add(1);
+                        }
+                    }
+                }
+                let total_jobs = ids.len() as u32;
+                let completed_jobs = done.saturating_add(failed);
+                let state = if running > 0 {
+                    LibraryRefreshState::Running
+                } else if queued > 0 {
+                    LibraryRefreshState::Queued
+                } else if failed == total_jobs {
+                    LibraryRefreshState::Failed
+                } else if failed > 0 || had_partial {
+                    LibraryRefreshState::PartialFailure
+                } else {
+                    LibraryRefreshState::Done
+                };
+                Ok(LibraryRefreshStatus {
+                    state,
+                    job_ids: ids,
+                    deduped: false,
+                    roots_total,
+                    roots_online,
+                    roots_offline,
+                    completed_jobs,
+                    total_jobs,
+                    failed_jobs: failed,
+                    added_works: added_works.filter(|_| state == LibraryRefreshState::Done),
+                })
+            })
+            .map_err(|e| e.code())
+    }
+}
+
+struct RootAvailability {
+    online: Vec<(RootId, VolumeId)>,
+    total: u32,
+    offline: u32,
+}
+
+fn collect_root_availability(service: &Service) -> Result<RootAvailability, ErrorCode> {
+    let monitor = service.monitor().map_err(|_| ErrorCode::Busy)?;
+    let all_roots = service.db.read(roots::list).map_err(|e| e.code())?;
+    let mut online = Vec::new();
+    let mut offline = 0u32;
+    for root in all_roots {
+        if !root.enabled || !crate::jobs::root_is_active(&service.removing_roots, root.id) {
+            continue;
+        }
+        let is_online = monitor
+            .root_availability(root.id, root.volume_id)
+            .ok()
+            .is_some_and(|path| {
+                crate::paths::listable(&path).is_ok()
+                    && service
+                        .available_mount(root.volume_id, &root.rel_path)
+                        .is_ok()
+            });
+        if is_online {
+            online.push((root.id, root.volume_id));
+        } else {
+            offline = offline.saturating_add(1);
+        }
+    }
+    let total = (online.len() as u32).saturating_add(offline);
+    Ok(RootAvailability {
+        online,
+        total,
+        offline,
+    })
 }
 #[derive(Default)]
 pub(crate) struct RemoteServerManager {
@@ -469,3 +692,7 @@ fn remote_pin_only_once() {
     assert!(password(&mut cfg, None).unwrap().is_none());
     assert!(password(&mut cfg, Some("      ")).is_err());
 }
+
+#[cfg(test)]
+#[path = "remote_refresh_tests.rs"]
+mod refresh_tests;

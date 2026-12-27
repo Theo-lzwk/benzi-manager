@@ -3,12 +3,11 @@
   font-synthesis: none;
   --surface: color-mix(in srgb, var(--panel) 86%, var(--bg));
   --raised: color-mix(in srgb, var(--panel) 94%, var(--text));
-  --accent-ink: color-mix(in srgb, var(--accent) 55%, #262300);
+  --accent-ink: var(--accent-icon);
   --good: #a5c998;
 }
 
 :root[data-theme="light"] {
-  --accent-ink: #665600;
   --good: #355c30;
 }
 
@@ -95,11 +94,8 @@ select {
 button:focus-visible,
 [tabindex]:focus-visible,
 summary:focus-visible {
-  outline: 2px solid var(--accent-ink);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-[data-theme="dark"] :focus-visible {
-  outline-color: var(--accent);
 }
 button.primary {
   color: var(--on-accent);
@@ -108,7 +104,12 @@ button.primary {
   font-weight: 650;
 }
 button.primary:hover:enabled {
-  background: #ffe846;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+button.primary:active:enabled {
+  background: var(--accent-active);
+  border-color: var(--accent-active);
 }
 button.icon-button {
   width: 36px;
@@ -144,12 +145,8 @@ input,
 input:not([type="radio"], [type="checkbox"]):focus,
 select:focus,
 .search-box:focus-within {
-  border-color: var(--accent-ink);
+  border-color: var(--focus-ring);
   outline: none;
-}
-[data-theme="dark"] :is(input, select):focus,
-[data-theme="dark"] .search-box:focus-within {
-  border-color: var(--accent);
 }
 input[type="radio"],
 input[type="checkbox"] {
@@ -163,7 +160,7 @@ button.settings-switch {
   background: transparent;
 }
 button.settings-switch:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 button.settings-switch:hover:enabled {

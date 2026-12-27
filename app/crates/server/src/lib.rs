@@ -10,7 +10,7 @@ mod routes;
 #[cfg(test)]
 mod tests;
 pub use auth::{generate_pin, hash_password, verify as verify_password};
-pub use backend::ServerBackend;
+pub use backend::{LibraryRefreshState, LibraryRefreshStatus, ServerBackend};
 pub use benzi_core::db::repo::remote::Config;
 use benzi_core::db::repo::{remote, settings};
 use std::{
@@ -70,6 +70,13 @@ impl Shared {
             logins: Arc::new(Semaphore::new(2)),
             dist: std::env::var_os("BENZI_MOBILE_DIST_DIR").map(Into::into),
         }))
+    }
+    fn capabilities(&self) -> Vec<&'static str> {
+        let mut caps = vec!["comic", "integerRatings", "tagRemoval"];
+        if self.backend.supports_library_refresh() {
+            caps.push("libraryRefresh");
+        }
+        caps
     }
 }
 pub struct RemoteServerHandle {

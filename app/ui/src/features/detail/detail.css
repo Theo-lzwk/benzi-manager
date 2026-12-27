@@ -56,9 +56,29 @@
 }
 :where(.detail-drawer, .detail-page) .metadata dt {
   color: var(--text-dim);
+  white-space: nowrap;
 }
-:where(.detail-drawer, .detail-page) .metadata dd {
+:where(.detail-drawer, .detail-page) .metadata dd:not(.detail-meta-tags) {
   font-family: var(--font-mono);
+}
+.metadata .detail-meta-tags > .tag.tag-readonly {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  white-space: normal;
+  text-align: start;
+}
+.metadata
+  .detail-meta-tags:is([data-namespace="author"], [data-namespace="circle"])
+  > .tag-readonly {
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+.metadata .detail-meta-tags > .tag-readonly:hover:enabled {
+  background: transparent;
+  text-decoration: underline;
 }
 .detail-notes header,
 .detail-notes-actions {
@@ -142,7 +162,8 @@
 }
 :where(.detail-page) .tag-group {
   display: grid;
-  grid-template-columns: 66px minmax(0, 1fr);
+  grid-template-columns: 3em minmax(0, 1fr);
+  font-size: 12px;
   gap: var(--space-8);
   align-items: center;
 }
@@ -152,6 +173,7 @@
   color: var(--text-dim);
 }
 :where(.detail-page) .tag-group ul {
+  margin: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 4px 6px;
@@ -239,12 +261,24 @@
 :where(.detail-drawer) .summary-tags dd {
   gap: 4px 6px;
 }
-.detail-drawer .suggestion-tags button {
+
+.detail-page .tag-group ul:not(.suggestion-tags) .tag,
+.detail-drawer .summary-tags .tag-readonly {
   color: var(--accent-ink);
-  padding-inline: 2px;
+  border-color: var(--selected-border);
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
 }
-[data-theme="dark"] .detail-drawer .suggestion-tags button {
-  color: var(--accent);
+.detail-page .detail-tags .tag-filter-link {
+  color: inherit;
+}
+:is(.detail-drawer, .detail-page) .suggestion-tags .tag {
+  color: var(--text-dim);
+  background: var(--raised);
+  border-color: var(--border);
+}
+:is(.detail-drawer, .detail-page) .suggestion-tags button {
+  color: inherit;
+  padding-inline: 2px;
 }
 :where(.detail-drawer) .summary-tags button {
   overflow-wrap: anywhere;
@@ -332,7 +366,7 @@
   opacity: 0.45;
 }
 .page-thumbnail strong {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .detail-drawer .summary-rating {

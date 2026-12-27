@@ -8,11 +8,11 @@ use axum::{
 };
 use benzi_core::{
     db::repo::{favorites, EditionId, WorkId},
-    error::DbError,
+    error::{DbError, ErrorCode},
 };
-use http::{header, StatusCode};
+use http::{header, uri::Authority, HeaderMap, StatusCode};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) type Reply = Result<Response, ApiError>;
 pub(super) type Params = HashMap<String, String>;
@@ -22,13 +22,17 @@ pub(super) enum ApiError {
     Missing,
     Internal,
     Conflict,
+    NoOnlineRoots,
     Forbidden,
+    OriginForbidden,
     Unauthorized,
     Credentials,
     Limited(i64),
     Unavailable,
+    RefreshUnavailable,
     RatingVersion,
     Reserved,
+    RefreshNotImplemented,
     Large,
     Method,
 }
@@ -46,16 +50,20 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
             Self::Conflict => (409, "conflict", "系列名称已存在"),
+            Self::NoOnlineRoots => (409, "no_online_roots", "当前没有在线的资料库目录"),
             Self::Bad => (400, "invalid_argument", "请求参数无效"),
             Self::Missing => (404, "not_found", "内容不存在或不可用"),
             Self::Internal => (500, "internal", "服务暂时无法处理请求"),
             Self::Forbidden => (403, "forbidden", "只读访客无权执行此操作"),
+            Self::OriginForbidden => (403, "forbidden", "拒绝跨站请求"),
             Self::Unauthorized => (401, "unauthorized", "登录已过期，请重新验证"),
             Self::Credentials => (401, "invalid_credentials", "密码或配对码无效"),
             Self::Limited(_) => (429, "rate_limited", "尝试过于频繁"),
             Self::Unavailable => (503, "unavailable", "移动端资源尚未就绪"),
+            Self::RefreshUnavailable => (503, "unavailable", "跨端刷新服务暂不可用"),
             Self::RatingVersion => (400, "rating_version", "评分协议不兼容，请升级移动端"),
             Self::Reserved => (501, "not_implemented", "暂不支持此媒体类型"),
+            Self::RefreshNotImplemented => (501, "not_implemented", "当前服务不支持远程增量扫描"),
             Self::Large => (413, "payload_too_large", "请求体过大"),
             Self::Method => (405, "method_not_allowed", "不支持该方法"),
         };
@@ -63,6 +71,7 @@ impl IntoResponse for ApiError {
         let retry = match self {
             Self::Limited(n) => Some(n),
             Self::Unavailable => Some(60),
+            Self::RefreshUnavailable => Some(5),
             _ => None,
         };
         if let Some(n) = retry {
@@ -99,6 +108,150 @@ pub(super) fn output(mut v: Value) -> Response {
     redact(&mut v);
     Json(v).into_response()
 }
+fn output_status(status: StatusCode, mut v: Value) -> Response {
+    redact(&mut v);
+    (status, Json(v)).into_response()
+}
+fn map_refresh_error(code: ErrorCode) -> ApiError {
+    match code {
+        ErrorCode::LibraryOffline | ErrorCode::RootOffline | ErrorCode::RootMissing => {
+            ApiError::NoOnlineRoots
+        }
+        ErrorCode::Cancelled | ErrorCode::Busy => ApiError::RefreshUnavailable,
+        ErrorCode::NotImplemented => ApiError::RefreshNotImplemented,
+        ErrorCode::NotFound => ApiError::Missing,
+        ErrorCode::InvalidArgument => ApiError::Bad,
+        _ => ApiError::Internal,
+    }
+}
+fn verify_same_origin(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let first_origin = origins.next();
+    if origins.next().is_some() {
+        return Err(ApiError::OriginForbidden);
+    }
+    let source = if first_origin.is_some() {
+        first_origin
+    } else {
+        let mut referers = headers.get_all(header::REFERER).iter();
+        let first_referer = referers.next();
+        if referers.next().is_some() {
+            return Err(ApiError::OriginForbidden);
+        }
+        first_referer
+    };
+    let Some(raw_source) = source else {
+        return Ok(());
+    };
+    let source_str = raw_source
+        .to_str()
+        .map_err(|_| ApiError::OriginForbidden)?
+        .trim();
+    if source_str.is_empty() || source_str.eq_ignore_ascii_case("null") {
+        return Err(ApiError::OriginForbidden);
+    }
+    let uri: http::Uri = source_str.parse().map_err(|_| ApiError::OriginForbidden)?;
+    let scheme = uri.scheme_str().ok_or(ApiError::OriginForbidden)?;
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        return Err(ApiError::OriginForbidden);
+    };
+    if app.cfg.trust_proxy {
+        if let Some(proto) = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|v| v.eq_ignore_ascii_case("http") || v.eq_ignore_ascii_case("https"))
+        {
+            if !scheme.eq_ignore_ascii_case(proto) {
+                return Err(ApiError::OriginForbidden);
+            }
+        }
+    }
+    let source_auth = uri.authority().ok_or(ApiError::OriginForbidden)?;
+    if source_auth.as_str().contains('@') {
+        return Err(ApiError::OriginForbidden);
+    }
+    let expected_raw = if app.cfg.trust_proxy {
+        headers
+            .get("x-forwarded-host")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                headers
+                    .get(header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+            })
+    } else {
+        headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+    .ok_or(ApiError::OriginForbidden)?;
+    let expected_auth: Authority = expected_raw
+        .parse()
+        .map_err(|_| ApiError::OriginForbidden)?;
+    if expected_auth.as_str().contains('@') {
+        return Err(ApiError::OriginForbidden);
+    }
+    if !source_auth
+        .host()
+        .eq_ignore_ascii_case(expected_auth.host())
+    {
+        return Err(ApiError::OriginForbidden);
+    }
+    let source_port = source_auth.port_u16().unwrap_or(default_port);
+    let port_matches = match expected_auth.port_u16() {
+        Some(expected_port) => source_port == expected_port,
+        None => source_auth.port_u16().is_none() || source_port == default_port,
+    };
+    if !port_matches {
+        return Err(ApiError::OriginForbidden);
+    }
+    Ok(())
+}
+fn parse_refresh_jobs(params: &Params, is_head: bool) -> Result<Vec<i64>, ApiError> {
+    if params
+        .keys()
+        .any(|k| k != "jobs" && !(is_head && k == "preview"))
+    {
+        return Err(ApiError::Bad);
+    }
+    let raw = params.get("jobs").ok_or(ApiError::Bad)?;
+    if raw.is_empty() {
+        return Err(ApiError::Bad);
+    }
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    let mut count = 0usize;
+    for part in raw.split(',') {
+        count += 1;
+        if count > 64 || part.is_empty() {
+            return Err(ApiError::Bad);
+        }
+        let id: i64 = parse(part)?;
+        if id <= 0 {
+            return Err(ApiError::Bad);
+        }
+        if seen.insert(id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err(ApiError::Bad);
+    }
+    Ok(ids)
+}
 pub(super) fn router(app: App) -> Router {
     let api = Router::new()
         .route("/health", get(dispatch))
@@ -116,9 +269,11 @@ pub(super) fn router(app: App) -> Router {
         .route("/works/series", post(dispatch))
         .route("/works/trash", post(dispatch))
         .route("/library/works", get(dispatch))
+        .route("/library/refresh", post(dispatch).get(dispatch))
         .route("/library/tags", get(dispatch))
         .route("/library/history", get(dispatch))
         .route("/library/history/{id}", axum::routing::delete(dispatch))
+        .route("/works/{id}/tags/{tag}", delete(dispatch))
         .route("/works/{id}/tags/{tag}/accept", post(dispatch))
         .route(
             "/works/{id}/tags/{tag}/ignore",
@@ -216,7 +371,8 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
     {
         return Err(ApiError::Bad);
     }
-    let data = if bytes.is_empty() {
+    let body_empty = bytes.is_empty();
+    let data = if body_empty {
         Value::Null
     } else {
         serde_json::from_slice(&bytes).map_err(|_| ApiError::Bad)?
@@ -262,7 +418,7 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
         "serverName": app.cfg.server_name,
         "appVersion": env!("CARGO_PKG_VERSION"),
         "apiVersion": 1,
-        "capabilities": ["comic", "integerRatings"]
+        "capabilities": app.capabilities()
         });
         if path == "/health" {
             info["ok"] = json!(true);
@@ -308,6 +464,13 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
                 dto::delete_history(&app, parse(id)?)?;
                 return Ok(StatusCode::NO_CONTENT.into_response());
             }
+            ["works", id, "tags", tag] if parts.method == http::Method::DELETE => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                dto::remove_tag(&app, parse(id)?, parse(tag)?)?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
             ["works", id, "tags", tag, action @ ("accept" | "ignore")] => {
                 if s.role != "admin" {
                     return Err(ApiError::Forbidden);
@@ -330,6 +493,47 @@ async fn dispatch(State(app): State<App>, req: Request) -> Reply {
                     return Ok(StatusCode::NO_CONTENT.into_response());
                 }
                 dto::rename_series(&app, parse(id)?, data)?
+            }
+            ["library", "refresh"] => {
+                if s.role != "admin" {
+                    return Err(ApiError::Forbidden);
+                }
+                if parts.method == http::Method::POST {
+                    verify_same_origin(&app, &parts.headers)?;
+                    if !params.is_empty()
+                        || (!body_empty && !matches!(&data, Value::Object(map) if map.is_empty()))
+                    {
+                        return Err(ApiError::Bad);
+                    }
+                    if !app.backend.supports_library_refresh() {
+                        return Err(ApiError::RefreshNotImplemented);
+                    }
+                    if app.closing.load(Ordering::Acquire) {
+                        return Err(ApiError::RefreshUnavailable);
+                    }
+                    let status = app
+                        .backend
+                        .trigger_library_refresh()
+                        .map_err(map_refresh_error)?;
+                    let value = serde_json::to_value(status).map_err(|_| ApiError::Internal)?;
+                    return Ok(output_status(StatusCode::ACCEPTED, value));
+                }
+                if parts.method == http::Method::GET || parts.method == http::Method::HEAD {
+                    if !app.backend.supports_library_refresh() {
+                        return Err(ApiError::RefreshNotImplemented);
+                    }
+                    let job_ids = parse_refresh_jobs(&params, parts.method == http::Method::HEAD)?;
+                    if app.closing.load(Ordering::Acquire) {
+                        return Err(ApiError::RefreshUnavailable);
+                    }
+                    let status = app
+                        .backend
+                        .library_refresh_status(&job_ids)
+                        .map_err(map_refresh_error)?;
+                    serde_json::to_value(status).map_err(|_| ApiError::Internal)?
+                } else {
+                    return Err(ApiError::Method);
+                }
             }
             ["library", what] => dto::library(&app, what, &params, data)?,
             ["works", op @ ("series" | "trash")] => {

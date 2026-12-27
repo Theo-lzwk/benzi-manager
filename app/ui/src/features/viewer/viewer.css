@@ -24,6 +24,7 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   isolation: isolate;
   user-select: none;
   --group: color-mix(in srgb, var(--text) 8%, transparent);
+  --heart: var(--rating-color);
 }
 .viewer-body,
 .viewer-stage {
@@ -136,11 +137,15 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   background: color-mix(in srgb, var(--text) 14%, transparent);
 }
 .viewer button:is(:active:enabled, [aria-pressed="true"]) {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--selected-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.viewer button[aria-pressed="true"] svg {
+  color: var(--accent-icon);
 }
 .viewer :is(button, input):focus-visible {
-  outline: 2px solid var(--accent-ink);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .viewer .viewer-glass {
@@ -217,7 +222,7 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   width: 18px;
 }
 .viewer-menu [aria-checked="true"]::before {
-  color: var(--accent);
+  color: var(--accent-icon);
   content: "✓";
 }
 .viewer-menu hr {
@@ -245,6 +250,9 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
 .viewer-layout[data-panel="contextInfo"] > .viewer-info,
 .viewer-layout[data-panel="contextList"] .viewer-list,
 .viewer-layout[data-panel] .viewer-toolbar,
+.viewer-layout[data-panel="file"] .viewer-progress,
+.viewer-layout[data-panel="info"] .viewer-progress,
+.viewer-layout[data-panel="bookmarks"] .viewer-progress,
 .viewer-layout[data-panel="list"] :is(.viewer-list, .viewer-progress) {
   z-index: 4;
 }
@@ -357,9 +365,9 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   width: 100%;
 }
 .viewer-strip [aria-current] {
-  outline: 2px solid var(--accent-ink);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -3px;
-  background: var(--group);
+  background: var(--selected-bg);
 }
 .viewer-notice {
   bottom: 96px;
@@ -497,12 +505,37 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   background: color-mix(in srgb, var(--panel), black 10%);
 }
 .viewer .favorite-star,
-.viewer .viewer-favorite[aria-pressed="true"]:enabled {
-  color: var(--accent);
-  filter: drop-shadow(0 0 1px #755900);
+.viewer .viewer-progress button.viewer-favorite,
+.viewer .viewer-progress button.viewer-favorite svg,
+.viewer .viewer-progress button.viewer-favorite[aria-pressed="true"],
+.viewer .viewer-progress button.viewer-favorite[aria-pressed="true"] svg,
+.viewer .viewer-progress button.viewer-favorite:hover:enabled,
+.viewer .viewer-progress button.viewer-favorite:hover:enabled svg,
+.viewer .viewer-progress button.viewer-favorite:active:enabled,
+.viewer .viewer-progress button.viewer-favorite:active:enabled svg,
+.viewer .viewer-progress button.viewer-favorite:disabled,
+.viewer .viewer-progress button.viewer-favorite:disabled svg {
+  color: var(--bookmark-color);
 }
-.viewer .viewer-favorite[aria-pressed="true"]:enabled {
+.viewer .viewer-progress button.viewer-favorite[aria-pressed="true"] {
   background: transparent;
+}
+.viewer .viewer-progress button.viewer-favorite:hover:enabled {
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+.viewer .viewer-progress button.viewer-favorite:active:enabled {
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+.viewer .viewer-progress button.viewer-rating-trigger {
+  width: 4em;
+  font-variant-numeric: tabular-nums;
+}
+.viewer .viewer-progress button.viewer-rating-trigger svg {
+  color: var(--rating-color);
+}
+.viewer .viewer-progress button.viewer-rating-trigger:active:enabled {
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+  color: var(--text);
 }
 .viewer-layout[data-panel="rating"] .viewer-progress {
   z-index: 4;
@@ -516,12 +549,74 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   max-height: calc(100vh - 100px);
 }
 .viewer-rating {
-  padding: 12px;
+  padding: 10px 12px;
   border-radius: 14px;
   width: max-content;
 }
-.viewer .viewer-rating button {
-  padding: 0 2px;
+/* 固定重置列，来源单独放在上方。保存时增删内容不能挪动鼠标下的半心。 */
+.viewer-rating .rating {
+  margin-top: 0;
+  display: grid;
+  grid-template-columns: 28px 160px 28px;
+}
+.viewer-rating .rating output {
+  grid-area: 2 / 2;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.viewer-rating .hearts {
+  grid-area: 3 / 2;
+}
+.viewer-rating .rating-reset {
+  grid-area: 3 / 3;
+}
+.viewer-rating .rating > .muted {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+@media (max-width: 740px) {
+  .viewer-progress .viewer-anchor:has(> .viewer-rating) {
+    position: static;
+  }
+  .viewer-progress .viewer-rating {
+    bottom: 62px;
+  }
+}
+.viewer .viewer-rating .hearts button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  color: var(--heart);
+}
+.viewer .viewer-rating .hearts button:is(:hover, :active):enabled {
+  background: transparent;
+  color: var(--heart);
+}
+.viewer .viewer-rating .rating-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--text-dim);
+}
+.viewer .viewer-rating .rating-reset svg {
+  display: block;
+}
+.viewer .viewer-rating .rating-reset:hover:enabled {
+  color: var(--text);
+}
+.viewer .viewer-rating .rating-reset:active:enabled {
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+  color: var(--text);
 }
 .viewer button:has(> .viewer-hint) {
   position: relative;

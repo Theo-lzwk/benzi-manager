@@ -1314,6 +1314,10 @@ test("收藏失败恢复空心星形", async () => {
     args: { editionId, page: 3 },
   });
   expect(button("收藏这一页").getAttribute("aria-pressed")).toBe("false");
+  expect(button("收藏这一页").querySelector("svg")?.dataset.icon).toBe(
+    "bookmark",
+  );
+  expect(screen.queryByRole("img", { name: "已收藏" })).toBeNull();
   expect(screen.queryByText("已收藏这一页")).toBeNull();
 });
 
@@ -1329,7 +1333,7 @@ test("工具栏立即保存作品评分，摘要同步显示，Esc 逐层关闭"
   await act(async () => fireEvent.click(button("详情")));
   const detail = screen.getByRole("dialog", { name: "作品摘要" });
   expect(
-    within(detail).queryByRole("button", { name: "删除标签 示例" }),
+    within(detail).queryByRole("button", { name: "删除 Tag 示例" }),
   ).toBeNull();
   expect(
     within(detail).getByRole("button", { name: "进入详情页" }),
@@ -1373,7 +1377,7 @@ test("作品读取失败后可以在浮层重试并评分", async () => {
 test("详情筛选标签先关闭阅读器", async () => {
   const { drawer, onClose } = await open();
   await act(async () => fireEvent.click(button("详情")));
-  fireEvent.click(button("筛选标签 示例"));
+  fireEvent.click(button("筛选 Tag 示例"));
   expect(onClose).toHaveBeenCalledBefore(drawer.onFilterTag);
   expect(drawer.onFilterTag).toHaveBeenCalledWith(
     expect.objectContaining({ id: 10 }),
@@ -1641,7 +1645,7 @@ test("侧键阻止默认导航，后退逐层关闭，前进忽略", async () =>
   sideButton(3);
   expect(screen.queryByRole("group", { name: "评分" })).toBeNull();
   await act(async () => fireEvent.click(button("详情")));
-  expect(screen.queryByRole("button", { name: "删除标签 示例" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "删除 Tag 示例" })).toBeNull();
 
   expect(screen.getByRole("dialog", { name: "作品摘要" })).toBeTruthy();
   sideButton(3);
@@ -1937,4 +1941,240 @@ test("目标页失败后撤下旧图，重试只呈现目标页", async () => {
   expect(screen.queryByRole("img")).toBeNull();
   await act(async () => fireEvent.click(button("重试")));
   expect(screen.getByRole("img", { name: "第 5 页" })).toBeTruthy();
+});
+
+test("收藏按钮未选中显示可见空心书签，点击/B 切换实心、悬停按下离开保持书签态并防连点", async () => {
+  await open();
+  const fav = button("收藏这一页");
+  const icon = () => fav.querySelector("svg");
+  expect(fav.getAttribute("aria-pressed")).toBe("false");
+  expect(icon()?.dataset.icon).toBe("bookmark");
+  expect(icon()?.getAttribute("fill")).toBe("currentColor");
+  expect(icon()?.getAttribute("stroke")).toBe("none");
+
+  // 未收藏态悬停、按下、离开不破坏书签图标与状态
+  fireEvent.mouseEnter(fav);
+  fireEvent.pointerDown(fav);
+  fireEvent.mouseDown(fav);
+  expect(icon()?.dataset.icon).toBe("bookmark");
+  fireEvent.mouseUp(fav);
+  fireEvent.pointerUp(fav);
+  fireEvent.mouseLeave(fav);
+  expect(fav.getAttribute("aria-pressed")).toBe("false");
+  expect(icon()?.dataset.icon).toBe("bookmark");
+
+  // 点击切换为已收藏，悬停、按下、离开保持实心书签且与顶栏一致
+  await act(async () => fireEvent.click(fav));
+  expect(fav.getAttribute("aria-pressed")).toBe("true");
+  expect(icon()?.dataset.icon).toBe("bookmarkFilled");
+  expect(icon()?.getAttribute("fill")).toBe("currentColor");
+  const headerMark = screen.getByRole("img", { name: "已收藏" });
+  expect(headerMark.getAttribute("data-icon")).toBe("bookmarkFilled");
+  expect(headerMark.getAttribute("fill")).toBe("currentColor");
+
+  fireEvent.mouseEnter(fav);
+  fireEvent.pointerDown(fav);
+  fireEvent.mouseDown(fav);
+  expect(fav.getAttribute("aria-pressed")).toBe("true");
+  expect(icon()?.dataset.icon).toBe("bookmarkFilled");
+  fireEvent.mouseUp(fav);
+  fireEvent.pointerUp(fav);
+  fireEvent.mouseLeave(fav);
+  expect(fav.getAttribute("aria-pressed")).toBe("true");
+  expect(icon()?.dataset.icon).toBe("bookmarkFilled");
+
+  // B 键取消收藏后再按 B 恢复收藏
+  await act(async () => press("b"));
+  expect(fav.getAttribute("aria-pressed")).toBe("false");
+  expect(icon()?.dataset.icon).toBe("bookmark");
+  expect(screen.queryByRole("img", { name: "已收藏" })).toBeNull();
+
+  await act(async () => press("B"));
+  expect(fav.getAttribute("aria-pressed")).toBe("true");
+  expect(icon()?.dataset.icon).toBe("bookmarkFilled");
+  expect(screen.getByRole("img", { name: "已收藏" })).toBeTruthy();
+
+  await act(async () => press("b"));
+  expect(fav.getAttribute("aria-pressed")).toBe("false");
+
+  // 保存中禁用防重复提交
+  let releaseAdd: (() => void) | undefined;
+  const origAdd = commands.favoritesAdd.bind(commands);
+  const addSpy = vi.spyOn(commands, "favoritesAdd").mockImplementationOnce(
+    (args) =>
+      new Promise((resolve) => {
+        releaseAdd = () => void origAdd(args).then(resolve);
+      }),
+  );
+  fireEvent.click(fav);
+  expect((fav as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(fav);
+  expect(addSpy).toHaveBeenCalledTimes(1);
+  await act(async () => releaseAdd!());
+  addSpy.mockRestore();
+  expect((fav as HTMLButtonElement).disabled).toBe(false);
+  expect(icon()?.dataset.icon).toBe("bookmarkFilled");
+});
+
+test("鼠标打开评分保留阅读页面焦点，键盘打开聚焦第一颗心", async () => {
+  await open();
+  const trigger = button("评分");
+  act(() => trigger.focus());
+  fireEvent.click(trigger, { detail: 1 });
+  expect(document.activeElement).toBe(viewport());
+  fireEvent.click(trigger, { detail: 1 });
+  fireEvent.click(trigger, { detail: 0 });
+  expect(document.activeElement).toBe(button("1 颗心"));
+});
+
+test("评分浮层进入即时预览，跨半心移动和离开不写入，保存失败恢复原值", async () => {
+  const { invoke } = await open();
+  fireEvent.click(button("评分"));
+  const heart = button("3 颗心");
+  const score = screen.getByLabelText("当前评分");
+  vi.spyOn(heart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(20, 0, 32, 32),
+  );
+  const writes = () =>
+    invoke.mock.calls.filter(([name]) => name === "work_set_rating");
+  fireEvent.mouseEnter(heart, { clientX: 24 });
+  expect(score.textContent).toBe("5 / 10");
+  expect(heart.querySelector("clipPath rect")?.getAttribute("width")).toBe(
+    "12",
+  );
+  fireEvent.mouseMove(heart, { clientX: 36 });
+  expect(score.textContent).toBe("6 / 10");
+  expect(heart.querySelector("clipPath rect")?.getAttribute("width")).toBe(
+    "24",
+  );
+  fireEvent.mouseLeave(heart);
+  expect(score.textContent).toBe("未评分");
+  expect(writes()).toHaveLength(0);
+
+  fireEvent.mouseEnter(heart, { clientX: 24 });
+  await act(async () => fireEvent.click(heart, { clientX: 24, detail: 1 }));
+  expect(writes()).toEqual([
+    ["work_set_rating", { args: { workId: 71, rating: 5 } }],
+  ]);
+  fireEvent.mouseMove(heart, { clientX: 40 });
+  invoke.mockImplementationOnce(() => {
+    throw new Error("保存失败");
+  });
+  await act(async () => fireEvent.click(heart, { clientX: 40, detail: 1 }));
+  expect(writes()).toHaveLength(2);
+  expect(score.textContent).toBe("5 / 10");
+  expect(button("评分").textContent).toContain("5");
+});
+
+test("阅读器底栏评分图标切换与 1/2/9/10/清除及重开回读保持整数契约", async () => {
+  const { invoke, rerender, onClose, drawer } = await open();
+  const rateBtn = () => button("评分");
+  const rateIcon = () => rateBtn().querySelector("svg");
+  expect(rateIcon()?.dataset.icon).toBe("heart");
+  expect(rateIcon()?.getAttribute("fill")).toBe("currentColor");
+  expect(rateIcon()?.getAttribute("stroke")).toBe("none");
+
+  fireEvent.click(rateBtn());
+  const firstHeart = button("1 颗心");
+  const fifthHeart = button("5 颗心");
+  vi.spyOn(firstHeart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 30, 32),
+  );
+  vi.spyOn(fifthHeart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(120, 0, 30, 32),
+  );
+
+  // 1 分（第 1 颗心左半）
+  await act(async () => fireEvent.click(firstHeart, { clientX: 5, detail: 1 }));
+  expect(invoke).toHaveBeenLastCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 1 },
+  });
+  expect(rateIcon()?.dataset.icon).toBe("heartFilled");
+  expect(rateIcon()?.getAttribute("fill")).toBe("currentColor");
+  expect(rateIcon()?.getAttribute("stroke")).toBe("none");
+  expect(rateBtn().textContent).toContain("1");
+
+  // 2 分（第 1 颗心右半）
+  await act(async () =>
+    fireEvent.click(firstHeart, { clientX: 25, detail: 1 }),
+  );
+  expect(invoke).toHaveBeenLastCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 2 },
+  });
+
+  // 9 分（第 5 颗心左半，即第 9 半格）
+  await act(async () =>
+    fireEvent.click(fifthHeart, { clientX: 125, detail: 1 }),
+  );
+  expect(invoke).toHaveBeenLastCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 9 },
+  });
+  expect(screen.getByLabelText("当前评分").textContent).toBe("9 / 10");
+
+  // 10 分（第 5 颗心右半）
+  await act(async () =>
+    fireEvent.click(fifthHeart, { clientX: 145, detail: 1 }),
+  );
+  expect(invoke).toHaveBeenLastCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 10 },
+  });
+
+  // 清零为 null
+  await act(async () => fireEvent.click(button("重置评分")));
+  expect(invoke).toHaveBeenCalledWith("work_set_rating", {
+    args: { workId: 71, rating: null },
+  });
+  expect(rateIcon()?.dataset.icon).toBe("heart");
+  expect(screen.getByLabelText("当前评分").textContent).toBe("未评分");
+
+  // 再次写入 9 分并模拟重开阅读器回读
+  await act(async () =>
+    fireEvent.click(fifthHeart, { clientX: 125, detail: 1 }),
+  );
+  expect(invoke).toHaveBeenLastCalledWith("work_set_rating", {
+    args: { workId: 71, rating: 9 },
+  });
+  rerender(<></>);
+  rerender(
+    <Viewer
+      editionId={editionId}
+      title="合成作品"
+      startPage={3}
+      drawer={drawer}
+      onClose={onClose}
+    />,
+  );
+  await screen.findByRole("img", { name: "第 4 页" });
+  expect(rateIcon()?.dataset.icon).toBe("heartFilled");
+  expect(rateBtn().textContent).toContain("9");
+  fireEvent.click(rateBtn());
+  expect(screen.getByLabelText("当前评分").textContent).toBe("9 / 10");
+});
+
+test("阅读器工具栏按钮再点即收起、顶底栏一步切换且外部点击只收起不翻页", async () => {
+  const { container } = await open();
+  const fileBtn = button("文件");
+  const bookmarksBtn = button("收藏");
+  const rateBtn = button("评分");
+
+  // 同按钮打开再点收起
+  fireEvent.click(fileBtn);
+  expect(fileBtn.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(fileBtn);
+  expect(fileBtn.getAttribute("aria-expanded")).toBe("false");
+
+  // 顶栏文件 -> 顶栏收藏 -> 底栏评分 均一步切换
+  fireEvent.click(fileBtn);
+  expect(fileBtn.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(bookmarksBtn);
+  expect(fileBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(bookmarksBtn.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(rateBtn);
+  expect(bookmarksBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(rateBtn.getAttribute("aria-expanded")).toBe("true");
+
+  // 点击外部遮罩只收起面板，不翻页
+  fireEvent.click(container.querySelector(".viewer-dismiss")!);
+  expect(rateBtn.getAttribute("aria-expanded")).toBe("false");
+  expectPage(4);
 });

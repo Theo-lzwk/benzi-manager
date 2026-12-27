@@ -11,7 +11,7 @@ const labels: Record<string, string> = {
   reclass: "分类",
   cosplayer: "角色扮演者",
   ip: "原作",
-  personal: "个人标签",
+  personal: "个人 Tag",
 };
 export const kinds = {
   "": "全部类型",
@@ -65,7 +65,7 @@ export function groupTags<T extends { namespace: string; name: string }>(
   for (const tag of tags) {
     const label = Object.hasOwn(labels, tag.namespace)
       ? labels[tag.namespace]
-      : "其他标签";
+      : "其他 Tag";
     if (
       !tag.name?.trim() ||
       !(label + tag.name + tagLabel(tag))

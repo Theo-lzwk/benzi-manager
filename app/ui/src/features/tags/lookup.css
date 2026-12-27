@@ -48,6 +48,7 @@ dialog.gallery-lookup.single-lookup {
   scroll-padding-top: 30vh;
 }
 .metadata-local {
+  overflow-wrap: anywhere;
   position: sticky;
   top: 0;
   z-index: 1;

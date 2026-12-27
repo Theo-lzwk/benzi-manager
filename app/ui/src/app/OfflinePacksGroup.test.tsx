@@ -46,7 +46,7 @@ test("本地导入、更新失败保留旧状态，确认后才卸载", async ()
   await screen.findByText("数据包损坏");
   expect(screen.getByText(/已安装.*v1/)).toBeTruthy();
   await click("卸载数据包");
-  await screen.findByText(/已经确认的作品标签会保留/);
+  await screen.findByText(/已经确认的作品 Tag 会保留/);
   expect(calls).not.toContain("offline_packs_uninstall");
   await click("确认卸载");
   await waitFor(() => expect(calls).toContain("offline_packs_uninstall"));

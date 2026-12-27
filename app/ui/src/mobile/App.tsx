@@ -1,3 +1,4 @@
+import { readAccent, useAccent } from "../theme/accent";
 import { tagLabel } from "./tags";
 import { BackButton } from "./MobileParts";
 import {
@@ -27,8 +28,8 @@ import {
 } from "./native";
 import {
   Context,
-  useCleanTitle,
   themes,
+  surfaces,
   defaults,
   Resource,
   type BackLayer,
@@ -43,15 +44,43 @@ import { CollectionsView } from "./CollectionsView";
 import { HistoryView } from "./HistoryView";
 import { MineView } from "./MineView";
 import { usePosture } from "./posture";
-import { isShelf, Navigation, Route, scope, type Page } from "./navigation";
+import {
+  isShelf,
+  Navigation,
+  Route,
+  scope,
+  type Page,
+  type SegmentIndex,
+  type SegmentState,
+} from "./navigation";
 import { AuthorView } from "./LibraryView";
-import { useScrollAnchor } from "./scrollAnchor";
+import {
+  capture,
+  hasAnchorCards,
+  isScrollRestorePending,
+  syncScrolledAttr,
+  useScrollAnchor,
+} from "./scrollAnchor";
 import { WorkDetailView } from "./WorkDetailView";
 
 import { Glyph, IconButton } from "./Icon";
 const tabs = ["书架", "收藏", "历史", "我的"] as const;
 const pageTitles = ["书架", "收藏", "阅读历史", "我的"] as const;
 const BAR_HIDE_MAX = 48;
+// 主书架上栏在渐变结束后完整跟随 192px，继续上划 144px 才完全收起。
+const SHELF_FOLLOW = 192;
+const SHELF_HIDE_DISTANCE = 144;
+type BarPosition = {
+  top: number;
+  hide: number;
+  shelfHide?: number;
+  revealing?: boolean;
+  lockedUntil: number;
+  snapTimer?: number;
+};
+function needsSnap(p: BarPosition) {
+  return [p.hide, p.shelfHide ?? 0].some((v) => v > 0 && v < BAR_HIDE_MAX);
+}
 export function MobileShell({
   tab,
   select,
@@ -60,7 +89,10 @@ export function MobileShell({
   cycle,
   status = "连接",
   detail = false,
+  homeShelf,
   insideSeries = false,
+  segment,
+  pageKey,
   shelves = [],
 }: {
   tab: number;
@@ -69,34 +101,31 @@ export function MobileShell({
   theme?: Settings["theme"];
   status?: "连接" | "离线" | "异常";
   detail?: boolean;
+  homeShelf?: boolean;
   insideSeries?: boolean;
+  segment?: number;
+  pageKey?: string;
   shelves?: { key: string; hidden: boolean; content: ReactNode }[];
   cycle?: () => void;
 }) {
+  const isHomeShelf = homeShelf ?? (tab === 0 && !detail);
   const posture = usePosture();
   const shellRef = useRef<HTMLDivElement>(null);
   const shelfRoot = useRef<HTMLElement>(null);
   const activeMain = useRef<HTMLElement | null>(null);
   const lastTap = useRef(0);
-  const [positions] = useState(
-    () =>
-      new WeakMap<
-        HTMLElement,
-        { top: number; hide: number; lockedUntil: number; snapTimer?: number }
-      >(),
-  );
+  const blockDblClickUntil = useRef(0);
+  const [positions] = useState(() => new WeakMap<HTMLElement, BarPosition>());
   const pressed = useRef(false);
   const gesture = useRef({ x: 0, y: 0, until: 0, moved: false });
-  function applyBarHide(node: HTMLElement | null, hidePx: number) {
-    const clamped = Math.max(0, Math.min(BAR_HIDE_MAX, hidePx));
-    const ratio = (clamped / BAR_HIDE_MAX).toFixed(4);
-    const shell = shellRef.current;
-    if (node) {
-      node.style.setProperty("--bar-hide", ratio);
-      if (clamped >= BAR_HIDE_MAX) node.dataset.collapsed = "true";
-      else node.removeAttribute("data-collapsed");
-    }
-    if (shell) shell.style.setProperty("--bar-hide", ratio);
+  function applyBarHide(node: HTMLElement, hide: number, toolbar = hide) {
+    node.style.setProperty("--bar-hide", (toolbar / BAR_HIDE_MAX).toFixed(4));
+    if (toolbar >= BAR_HIDE_MAX) node.dataset.collapsed = "true";
+    else node.removeAttribute("data-collapsed");
+    shellRef.current?.style.setProperty(
+      "--bar-hide",
+      (hide / BAR_HIDE_MAX).toFixed(4),
+    );
   }
   function clearSnap(node: HTMLElement) {
     const p = positions.get(node);
@@ -110,12 +139,14 @@ export function MobileShell({
   function snapBar(node: HTMLElement | null) {
     if (!node || node.hidden || !node.isConnected) return;
     const p = positions.get(node);
-    if (!p || p.hide <= 0 || p.hide >= BAR_HIDE_MAX) return;
-    const target = p.hide >= BAR_HIDE_MAX / 2 ? BAR_HIDE_MAX : 0;
-    p.hide = target;
+    if (!p || !needsSnap(p)) return;
+    p.hide = p.hide >= BAR_HIDE_MAX / 2 ? BAR_HIDE_MAX : 0;
+    if (p.shelfHide !== undefined)
+      p.shelfHide =
+        !p.revealing && p.shelfHide >= BAR_HIDE_MAX * 0.75 ? BAR_HIDE_MAX : 0;
     node.dataset.barSnap = "true";
     shellRef.current?.setAttribute("data-bar-snap", "true");
-    applyBarHide(node, target);
+    applyBarHide(node, p.hide, p.shelfHide);
     if (p.snapTimer != null) window.clearTimeout(p.snapTimer);
     p.snapTimer = window.setTimeout(() => {
       node.removeAttribute("data-bar-snap");
@@ -124,6 +155,8 @@ export function MobileShell({
     }, 240);
   }
   useLayoutEffect(() => {
+    lastTap.current = 0;
+    if (!isHomeShelf) blockDblClickUntil.current = Date.now() + 600;
     const shell = shellRef.current;
     if (!shell) return;
     shell.style.setProperty("--bar-hide", "0");
@@ -133,14 +166,44 @@ export function MobileShell({
     ) as HTMLElement | null;
     activeMain.current = main;
     if (main) {
+      if (detail) main.style.removeProperty("--raised");
       const p = positions.get(main);
       if (p) {
-        if (main !== shelfRoot.current) p.hide = 0;
+        if (main !== shelfRoot.current) {
+          p.hide = 0;
+          if (segment !== undefined) p.lockedUntil = Date.now() + 400;
+        }
         p.top = Math.max(0, main.scrollTop);
+      } else if (segment !== undefined && main !== shelfRoot.current) {
+        positions.set(main, {
+          top: Math.max(0, main.scrollTop),
+          hide: 0,
+          lockedUntil: Date.now() + 400,
+        });
       }
-      applyBarHide(main, p?.hide ?? 0);
+      applyBarHide(main, p?.hide ?? 0, p?.shelfHide);
+      syncScrolledAttr(main);
     }
-  }, [tab, detail, insideSeries, positions]);
+  }, [tab, detail, isHomeShelf, insideSeries, segment, pageKey, positions]);
+  useEffect(() => {
+    const main = activeMain.current;
+    if (main) {
+      const p = positions.get(main);
+      const currentTop = Math.max(0, main.scrollTop);
+      if (p) p.top = currentTop;
+      else if (currentTop > 0)
+        positions.set(main, { top: currentTop, hide: 0, lockedUntil: 0 });
+      if (detail) {
+        if (main.scrollTop > 0)
+          main.style.setProperty(
+            "--raised",
+            String(Math.max(0, Math.min(1, main.scrollTop / 120))),
+          );
+        else main.style.removeProperty("--raised");
+      }
+    }
+    syncScrolledAttr(main);
+  }, [tab, detail, isHomeShelf, insideSeries, segment, pageKey, positions]);
   useEffect(() => {
     const shell = shellRef.current;
     if (!shell) return;
@@ -181,33 +244,49 @@ export function MobileShell({
     });
   }
   function goTop() {
+    if (!isHomeShelf) return;
     shelfRoot.current?.scrollTo?.({ top: 0, behavior: "smooth" });
   }
-  function scroll(node: HTMLElement) {
+  function scroll(node: HTMLElement, hideAfter?: number) {
     activeMain.current = node;
     const top = Math.max(0, node.scrollTop);
-    const p = positions.get(node) ?? { top: 0, hide: 0, lockedUntil: 0 };
+    const p: BarPosition = positions.get(node) ?? {
+      top: 0,
+      hide: 0,
+      lockedUntil: 0,
+    };
     positions.set(node, p);
     if (top === p.top) return;
     gesture.current.until = Date.now() + 160;
     const locked = Date.now() < p.lockedUntil;
-    if (locked || top <= 56) {
-      clearSnap(node);
-      p.hide = 0;
-      applyBarHide(node, 0);
-    } else {
-      clearSnap(node);
-      const delta = top - p.top;
-      p.hide = Math.max(0, Math.min(BAR_HIDE_MAX, p.hide + delta));
-      applyBarHide(node, p.hide);
+    clearSnap(node);
+    function advance(current: number, threshold: number, distance: number) {
+      if (locked || top <= threshold) return 0;
+      const delta = top - Math.max(p.top, threshold);
+      const step = delta > 0 ? (delta * BAR_HIDE_MAX) / distance : delta;
+      return Math.max(0, Math.min(BAR_HIDE_MAX, current + step));
     }
+    // 底栏和其他页面沿用原触发点与速度。反向时上栏直接跟手恢复。
+    p.hide =
+      hideAfter === undefined && top <= 56
+        ? 0
+        : advance(p.hide, hideAfter ?? 0, BAR_HIDE_MAX);
+    if (hideAfter !== undefined) {
+      p.revealing = top < p.top;
+      p.shelfHide = advance(
+        p.shelfHide ?? 0,
+        hideAfter + SHELF_FOLLOW,
+        SHELF_HIDE_DISTANCE,
+      );
+    }
+    applyBarHide(node, p.hide, p.shelfHide);
     p.top = top;
   }
   function scheduleSnap() {
     const node = activeMain.current;
     if (!node) return;
     const p = positions.get(node);
-    if (!p || p.hide <= 0 || p.hide >= BAR_HIDE_MAX) return;
+    if (!p || !needsSnap(p)) return;
     if (p.snapTimer != null) window.clearTimeout(p.snapTimer);
     p.snapTimer = window.setTimeout(() => snapBar(node), 110);
   }
@@ -254,15 +333,17 @@ export function MobileShell({
       onScrollCapture={(e) => {
         const el = e.target as HTMLElement;
         if (el.closest("main[hidden]")) return;
-        if (detail)
-          el.closest("main")?.style.setProperty(
+        if (detail && el.matches("main"))
+          el.style.setProperty(
             "--raised",
             String(Math.max(0, Math.min(1, el.scrollTop / 120))),
           );
         if (el.matches("main,.searchLayer")) {
+          const hideAfter = syncScrolledAttr(el);
           if (el.classList.contains("searchLayer"))
             gesture.current.until = Date.now() + 160;
-          else if (!detail || el.querySelector(".authorPage")) scroll(el);
+          else if (!detail || el.querySelector(".authorPage"))
+            scroll(el, hideAfter);
         }
       }}
       onChangeCapture={(e) => lockToolbar(e.target as Element)}
@@ -279,6 +360,7 @@ export function MobileShell({
         <main
           key={key}
           ref={hidden ? undefined : shelfRoot}
+          data-home-shelf={(!hidden && isHomeShelf) || undefined}
           hidden={hidden}
           inert={hidden}
         >
@@ -307,19 +389,44 @@ export function MobileShell({
                 className="destination"
                 aria-label={name}
                 aria-current={tab === i ? "page" : undefined}
-                onDoubleClick={i === 0 ? goTop : undefined}
+                onDoubleClick={
+                  i === 0
+                    ? () => {
+                        if (
+                          !isHomeShelf ||
+                          Date.now() < blockDblClickUntil.current
+                        ) {
+                          blockDblClickUntil.current = 0;
+                          lastTap.current = 0;
+                          return;
+                        }
+                        lastTap.current = 0;
+                        goTop();
+                      }
+                    : undefined
+                }
                 onClick={(e) => {
                   if (i === 0) {
+                    if (!isHomeShelf) {
+                      lastTap.current = 0;
+                      blockDblClickUntil.current = Date.now() + 600;
+                      select(0);
+                      return;
+                    }
                     const now = Date.now();
-                    if (
-                      lastTap.current &&
-                      now - lastTap.current < 330 &&
-                      e.detail !== 2
-                    )
+                    if (e.detail >= 2) return;
+                    if (lastTap.current && now - lastTap.current < 330) {
+                      lastTap.current = 0;
+                      blockDblClickUntil.current = 0;
                       goTop();
+                      return;
+                    }
                     lastTap.current = now;
-                    if (tab === 0 && !detail) return;
-                  } else lastTap.current = 0;
+                    blockDblClickUntil.current = 0;
+                    return;
+                  }
+                  lastTap.current = 0;
+                  blockDblClickUntil.current = Date.now() + 600;
                   select(i);
                 }}
               >
@@ -361,6 +468,9 @@ function preferences(): Settings {
     return {
       ...defaults,
       ...saved,
+      // 旧 mobile.clean 只控制净化，只有显式开启完整标题才保留原文。
+      fullTitle: saved.fullTitle === true,
+      accent: readAccent(saved.accent),
       theme: Object.hasOwn(themes, saved.theme)
         ? saved.theme
         : light == null
@@ -368,12 +478,13 @@ function preferences(): Settings {
           : light
             ? "light"
             : "dark",
+      surface: Object.hasOwn(surfaces, saved.surface) ? saved.surface : "solid",
     };
   } catch {
     return defaults;
   }
 }
-function useTheme(theme: Settings["theme"]) {
+function useTheme(theme: Settings["theme"], surface: Settings["surface"]) {
   const [media] = useState(() =>
     window.matchMedia?.("(prefers-color-scheme: dark)"),
   );
@@ -385,15 +496,32 @@ function useTheme(theme: Settings["theme"]) {
   }, [media]);
   const dark = theme === "system" ? systemDark : theme === "dark";
   useLayoutEffect(() => {
-    const background = dark ? "#1c1d1f" : "#e9e9e6";
-    document.body.style.backgroundColor = background;
-    document.documentElement.style.backgroundColor = background;
+    const background =
+      surface === "gradient"
+        ? dark
+          ? "#1b212d"
+          : "#e4ecf7"
+        : dark
+          ? "#1c1d1f"
+          : "#e9e9e6";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.dataset.surface = surface;
+    document.body.style.backgroundColor =
+      surface === "gradient" ? "transparent" : background;
+    document.documentElement.style.backgroundColor =
+      surface === "gradient" ? "" : background;
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
     notifyTheme(dark);
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute("content", background);
-  }, [dark, theme]);
+    return () => {
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.surface;
+      document.body.style.backgroundColor = "";
+      document.documentElement.style.backgroundColor = "";
+    };
+  }, [dark, theme, surface]);
   return dark ? "dark" : "light";
 }
 function MobileRoute({
@@ -414,7 +542,8 @@ function MobileRoute({
 
 export default function App() {
   const [settings, setSettings] = useState(preferences);
-  const theme = useTheme(settings.theme);
+  const theme = useTheme(settings.theme, settings.surface);
+  useAccent(settings.accent, theme);
   useEffect(() => {
     const root = document.documentElement;
     function pointer() {
@@ -475,7 +604,6 @@ export default function App() {
       window.removeEventListener("offline", sync);
     };
   }, []);
-  const cleanTitle = useCleanTitle();
   const [logged, setLogged] = useState<boolean>();
   const authRevision = useRef(0);
   const pairing = useRef(false);
@@ -791,11 +919,74 @@ export default function App() {
     if (n !== tab || detail || author || series || page.filter)
       nav.push({ tab: n });
   }
+  function changeSegment(next: number) {
+    if (next !== 0 && next !== 1 && next !== 2) return;
+    const current: SegmentIndex =
+      page.segment === 1 || page.segment === 2 ? page.segment : 0;
+    if (next === current) return;
+
+    const main = document.querySelector<HTMLElement>(
+      ".mobile main:not([hidden])",
+    );
+    const surface = main?.querySelector<HTMLElement>(".searchLayer") ?? main;
+    if (
+      surface &&
+      !isScrollRestorePending(surface) &&
+      !(
+        surface.scrollTop === 0 &&
+        !hasAnchorCards(surface) &&
+        (page.top || page.anchor)
+      )
+    ) {
+      capture(surface, page);
+    }
+
+    const savedCurrent: SegmentState =
+      current === 2
+        ? {
+            offset: page.offset,
+            top: page.top,
+            anchor: page.anchor,
+          }
+        : {
+            sort: page.sort,
+            desc: page.desc,
+            query: current === 1 ? page.seriesQuery : page.query,
+            top: page.top,
+            anchor: page.anchor,
+          };
+
+    const nextStates: Partial<Record<SegmentIndex, SegmentState>> = {
+      ...page.segmentStates,
+      [current]: savedCurrent,
+    };
+    const target = nextStates[next];
+    const patch: Partial<Page> = {
+      segment: next,
+      segmentStates: nextStates,
+      top: target?.top ?? 0,
+      anchor: target?.anchor,
+    };
+    if (next === 0) {
+      patch.sort = target?.sort ?? "added";
+      patch.desc = target?.desc ?? false;
+      patch.query = target ? (target.query ?? "") : (page.query ?? "");
+    } else if (next === 1) {
+      patch.sort = target?.sort ?? "added";
+      patch.desc = target?.desc ?? false;
+      patch.seriesQuery = target
+        ? (target.query ?? "")
+        : (page.seriesQuery ?? "");
+    } else {
+      patch.offset = target ? (target.offset ?? 0) : (page.offset ?? 0);
+    }
+    nav.update(patch);
+  }
   return (
-    <div className="mobile" data-theme={theme}>
+    <div className="mobile" data-theme={theme} data-surface={settings.surface}>
       <Context.Provider
         value={{
-          ...cleanTitle,
+          clean: !settings.fullTitle,
           identity,
           api,
           settings,
@@ -809,6 +1000,11 @@ export default function App() {
           <div inert={panel || !!reader} style={{ height: "100%" }}>
             <MobileShell
               insideSeries={tab === 1 && !!series}
+              segment={
+                tab === 1 && !series && detail === undefined && !author
+                  ? segment
+                  : undefined
+              }
               theme={settings.theme}
               cycle={() =>
                 update({
@@ -822,6 +1018,14 @@ export default function App() {
                 })
               }
               detail={!!(detail || author)}
+              homeShelf={isShelf(page) && page === pages[0]}
+              pageKey={
+                author
+                  ? `author:${author.id}:${pages.length}`
+                  : detail !== undefined
+                    ? `detail:${detail}:${pages.length}`
+                    : undefined
+              }
               shelves={(logged ? nav.liveShelves() : []).map(
                 ([shelf, key]) => ({
                   key: "shelf:" + key,
@@ -991,9 +1195,7 @@ export default function App() {
                       key={pages.length}
                       back={back}
                       segment={segment}
-                      change={(segment) =>
-                        nav.update({ segment, anchor: undefined, top: 0 })
-                      }
+                      change={changeSegment}
                       selected={series}
                       select={(s) => {
                         if (!s) nav.pop();
@@ -1009,7 +1211,7 @@ export default function App() {
                       }}
                     />
                   ) : tab === 2 ? (
-                    <HistoryView key={revision} />
+                    <HistoryView key={revision} detail={setDetail} />
                   ) : (
                     <MineView
                       name={name}

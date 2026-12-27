@@ -82,7 +82,7 @@ export function TagEditor({
       }}
     >
       <select
-        aria-label="标签命名空间"
+        aria-label="Tag 命名空间"
         disabled={disabled}
         value={namespace ?? ""}
         onChange={(event) => {
@@ -99,8 +99,8 @@ export function TagEditor({
         ))}
       </select>
       <TagCombobox
-        label="标签名称"
-        placeholder="输入标签"
+        label="Tag 名称"
+        placeholder="输入 Tag"
         value={text}
         onChange={setText}
         lookup={lookup}
@@ -112,8 +112,8 @@ export function TagEditor({
       />
       <button
         type="submit"
-        aria-label="添加标签"
-        title="添加标签"
+        aria-label="添加 Tag"
+        title="添加 Tag"
         disabled={disabled || !prefix}
       >
         <Icon name="plus" />

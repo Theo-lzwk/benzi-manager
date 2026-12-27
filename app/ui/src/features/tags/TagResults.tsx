@@ -113,9 +113,9 @@ function TagPages({
           ))}
         </ul>
       )}
-      {loading && <p role="status">正在加载标签…</p>}
+      {loading && <p role="status">正在加载 Tag…</p>}
       {!loading && !failed && items.length === 0 && cursor == null && (
-        <p className="tag-settings-hint">没有符合条件的标签</p>
+        <p className="tag-settings-hint">没有符合条件的 Tag</p>
       )}
       {failed ? (
         <button type="button" onClick={() => void load(cursor ?? null)}>
@@ -157,7 +157,7 @@ export function TagResults({
     <>
       <div className="tag-settings-filters">
         <NamespaceSelect value={namespace} onChange={setNamespace} />
-        <label htmlFor={id}>搜索标签</label>
+        <label htmlFor={id}>搜索 Tag</label>
         <input
           id={id}
           type="search"

@@ -95,124 +95,126 @@ export function FavoriteStatus({ children }: { children: ReactNode }) {
 
 export function FavoritesView() {
   const { api, open } = useMobile();
-  const { columns, cycleColumns, style, ...touch } = useColumns("favorites");
+  const { columns, cycleColumns, style, pinchRef } = useColumns("favorites");
   const [offset, go] = usePageValue<"offset", number>("offset", 0);
   const limit = 20;
   return (
-    <Resource
-      key={offset}
-      loading={
-        <>
-          <FavoriteTools columns={columns} cycleColumns={cycleColumns} />
-          <FavoriteStatus>载入中…</FavoriteStatus>
-        </>
-      }
-      load={(signal) =>
-        api.listFavorites({ groupBy: "work", offset, limit }, signal)
-      }
-    >
-      {(page) => {
-        const groups = page.groupedByWork
-          ? page.groups
-          : legacyGroups(page.items);
-        const total = page.groupedByWork ? page.workCount : page.total;
-        return (
+    <div className="favoritesPinchArea" ref={pinchRef}>
+      <Resource
+        key={offset}
+        loading={
           <>
-            <FavoriteTools columns={columns} cycleColumns={cycleColumns}>
-              <span className="muted">
-                {page.groupedByWork
-                  ? `${page.workCount} 部作品 · ${page.favoriteCount} 个书签`
-                  : `${page.total} 个书签`}
-              </span>
-            </FavoriteTools>
-            {!groups.length && <FavoriteStatus>暂无单页收藏</FavoriteStatus>}
-            {groups.map((g) => (
-              <section
-                className="favGroup"
-                data-work-id={g.workId}
-                key={g.workId}
-              >
-                <h2 className="favGroupTitle">
-                  <Title text={g.items[0].title} />
-                  <small className="muted">
-                    {!page.groupedByWork && "本页 "}
-                    {g.count} 页
-                  </small>
-                </h2>
-                <ProgressiveList
-                  initial={{ items: g.items, total: g.count }}
-                  load={async (start, signal) => {
-                    const result = await api.listFavorites(
-                      {
-                        groupBy: "work",
-                        workId: g.workId,
-                        offset: start,
-                        limit: 60,
-                      },
-                      signal,
-                    );
-                    if (!result.groupedByWork)
-                      throw new Error("服务端不支持分组，请刷新");
-                    const group = result.groups.find(
-                      (item) => item.workId === g.workId,
-                    );
-                    return {
-                      items: group?.items ?? [],
-                      total: group?.count ?? 0,
-                    };
-                  }}
-                >
-                  {(items) => (
-                    <div className="wall" style={style} {...touch}>
-                      {items.map((f) => (
-                        <button
-                          className="card"
-                          key={f.id}
-                          disabled={!f.available || f.editionId == null}
-                          onClick={() => {
-                            if (f.available && f.editionId != null)
-                              open({
-                                ...f,
-                                editionId: f.editionId,
-                                page: f.pageIndex,
-                              });
-                          }}
-                        >
-                          <Cover
-                            src={
-                              f.available && f.editionId != null
-                                ? api.comicThumbUrl(
-                                    f.editionId,
-                                    f.pageIndex,
-                                    f.coverRev,
-                                    256,
-                                  )
-                                : undefined
-                            }
-                            fallback="不可用"
-                          >
-                            <span className="favPageBadge">
-                              第 {f.pageIndex + 1} 页
-                            </span>
-                          </Cover>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </ProgressiveList>
-              </section>
-            ))}
-            <div className="favPager">
-              {offset > 0 && (
-                <button onClick={() => go(offset - limit)}>上一页</button>
-              )}
-              {offset + limit < total && (
-                <button onClick={() => go(offset + limit)}>下一页</button>
-              )}
-            </div>
+            <FavoriteTools columns={columns} cycleColumns={cycleColumns} />
+            <FavoriteStatus>载入中…</FavoriteStatus>
           </>
-        );
-      }}
-    </Resource>
+        }
+        load={(signal) =>
+          api.listFavorites({ groupBy: "work", offset, limit }, signal)
+        }
+      >
+        {(page) => {
+          const groups = page.groupedByWork
+            ? page.groups
+            : legacyGroups(page.items);
+          const total = page.groupedByWork ? page.workCount : page.total;
+          return (
+            <>
+              <FavoriteTools columns={columns} cycleColumns={cycleColumns}>
+                <span className="muted">
+                  {page.groupedByWork
+                    ? `${page.workCount} 部作品 · ${page.favoriteCount} 个书签`
+                    : `${page.total} 个书签`}
+                </span>
+              </FavoriteTools>
+              {!groups.length && <FavoriteStatus>暂无单页收藏</FavoriteStatus>}
+              {groups.map((g) => (
+                <section
+                  className="favGroup"
+                  data-work-id={g.workId}
+                  key={g.workId}
+                >
+                  <h2 className="favGroupTitle">
+                    <Title text={g.items[0].title} />
+                    <small className="muted">
+                      {!page.groupedByWork && "本页 "}
+                      {g.count} 页
+                    </small>
+                  </h2>
+                  <ProgressiveList
+                    initial={{ items: g.items, total: g.count }}
+                    load={async (start, signal) => {
+                      const result = await api.listFavorites(
+                        {
+                          groupBy: "work",
+                          workId: g.workId,
+                          offset: start,
+                          limit: 60,
+                        },
+                        signal,
+                      );
+                      if (!result.groupedByWork)
+                        throw new Error("服务端不支持分组，请刷新");
+                      const group = result.groups.find(
+                        (item) => item.workId === g.workId,
+                      );
+                      return {
+                        items: group?.items ?? [],
+                        total: group?.count ?? 0,
+                      };
+                    }}
+                  >
+                    {(items) => (
+                      <div className="wall" style={style}>
+                        {items.map((f) => (
+                          <button
+                            className="card"
+                            key={f.id}
+                            disabled={!f.available || f.editionId == null}
+                            onClick={() => {
+                              if (f.available && f.editionId != null)
+                                open({
+                                  ...f,
+                                  editionId: f.editionId,
+                                  page: f.pageIndex,
+                                });
+                            }}
+                          >
+                            <Cover
+                              src={
+                                f.available && f.editionId != null
+                                  ? api.comicThumbUrl(
+                                      f.editionId,
+                                      f.pageIndex,
+                                      f.coverRev,
+                                      256,
+                                    )
+                                  : undefined
+                              }
+                              fallback="不可用"
+                            >
+                              <span className="favPageBadge">
+                                第 {f.pageIndex + 1} 页
+                              </span>
+                            </Cover>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </ProgressiveList>
+                </section>
+              ))}
+              <div className="favPager">
+                {offset > 0 && (
+                  <button onClick={() => go(offset - limit)}>上一页</button>
+                )}
+                {offset + limit < total && (
+                  <button onClick={() => go(offset + limit)}>下一页</button>
+                )}
+              </div>
+            </>
+          );
+        }}
+      </Resource>
+    </div>
   );
 }

@@ -101,11 +101,11 @@
 }
 .tag.tag-readonly:hover:enabled {
   background: var(--raised);
-  border-color: var(--accent-ink);
+  border-color: var(--selected-border);
 }
 .library-link {
   background: transparent;
-  color: var(--accent-ink);
+  color: var(--accent-icon);
   padding: 0 4px;
   border: 0;
   text-decoration: underline;
@@ -119,15 +119,8 @@
   color: inherit;
   cursor: pointer;
 }
-.tag.tag-readonly:hover:enabled {
-  background: var(--raised);
-  border-color: var(--accent-ink);
-}
-.library-link {
-  color: var(--accent);
-}
 .menu-check {
-  color: var(--accent);
+  color: var(--accent-icon);
   min-width: 1em;
 }
 
@@ -169,28 +162,32 @@ dialog::backdrop {
 }
 .hearts {
   display: flex;
-  gap: 2px;
+  align-items: center;
 }
-.hearts button {
+.rating .hearts button,
+.rating .hearts button:hover:enabled {
   border: 0;
+  background: transparent;
+  box-shadow: none;
   min-height: 32px;
-  width: 30px;
+  width: 32px;
   padding: 0;
 }
 .heart {
+  display: block;
   pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .heart {
+  .rating-filter-hearts .heart {
     transition:
       scale 140ms ease-out,
       filter 140ms ease-out;
   }
-  .heart[data-hovered="true"] {
+  .rating-filter-hearts .heart[data-hovered="true"] {
     filter: brightness(1.1);
     scale: 1.15;
   }
-  .heart[data-bounce="true"] {
+  .rating-filter-hearts .heart[data-bounce="true"] {
     animation: heart-bounce 180ms ease-out;
   }
 }
@@ -200,6 +197,8 @@ dialog::backdrop {
   }
 }
 .rating output {
+  /* 居中浮层在未评分、个位数和 10 分之间切换时保持命中区不动。 */
+  min-width: 7ch;
   font-family: var(--font-mono);
 }
 /* 标签与建议操作 */
@@ -215,7 +214,7 @@ dialog::backdrop {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.tag.automatic {
+.tag.pending {
   border-style: dashed;
   border-color: var(--text-dim);
 }
@@ -235,7 +234,7 @@ dialog::backdrop {
   text-align: start;
 }
 .tag[data-highlighted="true"] {
-  outline: 2px solid var(--accent-ink);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .tag button:not(.tag-filter-link):hover {

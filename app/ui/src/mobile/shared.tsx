@@ -1,5 +1,5 @@
+import { accents } from "../theme/accent";
 import { cleanWorkTitle } from "../components/cleanTitle";
-import { readPreference, remember } from "./useColumns";
 import { Glyph, IconButton } from "./Icon";
 import {
   createContext,
@@ -33,6 +33,7 @@ export const switches = {
   volume: "音量键翻页",
   gloss: "片假名注音",
 };
+export const surfaces = { solid: "纯色", gradient: "柔光渐变" };
 export const defaults = {
   background: "white" as "white" | "black",
   quality: "medium" as Quality,
@@ -45,14 +46,15 @@ export const defaults = {
   volume: true,
   gloss: false,
   fullTitle: false,
+  accent: accents[0],
   theme: "system" as "light" | "dark" | "system",
+  surface: "solid" as "solid" | "gradient",
 };
 export type Settings = typeof defaults;
 export type Target = { workId: number; editionId?: number; page?: number };
 export type BackLayer = "menu" | "drawer" | "settings" | "work" | "library";
 export const Context = createContext<{
   clean: boolean;
-  toggleClean: () => void;
   identity?: import("./api").Identity;
   backLayers?: Map<BackLayer, Set<() => void>>;
   api: Api;
@@ -226,7 +228,7 @@ export function Title({ text: raw }: { text: string }) {
     };
   }, [api, settings.gloss, text, head]);
   return (
-    <span ref={ref}>
+    <span ref={ref} data-full-title={settings.fullTitle || undefined}>
       {settings.gloss && result?.text === text && result.parts.length ? (
         <>
           {result.parts.map((p, i) =>
@@ -323,17 +325,125 @@ export function SearchField({
     </div>
   );
 }
-export function useCleanTitle() {
-  const [clean, set] = useState(
-    () => readPreference("mobile.clean") === "true",
-  );
-  return {
-    clean,
-    toggleClean() {
-      remember("mobile.clean", String(!clean));
-      set(!clean);
-    },
+function swallowMobileNextClick(triggerEvent: Event) {
+  let cleaned = false;
+  let upTimer: number | undefined;
+  const pointerType =
+    "pointerType" in triggerEvent
+      ? String((triggerEvent as PointerEvent).pointerType)
+      : "";
+  const releaseDelay =
+    pointerType === "touch" || pointerType === "pen" ? 350 : 0;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.removeEventListener("click", onClick, true);
+    window.removeEventListener("pointerdown", onNextPointerDown, true);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onPointerCancel, true);
+    window.removeEventListener("blur", onPointerCancel);
+    if (upTimer !== undefined) window.clearTimeout(upTimer);
+    window.clearTimeout(safetyTimer);
   };
+  const onClick = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    cleanup();
+  };
+  const onNextPointerDown = (event: Event) => {
+    if (event === triggerEvent) return;
+    cleanup();
+  };
+  const onPointerUp = () => {
+    if (upTimer === undefined) {
+      upTimer = window.setTimeout(cleanup, releaseDelay);
+    }
+  };
+  const onPointerCancel = () => {
+    cleanup();
+  };
+  const safetyTimer = window.setTimeout(cleanup, 5000);
+  document.addEventListener("click", onClick, true);
+  window.addEventListener("pointerdown", onNextPointerDown, true);
+  window.addEventListener("pointerup", onPointerUp, true);
+  window.addEventListener("pointercancel", onPointerCancel, true);
+  window.addEventListener("blur", onPointerCancel);
+}
+
+export function useDismissibleMenu(
+  open: boolean,
+  rootRef: React.RefObject<HTMLElement | null>,
+  onClose: (restoreFocus?: boolean) => void,
+) {
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+
+    function shouldPassThrough(target: Node) {
+      return (
+        target instanceof Element &&
+        Boolean(
+          target.closest(
+            "[data-mobile-menu-trigger], .tools button, .favToolbar button",
+          ),
+        )
+      );
+    }
+
+    function onPointerDown(event: Event) {
+      const target = event.target;
+      if (!(target instanceof Node) || rootRef.current?.contains(target))
+        return;
+      if (shouldPassThrough(target)) {
+        closeRef.current(false);
+        return;
+      }
+      const button = "button" in event ? (event as MouseEvent).button : 0;
+      if (button !== 0) {
+        closeRef.current(false);
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      swallowMobileNextClick(event);
+      closeRef.current(false);
+    }
+
+    function onClickCapture(event: Event) {
+      const target = event.target;
+      if (!(target instanceof Node) || rootRef.current?.contains(target))
+        return;
+      if (shouldPassThrough(target)) {
+        closeRef.current(false);
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      closeRef.current(false);
+    }
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current(true);
+      }
+    }
+
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("click", onClickCapture, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("click", onClickCapture, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, rootRef]);
 }
 
 export function MenuRow({
@@ -342,42 +452,60 @@ export function MenuRow({
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   icon: React.ComponentProps<typeof Glyph>["icon"];
+  "aria-description"?: string;
 }) {
   return (
-    <button type="button" {...props}>
+    <button type="button" role="menuitem" {...props}>
       <Glyph icon={icon} />
       <span>{children ?? icon}</span>
       {props["aria-pressed"] && <Glyph icon="勾选" />}
     </button>
   );
 }
-export function More({ children }: { children?: ReactNode }) {
-  const { clean, toggleClean } = useMobile();
+export function More({
+  top,
+  children,
+}: {
+  top?: ReactNode;
+  children?: ReactNode;
+}) {
+  const { settings, update } = useMobile();
   const [shown, set] = useState(false);
-  useBackLayer("drawer", shown ? () => set(false) : undefined);
+  const root = useRef<HTMLDivElement>(null);
+  function close(restoreFocus = false) {
+    set(false);
+    if (restoreFocus) {
+      root.current
+        ?.querySelector<HTMLButtonElement>("[data-mobile-menu-trigger]")
+        ?.focus();
+    }
+  }
+  useBackLayer("drawer", shown ? () => close(true) : undefined);
+  useDismissibleMenu(shown, root, close);
   return (
-    <div className="more">
+    <div className="more" ref={root}>
       <IconButton
         icon="更多"
+        data-mobile-menu-trigger=""
+        aria-haspopup="menu"
         aria-expanded={shown}
-        onClick={() => set(!shown)}
+        onClick={() => set((v) => !v)}
       />
       {shown && (
-        <>
-          <button
-            className="sortMask"
-            aria-label="关闭更多"
-            onClick={() => set(false)}
+        <div
+          role="menu"
+          aria-label="更多"
+          className="moreItems"
+          onClick={() => set(false)}
+        >
+          {top}
+          <MenuRow
+            icon="完整标题"
+            aria-pressed={settings.fullTitle}
+            onClick={() => update({ fullTitle: !settings.fullTitle })}
           />
-          <div className="moreItems" onClick={() => set(false)}>
-            <MenuRow
-              icon="净化标题"
-              aria-pressed={clean}
-              onClick={toggleClean}
-            />
-            {children}
-          </div>
-        </>
+          {children}
+        </div>
       )}
     </div>
   );

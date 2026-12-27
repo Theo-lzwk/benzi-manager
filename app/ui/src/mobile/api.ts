@@ -1,4 +1,18 @@
 export type Quality = "original" | "high" | "medium" | "data_saver";
+export type LibraryRefreshState =
+  "queued" | "running" | "done" | "partial_failure" | "failed";
+export type LibraryRefreshStatus = {
+  state: LibraryRefreshState;
+  jobIds: number[];
+  deduped: boolean;
+  rootsTotal: number;
+  rootsOnline: number;
+  rootsOffline: number;
+  completedJobs: number;
+  totalJobs: number;
+  failedJobs: number;
+  addedWorks?: number;
+};
 type Server = { serverId: string; serverName: string };
 type Info = Server & {
   appVersion: string;
@@ -137,6 +151,17 @@ export function createApi(
 ) {
   let sessionRevision = 0;
   let integerRatings: boolean | undefined;
+  let tagRemoval = false;
+  let libraryRefresh: boolean | undefined;
+  const capabilityListeners = new Set<() => void>();
+  function setCapabilities(caps: string[] | undefined) {
+    const next = caps?.includes("libraryRefresh");
+    const removal = caps?.includes("tagRemoval") === true;
+    if (libraryRefresh === next && tagRemoval === removal) return;
+    tagRemoval = removal;
+    libraryRefresh = next;
+    capabilityListeners.forEach((listener) => listener());
+  }
   function incompatible() {
     return new ApiError(
       400,
@@ -214,6 +239,7 @@ export function createApi(
       ) {
         sessionRevision++;
         integerRatings = undefined;
+        setCapabilities(undefined);
         onUnauthorized();
       }
       const body: unknown = await res.json().catch(() => null);
@@ -244,14 +270,21 @@ export function createApi(
       path === "/auth/logout"
     )
       sessionRevision++;
-    if (path === "/auth/logout") integerRatings = undefined;
+    if (path === "/auth/logout") {
+      integerRatings = undefined;
+      setCapabilities(undefined);
+    }
     if (
       path === "/auth/login" ||
       path === "/auth/pair" ||
-      (path === "/auth/me" && revision === sessionRevision)
-    )
-      integerRatings =
-        (result as Info)?.capabilities?.includes("integerRatings") === true;
+      ((path === "/auth/me" || path === "/health") &&
+        revision === sessionRevision)
+    ) {
+      const caps = (result as Info)?.capabilities;
+      if (path !== "/health")
+        integerRatings = caps?.includes("integerRatings") === true;
+      setCapabilities(caps);
+    }
     return result;
   }
   // 同一作品的评分、笔记与标签写入按顺序发出，历史删除也与历史读取保持顺序。
@@ -288,6 +321,23 @@ export function createApi(
   }
   return {
     health: () => request<Info & { ok: boolean }>("/health"),
+    supportsTagRemoval: () => tagRemoval,
+    supportsLibraryRefresh: () => libraryRefresh === true,
+    onCapabilitiesChanged(listener: () => void) {
+      capabilityListeners.add(listener);
+      return () => {
+        capabilityListeners.delete(listener);
+      };
+    },
+    triggerLibraryRefresh: (signal?: AbortSignal) =>
+      request<LibraryRefreshStatus>("/library/refresh", "POST", {}, signal),
+    getLibraryRefreshStatus: (jobIds: number[], signal?: AbortSignal) =>
+      request<LibraryRefreshStatus>(
+        "/library/refresh" + query({ jobs: jobIds.join(",") }),
+        "GET",
+        undefined,
+        signal,
+      ),
     pair: (pairToken: string, deviceName: string, deviceId?: string) =>
       request<Session & { token: string }>("/auth/pair", "POST", {
         pairToken,
@@ -366,6 +416,10 @@ export function createApi(
     deleteHistory: (id: number) =>
       writeLibrary("history", () =>
         request<void>("/library/history/" + id, "DELETE"),
+      ),
+    removeTag: (workId: number, id: number) =>
+      writeLibrary(workId, () =>
+        request<void>("/works/" + workId + "/tags/" + id, "DELETE"),
       ),
     acceptTag: (workId: number, id: number) =>
       writeLibrary(workId, () =>

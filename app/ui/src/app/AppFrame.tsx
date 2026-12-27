@@ -1,3 +1,4 @@
+import { useAccent } from "../theme/accent";
 import { materialIconPaths } from "../components/materialIcons";
 import {
   captureScrollMemory,
@@ -7,7 +8,6 @@ import {
 import { SeriesPage } from "../pages/SeriesPage";
 import { CollectionsPage } from "../pages/CollectionsPage";
 import { LibraryExtras } from "../components/ToolbarPopover";
-import { DetailTags } from "../components/TagChip";
 import "../styles/desktop.css";
 import { UpdateView, useUpdates } from "./UpdateSection";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -302,6 +302,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [seriesId, selectSeries] = useState<number>();
   const [page, changePage] = useState<Page>("home");
   const [theme, setTheme] = useUiPref("theme");
+  const [accent] = useUiPref("accent");
+  useAccent(accent, theme);
   const [sharpCorners] = useUiPref("sharpCorners");
   const [surface] = useUiPref("surfaceStyle");
   const [sidebar, setSidebar] = useUiPref("sidebar.collapsed");
@@ -600,6 +602,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [tagsOpen, toggleTags] = useSidebarGroup("tags");
   const [foldersOpen, toggleFolders] = useSidebarGroup("folders");
   const [jump, setJump] = useState(0);
+  const [libraryFilterCollapsed, setLibraryFilterCollapsed] = useState(false);
   const readPosition = useRef<() => LibraryPosition>(null);
   const [restorePosition, setRestorePosition] = useState<LibraryPosition>();
   const [topRequest, setTopRequest] = useState(0);
@@ -617,6 +620,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     page: Page;
     snapshot: typeof filters.snapshot;
     position?: LibraryPosition;
+    libraryFilterCollapsed?: boolean;
   };
   function captureRegularPosition() {
     const scroll = document.querySelector<HTMLElement>(
@@ -635,6 +639,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       memory,
       snapshot: filters.snapshot,
       position,
+      libraryFilterCollapsed,
     };
   }
   const back = useRef<Entry[]>([]);
@@ -642,11 +647,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
 
   function resetFilters() {
     lastLibraryPosition.current = undefined;
+    setLibraryFilterCollapsed(false);
     const initial = filters.reset();
     // 保留页面顺序，避免前进或后退把已重置的筛选重新写入偏好。
     for (const entry of [...back.current, ...forward.current]) {
       entry.snapshot = initial;
       entry.position = undefined;
+      entry.libraryFilterCollapsed = false;
     }
   }
 
@@ -656,7 +663,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     forward.current = [];
   }
 
-  function setPage(next: Page, force = false) {
+  function setPage(next: Page, force = false, collapseFilterBar = false) {
     if (next === page && !force && seriesId === undefined) return;
     remember();
     setMemory({ values: {} });
@@ -667,6 +674,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         : undefined,
     );
 
+    setLibraryFilterCollapsed(collapseFilterBar);
     selectSeries(undefined);
     changePage(next);
   }
@@ -693,6 +701,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     setRestorePosition(entry.position);
     setDetail(undefined);
     filters.restoreSnapshot(entry.snapshot);
+    setLibraryFilterCollapsed(Boolean(entry.libraryFilterCollapsed));
     setJump((value) => value + 1);
     selectSeries(entry.seriesId);
     changePage(entry.page);
@@ -727,13 +736,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       setPage("library", true);
     },
   );
-  function showOnly(target: Parameters<typeof filters.showOnly>[0]) {
+  function showOnly(
+    target: Parameters<typeof filters.showOnly>[0],
+    options?: { collapseAuthorFilter?: boolean },
+  ) {
+    const collapse =
+      !("seriesId" in target) &&
+      target.namespace === "author" &&
+      options?.collapseAuthorFilter !== false;
     filters.showOnly(target);
-    writeUiPref("filterBarOpen", "true");
+    if (!collapse) writeUiPref("filterBarOpen", "true");
     // 重新挂载以取消尚未提交的搜索及其防抖计时器。
     setJump((value) => value + 1);
     setDetail(undefined);
-    setPage("library", true);
+    setPage("library", true, collapse);
   }
   const count = suggestionTotal > 0 && (
     <span className="sidebar-count">{suggestionTotal}</span>
@@ -824,13 +840,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 onClick={toggleTags}
               >
                 <Icon name="chevron" />
-                标签{!tagsOpen && count}
+                Tag{!tagsOpen && count}
               </button>
             )}
             {(collapsed || tagsOpen) && (
               <div className="sidebar-children">
                 {link("suggestions", "待确认", "list")}
-                {link("tags", "标签设置", "tag")}
+                {link("tags", "Tag 设置", "tag")}
               </div>
             )}
             {!collapsed && (
@@ -1004,7 +1020,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                       ready: true,
                     });
                     for (const label of item.missingTags)
-                      notify("合集里的标签「" + label + "」已不存在，已忽略");
+                      notify("合集里的 Tag「" + label + "」已不存在，已忽略");
                     setJump((n) => n + 1);
                     setPage("library", true);
                   }}
@@ -1046,6 +1062,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   <LibraryExtras.Provider
                     value={{
                       reset: () => {
+                        setLibraryFilterCollapsed(false);
                         filters.reset();
                         setJump((n) => n + 1);
                       },
@@ -1060,6 +1077,10 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                       revealWorkId={revealWorkId}
                       cancelReveal={cancelReveal}
                       restorePosition={restorePosition}
+                      filterBarCollapsed={libraryFilterCollapsed}
+                      clearFilterBarCollapsed={() =>
+                        setLibraryFilterCollapsed(false)
+                      }
                       openPage={openDetail}
                       key={jump}
                       store={store}
@@ -1143,7 +1164,12 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 />
               )}
               {page === "stats" && (
-                <StatsPage filterTag={showOnly} openViewer={openViewer} />
+                <StatsPage
+                  filterTag={(tag) =>
+                    showOnly(tag, { collapseAuthorFilter: false })
+                  }
+                  openViewer={openViewer}
+                />
               )}
               {showDuplicates && (
                 <DuplicatesPage
@@ -1164,29 +1190,27 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                 />
               )}
               {typeof page === "object" && (
-                <DetailTags.Provider value={true}>
-                  <DetailPage
-                    key={page.workId}
-                    workId={page.workId}
-                    store={store}
-                    refresh={detailRefresh}
-                    suggestionsRevision={suggestionsRevision}
-                    refreshSuggestions={refreshSuggestions}
-                    close={() => navigate(3)}
-                    onFilterTag={showOnly}
-                    onFilterSeries={showOnly}
-                    preview={preview}
-                    openViewer={openViewer}
-                    onChanged={(id) =>
-                      changeLibrary({
-                        added: [],
-                        removed: [],
-                        updated: [id],
-                        reset: false,
-                      })
-                    }
-                  />
-                </DetailTags.Provider>
+                <DetailPage
+                  key={page.workId}
+                  workId={page.workId}
+                  store={store}
+                  refresh={detailRefresh}
+                  suggestionsRevision={suggestionsRevision}
+                  refreshSuggestions={refreshSuggestions}
+                  close={() => navigate(3)}
+                  onFilterTag={showOnly}
+                  onFilterSeries={showOnly}
+                  preview={preview}
+                  openViewer={openViewer}
+                  onChanged={(id) =>
+                    changeLibrary({
+                      added: [],
+                      removed: [],
+                      updated: [id],
+                      reset: false,
+                    })
+                  }
+                />
               )}
               {page === "settings" && (
                 <SettingsPage

@@ -1,3 +1,5 @@
+@import "./palette.css";
+
 :root {
   --space-4: 4px;
   --space-6: 6px;
@@ -22,9 +24,7 @@
   --border: #3a3d42;
   --text: #e6e6e3;
   --text-dim: #adb4c0;
-  --accent: #ffe100;
   --heart: #ff7aa8;
-  --on-accent: #111111;
   --warn: #ff6a3d;
 
   --gradient-top: #1f242e;
@@ -51,9 +51,7 @@
   --border: #c9cac6;
   --text: #1c1d1f;
   --text-dim: #5e6166;
-  --accent: #ffe100;
   --heart: #e64c8a;
-  --on-accent: #111111;
   --warn: #d9481c;
 
   --gradient-top: #f2f5fa;

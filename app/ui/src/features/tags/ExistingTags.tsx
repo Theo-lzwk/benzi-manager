@@ -142,7 +142,7 @@ function TagNames({
   if (target) {
     return (
       <ConfirmDialog
-        title="合并标签"
+        title="合并 Tag"
         message={mergeMessage(source, target)}
         action="合并"
         onCancel={() => setTarget(undefined)}
@@ -200,7 +200,7 @@ function TagNames({
       </form>
       {conflict && <p role="alert">{conflict}</p>}
       <p className="tag-settings-hint">
-        同一命名空间内已有同名标签时，会合并到该标签。
+        同一命名空间内已有同名 Tag 时，会合并到该 Tag。
       </p>
       <form
         className="tag-settings-form"
@@ -295,7 +295,7 @@ export function ExistingTags({
         toTagId: target.id,
       });
       changed();
-      notify(`已合并标签，影响 ${count} 件作品`);
+      notify(`已合并 Tag，影响 ${count} 件作品`);
     } catch (error) {
       report(error);
     } finally {
@@ -305,7 +305,7 @@ export function ExistingTags({
 
   return (
     <section className="tag-settings-panel">
-      <h3>已有标签</h3>
+      <h3>已有 Tag</h3>
       <TagResults
         revision={revision}
         render={(item) => (
@@ -378,11 +378,11 @@ export function ExistingTags({
       )}
       {choice && (
         <Modal
-          title="选择要合并到的标签"
+          title="选择要合并到的 Tag"
           className="tag-settings-dialog tag-merge-dialog"
           onClose={() => setChoice(undefined)}
         >
-          <h3>选择要合并到的标签</h3>
+          <h3>选择要合并到的 Tag</h3>
           <p>{tagLabel(choice.source.tag)}</p>
           <TagResults
             initialQuery={choice.query}
@@ -415,7 +415,7 @@ export function ExistingTags({
       )}
       {confirm && (
         <ConfirmDialog
-          title="合并标签"
+          title="合并 Tag"
           message={mergeMessage(confirm.source, confirm.target)}
           action="合并"
           onCancel={() => setConfirm(undefined)}

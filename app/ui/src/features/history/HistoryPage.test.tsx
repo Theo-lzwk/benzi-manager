@@ -370,3 +370,166 @@ test.each([false, true])(
     await waitFor(() => expect(calls()).toBeGreaterThan(before));
   },
 );
+
+test("07 桌面阅读历史操作行在删除左侧提供 article 详情按钮，覆盖长标题、同作品多条、不可用和分页末尾", async () => {
+  const longTitle = "超长合成标题".repeat(16);
+  const first = entry(101, {
+    workId: 501,
+    editionId: 901,
+    endPage: 12,
+    title: longTitle,
+  });
+  const duplicateWork = entry(102, {
+    workId: 501,
+    editionId: 902,
+    endPage: 3,
+    title: longTitle,
+  });
+  const unavailable = entry(103, {
+    workId: 502,
+    editionId: 903,
+    endPage: 7,
+    available: false,
+    unavailable: "missing",
+    title: "已移除合成作品",
+  });
+  const tailEntry = entry(104, {
+    workId: 503,
+    editionId: 904,
+    endPage: 18,
+    title: "第二页末尾作品",
+  });
+  const next = { endedAt: unavailable.endedAt, id: unavailable.sessionId };
+  const openViewer = vi.fn();
+  const openDetail = vi.fn();
+  const invoke = vi.fn((name, payload) => {
+    if (name === "history_list") {
+      const { before } = (payload as { args: HistoryArgs }).args;
+      return before
+        ? { entries: [tailEntry], next: null }
+        : ({
+            entries: [first, duplicateWork, unavailable],
+            next,
+          } satisfies HistoryPageData);
+    }
+    if (name === "history_delete") return null;
+    throw new Error(name);
+  });
+  mockIPC(invoke);
+  render(<HistoryPage openViewer={openViewer} openDetail={openDetail} />);
+  const { styles } = await vi.importActual<{ styles: string }>(
+    "../../styles/loadCss.mjs",
+  );
+  render(<style>{styles}</style>);
+
+  const rows = await screen.findAllByRole("listitem");
+  expect(rows).toHaveLength(3);
+
+  // 检查首行：详情按钮在垃圾桶左侧，同级独立不嵌套在 .history-read 内，使用 article 图标且无 danger 类
+  const firstRow = rows[0];
+  const readBtn = firstRow.querySelector<HTMLButtonElement>(".history-read")!;
+  const meta = firstRow.querySelector<HTMLElement>(".history-meta")!;
+  const detailBtn = within(meta).getByRole("button", { name: "查看作品详情" });
+  const deleteBtn = within(meta).getByRole("button", { name: "删除" });
+  expect(readBtn.contains(detailBtn)).toBe(false);
+  expect(detailBtn.title).toBe("查看作品详情");
+  expect(detailBtn.classList.contains("history-detail")).toBe(true);
+  expect(detailBtn.classList.contains("danger")).toBe(false);
+  expect(deleteBtn.classList.contains("danger")).toBe(true);
+  expect(
+    Boolean(
+      detailBtn.compareDocumentPosition(deleteBtn) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+  ).toBe(true);
+  const articleSvg = detailBtn.querySelector("svg");
+  expect(articleSvg?.dataset.icon).toBe("article");
+  expect(articleSvg?.getAttribute("width")).toBe("14");
+  expect(articleSvg?.getAttribute("height")).toBe("14");
+  expect(getComputedStyle(detailBtn).flexShrink).toBe("0");
+
+  // 点击首条与同作品第二条历史，均准确传递 workId（不是 sessionId/editionId/endPage），不触发阅读或删除
+  fireEvent.click(detailBtn);
+  expect(openDetail).toHaveBeenLastCalledWith(501);
+  fireEvent.click(
+    within(rows[1]).getByRole("button", { name: "查看作品详情" }),
+  );
+  expect(openDetail).toHaveBeenLastCalledWith(501);
+
+  // 不可用作品：继续阅读不可点，但详情按钮可点击并传准确 workId
+  const unavailableDetail = within(rows[2]).getByRole("button", {
+    name: "查看作品详情",
+  }) as HTMLButtonElement;
+  expect(unavailableDetail.disabled).toBe(false);
+  fireEvent.click(unavailableDetail);
+  expect(openDetail).toHaveBeenLastCalledWith(502);
+
+  // 分页末尾第二页的条目同样可点击直达详情
+  fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+  const tailRead = await screen.findByRole("button", {
+    name: "继续阅读 第二页末尾作品",
+  });
+  fireEvent.click(
+    within(tailRead.closest("li")!).getByRole("button", {
+      name: "查看作品详情",
+    }),
+  );
+  expect(openDetail).toHaveBeenLastCalledWith(503);
+  expect(openDetail).toHaveBeenCalledTimes(4);
+  expect(openViewer).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith("history_delete", expect.anything());
+});
+
+test("07 桌面从阅读历史点详情直达完整详情页（不经摘要），返回恢复分组与滚动位置", async () => {
+  const mock = createLibraryMock(5, lifetime.signal);
+  const now = Date.now();
+  const yesterday = now - 24 * 60 * 60 * 1000;
+  const pageEntries = [
+    entry(201, {
+      workId: 1,
+      editionId: 1,
+      title: "サンプル作品 00001",
+      endedAt: now,
+    }),
+    entry(202, {
+      workId: 2,
+      editionId: 2,
+      title: "サンプル作品 00002",
+      endedAt: yesterday,
+    }),
+  ];
+  const invoke = vi.fn((name, payload) => {
+    if (name === "history_list")
+      return { entries: pageEntries, next: null } satisfies HistoryPageData;
+    return mock(name, payload);
+  });
+  mockIPC(invoke, { shouldMockEvents: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "阅读历史" }));
+  await screen.findByRole("heading", { name: "今天" });
+  expect(screen.getByRole("heading", { name: "昨天" })).toBeTruthy();
+
+  const historyRegion = screen.getByRole("region", { name: "阅读历史" });
+  Object.defineProperty(historyRegion, "scrollTop", {
+    value: 240,
+    writable: true,
+    configurable: true,
+  });
+  fireEvent.scroll(historyRegion);
+
+  // 点第二条历史的详情按钮 -> 直接进入完整详情页（无“作品摘要”抽屉、不打开阅读器、不删除）
+  const detailButtons = screen.getAllByRole("button", { name: "查看作品详情" });
+  fireEvent.click(detailButtons[1]);
+  await screen.findByRole("button", { name: "返回" });
+  expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "查看器" })).toBeNull();
+  expect(invoke).toHaveBeenCalledWith("work_get", { args: { workId: 2 } });
+  expect(invoke).not.toHaveBeenCalledWith("history_delete", expect.anything());
+
+  // 返回后恢复阅读历史原分组与滚动位置
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  await screen.findByRole("heading", { name: "今天" });
+  expect(screen.getByRole("heading", { name: "昨天" })).toBeTruthy();
+  const restored = screen.getByRole("region", { name: "阅读历史" });
+  await waitFor(() => expect(restored.scrollTop).toBe(240));
+});

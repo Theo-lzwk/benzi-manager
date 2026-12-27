@@ -63,65 +63,78 @@ export function useWorkRating(
 }
 
 export function MobileRating(props: React.ComponentProps<typeof Rating>) {
-  const start = useRef<number | undefined>(undefined);
-  const dragged = useRef(false);
-  const latest = useRef<number | undefined>(undefined);
-  const [preview, set] = useState<number>();
+  const active = useRef<{
+    id: number;
+    left: number;
+    width: number;
+    initial: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClick = useRef(false);
+  const [preview, setPreview] = useState<number | null>(null);
+
+  function score(x: number, { left, width }: { left: number; width: number }) {
+    return Math.max(1, Math.min(10, Math.floor(((x - left) * 10) / width) + 1));
+  }
+
+  function cancel(id: number) {
+    if (active.current?.id !== id) return;
+    active.current = null;
+    setPreview(null);
+  }
+
   return (
     <div
       className="dragRating"
       onPointerDown={(e) => {
-        dragged.current = false;
-        latest.current = undefined;
+        if (active.current || e.button !== 0) return;
         const hearts = (e.target as Element).closest(".hearts");
-        if (props.disabled || !hearts) return;
-        (e.target as Element)
-          .closest("button")
-          ?.setPointerCapture?.(e.pointerId);
-        start.current = e.clientX;
+        // 禁用时按下、保存完成后才松手，浏览器仍可能合成一次点击。
+        suppressClick.current = !!hearts;
+        if (!hearts || props.disabled) return;
+        const rect = hearts.getBoundingClientRect();
+        if (!rect.width) return;
+        hearts.setPointerCapture?.(e.pointerId);
+        const initial = score(e.clientX, rect);
+        active.current = {
+          id: e.pointerId,
+          left: rect.left,
+          width: rect.width,
+          initial,
+          moved: false,
+        };
+        setPreview(initial);
       }}
       onPointerMove={(e) => {
-        if (
-          start.current == null ||
-          (!dragged.current && Math.abs(start.current - e.clientX) < 6)
-        )
-          return;
-        dragged.current = true;
-
-        const rect = e.currentTarget
-          .querySelector(".hearts")
-          ?.getBoundingClientRect();
-        if (!rect?.width) return;
-        latest.current = Math.max(
-          1,
-          Math.min(10, Math.ceil(((e.clientX - rect.left) * 10) / rect.width)),
-        );
-        set(latest.current);
+        const drag = active.current;
+        if (!drag || drag.id !== e.pointerId) return;
+        const next = score(e.clientX, drag);
+        if (next !== drag.initial) drag.moved = true;
+        setPreview(next);
       }}
-      onPointerUp={() => {
-        if (latest.current != null && !props.disabled)
-          props.onChange(latest.current);
-        start.current = undefined;
-        latest.current = undefined;
-        set(undefined);
+      onPointerUp={(e) => {
+        const drag = active.current;
+        if (!drag || drag.id !== e.pointerId) return;
+        cancel(e.pointerId);
+        if (props.disabled) return;
+        const next = score(e.clientX, drag);
+        const tap = !drag.moved && next === drag.initial;
+        props.onChange(tap && next === props.value ? null : next);
       }}
-      onPointerCancel={() => {
-        start.current = undefined;
-        latest.current = undefined;
-        set(undefined);
-      }}
+      onPointerCancel={(e) => cancel(e.pointerId)}
+      onLostPointerCapture={(e) => cancel(e.pointerId)}
       onClickCapture={(e) => {
-        if (dragged.current && e.detail) {
+        if (
+          suppressClick.current &&
+          e.detail &&
+          (e.target as Element).closest(".hearts")
+        ) {
           e.stopPropagation();
-          dragged.current = false;
+          suppressClick.current = false;
         }
       }}
     >
-      <Rating
-        {...props}
-        disabled={props.disabled || preview != null}
-        value={preview ?? props.value}
-      />
+      <Rating {...props} dragPreview={preview} />
     </div>
   );
 }

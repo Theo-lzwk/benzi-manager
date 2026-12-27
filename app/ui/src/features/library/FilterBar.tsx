@@ -303,10 +303,10 @@ export function FilterBar({
         </div>
       </div>
       <div className="filter-tags" role="group" aria-labelledby={labelId}>
-        <span id={labelId}>标签</span>
+        <span id={labelId}>Tag</span>
         <TagCombobox
-          label="筛选标签"
-          placeholder="查找标签，例如 author:名字"
+          label="筛选 Tag"
+          placeholder="查找 Tag，例如 author:名字"
           value={text}
           onChange={setText}
           lookup={prefix || namespace ? { prefix, namespace } : null}
@@ -355,7 +355,7 @@ export function FilterBar({
         )}
       </div>
       {popular.length > 0 && (
-        <div className="popular-tags" role="group" aria-label="常用标签">
+        <div className="popular-tags" role="group" aria-label="常用 Tag">
           {popular.map(({ tag, count }) => (
             <button
               type="button"
@@ -367,7 +367,7 @@ export function FilterBar({
             </button>
           ))}
           {lessPopular.length > 0 && (
-            <ToolbarPopover label="更多常用标签" trigger="更多">
+            <ToolbarPopover label="更多常用 Tag" trigger="更多">
               {(close) => (
                 <div className="facet-picker-options">
                   {lessPopular.map(({ tag, count }, index) => (

@@ -2,7 +2,7 @@ use crate::events::Event;
 use crate::state::{now_ms, Service};
 use benzi_core::{
     db::{
-        repo::{editions, jobs as repo, settings, EditionId, RootId, VolumeId, WorkId},
+        repo::{editions, jobs as repo, settings, EditionId, RootId, ScanRunId, VolumeId, WorkId},
         LibraryDb,
     },
     error::{DbError, ErrorCode},
@@ -462,20 +462,20 @@ fn visible_editions(
     db: &LibraryDb,
     root: RootId,
     include_missing: bool,
-) -> Result<BTreeMap<EditionId, Publication>, DbError> {
+) -> Result<BTreeMap<EditionId, (Publication, ScanRunId)>, DbError> {
     db.read(|conn| {
         let sql = if include_missing {
-            "SELECT id, work_id, root_id, status, rel_path, size_bytes, mtime_ns, page_count, fp
+            "SELECT id, work_id, root_id, status, rel_path, size_bytes, mtime_ns, page_count, fp, seen_scan_id
              FROM editions WHERE root_id=?1 OR status='missing'"
         } else {
-            "SELECT id, work_id, root_id, status, rel_path, size_bytes, mtime_ns, page_count, fp
+            "SELECT id, work_id, root_id, status, rel_path, size_bytes, mtime_ns, page_count, fp, seen_scan_id
              FROM editions WHERE root_id=?1"
         };
         let mut stmt = conn.prepare_cached(sql)?;
         let rows = stmt.query_map([root], |row| {
             Ok((
                 row.get(0)?,
-                Publication {
+                (Publication {
                     work: row.get(1)?,
                     root: row.get(2)?,
                     status: row.get(3)?,
@@ -484,7 +484,7 @@ fn visible_editions(
                     mtime: row.get(6)?,
                     pages: row.get(7)?,
                     fingerprint: row.get(8)?,
-                },
+                }, row.get(9)?),
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -495,17 +495,27 @@ fn publish_scan(
     service: &Service,
     root: RootId,
     volume: VolumeId,
-    before: BTreeMap<EditionId, Publication>,
-) -> Result<(), JobError> {
+    before: BTreeMap<EditionId, (Publication, ScanRunId)>,
+    scan: Option<&scan::ScanSummary>,
+) -> Result<Option<u64>, JobError> {
     let after = visible_editions(&service.db, root, false)?;
     let mut added = Vec::new();
     let mut updated = Vec::new();
     let mut covers = Vec::new();
-    for (id, edition) in after {
-        let old = before.get(&id);
+    let mut new_works = HashSet::new();
+    let mut new_editions = 0;
+    for (id, (edition, seen)) in after {
+        let old = before.get(&id).map(|(publication, _)| publication);
         let work = benzi_ipc::WorkId(edition.work.0);
         if old.is_none() {
             added.push(work);
+            // 新建版本由 insert_batch 同时创建作品。排除恢复关联、其他扫描及不可读版本。
+            if scan.is_some_and(|s| s.scan_id == seen) {
+                new_editions += 1;
+                if edition.status == editions::EditionStatus::Ok && edition.pages > 0 {
+                    new_works.insert(edition.work);
+                }
+            }
         } else if old != Some(&edition) {
             updated.push(work);
         }
@@ -537,7 +547,10 @@ fn publish_scan(
     service.events.changes(added, updated, vec![]);
     // 扫描器在登记版本的事务中同时入队指纹和标签建议任务。
     service.wake();
-    Ok(())
+    // 若发布前已有版本被其他操作移走，无法还原本轮完整计数。
+    Ok(scan
+        .filter(|s| s.stats.editions_added == new_editions)
+        .map(|_| new_works.len() as u64))
 }
 
 fn scan_root(
@@ -689,7 +702,7 @@ fn scan_root(
     );
     service.events.send(Event::Finished(summary));
     target?;
-    publish_scan(service, root, volume, before)?;
+    let added_works = publish_scan(service, root, volume, before, result.as_ref().ok())?;
     if mode != ScanMode::Verify && matches!(status, ScanStatus::Ok | ScanStatus::Partial) {
         let service_guard = service.removing_roots.clone();
         service.db.write(move |tx| {
@@ -710,7 +723,14 @@ fn scan_root(
             .map_err(JobError::Code)?;
     }
     match result {
-        Ok(_) => Ok(JobOutcome::Done),
+        Ok(scan) => {
+            if mode != ScanMode::Verify {
+                // 复用任务断点保存最终结果。重试或断点恢复可能已有一部分入库，不报不完整数字。
+                let count = added_works.filter(|_| job.attempts == 0 && job.checkpoint.is_none());
+                ctx.save_checkpoint(json!({"scanId": scan.scan_id.0, "addedWorks": count}))?;
+            }
+            Ok(JobOutcome::Done)
+        }
         Err(e) => Err(JobError::Code(e.code())),
     }
 }

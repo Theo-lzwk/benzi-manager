@@ -232,6 +232,8 @@ test("本地参考展示原始标题、页数和四类已有标签，搜索只�
   const calls = single();
   await click("在线查找");
   const local = within(await screen.findByRole("region", { name: "本地参考" }));
+  expect(local.getByText("合成甲").tagName).toBe("STRONG");
+  fireEvent.click(local.getByText("完整标题"));
   for (const text of [
     "(C101) [社团] 合成甲【版】 (原作)（附注）",
     "本地参考 · 12 页",
@@ -296,7 +298,7 @@ async function offlinePreview(failBlock = false) {
   await screen.findByText(/本地，不联网/);
   await click("搜索");
   await click("合成候选");
-  await screen.findByText("标签差异预览");
+  await screen.findByText("Tag 差异预览");
   return calls;
 }
 
@@ -361,7 +363,7 @@ test("关闭联网时仅用已安装的离线数据包查标", async () => {
   await screen.findByText(/本地，不联网/);
   await click("搜索");
   await click("合成候选");
-  await screen.findByText("标签差异预览");
+  await screen.findByText("Tag 差异预览");
   await click("确认导入");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(calls.map((c) => c.name)).toEqual([
@@ -394,7 +396,7 @@ test("打开不联网，搜索前展示目标和清理后的标题，一源 451 
     },
   ]);
   await click("合成候选");
-  await screen.findByText("标签差异预览");
+  await screen.findByText("Tag 差异预览");
   expect(calls[1].args).toMatchObject({
     externalId: "22",
     provider: "chaika",
@@ -423,7 +425,7 @@ test.each(["hitomi", "chaika"])(
     ).toBeTruthy();
     expect(calls).toHaveLength(0);
     await click("直查");
-    await screen.findByText("标签差异预览");
+    await screen.findByText("Tag 差异预览");
     expect(calls[0].args).toMatchObject({
       provider,
       directInput: "22",
@@ -460,7 +462,7 @@ test("确认导入尚未完成时关闭操作无效", async () => {
   const calls = single(promise);
   await click("在线查找");
   await click("重新预览");
-  await screen.findByText("标签差异预览");
+  await screen.findByText("Tag 差异预览");
   await click("确认导入");
   expect(calls[1].name).toBe("metadata_apply");
   expect(
@@ -476,7 +478,7 @@ test("关联来源需手动重新预览", async () => {
   const calls = single();
   await click("在线查找");
   await click("重新预览");
-  await screen.findByText("标签差异预览");
+  await screen.findByText("Tag 差异预览");
   expect(calls).toEqual([
     {
       name: "metadata_preview",
@@ -536,7 +538,7 @@ test("预览 cancel 恢复列表和滚动位置，再次 cancel 关闭", async (
   const dialog = screen.getByRole("dialog");
   dialog.scrollTop = 75;
   await click("合成候选");
-  await screen.findByText("标签差异预览");
+  await screen.findByText("Tag 差异预览");
   fireEvent(dialog, new Event("cancel", { cancelable: true }));
   expect(await screen.findByText("合成候选")).toBeTruthy();
   expect(dialog.scrollTop).toBe(75);

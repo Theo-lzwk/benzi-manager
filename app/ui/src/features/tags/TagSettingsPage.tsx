@@ -23,7 +23,7 @@ export function TagSettingsPage({
   return (
     <section className="content-page tag-settings-page">
       <div className="page-heading">
-        <h2>标签设置</h2>
+        <h2>Tag 设置</h2>
       </div>
       <AutoAcceptSettings refresh={refreshSuggestions} />
       <OnlineMappings revision={revision + libraryRevision} changed={changed} />

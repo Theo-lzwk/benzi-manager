@@ -433,6 +433,62 @@ test("设置搜索框与标题底对齐，框高略小于标题字号", () => {
   );
 });
 
+test("正常状态灯与进度沿用在线绿，暂停和故障保留告警色", () => {
+  checkStyles(
+    `<button class="remote-trigger" data-state="running"><svg></svg></button>
+     <div class="top-status" data-state="idle"><span class="idle-dot"></span></div>
+     <div class="top-status" data-state="busy">
+       <svg class="status-dots"></svg><span class="status-beacon"></span>
+       <div class="status-meter-fill"></div>
+     </div>
+     <div class="top-status" data-state="paused" style="--warn: #da8822"></div>
+     <div class="top-status" data-state="failed"></div>`,
+    (style) => {
+      const online = "#22c55e";
+      for (const selector of [".remote-trigger svg", ".status-dots"])
+        expect(style(selector).getPropertyValue("--test-color")).toBe(online);
+      for (const selector of [
+        ".idle-dot",
+        ".status-beacon",
+        ".status-meter-fill",
+      ])
+        expect(style(selector).getPropertyValue("--test-background")).toBe(
+          online,
+        );
+      const lamp = (state) =>
+        style(`[data-state="${state}"]`).getPropertyValue("--lamp");
+      expect(lamp("paused")).toBe("#da8822");
+      expect(lamp("failed")).not.toBe(online);
+      expect(lamp("failed")).not.toBe(lamp("paused"));
+    },
+    styles
+      .replaceAll("background:", "--test-background:")
+      .replaceAll(" color:", " --test-color:"),
+  );
+});
+
+test("状态弹窗的灯芯和扩散环共用同一张居中蒙版，最大半径不溢出", () => {
+  checkStyles(
+    '<div class="app-frame"><div class="top-status"><section class="status-popover"><header class="status-popover-header"><span class="status-beacon"></span></header></section></div></div>',
+    (style) => {
+      const lamp = style(".status-beacon");
+      expect(lamp.width).toBe(lamp.height);
+      expect(lamp.animation).toContain("status-beacon-ring");
+      const mask = lamp.getPropertyValue("--test-mask");
+      expect(mask).toContain("radial-gradient(");
+      expect(mask).toContain("circle at center");
+      const frames = styles
+        .split("@keyframes status-beacon-ring")[1]
+        .split("@keyframes")[0];
+      expect(frames).toContain("--beacon-radius: 5px");
+      expect(frames).toContain(
+        "--beacon-radius: " + parseFloat(lamp.width) / 2 + "px",
+      );
+    },
+    styles.replaceAll("mask-image:", "--test-mask:"),
+  );
+});
+
 test("信号灯、浮层与进度动效随减少动态效果关闭", () => {
   const html =
     '<div class="top-status"><span class="idle-dot"></span><section class="status-popover"><header class="status-popover-header"><span class="status-beacon"></span></header><div class="status-meter" data-state="indeterminate"><div class="status-meter-fill"></div></div></section></div>';
@@ -501,4 +557,443 @@ test("全局直角覆盖主题半径与单选框", () => {
   } finally {
     delete root.dataset.sharpCorners;
   }
+});
+
+const mobileStyles = loadCss(
+  new FileURL("../mobile/mobile.css", import.meta.url),
+);
+
+test("柔化共享黄色语义色板并保留独立评分、书签与警告色", () => {
+  const { document, getComputedStyle } = globalThis;
+  const sheet = document.createElement("style");
+  sheet.textContent = styles;
+  document.head.append(sheet);
+  try {
+    for (const theme of ["dark", "light"]) {
+      document.documentElement.dataset.theme = theme;
+      const computed = getComputedStyle(document.documentElement);
+      const accent = computed.getPropertyValue("--accent").trim().toLowerCase();
+      expect(accent).toBeTruthy();
+      expect(accent).not.toBe("#ffe100");
+      for (const token of [
+        "--selected-bg",
+        "--selected-bg-hover",
+        "--selected-bg-active",
+        "--selected-border",
+        "--accent-icon",
+        "--accent-text",
+        "--focus-ring",
+      ]) {
+        expect(computed.getPropertyValue(token).trim()).toBeTruthy();
+      }
+      expect(
+        computed.getPropertyValue("--rating-color").trim().toLowerCase(),
+      ).toBe("#ef4444");
+      expect(
+        computed.getPropertyValue("--bookmark-color").trim().toLowerCase(),
+      ).toBe("#ff9800");
+      expect(computed.getPropertyValue("--warn").trim().toLowerCase()).toBe(
+        theme === "dark" ? "#ff6a3d" : "#d9481c",
+      );
+    }
+  } finally {
+    delete document.documentElement.dataset.theme;
+    sheet.remove();
+  }
+});
+
+test("手机更多菜单连续选中项留缝、柔光渐变不污染阅读画布且卡片不模糊", () => {
+  checkStyles(
+    '<div class="mobile" data-theme="light" data-surface="gradient"><div class="shelfSurface"><div class="tools"></div></div><div class="searchLayer"><div class="tools"></div></div><section class="authorPage"><div class="pageBar"><div class="tools"></div></div></section><div class="more"><div class="moreItems"><button aria-pressed="true"></button><button aria-pressed="true"></button></div></div><div class="sort"><div role="menu"><button aria-checked="true"></button></div></div><div class="reader"><div class="canvas"></div></div><button class="card"></button></div>',
+    (style) => {
+      const moreItems = style(".moreItems");
+      expect(moreItems.display).toBe("flex");
+      expect(moreItems.flexDirection).toBe("column");
+      const gap = parseFloat(moreItems.gap);
+      expect(gap).toBeGreaterThanOrEqual(4);
+      expect(gap).toBeLessThanOrEqual(6);
+      expect(style(".moreItems button").flexShrink).toBe("0");
+      expect(style('.sort [role="menu"] button').flexShrink).toBe("0");
+      expect(style(".mobile").background).toContain("radial-gradient(");
+      expect(style(".shelfSurface > .tools").marginInline).toBe("-14px");
+      expect(style(".authorPage .tools").marginInline).toBe("");
+      expect(style(".searchLayer .tools").marginInline).toBe("");
+      expect(
+        style(".authorPage .tools").getPropertyValue("backdrop-filter"),
+      ).not.toContain("blur(");
+      expect(
+        style(".searchLayer .tools").getPropertyValue("backdrop-filter"),
+      ).not.toContain("blur(");
+      expect(style(".canvas").background).not.toContain("radial-gradient(");
+      expect(style(".card").getPropertyValue("backdrop-filter")).not.toContain(
+        "blur(",
+      );
+    },
+    mobileStyles,
+  );
+});
+
+test("手机柔光渐变首屏连续无硬切，滚动后浮现毛玻璃且纯色与画布零回归", () => {
+  const mirroredMobile = mobileStyles.replace(
+    /(\s)background: ([^;{}]+);/g,
+    "$& --test-background: $2;",
+  );
+  const { document, getComputedStyle } = globalThis;
+  const root = document.documentElement;
+  try {
+    for (const theme of ["light", "dark"]) {
+      root.dataset.theme = theme;
+      root.dataset.surface = "gradient";
+      checkStyles(
+        `<div class="mobile" data-theme="${theme}" data-surface="gradient">
+          <div class="shell innerShell" data-posture="inner-portrait">
+            <main class="unscrolledMain">
+              <div class="shelfSurface">
+                <div class="tools">
+                  <div class="searchField"><input type="search"></div>
+                  <div class="actions">
+                    <div class="sort">
+                      <button aria-expanded="false">排序</button>
+                      <div role="menu">
+                        <button role="menuitemradio" aria-checked="true">入库时间</button>
+                        <button role="menuitemradio" aria-checked="false">标题</button>
+                      </div>
+                    </div>
+                    <div class="sort expandedSort"><button aria-expanded="true">排序</button></div>
+                    <div class="more">
+                      <button class="icon" aria-expanded="true">更多</button>
+                      <div class="moreItems">
+                        <button aria-pressed="true">多选</button>
+                        <button>刷新</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="favToolbar">
+                <div class="sort favSort">
+                  <button aria-expanded="false">名称排序</button>
+                  <div role="menu">
+                    <button role="menuitemradio" aria-checked="true">默认顺序</button>
+                    <button role="menuitemradio" aria-checked="false">名称升序</button>
+                  </div>
+                </div>
+              </div>
+              <h1 class="pageBar">历史</h1>
+              <div class="seriesTitle"><h2>系列</h2></div>
+            </main>
+            <main class="scrolledMain" data-scrolled="true">
+              <div class="shelfSurface"><div class="tools"></div></div>
+              <h1 class="pageBar">历史</h1>
+              <div class="seriesTitle"><h2>系列</h2></div>
+            </main>
+            <main class="workPage unscrolledAuthor">
+              <section class="authorPage"><div class="pageBar"><div class="tools"></div></div></section>
+            </main>
+            <main class="workPage scrolledAuthor" data-scrolled="true">
+              <section class="authorPage"><div class="pageBar"><div class="tools"></div></div></section>
+            </main>
+            <main class="homeMain" data-home-shelf style="--shelf-raised: 0.5"><div class="shelfSurface"><div class="tools"></div></div></main>
+            <main class="workPage unscrolledDetail">
+              <div class="coverBlur"><img></div>
+              <header class="detailBar"></header>
+            </main>
+            <main class="workPage scrolledDetail" data-scrolled="true" style="--raised: 1">
+              <header class="detailBar"></header>
+            </main>
+            <nav class="railNav"><button class="destination" aria-current="page"></button></nav>
+          </div>
+          <div class="shell outerShell" data-posture="outer-portrait">
+            <nav class="pillNav"></nav>
+          </div>
+          <div class="reader" data-background="black"><div class="canvas"></div></div>
+        </div>`,
+        (style) => {
+          const mobileStyle = style(".mobile");
+          const rootStyle = getComputedStyle(root);
+          const token = (name) =>
+            mobileStyle.getPropertyValue(name).trim() ||
+            rootStyle.getPropertyValue(name).trim();
+          // 1) 根画布与 body 连续渐变
+          expect(getComputedStyle(root).background).toContain(
+            "radial-gradient(",
+          );
+          expect(getComputedStyle(document.body).background).toBe(
+            "transparent",
+          );
+
+          // 2) 展屏侧栏透明无硬切，手机底栏保留毛玻璃浮胶囊
+          expect(
+            style(".railNav").getPropertyValue("--test-background").trim(),
+          ).toBe("transparent");
+          expect(
+            style(".railNav").getPropertyValue("backdrop-filter"),
+          ).not.toContain("blur(");
+          expect(
+            style(".pillNav").getPropertyValue("--test-background").trim(),
+          ).toBe(token("--glass-nav"));
+          expect(
+            style(".pillNav").getPropertyValue("backdrop-filter"),
+          ).toContain("blur(");
+
+          // 3) 首屏未滚动工具栏/页头/作者页透明，滚动后过渡出毛玻璃底
+          for (const sel of [
+            ".unscrolledMain .shelfSurface > .tools",
+            ".unscrolledMain > .pageBar",
+            ".unscrolledMain .seriesTitle",
+            ".unscrolledAuthor .authorPage > .pageBar",
+          ]) {
+            expect(
+              style(sel).getPropertyValue("--test-background").trim(),
+            ).toBe("transparent");
+            expect(
+              style(sel).getPropertyValue("backdrop-filter"),
+            ).not.toContain("blur(");
+          }
+          for (const sel of [
+            ".scrolledMain .shelfSurface > .tools",
+            ".scrolledMain > .pageBar",
+            ".scrolledMain .seriesTitle",
+            ".scrolledAuthor .authorPage > .pageBar",
+          ]) {
+            expect(
+              style(sel).getPropertyValue("--test-background").trim(),
+            ).toBe(token("--glass-bar"));
+            expect(style(sel).getPropertyValue("backdrop-filter")).toContain(
+              "blur(",
+            );
+          }
+
+          // 4) 详情和主书架只在滚动后渐入背景，不给操作按钮叠蒙版。
+          for (const [selector, fade, color] of [
+            [".unscrolledDetail .detailBar", "0", "--glass-detail-bar"],
+            [".scrolledDetail .detailBar", "1", "--glass-detail-bar"],
+            [".homeMain .tools", "0.5", "--glass-bar"],
+          ]) {
+            const bar = style(selector);
+            expect(bar.getPropertyValue("--test-background").trim()).toBe(
+              "transparent",
+            );
+            expect(bar.getPropertyValue("--bar-color")).toBe(token(color));
+            expect(bar.getPropertyValue("--bar-fade")).toBe(fade);
+            expect(bar.boxShadow).toBe("none");
+            expect(bar.getPropertyValue("backdrop-filter")).toContain("blur(");
+          }
+
+          expect(
+            style(".scrolledDetail .detailBar").getPropertyValue(
+              "--bar-opacity",
+            ),
+          ).toBe("0.5");
+          expect(
+            style(".homeMain .tools").getPropertyValue("--bar-opacity"),
+          ).toBe("");
+
+          // 5) 搜索框与排序按钮改用半透明玻璃底，展开态保持选中色，嵌套菜单项不被覆盖，阅读画布保持纯黑
+          expect(
+            style('.searchField input[type="search"]')
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe(token("--glass-control"));
+          expect(
+            style(".tools .sort:not(.expandedSort) > button:first-child")
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe(token("--glass-control"));
+          expect(
+            style(".expandedSort > button:first-child")
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe(token("--selected-bg"));
+          expect(
+            style('.tools .sort [role="menu"] button[aria-checked="true"]')
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe(token("--selected-bg"));
+          expect(
+            style('.tools .sort [role="menu"] button[aria-checked="false"]')
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe("transparent");
+          expect(
+            style('.tools .more .moreItems button[aria-pressed="true"]')
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe(token("--selected-bg"));
+          expect(
+            style(".tools .more .moreItems button:not([aria-pressed])")
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe("transparent");
+          expect(
+            style(".favToolbar .favSort > button:first-child")
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe(token("--glass-control"));
+          expect(
+            style(
+              '.favToolbar .favSort [role="menu"] button[aria-checked="true"]',
+            )
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe(token("--selected-bg"));
+          expect(
+            style(
+              '.favToolbar .favSort [role="menu"] button[aria-checked="false"]',
+            )
+              .getPropertyValue("--test-background")
+              .trim(),
+          ).toBe("transparent");
+          expect(style(".canvas").background).not.toContain("radial-gradient(");
+        },
+        mirroredMobile,
+      );
+
+      // 6) 减少透明度降级：:root 使用与 .mobile 一致的明确实色，作者页滚动栏关闭模糊
+      checkStyles(
+        `<div class="mobile" data-theme="${theme}" data-surface="gradient">
+          <main class="workPage scrolledAuthor" data-scrolled="true">
+            <section class="authorPage"><div class="pageBar"></div></section>
+            <header class="detailBar"></header>
+          </main>
+        </div>`,
+        (style) => {
+          expect(style(".detailBar").getPropertyValue("backdrop-filter")).toBe(
+            "none",
+          );
+          expect(style(".detailBar").getPropertyValue("--bar-opacity")).toBe(
+            "0",
+          );
+          const expectedSolid = theme === "light" ? "#e9e9e6" : "#1c1d1f";
+          expect(
+            getComputedStyle(root)
+              .getPropertyValue("--test-background")
+              .trim()
+              .toLowerCase(),
+          ).toBe(expectedSolid);
+          expect(
+            style(".mobile")
+              .getPropertyValue("--test-background")
+              .trim()
+              .toLowerCase(),
+          ).toBe(expectedSolid);
+          expect(
+            style(".scrolledAuthor .authorPage > .pageBar").getPropertyValue(
+              "backdrop-filter",
+            ),
+          ).toBe("none");
+        },
+        mirroredMobile.replaceAll(
+          "@media (prefers-reduced-transparency: reduce)",
+          "@media all",
+        ),
+      );
+    }
+
+    // 纯色模式不受影响
+    root.dataset.theme = "light";
+    root.dataset.surface = "solid";
+    checkStyles(
+      `<div class="mobile" data-theme="light" data-surface="solid">
+        <div class="shell" data-posture="inner-portrait">
+          <main>
+            <div class="shelfSurface">
+              <div class="tools">
+                <div class="searchField"><input type="search"></div>
+                <div class="sort"><button aria-expanded="false">排序</button></div>
+              </div>
+            </div>
+          </main>
+          <main class="workPage"><header class="detailBar"></header></main>
+          <nav></nav>
+        </div>
+      </div>`,
+      (style) => {
+        const mobileStyle = style(".mobile");
+        const token = (name) => mobileStyle.getPropertyValue(name).trim();
+        expect(mobileStyle.background).not.toContain("radial-gradient(");
+        expect(
+          style(".shelfSurface > .tools")
+            .getPropertyValue("--test-background")
+            .trim(),
+        ).toBe(token("--bg"));
+        expect(
+          style('.searchField input[type="search"]')
+            .getPropertyValue("--test-background")
+            .trim(),
+        ).toBe(token("--panel"));
+        expect(
+          style(".detailBar").getPropertyValue("--test-background"),
+        ).toContain("35%");
+        expect(
+          style(".detailBar").getPropertyValue("--test-background"),
+        ).toContain("31%");
+        expect(
+          style(".detailBar").getPropertyValue("backdrop-filter"),
+        ).toContain("blur(");
+      },
+      mirroredMobile,
+    );
+  } finally {
+    delete root.dataset.theme;
+    delete root.dataset.surface;
+  }
+});
+
+test("手机信息栏保留无框作者、社团与移除热区，普通标签实线、建议虚线", () => {
+  checkStyles(
+    `<div class="mobile" data-theme="light" data-surface="gradient">
+      <dd class="factValues">
+        <span class="confirmedTag"><button class="creditLink">作者</button><button class="icon"><svg></svg></button></span>
+        <span class="suggestion">候选</span>
+      </dd>
+      <div class="tagFlow"><span class="confirmedTag">标签</span></div>
+    </div>`,
+    (style) => {
+      const credit = style(".factValues .confirmedTag");
+      expect(credit.getPropertyValue("--test-border")).toBe("0");
+      expect(credit.background).toBe("transparent");
+      expect(style(".creditLink").fontWeight).toBe("700");
+      expect(style(".creditLink").paddingInline).toMatch(/^0(px)?$/);
+      expect(style(".factValues .icon").minWidth).toBe("36px");
+      expect(style(".factValues .icon svg").width).toBe("13px");
+      expect(
+        style(".tagFlow .confirmedTag").getPropertyValue("--test-border"),
+      ).toContain("solid");
+      expect(
+        style(".factValues .suggestion").getPropertyValue("--test-border"),
+      ).toContain("dashed");
+    },
+    mobileStyles.replace(/(\s)border: ([^;{}]+);/g, "$& --test-border: $2;"),
+  );
+});
+
+test("渐变详情栏还原上沿与左侧底色，中部透出模糊内容，减透明关闭底层", () => {
+  const html =
+    '<div class="mobile" data-surface="gradient"><header class="detailBar" style="--raised: 1"><span class="ambient"></span></header></div>';
+  const css = mobileStyles
+    .replaceAll(".detailBar::before", ".detailBar > .ambient")
+    .replaceAll("mask-image:", "--test-mask:");
+  checkStyles(
+    html,
+    (style) => {
+      const layer = style(".ambient");
+      const mask = layer.getPropertyValue("--test-mask");
+      expect(layer.opacity).toBe("1");
+      expect(mask).toContain("to bottom");
+      expect(mask).toContain("to right");
+      expect(mask).toContain("50%");
+    },
+    css,
+  );
+  checkStyles(
+    html,
+    (style) => {
+      expect(style(".ambient").display).toBe("none");
+    },
+    css.replaceAll(
+      "@media (prefers-reduced-transparency: reduce)",
+      "@media all",
+    ),
+  );
 });

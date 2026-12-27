@@ -45,7 +45,7 @@ export function OnlineMappings({
   const showLookup = term && filter !== "skip";
   return (
     <section className="tag-settings-panel">
-      <h3>在线标签对照</h3>
+      <h3>在线 Tag 对照</h3>
       <form
         className="online-tools mapping-search"
         onSubmit={(e) => {
@@ -94,8 +94,8 @@ export function OnlineMappings({
             {!results.value
               ? "正在搜索词表…"
               : results.value.length
-                ? "可添加的标签（最多显示 50 条）"
-                : "没有可添加的标签，请确认已下载词表。"}
+                ? "可添加的 Tag（最多显示 50 条）"
+                : "没有可添加的 Tag，请确认已下载词表。"}
           </p>
           {results.value?.map((row) => (
             <Row
@@ -112,10 +112,10 @@ export function OnlineMappings({
       ) : visible?.length === 0 ? (
         <p className="tag-settings-hint">
           {filter === "skip"
-            ? "没有已屏蔽的标签"
+            ? "没有已屏蔽的 Tag"
             : filter === "unmapped"
-              ? "没有未对照的标签"
-              : "暂无标签，可先从词表添加。"}
+              ? "没有未对照的 Tag"
+              : "暂无 Tag，可先从词表添加。"}
         </p>
       ) : (
         visible?.map((row) => (
@@ -266,8 +266,8 @@ function Editor({
         ))}
       </select>
       <input
-        aria-label="对应标签名"
-        placeholder="选择已有标签或输入新名字"
+        aria-label="对应 Tag 名"
+        placeholder="选择已有 Tag 或输入新名字"
         list={id}
         value={name}
         onChange={(e) => {

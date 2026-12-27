@@ -28,7 +28,7 @@ function openTagSettings(wrap?: (mock: Mock) => Mock) {
   const invoke = vi.fn(wrap?.(mock) ?? mock);
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
-  fireEvent.click(screen.getByRole("button", { name: "标签设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tag 设置" }));
   return invoke;
 }
 
@@ -92,7 +92,7 @@ test("新增别名保存，冲突显示在原写法输入框下，可编辑和�
   fireEvent.change(dialog.getByRole("combobox", { name: "命名空间" }), {
     target: { value: "ip" },
   });
-  fireEvent.change(dialog.getByRole("textbox", { name: "目标标签名" }), {
+  fireEvent.change(dialog.getByRole("textbox", { name: "目标 Tag 名" }), {
     target: { value: "示例原作" },
   });
   click(dialog, "保存");
@@ -104,7 +104,7 @@ test("新增别名保存，冲突显示在原写法输入框下，可编辑和�
       name: "示例原作",
     },
   });
-  await screen.findByText("已排队重新识别标签");
+  await screen.findByText("已排队重新识别 Tag");
   fireEvent.click(
     await screen.findByRole("button", { name: "编辑别名 合成旧写法" }),
   );
@@ -134,7 +134,7 @@ test("显示别名合并建议，合并确认后调用命令并刷新列表", as
   const row = (await screen.findByText("可以合并到 示例原作")).closest("li")!;
   click(within(row), "合并 示例原作旧称");
   const dialog = within(
-    await screen.findByRole("dialog", { name: "合并标签" }),
+    await screen.findByRole("dialog", { name: "合并 Tag" }),
   );
   expect(
     dialog.getByText(
@@ -145,13 +145,13 @@ test("显示别名合并建议，合并确认后调用命令并刷新列表", as
   click(dialog, "取消");
   click(within(row), "合并到… 示例原作旧称");
   const chooser = within(
-    screen.getByRole("dialog", { name: "选择要合并到的标签" }),
+    screen.getByRole("dialog", { name: "选择要合并到的 Tag" }),
   );
   fireEvent.click(
     await chooser.findByRole("button", { name: "选择 IP：示例原作" }),
   );
   click(
-    within(await screen.findByRole("dialog", { name: "合并标签" })),
+    within(await screen.findByRole("dialog", { name: "合并 Tag" })),
     "合并",
   );
   expect(invoke.mock.calls.filter(([name]) => name === "tags_merge")).toEqual([
@@ -193,7 +193,7 @@ test("已有标签按命名空间和搜索词筛选，按后端游标继续加�
   fireEvent.change(screen.getByRole("combobox", { name: "命名空间" }), {
     target: { value: "ip" },
   });
-  fireEvent.change(screen.getByRole("searchbox", { name: "搜索标签" }), {
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索 Tag" }), {
     target: { value: "示例" },
   });
   await screen.findByText("IP：合成首页");
@@ -215,9 +215,9 @@ test("合并建议缺少目标命名空间时先选择目标", async () => {
     await screen.findByRole("button", { name: "合并 示例原作旧称" }),
   );
   const chooser = within(
-    screen.getByRole("dialog", { name: "选择要合并到的标签" }),
+    screen.getByRole("dialog", { name: "选择要合并到的 Tag" }),
   );
-  expect(chooser.getByRole("searchbox", { name: "搜索标签" })).toHaveProperty(
+  expect(chooser.getByRole("searchbox", { name: "搜索 Tag" })).toHaveProperty(
     "value",
     "示例原作",
   );
@@ -238,7 +238,7 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   enterName("示例原作");
   click(editor(), "保存");
   const confirm = within(
-    await screen.findByRole("dialog", { name: "合并标签" }),
+    await screen.findByRole("dialog", { name: "合并 Tag" }),
   );
   expect(invoke.mock.calls.some(([name]) => name === "tags_rename")).toBe(
     false,
@@ -261,7 +261,7 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   enterName("示例原作");
   click(editor(), "保存");
   click(
-    within(await screen.findByRole("dialog", { name: "合并标签" })),
+    within(await screen.findByRole("dialog", { name: "合并 Tag" })),
     "合并",
   );
   await waitFor(() =>
@@ -318,7 +318,7 @@ test("名字对话框合并中日官方名，支持添加、冲突、删除、�
   expect(invoke).toHaveBeenCalledWith("tags_rename", {
     args: { tagId: 1002, name: "粥" },
   });
-  fireEvent.change(screen.getByRole("searchbox", { name: "搜索标签" }), {
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索 Tag" }), {
     target: { value: "示例原作" },
   });
   await screen.findByText("IP：粥");

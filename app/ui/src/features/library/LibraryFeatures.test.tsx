@@ -166,7 +166,7 @@ test("筛选各组发送对应查询，条件可以逐个移除和清除", async
   fireEvent.click(removeAuthor);
   await queryIs({ includeTags: [], excludeTags: [] });
 
-  const tag = within(bar).getByRole("combobox", { name: "筛选标签" });
+  const tag = within(bar).getByRole("combobox", { name: "筛选 Tag" });
   fireEvent.change(tag, { target: { value: "个人：待" } });
   await screen.findByRole("option", { name: "待读" });
   expect(sent("tags_list").at(-1)).toMatchObject({
@@ -447,7 +447,7 @@ test("搜索和补全防抖，支持命名空间前缀且保留已有词与排�
   });
   await advance(0);
   expect(search().getAttribute("placeholder")).toBe(
-    "搜索标题、标签… 例如 author:名字",
+    "搜索标题、Tag… 例如 author:名字",
   );
   const searchBox = search().closest(".search-box");
   expect(searchBox?.querySelector(":scope > svg")).toBeTruthy();
@@ -705,15 +705,15 @@ test("批量加标签、移除标签、评分和清除评分回传正确参数�
   const grid = await screen.findByRole("listbox", { name: "封面墙" });
   fireEvent.keyDown(grid, { ctrlKey: true, key: "a" });
   const workIds = [1, 2, 3, 4, 5, 6, 7, 8];
-  fireEvent.click(button("批量加标签"));
-  const input = screen.getByRole("combobox", { name: "标签名称" });
+  fireEvent.click(button("批量加 Tag"));
+  const input = screen.getByRole("combobox", { name: "Tag 名称" });
   fireEvent.change(input, { target: { value: "personal:批测" } });
   fireEvent.keyDown(input, { key: "Enter" });
   await screen.findByText("已给 8 本加上「批测」");
   expect(invoke).toHaveBeenCalledWith("works_add_tag", {
     args: { workIds, namespace: "personal", name: "批测" },
   });
-  fireEvent.click(button("批量移除标签"));
+  fireEvent.click(button("批量移除 Tag"));
   expect(invoke).toHaveBeenCalledWith("works_tag_counts", {
     args: { workIds },
   });
@@ -809,7 +809,7 @@ test("详情悬停展示显示名和所有其他名字", async () => {
   });
   fireEvent.click(await screen.findByText(sample(1)));
   fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
-  const chip = await screen.findByRole("button", { name: "筛选标签 示例作者" });
+  const chip = await screen.findByRole("button", { name: "筛选 Tag 示例作者" });
   fireEvent.mouseOver(chip);
   await waitFor(() => expect(chip.title).toBe("示例作者 · 合成笔名 · 旧署名"));
 });
@@ -842,11 +842,11 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
   const drawer = within(
     await screen.findByRole("region", { name: "作品详情" }),
   );
-  expect(await drawer.findByRole("heading", { name: "标签" })).toBeTruthy();
+  expect(await drawer.findByRole("heading", { name: "Tag" })).toBeTruthy();
   expect(drawer.queryByRole("heading", { name: /^版本/ })).toBeNull();
-  const input = drawer.getByRole("combobox", { name: "标签名称" });
+  const input = drawer.getByRole("combobox", { name: "Tag 名称" });
   fireEvent.change(input, { target: { value: "示例" } });
-  const all = await drawer.findByRole("listbox", { name: "标签名称建议" });
+  const all = await drawer.findByRole("listbox", { name: "Tag 名称建议" });
   expect(within(all).getByRole("group", { name: "作者" })).toBeTruthy();
   expect(within(all).getByRole("group", { name: "属性" })).toBeTruthy();
   fireEvent.change(input, { target: { value: "个人:待" } });
@@ -859,7 +859,7 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
   });
 
   const chip = drawer
-    .getByRole("button", { name: "筛选标签 待读" })
+    .getByRole("button", { name: "筛选 Tag 待读" })
     .closest("li");
   fireEvent.keyDown(input, { key: "Backspace" });
   expect(chip?.getAttribute("data-highlighted")).toBe("true");
@@ -868,11 +868,11 @@ test("详情补全按命名空间分组，回车添加，两次退格删除，�
   expect(sent("work_remove_tag")).toEqual([]);
   fireEvent.keyDown(input, { key: "Backspace" });
   await waitFor(() =>
-    expect(drawer.queryByRole("button", { name: "筛选标签 待读" })).toBeNull(),
+    expect(drawer.queryByRole("button", { name: "筛选 Tag 待读" })).toBeNull(),
   );
   expect(sent("work_remove_tag")).toEqual([{ workId: 1, tagId: 3 }]);
 
-  fireEvent.click(drawer.getByRole("button", { name: "筛选标签 示例作者" }));
+  fireEvent.click(drawer.getByRole("button", { name: "筛选 Tag 示例作者" }));
   expect(screen.queryByRole("region", { name: "作品详情" })).toBeNull();
   expect(
     screen.getByRole("button", { name: "移除条件 包含 作者：示例作者" }),
@@ -901,11 +901,11 @@ test("详情删除独立，点标签或系列清除其他条件并保留排序",
   );
   fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   fireEvent.click(
-    await screen.findByRole("button", { name: "删除标签 示例属性" }),
+    await screen.findByRole("button", { name: "删除 Tag 示例属性" }),
   );
   expect(screen.getByRole("region", { name: "作品详情" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  fireEvent.click(button("筛选标签 示例作者"));
+  fireEvent.click(button("筛选 Tag 示例作者"));
   const base = { ...defaultLibraryQuery, sort: "title" };
   await waitFor(() =>
     expect(sent<LibraryQuery>("library_query").at(-1)).toEqual({
@@ -950,17 +950,17 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
     "系列",
     "合集",
     "收藏",
-    "标签",
+    "Tag",
     "待确认",
-    "标签设置",
+    "Tag 设置",
     "文件夹",
     "根目录",
     "文件夹含义",
     "数据统计",
     "重复作品",
   ]);
-  fireEvent.click(nav.getByRole("button", { name: "标签设置" }));
-  const tags = nav.getByRole("button", { name: "标签" });
+  fireEvent.click(nav.getByRole("button", { name: "Tag 设置" }));
+  const tags = nav.getByRole("button", { name: "Tag" });
   fireEvent.click(tags);
   expect(tags.getAttribute("aria-current")).toBe("page");
   expect(tags.querySelector(".sidebar-count")?.textContent).toBe(total);
@@ -972,10 +972,10 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
   cleanup();
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
-  expect(button(/^标签/).getAttribute("aria-expanded")).toBe("false");
+  expect(button(/^Tag/).getAttribute("aria-expanded")).toBe("false");
   expect(button("文件夹").getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("button", { name: "根目录" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "标签设置" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Tag 设置" })).toBeNull();
 });
 
 test("根目录卡片显示索引副本时间或占位符", async () => {
@@ -1173,7 +1173,7 @@ test("打开合集提示失效的标签并保留其余筛选", async () => {
         : undefined,
   });
   fireEvent.click(await screen.findByTitle("合成集"));
-  await screen.findByText("合集里的标签「旧标签」已不存在，已忽略");
+  await screen.findByText("合集里的 Tag「旧标签」已不存在，已忽略");
   await waitFor(() =>
     expect(sent("library_query").at(-1)).toMatchObject({
       includeTags: [],
@@ -1535,4 +1535,167 @@ test("归入系列弹窗在选中作品变化后关闭且不会自行重开", as
   expect(screen.queryByRole("dialog", { name: "归入系列" })).toBeNull();
   fireEvent.click(button("批量归入系列"));
   expect(screen.getByRole("heading", { name: "归入系列 · 1 本" })).toBeTruthy();
+});
+
+test.each(["false", "true"] as const)(
+  "全局 filterBarOpen=%s 时从摘要抽屉与详情页元数据区/标签区点作者默认收起筛选栏且不篡改全局偏好",
+  async (initialPref) => {
+    localStorage.setItem("benzi.ui.filterBarOpen", initialPref);
+    const { sent } = setup();
+    const filterButton = () => button(/^筛选/);
+    expect(filterButton().getAttribute("aria-expanded")).toBe(initialPref);
+
+    // 1. 摘要抽屉点击作者标签
+    fireEvent.click(await screen.findByText(sample(1)));
+    const drawer = within(
+      await screen.findByRole("dialog", { name: "作品摘要" }),
+    );
+    fireEvent.click(drawer.getByRole("button", { name: "筛选 Tag 示例作者" }));
+    expect(screen.queryByRole("dialog", { name: "作品摘要" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
+    expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.getByRole("button", { name: "移除条件 包含 作者：示例作者" }),
+    ).toBeTruthy();
+    expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe(initialPref);
+    await waitFor(() =>
+      expect(sent<LibraryQuery>("library_query").at(-1)?.includeTags).toEqual([
+        1,
+      ]),
+    );
+
+    // 鼠标侧键后退回到原资料库，原筛选栏状态按全局偏好恢复；前进再次收起
+    fireEvent.mouseDown(window, { button: 3 });
+    expect(filterButton().getAttribute("aria-expanded")).toBe(initialPref);
+    if (initialPref === "true") {
+      expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
+    } else {
+      expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
+    }
+    fireEvent.mouseDown(window, { button: 4 });
+    expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
+    expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe(initialPref);
+
+    // 2. 详情页元数据区点击作者按钮
+    fireEvent.click(await screen.findByText(sample(1)));
+    fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+    const detailMeta = within(
+      await screen.findByRole("region", { name: "作品详情" }),
+    );
+    fireEvent.click(detailMeta.getByRole("button", { name: "示例作者" }));
+    expect(screen.queryByRole("region", { name: "作品详情" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
+    expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.getByRole("button", { name: "移除条件 包含 作者：示例作者" }),
+    ).toBeTruthy();
+    expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe(initialPref);
+
+    // 手动点击「筛选」可正常展开筛选栏
+    fireEvent.click(filterButton());
+    expect(filterButton().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
+    if (initialPref === "false") {
+      fireEvent.click(filterButton());
+      expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe("false");
+    }
+
+    // 3. 详情页标签区点击作者标签，切换主页再回资料库仍保持原全局偏好
+    fireEvent.click(await screen.findByText(sample(1)));
+    fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+    const detailTags = within(
+      await screen.findByRole("region", { name: "作品详情" }),
+    );
+    fireEvent.click(
+      detailTags.getByRole("button", { name: "筛选 Tag 示例作者" }),
+    );
+    expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
+    expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+    expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe(initialPref);
+
+    fireEvent.click(button("主页"));
+    fireEvent.click(button("资料库"));
+    expect(filterButton().getAttribute("aria-expanded")).toBe(initialPref);
+    expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe(initialPref);
+  },
+);
+
+test("点普通标签、系列与统计页标签仍保持默认展开筛选栏", async () => {
+  localStorage.setItem("benzi.ui.filterBarOpen", "false");
+  setup({
+    invoke: (name) =>
+      name === "stats_overview"
+        ? {
+            works: 8,
+            editions: 8,
+            pages: 80,
+            bytes: 1024,
+            missingEditions: 0,
+            formats: [],
+            ratings: [],
+            tags: [
+              {
+                namespace: "author",
+                total: 1,
+                top: [{ tag: author, count: 8 }],
+              },
+            ],
+            addedByMonth: [],
+            reading: {
+              totalMs: 0,
+              sessions: 0,
+              pagesTurned: 0,
+              days: [],
+              topWorks: [],
+            },
+          }
+        : undefined,
+  });
+  const filterButton = () => button(/^筛选/);
+
+  // 1. 摘要抽屉点击非作者标签（属性）-> 展开筛选栏
+  fireEvent.click(await screen.findByText(sample(1)));
+  const drawer = within(
+    await screen.findByRole("dialog", { name: "作品摘要" }),
+  );
+  fireEvent.click(drawer.getByRole("button", { name: "筛选 Tag 示例属性" }));
+  expect(filterButton().getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
+  expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe("true");
+
+  // 2. 详情页点击非作者标签（属性）-> 展开筛选栏
+  fireEvent.click(filterButton());
+  expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(await screen.findByText(sample(1)));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  const detail = within(
+    await screen.findByRole("region", { name: "作品详情" }),
+  );
+  fireEvent.click(detail.getByRole("button", { name: "筛选 Tag 示例属性" }));
+  expect(filterButton().getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
+
+  // 3. 详情页点击系列 -> 展开筛选栏
+  fireEvent.click(filterButton());
+  expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(await screen.findByText(sample(1)));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  const detailForSeries = within(
+    await screen.findByRole("region", { name: "作品详情" }),
+  );
+  fireEvent.click(
+    await detailForSeries.findByRole("button", { name: "示例系列" }),
+  );
+  expect(filterButton().getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
+
+  // 4. 统计页点击热门标签（含作者）-> 保持原展开行为
+  fireEvent.click(filterButton());
+  expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(button("数据统计"));
+  fireEvent.click(await screen.findByRole("button", { name: /示例作者/ }));
+  expect(filterButton().getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
+  expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe("true");
 });

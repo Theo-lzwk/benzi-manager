@@ -346,47 +346,23 @@ export function DetailPage({
                   const confirmed =
                     detail.tags.filter((entry) => entry.tag.namespace === ns) ??
                     [];
-                  const pending =
-                    suggestions.value?.filter(
-                      (item) => item.namespace === ns,
-                    ) ?? [];
                   return (
                     <div key={ns} style={{ display: "contents" }}>
                       <dt>{label}</dt>
-                      <dd className="detail-meta-tags">
-                        {!confirmed.length && !pending.length ? (
+                      <dd className="detail-meta-tags" data-namespace={ns}>
+                        {!confirmed.length ? (
                           <span className="muted">—</span>
                         ) : (
-                          <>
-                            {confirmed.map((entry) => (
-                              <button
-                                key={entry.tag.id}
-                                type="button"
-                                className="tag tag-readonly"
-                                onClick={() => onFilterTag(entry.tag)}
-                              >
-                                {entry.tag.name}
-                              </button>
-                            ))}
-                            {pending.map((item) => (
-                              <ul
-                                key={item.id}
-                                className="suggestion-tags inline-suggestion"
-                              >
-                                <TagChip
-                                  variant="pending"
-                                  name={item.name}
-                                  label={item.name}
-                                  summary={false}
-                                  lowConfidence={item.confidence < 0.7}
-                                  busy={suggestionAction.busy || !!optimistic}
-                                  onDecide={(accept) =>
-                                    decideSuggestion(item.id, accept)
-                                  }
-                                />
-                              </ul>
-                            ))}
-                          </>
+                          confirmed.map((entry) => (
+                            <button
+                              key={entry.tag.id}
+                              type="button"
+                              className="tag tag-readonly"
+                              onClick={() => onFilterTag(entry.tag)}
+                            >
+                              {entry.tag.name}
+                            </button>
+                          ))
                         )}
                       </dd>
                     </div>
@@ -418,7 +394,7 @@ export function DetailPage({
                 <p className="muted">{statusLabels[card.status]}</p>
               )}
               <section className="detail-section">
-                <h3>标签</h3>
+                <h3>Tag</h3>
                 {refs.value?.length ? (
                   <p className="muted">
                     {refs.value
@@ -459,6 +435,16 @@ export function DetailPage({
                       </ul>
                     </div>
                   ))}
+                  {!!suggestions.value?.length && (
+                    <div className="tag-group">
+                      <h4>待选</h4>
+                      <SuggestionTags
+                        items={suggestions.value}
+                        busy={suggestionAction.busy || !!optimistic}
+                        decide={decideSuggestion}
+                      />
+                    </div>
+                  )}
                 </div>
                 <TagEditor
                   disabled={!!optimistic}
@@ -474,30 +460,6 @@ export function DetailPage({
               </section>
             </div>
           </div>
-          {(() => {
-            const metaNs = new Set<TagNamespace>([
-              "author",
-              "circle",
-              "ip",
-              "language",
-            ]);
-            const rest =
-              suggestions.value?.filter(
-                (item) => !metaNs.has(item.namespace),
-              ) ?? [];
-            return (
-              rest.length > 0 && (
-                <section className="detail-section">
-                  <h3>建议</h3>
-                  <SuggestionTags
-                    items={rest}
-                    busy={suggestionAction.busy || !!optimistic}
-                    decide={decideSuggestion}
-                  />
-                </section>
-              )
-            );
-          })()}
           <WorkNotes
             key={card.id}
             detail={detail}
@@ -666,9 +628,9 @@ export function DetailPage({
       )}
       {confirmTag && (
         <ConfirmDialog
-          title={"删除标签「" + confirmTag.tag.name + "」"}
-          message="删除后，以后不会再自动加回此标签。"
-          action="删除标签"
+          title={"删除 Tag「" + confirmTag.tag.name + "」"}
+          message="删除后，以后不会再自动加回此 Tag。"
+          action="删除 Tag"
           onCancel={() => setConfirmTag(undefined)}
           onConfirm={() => removeTag(confirmTag)}
         />

@@ -1,7 +1,7 @@
 import { BackButton, PageHeader } from "./MobileParts";
 import { usePageValue } from "./navigation";
 import { flushSync } from "react-dom";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useSyncExternalStore } from "react";
 import type { Card, Detail } from "./api";
 import { cleanWorkTitle } from "../components/cleanTitle";
 import {
@@ -38,6 +38,7 @@ export function WorkDetailView(root: Props) {
       main.scrollTop = 0;
       main.style.removeProperty("--raised");
       main.removeAttribute("data-collapsed");
+      main.removeAttribute("data-scrolled");
     }
   }, [page, root.navigateAuthor]);
   const back = () => (stack.length ? push(stack.slice(0, -1)) : root.back());
@@ -143,25 +144,91 @@ function Details({
   const [edited, update] = useState<Detail>();
   const w = edited ?? original;
   const [pendingTag, waitTag] = useState(false);
-  async function decide(t: Author, accept: boolean) {
+  const supportsRemoval = useSyncExternalStore(
+    api.onCapabilitiesChanged,
+    api.supportsTagRemoval,
+  );
+  const [retryRead, setRetryRead] = useState(false);
+  async function decide(t?: Author, action?: "accept" | "ignore" | "remove") {
     waitTag(true);
     report("");
+    let reading = !t;
     try {
-      await (accept ? api.acceptTag : api.ignoreTag)(w.workId, t.id);
-      const next = {
-        ...w,
-        tags:
-          accept && !w.tags.some((tag) => tag.id === t.id)
-            ? [...w.tags, t]
-            : w.tags,
-        suggestions: w.suggestions?.filter((item) => item.id !== t.id),
-      };
-      update(next);
+      if (t && action === "accept") {
+        await api.acceptTag(w.workId, t.id);
+        reading = true;
+      } else if (t && action === "ignore") {
+        await api.ignoreTag(w.workId, t.id);
+        update((prev) => ({
+          ...(prev ?? original),
+          suggestions: (prev ?? original).suggestions?.filter(
+            (item) => item.id !== t.id,
+          ),
+        }));
+        return;
+      } else if (t && action === "remove") {
+        await api.removeTag(w.workId, t.id);
+        update((prev) => ({
+          ...(prev ?? original),
+          tags: (prev ?? original).tags.filter((item) => item.id !== t.id),
+        }));
+        return;
+      }
+      // 建议编号与正式 Tag 编号独立，只回填这两列，保留笔记、评分与系列。
+      const { tags, suggestions } = await api.getWorkDetail(w.workId);
+      update((prev) => ({ ...(prev ?? original), tags, suggestions }));
+      setRetryRead(false);
     } catch {
-      report("标签更新失败，请重试");
+      if (reading) setRetryRead(true);
+      else report("Tag 更新失败，请重试");
     } finally {
       waitTag(false);
     }
+  }
+  function confirmedTag(t: Author, credit = false) {
+    return (
+      <span className="confirmedTag" key={t.id}>
+        <button
+          className={credit ? "creditLink" : "tagChip"}
+          onClick={() =>
+            credit && t.namespace === "author" ? author(t) : tag(t)
+          }
+        >
+          {tagLabel(t)}
+        </button>
+        {admin && supportsRemoval && (
+          <IconButton
+            icon="关闭"
+            label={"移除 Tag " + tagLabel(t)}
+            disabled={pendingTag || retryRead}
+            onClick={() => void decide(t, "remove")}
+          />
+        )}
+      </span>
+    );
+  }
+  function pendingSuggestion(t: Author) {
+    return (
+      <span key={"s-" + t.id} className="suggestion" title="待选">
+        {tagLabel(t)}
+        {admin && (
+          <>
+            <IconButton
+              icon="勾选"
+              label={"采纳 " + tagLabel(t)}
+              disabled={pendingTag || retryRead}
+              onClick={() => void decide(t, "accept")}
+            />
+            <IconButton
+              icon="关闭"
+              label={"忽略 " + tagLabel(t)}
+              disabled={pendingTag || retryRead}
+              onClick={() => void decide(t, "ignore")}
+            />
+          </>
+        )}
+      </span>
+    );
   }
   const [versionId, select] = usePageValue<"version", number | undefined>(
     "version",
@@ -216,7 +283,9 @@ function Details({
   const progress = version?.progress;
   const [writing, expand] = useState(false);
   const note = useRef<HTMLTextAreaElement>(null);
-  const groups = groupTags(w.tags);
+  const groups = groupTags(
+    w.tags.filter((t) => t.namespace !== "author" && t.namespace !== "circle"),
+  );
   const flatTags = groups.flatMap(([, tags]) => tags);
   const otherSuggestions = (w.suggestions ?? []).filter(
     (t) => t.namespace !== "author" && t.namespace !== "circle",
@@ -263,12 +332,12 @@ function Details({
           chosen={[w]}
           cancel={() => manage("")}
           assigned={(result) => {
-            update({
-              ...w,
+            update((prev) => ({
+              ...(prev ?? original),
               series: [
                 { id: result.seriesId, name: result.name, ordinal: null },
               ],
-            });
+            }));
             manage("");
           }}
           trashed={deleted ?? back}
@@ -346,39 +415,8 @@ function Details({
                   <div className="factRow" key={ns}>
                     <dt>{ns === "author" ? "作者" : "社团"}</dt>
                     <dd className="factValues">
-                      {confirmed.map((t) => (
-                        <button
-                          className="creditLink"
-                          key={t.id}
-                          onClick={() => (ns === "author" ? author(t) : tag(t))}
-                        >
-                          {tagLabel(t)}
-                        </button>
-                      ))}
-                      {suggested.map((t) => (
-                        <span
-                          key={"s-" + t.id}
-                          className="suggestion inlineSuggestion"
-                        >
-                          {tagLabel(t)}
-                          {admin && (
-                            <>
-                              <IconButton
-                                icon="勾选"
-                                label={"采纳 " + tagLabel(t)}
-                                disabled={pendingTag}
-                                onClick={() => void decide(t, true)}
-                              />
-                              <IconButton
-                                icon="关闭"
-                                label={"忽略 " + tagLabel(t)}
-                                disabled={pendingTag}
-                                onClick={() => void decide(t, false)}
-                              />
-                            </>
-                          )}
-                        </span>
-                      ))}
+                      {confirmed.map((t) => confirmedTag(t, true))}
+                      {suggested.map(pendingSuggestion)}
                       {confirmed.length === 0 && suggested.length === 0 && (
                         <span className="muted">—</span>
                       )}
@@ -428,44 +466,20 @@ function Details({
             ))}
           </section>
           <h3 className="tagsHeading">
-            标签{!flatTags.length && !otherSuggestions.length && " · 暂无标签"}
+            Tag{!flatTags.length && !otherSuggestions.length && " · 暂无 Tag"}
           </h3>
-          {flatTags.length > 0 && (
-            <div className="tagFlow">
-              {flatTags.map((t) => (
-                <button
-                  className="chip tagChip"
-                  key={t.id}
-                  onClick={() => tag(t)}
-                >
-                  {tagLabel(t)}
-                </button>
-              ))}
-            </div>
+          {retryRead && (
+            <p role="alert">
+              已采纳，Tag 刷新失败
+              <button disabled={pendingTag} onClick={() => void decide()}>
+                重新加载 Tag
+              </button>
+            </p>
           )}
-          {otherSuggestions.length > 0 && (
-            <div className="suggestions">
-              {otherSuggestions.map((t) => (
-                <span key={t.id} className="suggestion">
-                  {tagLabel(t)}
-                  {admin && (
-                    <>
-                      <IconButton
-                        icon="勾选"
-                        label={"采纳 " + tagLabel(t)}
-                        disabled={pendingTag}
-                        onClick={() => void decide(t, true)}
-                      />
-                      <IconButton
-                        icon="关闭"
-                        label={"忽略 " + tagLabel(t)}
-                        disabled={pendingTag}
-                        onClick={() => void decide(t, false)}
-                      />
-                    </>
-                  )}
-                </span>
-              ))}
+          {(flatTags.length > 0 || otherSuggestions.length > 0) && (
+            <div className="tagFlow">
+              {flatTags.map((t) => confirmedTag(t))}
+              {otherSuggestions.map(pendingSuggestion)}
             </div>
           )}
           <button

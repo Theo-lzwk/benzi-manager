@@ -45,9 +45,9 @@ export function DisplayOptions() {
   return (
     <div className="display-options">
       <div>
-        净化标题（隐藏括号内标签）{" "}
+        净化标题（隐藏括号内 Tag）{" "}
         <SettingsSwitch
-          label="净化标题（隐藏括号内标签）"
+          label="净化标题（隐藏括号内 Tag）"
           checked={titleOnly === "true"}
           onChange={(v) => setTitleOnly(v ? "true" : "false")}
         />

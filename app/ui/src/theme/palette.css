@@ -1,0 +1,45 @@
+:root {
+  --bookmark-color: #ff9800;
+  --rating-color: #ef4444;
+
+  /* 品牌黄与深色语义色板（对比度：正文 ≥4.5:1，图标与焦点 ≥3:1） */
+  --accent: #f2c94c;
+  --accent-hover: #f0ca4a;
+  --accent-active: #d9ae24;
+  --on-accent: #1c1604;
+  --selected-bg: #493f24;
+  --selected-bg-hover: #574b2c;
+  --selected-bg-active: #635533;
+  --selected-border: #c9a845;
+  --accent-icon: #f0cf70;
+  --accent-text: #f7e8b8;
+  --focus-ring: #f0cf70;
+  --accent-disabled: #8f8048;
+}
+
+:root[data-theme="light"],
+:root:not([data-theme]) .mobile[data-theme="light"] {
+  /* 浅色语义色板 */
+  --accent: #f2c94c;
+  --accent-hover: #dfb324;
+  --accent-active: #cfa319;
+  --on-accent: #1c1604;
+  --selected-bg: #f8edbc;
+  --selected-bg-hover: #f2e29f;
+  --selected-bg-active: #ebd683;
+  --selected-border: #9e7e18;
+  --accent-icon: #806200;
+  --accent-text: #332910;
+  --focus-ring: #806200;
+  --accent-disabled: #c9ba83;
+}
+
+.accent-swatch {
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 16%);
+  vertical-align: -0.08em;
+  flex: none;
+}

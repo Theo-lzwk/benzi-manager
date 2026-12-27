@@ -16,7 +16,7 @@ test("只读标签保留完整提示，只有一个可聚焦的筛选动作", ()
       onActivate={filter}
     />,
   );
-  const link = button("筛选标签 示例");
+  const link = button("筛选 Tag 示例");
   expect(screen.getAllByRole("button")).toHaveLength(1);
   expect(link.title).toBe(label);
   link.focus();
@@ -63,7 +63,7 @@ test("移除筛选、清除搜索与删除作品标签互不串扰", () => {
     </>,
   );
   fireEvent.click(screen.getByTitle("包含 " + label));
-  fireEvent.click(button("筛选标签 示例"));
+  fireEvent.click(button("筛选 Tag 示例"));
   expect(open).toHaveBeenCalledOnce();
   expect(filter).toHaveBeenCalledOnce();
   expect(remove).not.toHaveBeenCalled();
@@ -73,7 +73,7 @@ test("移除筛选、清除搜索与删除作品标签互不串扰", () => {
   fireEvent.click(button("移除条件 搜索：示例"));
   expect(clear).toHaveBeenCalledOnce();
   expect(del).not.toHaveBeenCalled();
-  const close = button("删除标签 示例");
+  const close = button("删除 Tag 示例");
   close.focus();
   expect(document.activeElement).toBe(close);
   fireEvent.click(close);
@@ -121,7 +121,8 @@ test("长条件显示省略号，长建议可换行且不挤压按钮", async ()
   const noop = vi.fn();
   render(
     <>
-      <style>{styles}</style>
+      {/* happy-dom 不能展开含主题变量的边框简写，镜像其原始值。 */}
+      <style>{styles.replace(/^(\s*)border:/gm, "$1--test-border:")}</style>
       <div className="library-page">
         <div className="filter-chips">
           <TagChip
@@ -134,6 +135,19 @@ test("长条件显示省略号，长建议可换行且不挤压按钮", async ()
           />
         </div>
       </div>
+      <ul>
+        <TagChip
+          variant="removable"
+          kind="work"
+          automatic
+          highlighted={false}
+          tagId={5}
+          label="已采纳"
+          busy={false}
+          onActivate={noop}
+          onRemove={noop}
+        />
+      </ul>
       <ul className="suggestion-tags">
         <TagChip
           variant="pending"
@@ -150,7 +164,11 @@ test("长条件显示省略号，长建议可换行且不挤压按钮", async ()
   const search = getComputedStyle(button(label));
   expect(search.whiteSpace).toBe("nowrap");
   expect(search.textOverflow).toBe("ellipsis");
-  const pending = screen.getByRole("listitem");
+  const [accepted, pending] = screen.getAllByRole("listitem");
+  expect(
+    getComputedStyle(accepted).getPropertyValue("--test-border"),
+  ).toContain("solid");
+  expect(getComputedStyle(accepted).borderStyle).not.toBe("dashed");
   expect(getComputedStyle(pending).borderStyle).toBe("dashed");
   expect(
     getComputedStyle(screen.getByText(label, { selector: "span" }))

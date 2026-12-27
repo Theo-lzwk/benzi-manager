@@ -1,3 +1,4 @@
+import { cleanWorkTitle } from "../../components/cleanTitle";
 import { Icon } from "../../components/Icon";
 import {
   useEffect,
@@ -136,7 +137,7 @@ export function OnlineLookup({
   return (
     <>
       <button
-        aria-label={batch ? "在线查找标签" : undefined}
+        aria-label={batch ? "在线查找 Tag" : undefined}
         type="button"
         onClick={() => {
           onOpenChange?.(true);
@@ -292,8 +293,8 @@ function LookupDialog({
   }
 
   return (
-    <Modal title="在线查找标签" className="gallery-lookup" onClose={cancel}>
-      <h2>在线查找标签</h2>
+    <Modal title="在线查找 Tag" className="gallery-lookup" onClose={cancel}>
+      <h2>在线查找 Tag</h2>
       {batch && (
         <>
           <progress value={index} max={ids.length} />
@@ -329,9 +330,9 @@ function LookupDialog({
       ) : (
         <>
           {card && (
-            <h3>
-              {card.title} · {card.pageCount} 页
-            </h3>
+            <div className="metadata-local">
+              <LocalTitle title={card.title} pages={card.pageCount} />
+            </div>
           )}
           {busy && <p role="status">正在查找…</p>}
           {error && <p role="alert">{error}</p>}
@@ -473,6 +474,22 @@ function referenceLabel(ref: Reference) {
   }
   return "#" + ref.externalId;
 }
+function LocalTitle({ title, pages }: { title: string; pages?: number }) {
+  const cleaned = cleanWorkTitle(title);
+  return (
+    <>
+      <strong>{cleaned}</strong>
+      {pages !== undefined && <span> · {pageCountLabel(pages)}</span>}
+      {cleaned !== title && (
+        <details>
+          <summary>完整标题</summary>
+          {title}
+        </details>
+      )}
+    </>
+  );
+}
+
 function LocalReference({ detail }: { detail: WorkDetail }) {
   const labels = {
     author: "作者",
@@ -482,7 +499,7 @@ function LocalReference({ detail }: { detail: WorkDetail }) {
   };
   return (
     <section className="metadata-local" aria-label="本地参考">
-      <strong>{detail.card.title}</strong>
+      <LocalTitle title={detail.card.title} />
       <div className="metadata-row">
         <b>本地参考 · {pageCountLabel(detail.card.pageCount)}</b>
         {Object.entries(labels).map(([namespace, label]) => {
@@ -763,7 +780,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
   const importing = busy && preview !== undefined;
   return (
     <Modal
-      title="查找标签"
+      title="查找 Tag"
       className="gallery-lookup single-lookup"
       onClose={() => {
         if (importing) return;
@@ -771,7 +788,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
         else close();
       }}
     >
-      <h2>查找标签</h2>
+      <h2>查找 Tag</h2>
       {detail && <LocalReference detail={detail} />}
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status">处理中…</p>}
@@ -779,13 +796,13 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
         <fieldset ref={fieldset} disabled={busy}>
           {preview ? (
             <>
-              <h3>标签差异预览</h3>
+              <h3>Tag 差异预览</h3>
               <p>
                 {preview.title} · {preview.pageCount ?? "未知"} 页 ·{" "}
                 {providerName(preview.provider)} #{preview.externalId}
               </p>
               {preview.titleJpn && <p>{preview.titleJpn}</p>}
-              {!preview.tags.length && <p>没有标签，可仅保存关联。</p>}
+              {!preview.tags.length && <p>没有 Tag，可仅保存关联。</p>}
               {preview.tags.map((t) => {
                 const blocked = t.status === "skipped" && t.reason === "不导入";
                 const action = blocked ? "取消屏蔽" : "屏蔽";
@@ -813,7 +830,7 @@ function SingleLookup({ ids, changed, close }: Props & { close: () => void }) {
                         aria-label={action + " " + t.name}
                         title={
                           blocked
-                            ? "恢复该标签的导入"
+                            ? "恢复该 Tag 的导入"
                             : "永久屏蔽，以后补标不再导入"
                         }
                         onClick={() => changeBlock(preview, t, blocked)}

@@ -244,10 +244,14 @@
   border-end-end-radius: 0;
 }
 .collage-scale-switch button[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  color: var(--accent-text);
+  font-weight: 600;
   z-index: 1;
+}
+.collage-scale-switch button[aria-pressed="true"]:hover:enabled {
+  background: var(--selected-bg-hover);
 }
 .library-toolbar {
   display: flex;
@@ -416,7 +420,8 @@ dialog.devices-dialog {
   border-radius: var(--radius-lg);
 }
 .collage-wall .series-book[aria-pressed="true"] {
-  border-color: var(--accent);
+  border-color: var(--selected-border);
+  box-shadow: inset 0 0 0 1px var(--selected-border);
 }
 .collage-wall .series-book[aria-pressed="false"] .selection-check {
   background: var(--panel);
@@ -484,30 +489,6 @@ dialog.devices-dialog {
   min-height: 0;
   padding: 0;
 }
-.detail-body > .detail-section:has(.merged-marker) {
-  position: absolute;
-  clip-path: inset(50%);
-  height: 1px;
-  width: 1px;
-  overflow: hidden;
-}
-.detail-page .detail-tags:has(.inline-suggestion) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.detail-tags .tag-group {
-  width: 100%;
-}
-.detail-tags .inline-suggestion {
-  margin: 0;
-  padding: 0;
-}
-.detail-tags .inline-suggestion .tag {
-  border: 1px dashed var(--accent-ink);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-}
 .suggestion-tags .tag button {
   display: inline-flex;
   align-items: center;
@@ -561,16 +542,39 @@ dialog.devices-dialog {
   button:not(.settings-switch):is(
     :hover:enabled,
     :focus-visible,
-    [aria-checked="true"],
     [aria-expanded="true"]
   ) {
   background-color: var(--raised);
 }
+:is(.toolbar-popover-panel, .context-menu, .viewer-menu, [role="menu"])
+  button:not(.settings-switch)[aria-checked="true"] {
+  background-color: var(--selected-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+:is(.toolbar-popover-panel, .context-menu, .viewer-menu, [role="menu"])
+  button:not(.settings-switch)[aria-checked="true"]:is(
+    :hover:enabled,
+    :focus-visible
+  ) {
+  background-color: var(--selected-bg-hover);
+}
+:is(.toolbar-popover-panel, .context-menu, .viewer-menu, [role="menu"])
+  button:not(.settings-switch)[aria-checked="true"]:active:enabled {
+  background-color: var(--selected-bg-active);
+}
 .toolbar-popover-panel
   .collage-scale-switch
   button[aria-pressed="true"]:enabled {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--selected-bg);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--selected-border);
+  font-weight: 600;
+}
+.toolbar-popover-panel
+  .collage-scale-switch
+  button[aria-pressed="true"]:hover:enabled {
+  background: var(--selected-bg-hover);
 }
 .more-actions > [role="menuitem"],
 .toolbar-popover-panel > [role="menuitem"],
@@ -583,7 +587,34 @@ dialog.devices-dialog {
   gap: 8px;
   align-items: center;
   min-height: 30px;
-  padding: 4px 8px;
+  padding: 5px 10px;
+  border-radius: var(--radius);
+}
+.sort-menu-trigger {
+  gap: 6px;
+  padding: 0 10px 0 12px;
+}
+.sort-menu-trigger[aria-expanded="true"] {
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  color: var(--accent-text);
+}
+.sort-menu-trigger[aria-expanded="true"] svg {
+  color: var(--accent-icon);
+}
+.sort-menu-chevron {
+  width: 16px;
+  height: 16px;
+  margin-inline-start: 2px;
+  transition: transform 160ms ease;
+}
+.sort-menu-trigger[aria-expanded="true"] .sort-menu-chevron {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sort-menu-chevron {
+    transition: none;
+  }
 }
 .more-actions > button svg {
   width: 16px;
@@ -596,10 +627,7 @@ dialog.devices-dialog {
   width: 16px;
   height: 16px;
   flex: none;
-  color: var(--accent-ink);
-}
-[data-theme="dark"] .sort-option-check {
-  color: var(--accent);
+  color: var(--accent-icon);
 }
 .rating-reset {
   width: 24px;

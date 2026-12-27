@@ -185,7 +185,7 @@ export function SuggestionsPage({
   return (
     <section
       className="suggestions-page"
-      aria-label="待确认的标签"
+      aria-label="待确认的 Tag"
       ref={scroll}
       onScroll={({ currentTarget: area }) => {
         if (
@@ -318,7 +318,7 @@ export function SuggestionsPage({
         })}
       {loading && <p role="status">正在加载建议…</p>}
       {!loading && !failed && data?.works.length === 0 && (
-        <EmptyState title="没有待确认的标签" />
+        <EmptyState title="没有待确认的 Tag" />
       )}
       {failed && (
         <button type="button" onClick={() => void load(failed === "append")}>
@@ -342,7 +342,7 @@ export function SuggestionsPage({
           message={
             confirm.all
               ? `接受全部 ${confirm.count} 条建议？`
-              : `将接受 ${confirm.count} 条标签建议。继续吗？`
+              : `将接受 ${confirm.count} 条 Tag 建议。继续吗？`
           }
           action="接受全部"
           onCancel={() => setConfirm(undefined)}

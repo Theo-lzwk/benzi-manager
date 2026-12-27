@@ -18,7 +18,7 @@ export function SuggestionTags({
   return (
     <ul
       className="suggestion-tags"
-      aria-label={summary ? "建议标签" : undefined}
+      aria-label={summary ? "建议 Tag" : undefined}
     >
       {items.map(({ id, namespace, name, confidence, sourceProvider }) => (
         <TagChip

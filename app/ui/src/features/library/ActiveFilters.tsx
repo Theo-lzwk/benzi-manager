@@ -6,7 +6,7 @@ import { tagNames } from "../detail/tagNames";
 export const statuses = { all: "全部", ok: "正常", missing: "失效" } as const;
 
 export function labelFor(tag: TagDto | undefined, id: number) {
-  return tag ? tagNames[tag.namespace] + "：" + tag.name : "标签 #" + id;
+  return tag ? tagNames[tag.namespace] + "：" + tag.name : "Tag #" + id;
 }
 
 export type Update = (fields: Partial<LibraryQuery>) => void;

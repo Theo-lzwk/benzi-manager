@@ -25,7 +25,7 @@ const meanings: Record<FolderMeaning, string> = {
   author: "作者",
   circle: "社团",
   type: "出版类型",
-  personal_tag: "个人标签",
+  personal_tag: "个人 Tag",
   series: "系列",
   single: "单本",
   author_container: "作者分类",

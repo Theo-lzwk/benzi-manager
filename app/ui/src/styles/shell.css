@@ -132,16 +132,18 @@
   color: var(--text-dim);
 }
 .sidebar nav button[aria-current="page"] {
-  color: var(--text);
-  background: var(--glass-active, var(--raised));
-  border-inline-start: 3px solid var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  border-inline-start: 3px solid var(--accent-icon);
   padding-inline-start: 10px;
 }
-.sidebar button[aria-current="page"] svg {
-  color: var(--accent-ink);
+.sidebar nav button[aria-current="page"]:hover:enabled {
+  background: var(--selected-bg-hover);
 }
-[data-theme="dark"] .sidebar button[aria-current="page"] svg {
-  color: var(--accent);
+.sidebar button[aria-current="page"] svg {
+  color: var(--accent-icon);
 }
 .sidebar-actions {
   padding-top: 8px;
@@ -190,8 +192,12 @@
   flex-shrink: 0;
 }
 .sidebar-actions button[aria-current="page"] {
-  background: var(--glass-active, var(--raised));
-  border-color: var(--accent-ink);
+  background: var(--selected-bg);
+  color: var(--accent-icon);
+  border-color: var(--selected-border);
+}
+.sidebar-actions button[aria-current="page"]:hover:enabled {
+  background: var(--selected-bg-hover);
 }
 .main-area {
   flex: 1;
@@ -267,12 +273,15 @@
   width: 16px;
   right: -16px;
   background: var(--glass-bg-strong);
-  color: var(--accent-ink);
-  border-color: currentColor;
+  color: var(--accent-icon);
+  border-color: var(--selected-border);
+}
+.top-status,
+.remote-trigger {
+  --lamp: #22c55e;
 }
 .top-status {
   position: relative;
-  --lamp: var(--good);
   margin-left: auto;
   min-width: 0;
   display: flex;
@@ -292,9 +301,6 @@
   padding-inline: 8px;
 }
 
-.top-status[data-state="busy"] {
-  --lamp: var(--accent);
-}
 .top-status[data-state="paused"],
 .top-status[data-state="unknown"] {
   --lamp: var(--warn);
@@ -336,14 +342,14 @@
   height: 7px;
   margin: 7px;
   border-radius: 50%;
-  background: var(--good);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--good) 10%, transparent);
+  background: var(--lamp);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--lamp) 10%, transparent);
 }
 .status-dots {
   width: 18px;
   height: 18px;
   flex: none;
-  color: var(--accent-ink);
+  color: var(--lamp);
   animation: turn 950ms linear infinite;
 }
 .status-phase {
@@ -359,7 +365,7 @@
   width: 100%;
   min-width: 0;
   height: 4px;
-  accent-color: var(--accent);
+  accent-color: var(--lamp);
 }
 .status-roots {
   color: color-mix(in srgb, var(--warn) 75%, var(--text));
@@ -412,18 +418,30 @@
 .status-popover code {
   color: var(--lamp);
 }
-.status-beacon {
-  position: relative;
-  width: 10px;
-  height: 10px;
-  margin: 5px;
+/* 灯芯与扩散环共享同一张蒙版，避免分层缩放时分别取整。 */
+@property --beacon-radius {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 5px;
 }
-.status-beacon::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--lamp);
-  border-radius: 50%;
+@property --beacon-alpha {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+.status-beacon {
+  width: 20px;
+  height: 20px;
+  --ring-color: rgb(0 0 0 / var(--beacon-alpha));
+  mask-image: radial-gradient(
+    circle at center,
+    black 4.5px,
+    transparent 5px,
+    transparent calc(var(--beacon-radius) - 1.5px),
+    var(--ring-color) calc(var(--beacon-radius) - 1px),
+    var(--ring-color) calc(var(--beacon-radius) - 0.5px),
+    transparent var(--beacon-radius)
+  );
   animation: status-beacon-ring 2s ease-out infinite;
 }
 .status-popover-metrics {
@@ -466,15 +484,12 @@
 .status-meter-fill {
   height: 100%;
   border-radius: inherit;
-  background: var(--accent);
+  background: var(--lamp);
   transition: width 320ms ease-out;
   overflow: hidden;
 }
 .status-meter[data-state="idle"] {
-  box-shadow: 0 0 8px color-mix(in srgb, var(--good) 25%, transparent);
-}
-.status-meter[data-state="idle"] .status-meter-fill {
-  background: var(--good);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--lamp) 25%, transparent);
 }
 .status-meter[data-state="determinate"] .status-meter-fill::after {
   content: "";
@@ -499,17 +514,18 @@
 @keyframes status-lamp-pulse {
   50% {
     box-shadow:
-      0 0 0 7px color-mix(in srgb, var(--good) 4%, transparent),
-      0 0 10px var(--good);
+      0 0 0 6px color-mix(in srgb, var(--lamp) 4%, transparent),
+      0 0 8px color-mix(in srgb, var(--lamp) 45%, transparent);
   }
 }
 @keyframes status-beacon-ring {
   from {
-    opacity: 0.8;
+    --beacon-radius: 5px;
+    --beacon-alpha: 0.55;
   }
   to {
-    opacity: 0;
-    transform: scale(2.5);
+    --beacon-radius: 10px;
+    --beacon-alpha: 0;
   }
 }
 @keyframes status-popover-in {
@@ -635,7 +651,7 @@
   color: var(--text-dim);
 }
 .remote-trigger[data-state="running"] svg {
-  color: #22c55e;
+  color: var(--lamp);
 }
 .remote-trigger[data-state="error"] svg {
   color: #f59e0b;

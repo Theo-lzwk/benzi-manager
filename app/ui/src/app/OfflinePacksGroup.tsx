@@ -49,7 +49,7 @@ export function OfflinePacksGroup() {
       id="offline-packs"
       icon="file"
       title="离线作品数据包"
-      description="从本地文件导入，关闭联网也能查找标签"
+      description="从本地文件导入，关闭联网也能查找 Tag"
     >
       <p>
         作品元数据来自
@@ -97,7 +97,7 @@ export function OfflinePacksGroup() {
       {confirm && (
         <ConfirmDialog
           title="卸载数据包"
-          message="卸载只删除离线数据包文件，已经确认的作品标签会保留。"
+          message="卸载只删除离线数据包文件，已经确认的作品 Tag 会保留。"
           action="确认卸载"
           onCancel={() => setConfirm(undefined)}
           onConfirm={() => change(confirm, true)}

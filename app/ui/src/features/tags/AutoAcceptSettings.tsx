@@ -50,7 +50,7 @@ export function AutoAcceptSettings({ refresh }: { refresh: () => void }) {
     <section className="tag-settings-panel">
       <h3>自动接受</h3>
       <p className="tag-settings-hint">
-        开启后，自动接受该命名空间新识别的标签建议。
+        开启后，自动接受该命名空间新识别的 Tag 建议。
       </p>
       {enabled ? (
         <ul className="auto-accept-list">

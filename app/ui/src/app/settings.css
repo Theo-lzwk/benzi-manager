@@ -182,6 +182,12 @@
   gap: var(--space-8);
   justify-content: flex-end;
 }
+.settings-field[data-pref="accent"] .pref-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(7em, 100%), 1fr));
+  width: 23em;
+  max-width: 100%;
+}
 :where(.settings-page) .pref-options label {
   display: inline-flex;
   align-items: center;

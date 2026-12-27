@@ -309,6 +309,18 @@ pub(super) fn delete_history(app: &App, id: i64) -> Result<(), ApiError> {
     Ok(())
 }
 
+pub(super) fn remove_tag(app: &App, id: i64, tag: i64) -> Result<(), ApiError> {
+    let work = WorkId(id);
+    app.backend.db().write(move |tx| {
+        if !tags::remove(tx, work, TagId(tag), now())? {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
+    })?;
+    app.backend.notify_work_updated(work);
+    Ok(())
+}
+
 pub(super) fn decide_tag(app: &App, id: i64, tag: i64, accept: bool) -> Result<(), ApiError> {
     let work = WorkId(id);
     app.backend.db().write(move |tx| {

@@ -160,8 +160,11 @@ test("主页经系列、系列详情、作品进入阅读器，逐层返回并�
   const search = await screen.findByLabelText("搜索系列");
   fireEvent.change(search, { target: { value: "示例" } });
   fireEvent.click(await screen.findByText("示例系列"));
-  const sort = await screen.findByLabelText("作品排序");
-  fireEvent.change(sort, { target: { value: "title" } });
+  const sort = await screen.findByRole("button", {
+    name: "作品排序：系列顺序",
+  });
+  fireEvent.click(sort);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "标题" }));
   const grid = await screen.findByRole("listbox");
   expect(zoom(grid, 100)).toBe(false);
   fireEvent.contextMenu((await within(grid).findAllByRole("option"))[0]);
@@ -175,8 +178,8 @@ test("主页经系列、系列详情、作品进入阅读器，逐层返回并�
   await screen.findByRole("heading", { name: "作品详情" });
   side();
   expect(
-    (await screen.findByLabelText<HTMLSelectElement>("作品排序")).value,
-  ).toBe("title");
+    await screen.findByRole("button", { name: "作品排序：标题" }),
+  ).toBeTruthy();
   side();
   expect(
     (await screen.findByLabelText<HTMLInputElement>("搜索系列")).value,
@@ -287,4 +290,46 @@ test("非虚拟列表返回时按条目 ID 和偏移恢复，排序变动不丢�
   } finally {
     area.remove();
   }
+});
+
+test("系列页与系列成员页均使用统一 SortMenu 下拉，支持键盘导航与复原焦点", async () => {
+  setup();
+  await click("系列");
+  await screen.findByText("示例系列");
+  expect(document.querySelector(".series-page select")).toBeNull();
+
+  // 系列排序下拉：默认作品数量，键盘切换至名称并还原焦点
+  const seriesSort = screen.getByRole("button", { name: "系列排序：作品数量" });
+  expect(seriesSort.getAttribute("aria-haspopup")).toBe("menu");
+  fireEvent.keyDown(seriesSort, { key: "ArrowDown" });
+  const menu = within(screen.getByRole("menu", { name: "系列排序" }));
+  const countOpt = menu.getByRole("menuitemradio", { name: "作品数量" });
+  expect(countOpt.getAttribute("aria-checked")).toBe("true");
+  expect(document.activeElement).toBe(countOpt);
+  fireEvent.keyDown(countOpt, { key: "ArrowDown" });
+  const nameOpt = menu.getByRole("menuitemradio", { name: "名称" });
+  expect(document.activeElement).toBe(nameOpt);
+  fireEvent.keyDown(nameOpt, { key: "Enter" });
+  expect(screen.queryByRole("menu", { name: "系列排序" })).toBeNull();
+  const updatedSeriesSort = screen.getByRole("button", {
+    name: "系列排序：名称",
+  });
+  expect(document.activeElement).toBe(updatedSeriesSort);
+
+  // 进入系列详情，验证作品排序下拉及 Esc 返回焦点
+  fireEvent.click(await screen.findByText("示例系列"));
+  const memberSort = await screen.findByRole("button", {
+    name: "作品排序：系列顺序",
+  });
+  expect(document.querySelector(".series-page select")).toBeNull();
+  fireEvent.click(memberSort);
+  const memberMenu = within(screen.getByRole("menu", { name: "作品排序" }));
+  expect(
+    memberMenu
+      .getByRole("menuitemradio", { name: "系列顺序" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("menu", { name: "作品排序" })).toBeNull();
+  expect(document.activeElement).toBe(memberSort);
 });

@@ -1,5 +1,21 @@
-import { useRef, useState, type TouchEvent } from "react";
+import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { usePosture } from "./posture";
+import { usePinchScale } from "./usePinchScale";
+
+export type ColumnView =
+  | "shelf"
+  | "collectionBooks"
+  | "author"
+  | "favorites"
+  | "series"
+  | "collections"
+  | "volumes";
+
+export type ListSizeView = "shelf" | "collectionBooks" | "author";
+
+export const LIST_SIZE_MIN = 0;
+export const LIST_SIZE_MAX = 3;
+export const LIST_SIZE_DEFAULT = 1;
 
 export function readPreference(key: string) {
   try {
@@ -8,6 +24,7 @@ export function readPreference(key: string) {
     return null;
   }
 }
+
 export function remember(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
@@ -15,16 +32,8 @@ export function remember(key: string, value: string) {
     /* 禁用存储时仅保留当前视图的选择。 */
   }
 }
-export function useColumns(
-  view:
-    | "shelf"
-    | "collectionBooks"
-    | "author"
-    | "favorites"
-    | "series"
-    | "collections"
-    | "volumes",
-) {
+
+export function useColumns(view: ColumnView, options?: { enabled?: boolean }) {
   const inner = usePosture().startsWith("inner");
   const series = ["series", "collections", "volumes"].includes(view);
   const side = inner ? "inner" : "outer";
@@ -39,46 +48,90 @@ export function useColumns(
     Number.isInteger(saved) && saved >= min && saved <= max
       ? saved
       : (inner ? 4 : 2) + Number(series);
-  function save(n: number) {
-    setCounts((prev) => ({ ...prev, [key]: n }));
-    remember(key, String(n));
-  }
-  const anchor = useRef<number | null>(null);
-  function distance(e: TouchEvent) {
-    const [a, b] = Array.from(e.touches);
-    return e.touches.length === 2
-      ? Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
-      : null;
-  }
-  function reset() {
-    anchor.current = null;
-  }
-  function cycleColumns() {
+
+  const setColumns = useCallback(
+    (next: number) => {
+      const clamped = Math.max(min, Math.min(max, Math.round(next)));
+      setCounts((prev) => ({ ...prev, [key]: clamped }));
+      remember(key, String(clamped));
+    },
+    [key, min, max],
+  );
+
+  const cycleColumns = useCallback(() => {
     const presets = inner ? [3, 4, 5] : [2, 3, 4];
     const nextIndex = (presets.indexOf(columns) + 1) % presets.length;
-    const n = presets[nextIndex];
-    save(n);
-  }
+    setColumns(presets[nextIndex]);
+  }, [inner, columns, setColumns]);
+
+  const pinchRef = usePinchScale({
+    enabled: options?.enabled ?? true,
+    value: columns,
+    min,
+    max,
+    direction: "decreaseOnSpread",
+    onChange: setColumns,
+  });
+
+  const style = useMemo<CSSProperties>(
+    () => ({
+      gridTemplateColumns: "repeat(" + columns + ", minmax(0, 1fr))",
+    }),
+    [columns],
+  );
+
   return {
     columns,
+    min,
+    max,
+    setColumns,
     cycleColumns,
-    style: {
-      touchAction: "pan-y",
-      gridTemplateColumns: "repeat(" + columns + ", minmax(0, 1fr))",
+    style,
+    pinchRef,
+  };
+}
+
+export function useListSize(
+  view: ListSizeView,
+  options?: { enabled?: boolean },
+) {
+  const inner = usePosture().startsWith("inner");
+  const side = inner ? "inner" : "outer";
+  const key = "mobile.listSize.view." + view + "." + side;
+  const min = LIST_SIZE_MIN;
+  const max = LIST_SIZE_MAX;
+  const [sizes, setSizes] = useState<Record<string, number>>({});
+  const raw = readPreference(key);
+  const parsed = raw == null || raw === "" ? NaN : Number(raw);
+  const saved = sizes[key] ?? parsed;
+  const listSize =
+    Number.isInteger(saved) && saved >= min && saved <= max
+      ? saved
+      : LIST_SIZE_DEFAULT;
+
+  const setListSize = useCallback(
+    (next: number) => {
+      const clamped = Math.max(min, Math.min(max, Math.round(next)));
+      setSizes((prev) => ({ ...prev, [key]: clamped }));
+      remember(key, String(clamped));
     },
-    onTouchStart(e: TouchEvent) {
-      anchor.current = distance(e);
-    },
-    onTouchEnd: reset,
-    onTouchCancel: reset,
-    onTouchMove(e: TouchEvent) {
-      const next = distance(e);
-      if (next === null || anchor.current === null) return;
-      const delta = next - anchor.current;
-      if (Math.abs(delta) < 28) return;
-      anchor.current = next;
-      const n = Math.max(min, Math.min(max, columns - Math.sign(delta)));
-      save(n);
-    },
+    [key, min, max],
+  );
+
+  const pinchRef = usePinchScale({
+    enabled: options?.enabled ?? true,
+    value: listSize,
+    min,
+    max,
+    direction: "increaseOnSpread",
+    onChange: setListSize,
+  });
+
+  return {
+    listSize,
+    min,
+    max,
+    setListSize,
+    pinchRef,
   };
 }

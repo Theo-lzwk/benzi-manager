@@ -592,7 +592,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
   const drawer = await screen.findByRole("region", { name: "作品详情" });
   const input = await within(drawer).findByRole("combobox", {
-    name: "标签名称",
+    name: "Tag 名称",
   });
   fireEvent.change(input, { target: { value: "待" } });
   expect(
@@ -604,7 +604,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(
-    await within(drawer).findByRole("button", { name: "删除标签 待读" }),
+    await within(drawer).findByRole("button", { name: "删除 Tag 待读" }),
   ).toBeTruthy();
   await waitFor(() => expect(input).toHaveProperty("value", ""));
   expect(invoke).toHaveBeenCalledWith("work_add_tag", {
@@ -612,18 +612,18 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   });
 
   fireEvent.click(
-    within(drawer).getByRole("button", { name: "删除标签 示例作者" }),
+    within(drawer).getByRole("button", { name: "删除 Tag 示例作者" }),
   );
-  const dialog = screen.getByRole("dialog", { name: "删除标签「示例作者」" });
+  const dialog = screen.getByRole("dialog", { name: "删除 Tag「示例作者」" });
   expect(
-    within(dialog).getByText("删除后，以后不会再自动加回此标签。"),
+    within(dialog).getByText("删除后，以后不会再自动加回此 Tag。"),
   ).toBeTruthy();
   expect(
     invoke.mock.calls.filter(([name]) => name === "work_remove_tag"),
   ).toHaveLength(0);
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除标签" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除 Tag" }));
   expect(
-    within(drawer).queryByRole("button", { name: "删除标签 示例作者" }),
+    within(drawer).queryByRole("button", { name: "删除 Tag 示例作者" }),
   ).toBeNull();
   await act(async () => {
     rejectRemoval({
@@ -634,7 +634,7 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
     });
   });
   expect(
-    await within(drawer).findByRole("button", { name: "删除标签 示例作者" }),
+    await within(drawer).findByRole("button", { name: "删除 Tag 示例作者" }),
   ).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toBe("标签写入失败");
   const detail = mock("work_get", { args: { workId: 1 } }) as WorkDetail;
@@ -1616,3 +1616,37 @@ test("快捷跨端入口打开设置并平滑定位", async () => {
     HTMLElement.prototype.scrollIntoView = prior;
   }
 });
+
+test.each(["false", "true"] as const)(
+  "作者筛选跳转后重新打开应用仍保留原全局 filterBarOpen=%s 偏好",
+  async (initialPref) => {
+    localStorage.setItem("benzi.ui.filterBarOpen", initialPref);
+    mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
+    const first = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+    fireEvent.click(await screen.findByText("サンプル作品 00001"));
+    const drawer = within(
+      await screen.findByRole("dialog", { name: "作品摘要" }),
+    );
+    fireEvent.click(drawer.getByRole("button", { name: "筛选 Tag 示例作者" }));
+    expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "移除条件 包含 作者：示例作者" }),
+    ).toBeTruthy();
+    expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe(initialPref);
+
+    first.unmount();
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+    expect(
+      (await screen.findByRole("button", { name: /^筛选/ })).getAttribute(
+        "aria-expanded",
+      ),
+    ).toBe(initialPref);
+    if (initialPref === "true") {
+      expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
+    } else {
+      expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
+    }
+  },
+);

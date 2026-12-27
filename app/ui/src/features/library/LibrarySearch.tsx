@@ -66,7 +66,7 @@ export function LibrarySearch({
       <Icon name="search" />
       <TagCombobox
         label="搜索作品"
-        placeholder="搜索标题、标签… 例如 author:名字"
+        placeholder="搜索标题、Tag… 例如 author:名字"
         search
         assist={assist}
         value={value}

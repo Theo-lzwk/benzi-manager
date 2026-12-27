@@ -86,7 +86,7 @@ export function BatchActions({
         </Modal>
       )}
       <ToolbarPopover
-        label="批量加标签"
+        label="批量加 Tag"
         trigger={
           <>
             <Icon name="tag" />加 Tag
@@ -108,7 +108,7 @@ export function BatchActions({
         )}
       </ToolbarPopover>
       <ToolbarPopover
-        label="批量移除标签"
+        label="批量移除 Tag"
         trigger={
           <>
             <Icon name="minus" />
@@ -332,11 +332,11 @@ function RemoveOptions({
           />
         </button>
       ))}
-      {tags?.length === 0 && <p className="muted">所选作品没有标签</p>}
-      {!tags && !result.error && <p role="status">正在读取标签…</p>}
+      {tags?.length === 0 && <p className="muted">所选作品没有 Tag</p>}
+      {!tags && !result.error && <p role="status">正在读取 Tag…</p>}
       {result.error && (
         <button type="button" onClick={result.reload}>
-          重试读取标签
+          重试读取 Tag
         </button>
       )}
     </div>

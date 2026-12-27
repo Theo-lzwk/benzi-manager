@@ -29,8 +29,8 @@ function Vocabulary({ disabled }: { disabled: boolean }) {
   }
   return (
     <SettingsRow
-      title="标签词表"
-      description="标签词表来自 EhTagTranslation 项目（CC BY-NC-SA 3.0）"
+      title="Tag 词表"
+      description="Tag 词表来自 EhTagTranslation 项目（CC BY-NC-SA 3.0）"
     >
       <span role="status">
         {info?.failed ? "下载失败 " : ""}
@@ -83,16 +83,16 @@ export function OnlineSettingsGroup({
     <SettingsGroup
       id="online"
       icon="settings"
-      title="在线标签"
-      description="E-Hentai 查找与中文标签词表"
+      title="在线 Tag"
+      description="E-Hentai 查找与中文 Tag 词表"
     >
       <SettingsSubgroup
         id="online"
-        summary="允许在线查找标签"
+        summary="允许在线查找 Tag"
         parent={
           <SettingsRow
-            title="允许在线查找标签"
-            description="打开后，可以在作品详情里从 E-Hentai 查找标签。只在你点按钮时联网，只发送作品标题或画廊链接。"
+            title="允许在线查找 Tag"
+            description="打开后，可以在作品详情里从 E-Hentai 查找 Tag。只在你点按钮时联网，只发送作品标题或画廊链接。"
           >
             {resource.error ? (
               <button type="button" onClick={resource.reload}>
@@ -100,7 +100,7 @@ export function OnlineSettingsGroup({
               </button>
             ) : (
               <SettingsSwitch
-                label="允许在线查找标签"
+                label="允许在线查找 Tag"
                 checked={!!s?.enabled}
                 disabled={!s || busy}
                 onChange={(enabled) => void save({ enabled })}
@@ -113,7 +113,7 @@ export function OnlineSettingsGroup({
           <>
             <Vocabulary disabled={!s.enabled} />
             <SettingsRow
-              title="新标签名称"
+              title="新 Tag 名称"
               description="没有中文译名时使用原始英文名"
               htmlFor="online-name"
             >
@@ -124,12 +124,12 @@ export function OnlineSettingsGroup({
                 onChange={(e) => void save({ newTagName: e.target.value })}
               >
                 <option value="zh">优先用中文名</option>
-                <option value="raw">新标签用原始英文名</option>
+                <option value="raw">新 Tag 用原始英文名</option>
               </select>
             </SettingsRow>
             <SettingsRow
-              title="内容标签上限"
-              description="每次查找最多导入的内容标签数"
+              title="内容 Tag 上限"
+              description="每次查找最多导入的内容 Tag 数"
               htmlFor="online-limit"
             >
               <select

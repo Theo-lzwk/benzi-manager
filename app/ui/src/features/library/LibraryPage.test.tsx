@@ -1798,11 +1798,152 @@ test("显示选项可切换净化标题（隐藏括号内标签）", async () =>
   expect(tile.querySelector(".tile-meta")).toBeTruthy();
   fireEvent.click(screen.getByTitle("更多"));
   const toggle = screen.getByRole("switch", {
-    name: "净化标题（隐藏括号内标签）",
+    name: "净化标题（隐藏括号内 Tag）",
   });
   fireEvent.click(toggle);
   expect(tile.querySelector(".tile-meta")).toBeTruthy();
   expect(tile.querySelector(".tile-title")).toBeTruthy();
   fireEvent.click(toggle);
   expect(tile.querySelector(".tile-meta")).toBeTruthy();
+});
+
+test("排序与更多菜单再点即收起、一步切换、外部点卡片不穿透、选当前排序零查询", async () => {
+  const { invoke, grid } = await library();
+  scroll(grid, 900);
+  await waitFor(() => expect(grid.scrollTop).toBe(900));
+
+  const queryCalls = () =>
+    invoke.mock.calls.filter(([name]) => name === "library_query").length;
+  const baseline = queryCalls();
+
+  const sortBtn = screen.getByRole("button", { name: "排序：加入时间" });
+  const moreBtn = screen.getByRole("button", { name: "更多" });
+
+  // 首次点排序打开，再点排序关闭（连续开关两次零查询、不丢滚动）
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.click(sortBtn);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.click(sortBtn);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(queryCalls()).toBe(baseline);
+  expect(grid.scrollTop).toBe(900);
+
+  // 排序打开时点“更多”，一步关闭排序并打开更多
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.click(moreBtn);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(screen.getByRole("dialog", { name: "更多" })).toBeTruthy();
+
+  // 更多打开时点“排序”，一步关闭更多并打开排序
+  fireEvent.click(sortBtn);
+  expect(screen.queryByRole("dialog", { name: "更多" })).toBeNull();
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+
+  // 选中当前已选中的排序项：收起菜单且零查询
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "加入时间" }));
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(queryCalls()).toBe(baseline);
+  expect(grid.scrollTop).toBe(900);
+
+  // 切换到随机后，再次点击“随机”零查询且不随机重排
+  fireEvent.click(sortBtn);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "随机" }));
+  await waitFor(() => expect(queryCalls()).toBe(baseline + 1));
+  const randomBtn = screen.getByRole("button", { name: "排序：随机" });
+  fireEvent.click(randomBtn);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "随机" }));
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(queryCalls()).toBe(baseline + 1);
+
+  // 菜单打开时点击外部卡片：只关闭顶层菜单，绝不穿透打开作品详情
+  const tile = grid.querySelector<HTMLElement>("[id^=work-]")!;
+  fireEvent.click(randomBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.pointerDown(tile);
+  fireEvent.click(tile);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: /详情/ })).toBeNull();
+  expect(invoke.mock.calls.some(([name]) => name === "work_detail")).toBe(
+    false,
+  );
+});
+
+test("桌面菜单外部长按超 400ms 松手不穿透，pointercancel 与右键关闭后下一次左键正常响应", async () => {
+  const { invoke, grid } = await library();
+  const sortBtn = screen.getByRole("button", { name: "排序：加入时间" });
+  const tile = grid.querySelector<HTMLElement>("#work-2")!;
+  const outsideBtn = document.createElement("button");
+  const outsideHits = vi.fn();
+  outsideBtn.addEventListener("click", outsideHits);
+  document.body.append(outsideBtn);
+
+  try {
+    // 1. 外部长按 >400ms（800ms）后松手并派发 click：仍被吞掉，不穿透打开详情
+    vi.useFakeTimers();
+    fireEvent.click(sortBtn);
+    expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+    fireEvent.pointerDown(tile, { button: 0 });
+    expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+    act(() => vi.advanceTimersByTime(800));
+    fireEvent.pointerUp(tile, { button: 0 });
+    fireEvent.click(tile);
+    act(() => vi.advanceTimersByTime(400));
+    expect(invoke.mock.calls.some(([name]) => name === "work_detail")).toBe(
+      false,
+    );
+
+    // 2. 外部右键（button: 2）关闭菜单后立即左键点击外部元素：未安装吞点击监听，正常响应
+    fireEvent.click(sortBtn);
+    expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+    fireEvent.pointerDown(tile, { button: 2 });
+    expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+    fireEvent.click(outsideBtn);
+    expect(outsideHits).toHaveBeenCalledTimes(1);
+
+    // 3. 外部按下后滑动触发 pointercancel：立即清理吞点击监听，随后立即点击外部元素正常响应
+    fireEvent.click(sortBtn);
+    expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+    fireEvent.pointerDown(tile, { button: 0 });
+    expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+    fireEvent.pointerCancel(window);
+    fireEvent.click(outsideBtn);
+    expect(outsideHits).toHaveBeenCalledTimes(2);
+
+    // 4. 触屏异步 GestureTap：pointerDown(touch) -> 600ms -> pointerUp(touch) -> 10ms -> click 仍被吞掉不穿透
+    const touchEvent = (type: "pointerdown" | "pointerup") => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(ev, { button: 0, pointerType: "touch" });
+      return ev;
+    };
+    fireEvent.click(sortBtn);
+    expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+    fireEvent(tile, touchEvent("pointerdown"));
+    expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+    act(() => vi.advanceTimersByTime(600));
+    fireEvent(tile, touchEvent("pointerup"));
+    act(() => vi.advanceTimersByTime(10));
+    fireEvent.click(tile);
+    act(() => vi.advanceTimersByTime(400));
+    expect(invoke.mock.calls.some(([name]) => name === "work_detail")).toBe(
+      false,
+    );
+
+    // 5. 触屏松手未触发 click 后 30ms 内发起下一次新 pointerDown+pointerUp+click：不被误吞，正常响应
+    fireEvent.click(sortBtn);
+    expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+    fireEvent(tile, touchEvent("pointerdown"));
+    expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+    fireEvent(tile, touchEvent("pointerup"));
+    act(() => vi.advanceTimersByTime(30));
+    fireEvent(outsideBtn, touchEvent("pointerdown"));
+    fireEvent(outsideBtn, touchEvent("pointerup"));
+    fireEvent.click(outsideBtn);
+    expect(outsideHits).toHaveBeenCalledTimes(3);
+  } finally {
+    outsideBtn.remove();
+  }
 });

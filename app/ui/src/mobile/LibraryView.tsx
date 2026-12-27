@@ -4,7 +4,9 @@ import { usePosture } from "./posture";
 
 import { IconButton, Glyph } from "./Icon";
 import type { Detail } from "./api";
-import { useColumns } from "./useColumns";
+import { useColumns, useListSize } from "./useColumns";
+import { usePinchScale } from "./usePinchScale";
+import { PullRefreshIndicator, usePullToRefresh } from "./usePullToRefresh";
 import {
   memo,
   startTransition,
@@ -25,10 +27,14 @@ import {
   Title,
   useMobile,
 } from "./shared";
-import { usePageValue, Route } from "./navigation";
+import { usePageValue, Route, type Page } from "./navigation";
+import { capture, measureShelfHeading, restore } from "./scrollAnchor";
+import { useLibraryRefresh } from "./useLibraryRefresh";
 import { useContext } from "react";
 import { ApiError, type Card, type Filters } from "./api";
 import { Heart } from "../components/Rating";
+import { MobileSortMenu, type MobileSortOption } from "./MobileSortMenu";
+import { buildMobileFilterChips, clearMobileFilters } from "./filterChips";
 import { groupTags, kinds, mediaName, tagLabel } from "./tags";
 const sorts = {
   added: "入库时间",
@@ -37,14 +43,66 @@ const sorts = {
   last_read: "最近阅读",
   page_count: "页数",
   random: "随机",
-};
+} as const;
+type MobileSortKey = keyof typeof sorts;
+const sortOptions: readonly MobileSortOption<MobileSortKey>[] = (
+  Object.entries(sorts) as [MobileSortKey, string][]
+).map(([value, label]) => ({ value, label }));
+const noopRefresh = () => {};
+export function RefreshBanner({
+  refresh,
+}: {
+  refresh: Pick<
+    ReturnType<typeof useLibraryRefresh>,
+    | "success"
+    | "notice"
+    | "noticeKind"
+    | "recheckLabel"
+    | "busy"
+    | "recheck"
+    | "dismiss"
+  >;
+}) {
+  if (!refresh.notice) return null;
+  if (refresh.busy || refresh.success)
+    return (
+      <div role="status" className="refreshIndicator" data-busy={refresh.busy}>
+        <Glyph icon={refresh.busy ? "刷新" : "勾选"} />
+        <span>{refresh.notice}</span>
+      </div>
+    );
+  return (
+    <div
+      className="refreshBanner"
+      role={refresh.noticeKind === "alert" ? "alert" : "status"}
+    >
+      <span className="refreshBannerText">{refresh.notice}</span>
+      {refresh.recheckLabel && (
+        <button
+          type="button"
+          className="refreshBannerAction"
+          onClick={() => void refresh.recheck()}
+        >
+          {refresh.recheckLabel}
+        </button>
+      )}
+      <IconButton icon="关闭" label="关闭提示" onClick={refresh.dismiss} />
+    </div>
+  );
+}
 function Drawer({
   value,
   closing,
+  knownTags,
+  rememberTags,
   done,
 }: {
   closing: boolean;
   value: Filters;
+  knownTags: ReadonlyMap<number, string>;
+  rememberTags: (
+    tags: readonly { id: number; namespace: string; name: string }[],
+  ) => void;
   done: (f?: Filters) => void;
 }) {
   const { api } = useMobile();
@@ -52,12 +110,13 @@ function Drawer({
   const [namespace, select] = useState("");
   const [draft, set] = useState(value);
   const dialog = useModalDialog(true);
-  const patch = (p: Filters) => set({ ...draft, ...p });
+  const patch = (p: Filters) => set((prev) => ({ ...prev, ...p }));
   const invalidRange =
     draft.ratingMin != null &&
     draft.ratingMax != null &&
     draft.ratingMin > draft.ratingMax;
   const facets = { ...draft, includeTags: undefined, excludeTags: undefined };
+  const chips = buildMobileFilterChips(draft, knownTags);
   async function loadTags() {
     if (invalidRange) return [];
     const lookup = async () =>
@@ -65,24 +124,43 @@ function Drawer({
         ...t,
         count: t.workCount,
       }));
+    let loaded: {
+      id: number;
+      namespace: string;
+      name: string;
+      count: number;
+    }[];
     try {
       const { tags } = await api.getFacets(facets);
-      if (!Array.isArray(tags)) return lookup();
-      if (!query) return tags;
-      // 聚合每组只给前 30 个；搜索时补充长尾标签。
-      const extra = await lookup().catch(() => []);
-      const known = new Set(tags.map((t) => t.id));
-      return [...tags, ...extra.filter((t) => !known.has(t.id))];
+      if (!Array.isArray(tags)) {
+        loaded = await lookup();
+      } else if (!query) {
+        loaded = tags;
+      } else {
+        // 聚合每组只给前 30 个；搜索时补充长尾标签。
+        const extra = await lookup().catch(() => []);
+        const known = new Set(tags.map((t) => t.id));
+        loaded = [...tags, ...extra.filter((t) => !known.has(t.id))];
+      }
     } catch {
-      return lookup();
+      loaded = await lookup();
     }
+    rememberTags(loaded);
+    return loaded;
   }
   function toggle(id: number, k: "includeTags" | "excludeTags") {
     const other = k === "includeTags" ? "excludeTags" : "includeTags";
-    const list = draft[k] ?? [];
-    patch({
-      [k]: list.includes(id) ? list.filter((i) => i !== id) : [...list, id],
-      [other]: draft[other]?.filter((i) => i !== id),
+    set((prev) => {
+      const list = prev[k] ?? [];
+      const nextMain = list.includes(id)
+        ? list.filter((i) => i !== id)
+        : [...list, id];
+      const nextOther = prev[other]?.filter((i) => i !== id);
+      return {
+        ...prev,
+        [k]: nextMain.length ? nextMain : undefined,
+        [other]: nextOther?.length ? nextOther : undefined,
+      };
     });
   }
   return (
@@ -102,21 +180,17 @@ function Drawer({
     >
       <aside className="drawer">
         <div className="line">
-          <button onClick={() => done()}>取消</button>
-          <button
-            onClick={() =>
-              set({
-                seriesId: draft.seriesId,
-                collectionId: draft.collectionId,
-                q: value.q,
-                sort: draft.sort,
-                desc: draft.desc,
-              })
-            }
-          >
-            重置
+          <button type="button" onClick={() => done()}>
+            取消
           </button>
           <button
+            type="button"
+            onClick={() => set((prev) => clearMobileFilters(prev, value.q))}
+          >
+            清空筛选
+          </button>
+          <button
+            type="button"
             className="primary"
             disabled={invalidRange}
             onClick={() => done(draft)}
@@ -124,19 +198,46 @@ function Drawer({
             应用
           </button>
         </div>
+        {chips.length > 0 && (
+          <div
+            className="drawerActiveFilters"
+            role="group"
+            aria-label="已选条件"
+          >
+            {chips.map((chip) => (
+              <span
+                key={chip.key}
+                className="drawerFilterChip"
+                data-kind={chip.kind}
+                title={chip.label}
+              >
+                <span className="drawerFilterChipText">{chip.label}</span>
+                <button
+                  type="button"
+                  className="drawerFilterChipRemove"
+                  aria-label={chip.removeLabel}
+                  title={chip.removeLabel}
+                  onClick={() => set((prev) => chip.remove(prev))}
+                >
+                  <Glyph icon="关闭" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="drawerBody options">
           <Choice
             label="媒体类型"
             value={draft.kind ?? ""}
             options={kinds}
-            change={(kind) => patch({ kind })}
+            change={(kind) => patch({ kind: kind || undefined })}
           />
           <label>
             <input
               type="checkbox"
-              checked={draft.status !== "all"}
+              checked={(draft.status ?? "ok") === "ok"}
               onChange={(e) =>
-                patch({ status: e.target.checked ? "ok" : "all" })
+                patch({ status: e.target.checked ? undefined : "all" })
               }
             />
             仅看可用
@@ -147,7 +248,7 @@ function Drawer({
               checked={!!draft.unrated}
               onChange={(e) =>
                 patch({
-                  unrated: e.target.checked,
+                  unrated: e.target.checked ? true : undefined,
                   ratingMin: undefined,
                   ratingMax: undefined,
                 })
@@ -181,7 +282,7 @@ function Drawer({
             ))}
           </div>
           {invalidRange && <p role="alert">最低分不能高于最高分</p>}
-          <Search label="搜索标签" apply={setQuery} />
+          <Search label="搜索 Tag" apply={setQuery} />
           <Resource key={JSON.stringify([facets, query])} load={loadTags}>
             {(data) => {
               const groups = groupTags(
@@ -222,7 +323,7 @@ function Drawer({
                   ))}
                 </>
               ) : (
-                <p>暂无匹配标签</p>
+                <p>暂无匹配的 Tag</p>
               );
             }}
           </Resource>
@@ -248,6 +349,39 @@ export function LibraryView({
   const [searchKey, resetSearch] = useState(0);
   const [drawer, show] = useState(false);
   const [closing, leave] = useState(false);
+  const [drawerKey, setDrawerKey] = useState(0);
+  const [knownTags, setKnownTags] = useState<Map<number, string>>(() => {
+    const initialMap = new Map<number, string>();
+    if (label && params.includeTags?.length === 1) {
+      initialMap.set(params.includeTags[0], label);
+    }
+    return initialMap;
+  });
+  const rememberTags = useCallback(
+    (tags: readonly { id: number; namespace: string; name: string }[]) => {
+      if (!tags.length) return;
+      setKnownTags((prev) => {
+        let changed = false;
+        let next = prev;
+        for (const tag of tags) {
+          const text = tagLabel(tag);
+          if (!text || next.get(tag.id) === text) continue;
+          if (!changed) {
+            next = new Map(prev);
+            changed = true;
+          }
+          next.set(tag.id, text);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+  function openDrawer() {
+    leave(false);
+    setDrawerKey((k) => k + 1);
+    show(true);
+  }
   function closeDrawer() {
     leave(true);
   }
@@ -264,10 +398,37 @@ export function LibraryView({
     "searching",
     false,
   );
-  const [sorting, menu] = useState(false);
   const surface = useRef<HTMLDivElement>(null);
   const [total, count] = useState<number>();
+  useLayoutEffect(() => {
+    const main = surface.current?.closest("main[data-home-shelf]");
+    const heading = surface.current?.querySelector("h1");
+    if (hidden || searching || !(main instanceof HTMLElement) || !heading)
+      return;
+    const measure = () => measureShelfHeading(main, heading);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(heading);
+    return () => observer.disconnect();
+  }, [compact, hidden, searching]);
+  useLayoutEffect(() => {
+    const node = surface.current;
+    if (!node) return;
+    if (!searching) {
+      node.scrollTop = 0;
+      node.removeAttribute("data-scrolled");
+    } else if (node.scrollTop > 0) {
+      node.dataset.scrolled = "true";
+    } else {
+      node.removeAttribute("data-scrolled");
+    }
+  }, [searching]);
   function closeSearch() {
+    if (surface.current) {
+      surface.current.scrollTop = 0;
+      surface.current.removeAttribute("data-scrolled");
+    }
     overlay(false);
     search("");
     resetSearch((n) => n + 1);
@@ -278,20 +439,45 @@ export function LibraryView({
       ? undefined
       : drawer
         ? closeDrawer
-        : sorting
-          ? () => menu(false)
-          : searching
-            ? closeSearch
-            : undefined,
+        : searching
+          ? closeSearch
+          : undefined,
   );
   const [seed] = usePageValue("seed", () =>
     Math.floor(Math.random() * 10000000),
   );
   const [list, layout] = usePageValue<"list", boolean>("list", false);
-  const { identity, clean, settings, update } = useMobile();
+  const { api, identity, clean, settings, update } = useMobile();
+  const route = useContext(Route);
   const [multi, select] = useState(false);
   const [revision, refresh] = useState(0);
   const [message, notify] = useState("");
+  const fullRefreshRef = useRef(0);
+  const [fullRefreshToken, setFullRefreshToken] = useState(0);
+  const requestListReload = useCallback(() => {
+    const nextToken = ++fullRefreshRef.current;
+    setFullRefreshToken(nextToken);
+    return nextToken;
+  }, []);
+  const invalidateOtherShelves = useCallback(() => {
+    if (route) route.nav.invalidateShelves(route.page);
+  }, [route]);
+  const allowServerScan = !(
+    params.collectionId != null ||
+    params.seriesId != null ||
+    params.includeTags?.length ||
+    filters.collectionId != null ||
+    filters.seriesId != null
+  );
+  const libraryRefresh = useLibraryRefresh({
+    api,
+    identity,
+    hidden,
+    allowScan: allowServerScan,
+    session: route?.nav.session(),
+    onInvalidateOthers: allowServerScan ? invalidateOtherShelves : undefined,
+    onRequestListReload: requestListReload,
+  });
   useBackLayer(
     "library",
     hidden
@@ -325,7 +511,8 @@ export function LibraryView({
     ...filters,
     q,
     limit: 40,
-    randomSeed: filters.sort === "random" ? seed : undefined,
+    randomSeed:
+      filters.sort === "random" ? (filters.randomSeed ?? seed) : undefined,
   };
   return (
     <>
@@ -340,7 +527,11 @@ export function LibraryView({
                 icon="搜索"
                 onClick={() => {
                   flushSync(() => overlay(true));
-                  surface.current?.querySelector("input")?.focus();
+                  if (surface.current) {
+                    surface.current.scrollTop = 0;
+                    surface.current.removeAttribute("data-scrolled");
+                    surface.current.querySelector("input")?.focus();
+                  }
                 }}
               />
             ) : (
@@ -368,41 +559,19 @@ export function LibraryView({
             </>
           ) : (
             <div className="actions">
-              <div className="sort">
-                <button
-                  aria-label="排序"
-                  aria-expanded={sorting}
-                  aria-haspopup="menu"
-                  onClick={() => menu(!sorting)}
-                >
-                  {sorts[(filters.sort ?? "added") as keyof typeof sorts]}
-                  <Glyph icon="展开" />
-                </button>
-                {sorting && (
-                  <>
-                    <button
-                      aria-label="关闭排序"
-                      className="sortMask"
-                      onClick={() => menu(false)}
-                    />
-                    <div role="menu">
-                      {Object.entries(sorts).map(([sort, name]) => (
-                        <button
-                          key={sort}
-                          role="menuitemradio"
-                          aria-checked={sort === (filters.sort ?? "added")}
-                          onClick={() => {
-                            set({ ...filters, sort });
-                            menu(false);
-                          }}
-                        >
-                          {name}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
+              <MobileSortMenu
+                label="排序"
+                value={(filters.sort ?? "added") as MobileSortKey}
+                options={sortOptions}
+                active={!hidden}
+                onChange={(sort) =>
+                  set(
+                    sort === "random"
+                      ? { ...filters, sort }
+                      : { ...filters, sort, randomSeed: undefined },
+                  )
+                }
+              />
               <IconButton
                 icon={filters.desc === false ? "升序" : "降序"}
                 aria-label="切换顺序"
@@ -413,14 +582,26 @@ export function LibraryView({
               <IconButton
                 icon="筛选"
                 data-active={hasActiveFilter || undefined}
-                onClick={() => show(true)}
+                onClick={openDrawer}
               />
               <IconButton
                 icon={list ? "宫格" : "列表"}
                 onClick={() => layout(!list)}
               />
               {!hidden && (
-                <More>
+                <More
+                  top={
+                    <MenuRow
+                      icon="刷新"
+                      disabled={libraryRefresh.busy}
+                      title={libraryRefresh.menuDescription}
+                      aria-description={libraryRefresh.menuDescription}
+                      onClick={() => void libraryRefresh.trigger()}
+                    >
+                      {libraryRefresh.menuLabel}
+                    </MenuRow>
+                  }
+                >
                   {identity?.role === "admin" && (
                     <MenuRow
                       icon="多选"
@@ -433,24 +614,30 @@ export function LibraryView({
                     aria-pressed={settings.gloss}
                     onClick={() => update({ gloss: !settings.gloss })}
                   />
-                  <MenuRow
-                    icon="完整标题"
-                    aria-pressed={settings.fullTitle}
-                    onClick={() => update({ fullTitle: !settings.fullTitle })}
-                  />
                 </More>
               )}
             </div>
           )}
         </div>
         {showLabel && <button onClick={clear}>{label} ×</button>}
+        <RefreshBanner refresh={libraryRefresh} />
         {message && <p>{message}</p>}
         {drawer && !hidden && (
           <Drawer
+            key={drawerKey}
             closing={closing}
             value={{ ...filters, q }}
+            knownTags={knownTags}
+            rememberTags={rememberTags}
             done={(f) => {
-              if (f) set({ ...f, q: undefined });
+              if (f) {
+                const next = Object.fromEntries(
+                  Object.entries(f).filter(
+                    ([k, v]) => k !== "q" && v !== undefined,
+                  ),
+                ) as Filters;
+                set(next);
+              }
               closeDrawer();
             }}
           />
@@ -461,6 +648,13 @@ export function LibraryView({
           key={JSON.stringify(request)}
           hidden={hidden}
           revision={revision}
+          fullRefreshToken={fullRefreshToken}
+          onRefreshSettled={libraryRefresh.onListSettled}
+          onPullRefresh={libraryRefresh.trigger}
+          pullRefreshing={libraryRefresh.busy}
+          pullRefreshingLabel={
+            libraryRefresh.phase === "scanning" ? "扫描中…" : "正在刷新…"
+          }
           request={request}
           reportTotal={count}
           list={list}
@@ -482,6 +676,11 @@ function Shelf({
   view = "shelf",
   hidden,
   revision,
+  fullRefreshToken = 0,
+  onRefreshSettled,
+  onPullRefresh,
+  pullRefreshing,
+  pullRefreshingLabel,
   reportTotal,
   request,
   list,
@@ -494,6 +693,11 @@ function Shelf({
   view?: "shelf" | "author" | "collectionBooks";
   hidden?: boolean;
   revision: number;
+  fullRefreshToken?: number;
+  onRefreshSettled?: (token: number, ok: boolean) => void;
+  onPullRefresh?: () => void | Promise<unknown>;
+  pullRefreshing?: boolean;
+  pullRefreshingLabel?: string;
   reportTotal: (total: number) => void;
   request: Filters;
   list: boolean;
@@ -504,13 +708,32 @@ function Shelf({
   reload: (msg: string) => void;
 }) {
   const { api, identity, settings } = useMobile();
+  const grid = useColumns(view, { enabled: false });
+  const density = useListSize(view, { enabled: false });
+  const pinchRef = usePinchScale({
+    enabled: !hidden,
+    value: list ? density.listSize : grid.columns,
+    min: list ? density.min : grid.min,
+    max: list ? density.max : grid.max,
+    direction: list ? "increaseOnSpread" : "decreaseOnSpread",
+    onChange: list ? density.setListSize : grid.setColumns,
+  });
   const {
-    columns: _colCount,
-    cycleColumns: _cycleColumns,
-    ...columns
-  } = useColumns(view);
-  void _colCount;
-  void _cycleColumns;
+    pullRef,
+    phase: pullPhase,
+    distance: pullDistance,
+  } = usePullToRefresh({
+    enabled: !hidden && !!onPullRefresh,
+    refreshing: pullRefreshing,
+    onRefresh: onPullRefresh ?? noopRefresh,
+  });
+  const gestureAreaRef = useCallback(
+    (el: HTMLElement | null) => {
+      pinchRef(el);
+      pullRef(el);
+    },
+    [pinchRef, pullRef],
+  );
   const [query] = useState(request);
   const [books, append] = useState<Card[]>([]);
   const [total, count] = useState<number>();
@@ -523,6 +746,32 @@ function Shelf({
   const admin = identity?.role === "admin" && !!select;
   if (!multi && chosen.length) choose([]);
   const synced = useRef(revision);
+  const syncedFullRefresh = useRef(fullRefreshToken);
+  const [renderedToken, setRenderedToken] = useState(0);
+  const onRefreshSettledRef = useRef(onRefreshSettled);
+  useEffect(() => {
+    onRefreshSettledRef.current = onRefreshSettled;
+  }, [onRefreshSettled]);
+  useLayoutEffect(() => {
+    if (renderedToken) onRefreshSettledRef.current?.(renderedToken, true);
+  }, [renderedToken]);
+  const pendingAnchor = useRef<{
+    root: HTMLElement;
+    snapshot: Page;
+    scrollTop: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const saved = pendingAnchor.current;
+    if (!saved) return;
+    pendingAnchor.current = null;
+    if (
+      !saved.root.isConnected ||
+      Math.abs(saved.root.scrollTop - saved.scrollTop) >= 2
+    ) {
+      return;
+    }
+    restore(saved.root, saved.snapshot);
+  }, [books]);
   const [ratingRevision, refreshRating] = useState(0);
   const syncedRating = useRef(ratingRevision);
   // 后台只记失效，回到书架时合并刷新。普通切换不取消或重发在途分页。
@@ -548,8 +797,15 @@ function Shelf({
     const controller = new AbortController();
     const { signal } = controller;
     const ratingChanged = syncedRating.current !== ratingRevision;
-    const replace = synced.current !== revision || ratingChanged;
-    const start = ratingChanged ? 0 : replace ? refreshFrom.current : offset;
+    const fullRefreshChanged = syncedFullRefresh.current !== fullRefreshToken;
+    const replace =
+      synced.current !== revision || ratingChanged || fullRefreshChanged;
+    const start =
+      ratingChanged || fullRefreshChanged
+        ? 0
+        : replace
+          ? refreshFrom.current
+          : offset;
     // 保留现有封面和滚动高度，从首个受影响的分页开始更新。
     async function load() {
       if (!replace) return api.listWorks({ ...query, offset }, signal);
@@ -579,7 +835,24 @@ function Shelf({
         if (signal.aborted || !data) return;
         synced.current = revision;
         syncedRating.current = ratingRevision;
+        syncedFullRefresh.current = fullRefreshToken;
+        if (fullRefreshChanged) refreshFrom.current = 0;
         report("");
+        if (replace) {
+          const scrollRoot =
+            end.current?.closest<HTMLElement>(".searchLayer, main");
+          if (scrollRoot && scrollRoot.scrollTop > 0) {
+            const snapshot: Page = { tab: 0 };
+            capture(scrollRoot, snapshot);
+            if (snapshot.anchor) {
+              pendingAnchor.current = {
+                root: scrollRoot,
+                snapshot,
+                scrollTop: scrollRoot.scrollTop,
+              };
+            }
+          }
+        }
         startTransition(() => {
           append((prev) => {
             if (replace) prev = prev.slice(0, start);
@@ -596,15 +869,27 @@ function Shelf({
           setReceived(start + data.items.length);
           reportTotal(data.total);
           count(data.items.length ? data.total : start);
+          setRenderedToken(fullRefreshToken);
         });
       },
       (e) => {
-        if (!signal.aborted)
+        if (!signal.aborted) {
           report(e instanceof Error ? e.message : "加载失败");
+          onRefreshSettledRef.current?.(fullRefreshToken, false);
+        }
       },
     );
     return () => controller.abort();
-  }, [api, query, offset, retry, reportTotal, revision, ratingRevision]);
+  }, [
+    api,
+    query,
+    offset,
+    retry,
+    reportTotal,
+    revision,
+    ratingRevision,
+    fullRefreshToken,
+  ]);
   const route = useContext(Route);
   const loading = total === undefined || (offset >= received && offset < total);
   const done = total !== undefined && received >= total;
@@ -728,52 +1013,64 @@ function Shelf({
   return (
     <>
       <div
-        className={list ? "rows" : "wall"}
-        data-full-title={settings.fullTitle || undefined}
-        {...(!list ? columns : {})}
+        ref={gestureAreaRef}
+        className="shelfPinchArea"
         onTouchStartCapture={(e) => {
           if (e.touches.length > 1) {
             cancel();
-            held.current = true;
           }
         }}
       >
-        {books.map((w) => (
-          <ShelfCard
-            key={w.workId}
-            work={w}
-            coverUrl={
-              w.available && w.kind === "comic"
-                ? api.comicCoverUrl(w.editionId, w.coverRev)
-                : ""
-            }
-            list={list}
-            multi={multi}
-            selected={multi && chosen.includes(w)}
-            admin={admin}
-            onStartHold={startHold}
-            onMoveHold={moveHold}
-            onCancelHold={cancel}
-            onActivate={activateCard}
+        {onPullRefresh && (
+          <PullRefreshIndicator
+            phase={pullPhase}
+            distance={pullDistance}
+            refreshingLabel={pullRefreshingLabel}
           />
-        ))}
-      </div>
-      <p ref={end} className="muted">
-        {error ? (
-          <button
-            onClick={() => {
-              report("");
-              again((n) => n + 1);
-            }}
-          >
-            {error} · 重试
-          </button>
-        ) : done ? (
-          "已加载全部"
-        ) : (
-          "加载中…"
         )}
-      </p>
+        <div
+          className={list ? "rows" : "wall"}
+          data-full-title={settings.fullTitle || undefined}
+          data-list-size={list ? String(density.listSize) : undefined}
+          style={!list ? grid.style : undefined}
+        >
+          {books.map((w) => (
+            <ShelfCard
+              key={w.workId}
+              work={w}
+              coverUrl={
+                w.available && w.kind === "comic"
+                  ? api.comicCoverUrl(w.editionId, w.coverRev)
+                  : ""
+              }
+              list={list}
+              multi={multi}
+              selected={multi && chosen.includes(w)}
+              admin={admin}
+              onStartHold={startHold}
+              onMoveHold={moveHold}
+              onCancelHold={cancel}
+              onActivate={activateCard}
+            />
+          ))}
+        </div>
+        <p ref={end} className="muted">
+          {error ? (
+            <button
+              onClick={() => {
+                report("");
+                again((n) => n + 1);
+              }}
+            >
+              {error} · 重试
+            </button>
+          ) : done ? (
+            "已加载全部"
+          ) : (
+            "加载中…"
+          )}
+        </p>
+      </div>
       {multi && admin && select && !hidden && (
         <Batch
           chosen={chosen}
@@ -1082,16 +1379,37 @@ export function AuthorView({
   back: () => void;
   detail: (id: number) => void;
 }) {
-  const { clean, toggleClean } = useMobile();
+  const { api, identity, clean, settings, update } = useMobile();
+  const route = useContext(Route);
   const [sort, setSort] = usePageValue<"sort", keyof typeof sorts>(
     "sort",
     "added",
   );
   const [desc, setDesc] = usePageValue<"desc", boolean>("desc", true);
+  const [list, layout] = usePageValue<"list", boolean>("list", false);
   const [total, count] = useState<number>();
   const [seed] = usePageValue("seed", () =>
     Math.floor(Math.random() * 1000000),
   );
+  const [multi, select] = useState(false);
+  const [revision, refresh] = useState(0);
+  const [message, notify] = useState("");
+  const fullRefreshRef = useRef(0);
+  const [fullRefreshToken, setFullRefreshToken] = useState(0);
+  const requestListReload = useCallback(() => {
+    const nextToken = ++fullRefreshRef.current;
+    setFullRefreshToken(nextToken);
+    return nextToken;
+  }, []);
+  const authorRefresh = useLibraryRefresh({
+    api,
+    identity,
+    allowScan: false,
+    session: route?.nav.session(),
+    onRequestListReload: requestListReload,
+  });
+  useBackLayer("library", multi ? () => select(false) : undefined);
+
   return (
     <section className="authorPage">
       <div className="pageBar">
@@ -1100,23 +1418,62 @@ export function AuthorView({
           <small>共 {total ?? "…"} 本</small>
         </PageHeader>
         <div className="line tools">
-          <IconButton
-            icon="净化标题"
-            aria-pressed={clean}
-            onClick={toggleClean}
-          />
-          <Choice label="排序" options={sorts} value={sort} change={setSort} />
-          <IconButton
-            icon={desc ? "降序" : "升序"}
-            label="切换顺序"
-            onClick={() => setDesc(!desc)}
-          />
+          <div className="actions">
+            <MobileSortMenu
+              label="排序"
+              value={sort}
+              options={sortOptions}
+              onChange={setSort}
+            />
+            <IconButton
+              icon={desc ? "降序" : "升序"}
+              aria-label="切换顺序"
+              onClick={() => setDesc(!desc)}
+            />
+            <IconButton
+              icon={list ? "宫格" : "列表"}
+              onClick={() => layout(!list)}
+            />
+            <More
+              top={
+                <MenuRow
+                  icon="刷新"
+                  disabled={authorRefresh.busy}
+                  title={authorRefresh.menuDescription}
+                  aria-description={authorRefresh.menuDescription}
+                  onClick={() => void authorRefresh.trigger()}
+                >
+                  {authorRefresh.menuLabel}
+                </MenuRow>
+              }
+            >
+              {identity?.role === "admin" && (
+                <MenuRow
+                  icon="多选"
+                  aria-pressed={multi}
+                  onClick={() => select(!multi)}
+                />
+              )}
+              <MenuRow
+                icon="片假名注音"
+                aria-pressed={settings.gloss}
+                onClick={() => update({ gloss: !settings.gloss })}
+              />
+            </More>
+          </div>
         </div>
       </div>
+      <RefreshBanner refresh={authorRefresh} />
+      {message && <p>{message}</p>}
       <Shelf
         view="author"
-        key={sort + desc}
-        revision={0}
+        key={`${id}:${sort}:${desc}`}
+        revision={revision}
+        fullRefreshToken={fullRefreshToken}
+        onRefreshSettled={authorRefresh.onListSettled}
+        onPullRefresh={authorRefresh.trigger}
+        pullRefreshing={authorRefresh.busy}
+        pullRefreshingLabel="正在刷新…"
         request={{
           includeTags: [id],
           sort,
@@ -1125,11 +1482,16 @@ export function AuthorView({
           randomSeed: sort === "random" ? seed : undefined,
         }}
         reportTotal={count}
-        list={false}
+        list={list}
         clean={clean}
-        multi={false}
+        multi={multi}
+        select={select}
         detail={detail}
-        reload={() => {}}
+        reload={(msg) => {
+          notify(msg);
+          select(false);
+          refresh((n) => n + 1);
+        }}
       />
     </section>
   );

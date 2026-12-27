@@ -1,3 +1,4 @@
+import { accentLabels } from "../theme/accent";
 import appIcon from "../assets/app-icon.png";
 import { version as webVersion } from "../../package.json";
 import { PageHeader } from "./MobileParts";
@@ -11,6 +12,7 @@ import {
   useMobile,
   useBackLayer,
   themes,
+  surfaces,
 } from "./shared";
 import {
   appVersion,
@@ -27,6 +29,8 @@ const labels = {
   layoutMode: "阅读布局",
   quality: "画质",
   theme: "主题",
+  accent: "主题色",
+  surface: "背景风格",
 };
 const hints = {
   background: "切换画布底色",
@@ -40,6 +44,8 @@ const hints = {
   layoutMode: "自动模式按折叠状态和屏幕比例切换单双页",
   quality: "原图保留细节，WebP 节省流量",
   theme: "跟随系统可自动切换浅色与深色",
+  accent: "用于按钮、图标和选中项，默认为暖阳黄",
+  surface: "纯色简洁清晰，柔光渐变增添柔和层次",
 };
 const choices = {
   background: { white: "白底", black: "黑底" },
@@ -47,6 +53,8 @@ const choices = {
   layoutMode: layouts,
   quality: qualities,
   theme: themes,
+  accent: accentLabels,
+  surface: surfaces,
 };
 const compactChoices = {
   ...choices,
@@ -61,7 +69,11 @@ const compactChoices = {
 };
 type Key = keyof typeof labels;
 const groups: { section: string; name: string; keys: Key[] }[] = [
-  { section: "显示与外观", name: "外观与主题", keys: ["theme", "gloss"] },
+  {
+    section: "显示与外观",
+    name: "外观与主题",
+    keys: ["theme", "accent", "surface", "gloss"],
+  },
   {
     section: "阅读设置",
     name: "阅读习惯",
@@ -115,13 +127,20 @@ export function ReaderOptions({
           k === "layoutMode" ||
           k === "quality" ||
           k === "background" ||
-          k === "theme"
+          k === "theme" ||
+          k === "accent" ||
+          k === "surface"
         ) {
           const value = k === "rtl" ? (s.rtl ? "rtl" : "ltr") : s[k];
           return (
             <div className="setting" key={k}>
               {text}
-              <div className="segments" role="group" aria-label={labels[k]}>
+              <div
+                className="segments"
+                data-pref={k}
+                role="group"
+                aria-label={labels[k]}
+              >
                 {Object.entries((compact ? compactChoices : choices)[k]).map(
                   ([id, title]) => (
                     <button
@@ -133,6 +152,13 @@ export function ReaderOptions({
                         )
                       }
                     >
+                      {k === "accent" && (
+                        <span
+                          aria-hidden="true"
+                          className="accent-swatch"
+                          style={{ backgroundColor: id }}
+                        />
+                      )}
                       {title}
                     </button>
                   ),

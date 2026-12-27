@@ -192,7 +192,7 @@ export function DetailDrawer({
                   return (
                     <div key={ns} style={{ display: "contents" }}>
                       <dt>{label}</dt>
-                      <dd className="detail-meta-tags">
+                      <dd className="detail-meta-tags" data-namespace={ns}>
                         {!confirmed.length && !pending.length ? (
                           <span className="muted">—</span>
                         ) : (
@@ -209,7 +209,7 @@ export function DetailDrawer({
                             {pending.map((item) => (
                               <ul
                                 key={item.id}
-                                aria-label="建议标签"
+                                aria-label="建议 Tag"
                                 className="suggestion-tags inline-suggestion"
                               >
                                 <TagChip
@@ -247,11 +247,11 @@ export function DetailDrawer({
                 <dd>{displayDate(card.lastReadAt)}</dd>
               </dl>
               <dl className="summary-tags">
-                <dt>标签</dt>
+                <dt>Tag</dt>
                 <dd>
                   {extraTags.length === 0
                     ? detail.tags.length === 0
-                      ? "暂无标签"
+                      ? "暂无 Tag"
                       : "—"
                     : extraTags.map(({ tag }) => (
                         <TagChip

@@ -11,7 +11,11 @@ function group(time: number) {
   start.setDate(start.getDate() - 1);
   return time >= start.getTime() ? "昨天" : new Date(time).toLocaleDateString();
 }
-export function HistoryView() {
+export function HistoryView({
+  detail,
+}: {
+  detail?: (workId: number) => void;
+} = {}) {
   const { api, open, identity, clean } = useMobile();
   const [stack, set] = usePageValue<"cursors", Cursor[]>("cursors", []);
   const [removed, setRemoved] = useState<number[]>([]);
@@ -140,9 +144,19 @@ export function HistoryView() {
                                 </small>
                               )}
                             </span>
+                            <IconButton
+                              icon="详情"
+                              className="icon historyDetailBtn"
+                              label="查看作品详情"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                detail?.(entry.workId);
+                              }}
+                            />
                             {identity?.role === "admin" && id != null && (
                               <IconButton
                                 icon="清空"
+                                className="icon danger"
                                 label="删除历史"
                                 disabled={busy}
                                 onClick={() => void remove(id)}

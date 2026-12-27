@@ -188,6 +188,7 @@ const fields = [
   ["settings.treeStyle", "分组引导线缩进", null, "false"],
   ["diag.perfEnabled", "本地性能诊断", null, "true"],
   ["theme", "主题", "浅色", "light"],
+  ["accent", "主题色", "薄荷绿", "#50BBA7"],
   ["surfaceStyle", "外观材质", "云母玻璃", "mica"],
   ["closeAction", "关闭窗口时", "最小化到托盘", "tray"],
   ["edition.confirmDelete", "移到回收站前确认", null, "false"],
@@ -195,7 +196,7 @@ const fields = [
   ["duplicates.confirmDelete", "删除重复作品前确认", null, "false"],
   ["duplicates.size", "对比缩略图大小", "大", "large"],
   ["coverFit", "封面显示方式", "完整", "contain"],
-  ["display.titleOnly", "净化标题（隐藏括号内标签）", null, "true"],
+  ["display.titleOnly", "净化标题（隐藏括号内 Tag）", null, "true"],
   ["display.fullTitles", "显示完整标题", null, "true"],
   ["search.expandIp", "搜索包括关联原作", null, "false"],
   ["display.katakanaGloss", "片假名终结者", null, "true"],
@@ -228,7 +229,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
   const { container, invoke } = mount();
   screen.getByText("片假名释义来自 JMdict（EDRDG），CC BY-SA 4.0");
   screen.getByText(
-    "在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。",
+    "在标题里的片假名上方用小字标出英文意思，只用于显示，不影响 Tag 和搜索。",
   );
   await screen.findByRole("heading", { name: "日志" });
   expect(screen.queryByText("阅读时隐藏窗口标题栏")).toBeNull();
@@ -276,7 +277,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     "常规",
     "资料库显示",
     "阅读器",
-    "在线标签",
+    "在线 Tag",
     "离线作品数据包",
     "跨端访问",
     "备份",
@@ -442,7 +443,7 @@ test("资料库索引副本开关默认关闭，可保存开启和关闭", async
     document.getElementById(toggle.getAttribute("aria-describedby")!)
       ?.textContent,
   ).toBe(
-    "在每个根目录下建隐藏文件夹 .benzi 保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。打开后会立即写入，可以在『根目录』页看到每个根目录的保存时间。",
+    "在每个根目录下建隐藏文件夹 .benzi 保存评分、Tag 和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。打开后会立即写入，可以在『根目录』页看到每个根目录的保存时间。",
   );
 
   expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
@@ -616,6 +617,9 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
     JSON.parse(localStorage.getItem("benzi.ui.listColumns") ?? "null"),
   ).toEqual(defaultListColumns);
   expect(localStorage.getItem("benzi.ui.theme")).toBe("light");
+  const colors = within(screen.getByRole("group", { name: "主题色" }));
+  expect(colors.getAllByRole("radio")).toHaveLength(9);
+  fireEvent.click(colors.getByRole("radio", { name: "深邃紫" }));
   const surfaces = within(screen.getByRole("group", { name: "外观材质" }));
   expect(surfaces.getAllByRole("radio")).toHaveLength(4);
   for (const [name, value] of [
@@ -638,6 +642,9 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
       .checked,
   ).toBe(true);
   expect(page.getAttribute("data-tree-style")).toBe("true");
+  expect(
+    colors.getByRole<HTMLInputElement>("radio", { name: "暖阳黄" }).checked,
+  ).toBe(true);
   expect(Object.keys(localStorage).sort()).toEqual(["benzi.ui", "unrelated"]);
   expect(
     within(
@@ -686,7 +693,7 @@ test("四个子设置独立折叠，搜索临时展开并保留匹配行和父�
   const parents = [
     "片假名终结者",
     "自动识别广告页",
-    "允许在线查找标签",
+    "允许在线查找 Tag",
     "本地性能诊断",
   ];
   const toggles = parents.map((name) =>
@@ -885,22 +892,22 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
   }
   const search = (value: string) =>
     fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
-  click("展开或收起允许在线查找标签子设置");
+  click("展开或收起允许在线查找 Tag子设置");
   expect(screen.queryByRole("group", { name: "来源权限与优先级" })).toBeNull();
   search("上移 Hitomi");
   screen.getByRole("group", { name: "来源权限与优先级" });
-  expect(screen.queryByRole("combobox", { name: "内容标签上限" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "内容 Tag 上限" })).toBeNull();
   search("来源权限");
   screen.getByRole("group", { name: "来源权限与优先级" });
-  screen.getByRole("switch", { name: "允许在线查找标签" });
-  search("内容标签上限");
+  screen.getByRole("switch", { name: "允许在线查找 Tag" });
+  search("内容 Tag 上限");
   expect(screen.queryByRole("group", { name: "来源权限与优先级" })).toBeNull();
   expect(
-    screen.getByRole<HTMLSelectElement>("combobox", { name: "内容标签上限" })
+    screen.getByRole<HTMLSelectElement>("combobox", { name: "内容 Tag 上限" })
       .disabled,
   ).toBe(true);
   search("");
-  click("展开或收起允许在线查找标签子设置");
+  click("展开或收起允许在线查找 Tag子设置");
   const group = within(screen.getByRole("group", { name: "来源权限与优先级" }));
   expect(
     group.getAllByRole("switch").map((s) => s.getAttribute("aria-checked")),
@@ -944,7 +951,7 @@ test("来源权限列出白名单，调整顺序并校验超时与代理，失�
       proxyUrl: "http://localhost:8123",
     },
   });
-  fireEvent.click(screen.getByRole("switch", { name: "允许在线查找标签" }));
+  fireEvent.click(screen.getByRole("switch", { name: "允许在线查找 Tag" }));
   await waitFor(() =>
     expect(screen.queryByText("已关闭联网，不会向任何来源发请求")).toBeNull(),
   );

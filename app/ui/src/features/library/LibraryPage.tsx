@@ -87,6 +87,8 @@ export function LibraryPage({
   readPosition,
   pendingRatings,
   restorePosition,
+  filterBarCollapsed = false,
+  clearFilterBarCollapsed,
   reading,
   topRequest,
   previousCard,
@@ -107,6 +109,8 @@ export function LibraryPage({
   readPosition?: React.Ref<() => LibraryPosition>;
 
   restorePosition?: LibraryPosition;
+  filterBarCollapsed?: boolean;
+  clearFilterBarCollapsed?: () => void;
   reading?: boolean;
   topRequest?: number;
   previousCard?: WorkCard;
@@ -139,15 +143,12 @@ export function LibraryPage({
   const { expandAliases } = query;
   const [search, setSearch] = useState(query.text ?? "");
   const assist = useSearchAssist(ready ? search : "", refresh);
-  const [filterOpen, setFilterOpen] = useUiPref("filterBarOpen");
+  const [prefFilterOpen, setPrefFilterOpen] = useUiPref("filterBarOpen");
+  const filterOpen = !filterBarCollapsed && prefFilterOpen === "true";
   const [hideMissing, setHideMissing] = useUiPref("hideMissing");
   const [, setFullTitles] = useUiPref("display.fullTitles");
   const filterId = useId();
-  const counts = useLibraryFacets(
-    request,
-    ready && filterOpen === "true",
-    refresh,
-  );
+  const counts = useLibraryFacets(request, ready && filterOpen, refresh);
   const facets = counts?.value;
   const hasRoots = roots && roots.length > 0;
   const [active, setActive] = useState(0);
@@ -738,8 +739,17 @@ export function LibraryPage({
     }
   }
 
+  function openFilters() {
+    if (filterBarCollapsed) clearFilterBarCollapsed?.();
+    if (prefFilterOpen !== "true") setPrefFilterOpen("true");
+  }
+
   function toggleFilters() {
-    setFilterOpen(filterOpen === "true" ? "false" : "true");
+    if (filterBarCollapsed) {
+      openFilters();
+    } else {
+      setPrefFilterOpen(prefFilterOpen === "true" ? "false" : "true");
+    }
   }
 
   const applySearch = useEffectEvent((text: string | null) => {
@@ -929,7 +939,7 @@ export function LibraryPage({
           update={update}
           view={view}
           filterId={filterId}
-          filterOpen={filterOpen === "true"}
+          filterOpen={filterOpen}
           filterCount={conditions.length}
           toggleFilters={toggleFilters}
           setView={changeView}
@@ -966,10 +976,10 @@ export function LibraryPage({
           actions={collectionActions?.(conditions.length > 0)}
           conditions={conditions}
           update={update}
-          open={() => setFilterOpen("true")}
+          open={openFilters}
         />
       )}
-      {ready && filterOpen === "true" && (
+      {ready && filterOpen && (
         <FilterBar
           id={filterId}
           query={query}
@@ -1123,7 +1133,7 @@ export function LibraryPage({
               run: () => changeView(grid ? "list" : "grid"),
             },
             {
-              label: filterOpen === "true" ? "收起筛选栏" : "展开筛选栏",
+              label: filterOpen ? "收起筛选栏" : "展开筛选栏",
               run: toggleFilters,
             },
             {

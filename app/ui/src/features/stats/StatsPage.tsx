@@ -207,8 +207,8 @@ export function StatsPage({
             }))}
           />
           <section className="stats-panel">
-            <h3>热门标签</h3>
-            {!data.tags.length && <p className="muted">暂无标签</p>}
+            <h3>热门 Tag</h3>
+            {!data.tags.length && <p className="muted">暂无 Tag</p>}
             {data.tags.map(({ namespace, total, top }) => (
               <div className="stats-tag-group" key={namespace}>
                 <h4>

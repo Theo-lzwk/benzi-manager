@@ -7,7 +7,37 @@ use benzi_core::{
     pages::{CatalogCache, EditionSource},
     thumbs::PageThumbCache,
 };
+use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
+
+/// 受控增量刷新任务聚合阶段。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryRefreshState {
+    Queued,
+    Running,
+    Done,
+    PartialFailure,
+    Failed,
+}
+
+/// 跨端增量刷新的安全状态快照（不含任何宿主机路径）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryRefreshStatus {
+    pub state: LibraryRefreshState,
+    pub job_ids: Vec<i64>,
+    pub deduped: bool,
+    pub roots_total: u32,
+    pub roots_online: u32,
+    pub roots_offline: u32,
+    pub completed_jobs: u32,
+    pub total_jobs: u32,
+    pub failed_jobs: u32,
+    /// 仅在整批成功且每个任务均有可靠计数时返回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_works: Option<u64>,
+}
 
 /// 由宿主提供挂载点、共享缓存和通知通道。
 pub trait ServerBackend: Send + Sync + 'static {
@@ -35,6 +65,18 @@ pub trait ServerBackend: Send + Sync + 'static {
     fn notify_favorites_changed(&self);
     /// 移入系统回收站，返回成功和失败数。
     fn trash_works(&self, _work_ids: &[WorkId]) -> Result<(usize, usize), ErrorCode> {
+        Err(ErrorCode::Internal)
+    }
+    /// 宿主是否支持管理员受控触发增量扫描。
+    fn supports_library_refresh(&self) -> bool {
+        false
+    }
+    /// 触发已登记在线启用根目录的增量扫描。
+    fn trigger_library_refresh(&self) -> Result<LibraryRefreshStatus, ErrorCode> {
+        Err(ErrorCode::Internal)
+    }
+    /// 查询指定扫描任务的聚合状态。
+    fn library_refresh_status(&self, _job_ids: &[i64]) -> Result<LibraryRefreshStatus, ErrorCode> {
         Err(ErrorCode::Internal)
     }
 }

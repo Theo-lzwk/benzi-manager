@@ -287,6 +287,8 @@ async fn authentication() {
         ("GET", "auth/me"),
         ("POST", "auth/logout"),
         ("GET", "library/works"),
+        ("POST", "library/refresh"),
+        ("GET", "library/refresh?jobs=1"),
         ("GET", "library/facets"),
         ("GET", "library/collections"),
         ("GET", "library/tags"),
@@ -804,6 +806,81 @@ async fn trusted_proxy_and_revoke() {
 }
 
 #[test]
+fn tag_removal_loopback_permissions_veto_and_concurrent_delete() {
+    use std::io::{Read, Write};
+
+    let (host, app) = setup();
+    host.db.write(|tx| {
+        tx.execute_batch("INSERT INTO tag_suggestions(id,work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at)
+        VALUES(81,1,'author','示例','示例',0.8,'title','pending',1,1);")?;
+        Ok(())
+    }).unwrap();
+    let mut cfg = app.cfg.clone();
+    cfg.port = 0;
+    cfg.guest_enabled = true;
+    cfg.guest_password_hash = Some(hash_password("654321").unwrap());
+    let mut handle = RemoteServerHandle::start(cfg, host.clone()).unwrap();
+    let addr = handle.local_addr();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut client = Client::new(&handle.state);
+    let reader = rt.block_on(client.api("POST", "auth/login", json!({"password":"654321"}), 200));
+    let admin = rt.block_on(client.api("POST", "auth/login", json!({"password":"123456"}), 200));
+    assert!(admin["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("tagRemoval")));
+    client.token = admin["token"].as_str().unwrap().into();
+    rt.block_on(client.api("POST", "works/1/tags/81/accept", Value::Null, 204));
+    let detail = rt.block_on(client.get("works/1"));
+    let tag = detail["tags"][0]["id"].as_i64().unwrap();
+    assert_ne!(tag, 81);
+    let remove = |token: &str, work: i64| {
+        let mut stream =
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let auth = if token.is_empty() {
+            String::new()
+        } else {
+            format!("Authorization: Bearer {token}\r\n")
+        };
+        write!(stream,"DELETE /api/v1/works/{work}/tags/{tag} HTTP/1.1\r\nHost: localhost\r\n{auth}Connection: close\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+    };
+    assert_eq!(remove("", 1), 401);
+    assert_eq!(remove(reader["token"].as_str().unwrap(), 1), 403);
+    assert_eq!(remove(&client.token, 2), 404);
+    assert_eq!(host.updated.load(Ordering::Relaxed), 1);
+    let mut statuses = std::thread::scope(|scope| {
+        let first = scope.spawn(|| remove(&client.token, 1));
+        [remove(&client.token, 1), first.join().unwrap()]
+    });
+    statuses.sort_unstable();
+    assert_eq!(statuses, [204, 404]);
+    assert_eq!(host.updated.load(Ordering::Relaxed), 2);
+    assert_eq!(rt.block_on(client.get("works/1"))["tags"], json!([]));
+    assert!(host
+        .db
+        .write(move |tx| {
+            use benzi_core::db::repo::{tags, TagId};
+            tags::is_vetoed(tx, WorkId(1), TagId(tag))
+        })
+        .unwrap());
+    handle.shutdown();
+}
+
+#[test]
 fn loopback_shutdown() {
     let (host, a) = setup();
     let mut cfg = a.cfg.clone();
@@ -1224,4 +1301,359 @@ async fn series_and_grouped_favorites_paging() {
     assert_eq!(item["editionId"], Value::Null);
     assert_eq!(item["available"], false);
     assert_eq!(item["pageIndex"], 3);
+}
+
+struct RefreshHost {
+    inner: Arc<Host>,
+    trigger_result: Mutex<Result<LibraryRefreshStatus, ErrorCode>>,
+    status_result: Mutex<Result<LibraryRefreshStatus, ErrorCode>>,
+    trigger_calls: AtomicUsize,
+    status_calls: AtomicUsize,
+}
+impl ServerBackend for RefreshHost {
+    fn db(&self) -> Arc<LibraryDb> {
+        self.inner.db()
+    }
+    fn thumbs(&self) -> Arc<ThumbsDb> {
+        self.inner.thumbs()
+    }
+    fn catalogs(&self) -> Arc<CatalogCache> {
+        self.inner.catalogs()
+    }
+    fn page_thumbs(&self) -> &PageThumbCache {
+        self.inner.page_thumbs()
+    }
+    fn volume_mount(&self, id: VolumeId) -> Option<PathBuf> {
+        self.inner.volume_mount(id)
+    }
+    fn root_mount(&self, source: &EditionSource) -> Result<PathBuf, ErrorCode> {
+        self.inner.root_mount(source)
+    }
+    fn notify_work_updated(&self, id: WorkId) {
+        self.inner.notify_work_updated(id)
+    }
+    fn notify_favorites_changed(&self) {
+        self.inner.notify_favorites_changed()
+    }
+    fn supports_library_refresh(&self) -> bool {
+        true
+    }
+    fn trigger_library_refresh(&self) -> Result<LibraryRefreshStatus, ErrorCode> {
+        self.trigger_calls.fetch_add(1, Ordering::SeqCst);
+        self.trigger_result.lock().unwrap().clone()
+    }
+    fn library_refresh_status(&self, job_ids: &[i64]) -> Result<LibraryRefreshStatus, ErrorCode> {
+        self.status_calls.fetch_add(1, Ordering::SeqCst);
+        assert!(!job_ids.is_empty());
+        self.status_result.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn library_refresh_capabilities_auth_origin_validation_and_downgrade() {
+    // 1) 默认最小宿主不支持刷新：capabilities 不含 libraryRefresh，POST/GET 返回 501
+    let (base_host, legacy_app) = setup();
+    let mut legacy = Client::new(&legacy_app);
+    let health = legacy.get("health").await;
+    assert!(!health["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "libraryRefresh"));
+    let login = legacy
+        .api("POST", "auth/login", json!({"password":"123456"}), 200)
+        .await;
+    assert!(!login["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "libraryRefresh"));
+    legacy.token = login["token"].as_str().unwrap().into();
+    let me = legacy.get("auth/me").await;
+    assert!(!me["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "libraryRefresh"));
+    let err = legacy.api("POST", "library/refresh", json!({}), 501).await;
+    assert_eq!(err["error"]["code"], "not_implemented");
+    let err = legacy
+        .api("GET", "library/refresh?jobs=1", Value::Null, 501)
+        .await;
+    assert_eq!(err["error"]["code"], "not_implemented");
+
+    // 2) 支持刷新的宿主：四个端点均声明 libraryRefresh，校验角色、来源、入参与错误映射
+    let queued = LibraryRefreshStatus {
+        state: LibraryRefreshState::Queued,
+        job_ids: vec![11],
+        deduped: false,
+        roots_total: 2,
+        roots_online: 1,
+        roots_offline: 1,
+        completed_jobs: 0,
+        total_jobs: 1,
+        failed_jobs: 0,
+        added_works: None,
+    };
+    let done = LibraryRefreshStatus {
+        state: LibraryRefreshState::Done,
+        job_ids: vec![11],
+        deduped: false,
+        roots_total: 2,
+        roots_online: 1,
+        roots_offline: 1,
+        completed_jobs: 1,
+        total_jobs: 1,
+        failed_jobs: 0,
+        added_works: None,
+    };
+    let refresh_host = Arc::new(RefreshHost {
+        inner: base_host,
+        trigger_result: Mutex::new(Ok(queued.clone())),
+        status_result: Mutex::new(Ok(done.clone())),
+        trigger_calls: 0.into(),
+        status_calls: 0.into(),
+    });
+    let cfg = Config {
+        enabled: true,
+        bind_mode: "loopback".into(),
+        trust_proxy: true,
+        password_hash: Some(hash_password("123456").unwrap()),
+        guest_enabled: true,
+        guest_password_hash: Some(hash_password("654321").unwrap()),
+        ..Default::default()
+    };
+    let app = Shared::new(cfg, refresh_host.clone()).unwrap();
+    let mut admin = Client::new(&app);
+
+    let health = admin.get("health").await;
+    assert!(health["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "libraryRefresh"));
+    let pair_code = pair(&app);
+    let paired = admin
+        .api("POST", "auth/pair", json!({"pairToken":pair_code}), 200)
+        .await;
+    assert!(paired["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "libraryRefresh"));
+    let login = admin
+        .api("POST", "auth/login", json!({"password":"123456"}), 200)
+        .await;
+    assert!(login["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "libraryRefresh"));
+    admin.token = login["token"].as_str().unwrap().into();
+    let me = admin.get("auth/me").await;
+    assert!(me["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "libraryRefresh"));
+
+    // 普通访客直接调用 POST / GET 均被拒 403 且不触达后端
+    let mut guest = Client::new(&app);
+    let guest_login = guest
+        .api("POST", "auth/login", json!({"password":"654321"}), 200)
+        .await;
+    guest.token = guest_login["token"].as_str().unwrap().into();
+    assert_eq!(
+        guest.api("POST", "library/refresh", json!({}), 403).await["error"]["code"],
+        "forbidden"
+    );
+    assert_eq!(
+        guest
+            .api("GET", "library/refresh?jobs=11", Value::Null, 403)
+            .await["error"]["code"],
+        "forbidden"
+    );
+    assert_eq!(refresh_host.trigger_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(refresh_host.status_calls.load(Ordering::SeqCst), 0);
+
+    // 来源校验：跨站 Origin / null / Referer / 端口不匹配返 403；同源与信任反代 Host 放行
+    let send_with_headers =
+        |headers: Vec<(&'static str, &'static str)>, body: Body, token: &str| {
+            let router = routes::router(app.clone());
+            let token = token.to_owned();
+            async move {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/library/refresh")
+                    .header("authorization", format!("Bearer {token}"));
+                for (k, v) in headers {
+                    req = req.header(k, v);
+                }
+                let res = router.oneshot(req.body(body).unwrap()).await.unwrap();
+                let status = res.status().as_u16();
+                let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+                let val: Value = serde_json::from_slice(&bytes).unwrap();
+                (status, val)
+            }
+        };
+    for bad_headers in [
+        vec![
+            ("host", "127.0.0.1:18420"),
+            ("origin", "http://evil.example"),
+        ],
+        vec![("host", "127.0.0.1:18420"), ("origin", "null")],
+        vec![
+            ("host", "127.0.0.1:18420"),
+            ("origin", "http://127.0.0.1:9999"),
+        ],
+        vec![
+            ("host", "127.0.0.1:18420"),
+            ("origin", "http://127.0.0.1:18420"),
+            ("origin", "http://evil.example"),
+        ],
+        vec![
+            ("host", "127.0.0.1:18420"),
+            ("x-forwarded-host", "manga.example.com"),
+            ("x-forwarded-proto", "https"),
+            ("origin", "http://manga.example.com"),
+        ],
+        vec![("host", "[::1]:18420"), ("origin", "http://[::1]:9999")],
+        vec![
+            ("host", "127.0.0.1:18420"),
+            ("referer", "http://evil.example/mobile/"),
+        ],
+        vec![("origin", "http://127.0.0.1:18420")],
+    ] {
+        let (status, val) = send_with_headers(bad_headers, Body::empty(), &admin.token).await;
+        assert_eq!(status, 403);
+        assert_eq!(val["error"]["code"], "forbidden");
+    }
+    let (status, val) = send_with_headers(
+        vec![
+            ("host", "127.0.0.1:18420"),
+            ("origin", "http://127.0.0.1:18420"),
+        ],
+        Body::empty(),
+        &admin.token,
+    )
+    .await;
+    assert_eq!(status, 202);
+    assert_eq!(val["jobIds"], json!([11]));
+    let (status, _) = send_with_headers(
+        vec![("host", "[::1]:18420"), ("origin", "http://[::1]:18420")],
+        Body::empty(),
+        &admin.token,
+    )
+    .await;
+    assert_eq!(status, 202);
+    let (status, _) = send_with_headers(
+        vec![
+            ("host", "127.0.0.1:18420"),
+            ("x-forwarded-host", "manga.example.com"),
+            ("x-forwarded-proto", "https"),
+            ("origin", "https://manga.example.com"),
+            ("content-type", "application/json"),
+        ],
+        Body::from("{}"),
+        &admin.token,
+    )
+    .await;
+    assert_eq!(status, 202);
+
+    // trust_proxy=false 时伪造 X-Forwarded-Host 必须被忽略并返回 403
+    let untrusted_cfg = Config {
+        enabled: true,
+        bind_mode: "loopback".into(),
+        trust_proxy: false,
+        password_hash: Some(hash_password("123456").unwrap()),
+        ..Default::default()
+    };
+    let untrusted_app = Shared::new(untrusted_cfg, refresh_host.clone()).unwrap();
+    let untrusted_res = routes::router(untrusted_app)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/library/refresh")
+                .header("authorization", format!("Bearer {}", admin.token))
+                .header("host", "127.0.0.1:18420")
+                .header("x-forwarded-host", "evil.example")
+                .header("origin", "http://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(untrusted_res.status().as_u16(), 403);
+    let untrusted_body: Value = serde_json::from_slice(
+        &to_bytes(untrusted_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(untrusted_body["error"]["code"], "forbidden");
+
+    // 参数校验：拒绝任何路径/未知字段或非法 jobs 参数
+    for bad_body in [
+        json!({"path": "J:\\secret"}),
+        json!({"rootId": 1}),
+        json!([1]),
+        json!("abc"),
+    ] {
+        assert_eq!(
+            admin.api("POST", "library/refresh", bad_body, 400).await["error"]["code"],
+            "invalid_argument"
+        );
+    }
+    assert_eq!(
+        admin
+            .api("POST", "library/refresh?path=secret", Value::Null, 400)
+            .await["error"]["code"],
+        "invalid_argument"
+    );
+    let too_many = (1..=65)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for bad_query in [
+        "library/refresh",
+        "library/refresh?jobs=",
+        "library/refresh?jobs=0",
+        "library/refresh?jobs=-5",
+        "library/refresh?jobs=abc",
+        "library/refresh?jobs=1,,2",
+        "library/refresh?jobs=1&extra=1",
+        &format!("library/refresh?jobs={too_many}"),
+    ] {
+        assert_eq!(
+            admin.api("GET", bad_query, Value::Null, 400).await["error"]["code"],
+            "invalid_argument",
+            "{bad_query}"
+        );
+    }
+
+    // 正常轮询返回 200
+    let polled = admin.get("library/refresh?jobs=11,11").await;
+    assert_eq!(polled["state"], "done");
+    assert_eq!(polled["completedJobs"], 1);
+
+    // 无在线根 409、不存在任务 404、停服 503
+    *refresh_host.trigger_result.lock().unwrap() = Err(ErrorCode::LibraryOffline);
+    let err = admin.api("POST", "library/refresh", json!({}), 409).await;
+    assert_eq!(err["error"]["code"], "no_online_roots");
+    assert_eq!(err["error"]["message"], "当前没有在线的资料库目录");
+
+    *refresh_host.status_result.lock().unwrap() = Err(ErrorCode::NotFound);
+    let err = admin
+        .api("GET", "library/refresh?jobs=999", Value::Null, 404)
+        .await;
+    assert_eq!(err["error"]["code"], "not_found");
+
+    *refresh_host.trigger_result.lock().unwrap() = Err(ErrorCode::Cancelled);
+    let err = admin.api("POST", "library/refresh", json!({}), 503).await;
+    assert_eq!(err["error"]["code"], "unavailable");
+
+    *refresh_host.trigger_result.lock().unwrap() = Ok(queued);
+    app.closing.store(true, Ordering::Release);
+    let err = admin.api("POST", "library/refresh", json!({}), 503).await;
+    assert_eq!(err["error"]["code"], "unavailable");
 }

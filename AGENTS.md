@@ -1,8 +1,11 @@
 # AGENTS.md — 本子管理器
 
-本文件首先面向本项目的程序员（Codex）；当代理担任**总工程师**角色负责设计、审查、合线与发版时，遵循 S001 中的总工程师职责边界。开始任何工作前先读：
-1. review/specs/S001-工程规范.md（必读，尤其是第 3 节「绝对禁止」）
-2. 你被指派的任务书 review/tasks/T-*.md 以及它列出的其他规格
+Codex 与 Gemini 共用本入口。用户指定本轮角色和执行方式。下文程序员约束同样适用于其他模型的开发角色，总工程师遵循 S001 职责边界。
+
+1. 先读 [S001 工程规范](review/specs/S001-工程规范.md) 的 §1、§3 全部红线、§6、§7 和当前职责相关章节。总工首次接手通读现行规范。无需重复加载历史修订表或未使用的调度器细节。
+2. 读当前任务的共同边界、分配编号、允许路径、验收要求和指定规格。按 [协作与成本控制](review/specs/S007-协作与成本控制.md) 留出返修、复审和交接余量。
+3. 修改前查 [公共能力索引](review/COMPONENTS.md) 相关项，确认真实调用方。按 [测试矩阵](review/TEST_MATRIX.md) 选择检查并记录未测范围。
+4. Android 验证先在仓库根运行 `powershell.exe -NoProfile -File review/tools/android-check.ps1`。详见 [工具、模拟器与真机验证](review/VALIDATION.md)。缺少 PATH 条目不能直接断言工具未安装。
 
 ## 铁律
 - 资料库（环境变量 BENZI_LIBRARY）只读。绝不写入、改名、删除其中的任何东西，也不在其中生成文件。
@@ -28,7 +31,12 @@
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test -q --workspace
-  pnpm -C ui lint && pnpm -C ui typecheck && pnpm -C ui test
+  pnpm -C ui lint && pnpm -C ui typecheck && pnpm -C ui test && pnpm -C ui build
 
 ## 交付
 写 review/reviews/<任务编号>-r<N>-交付.md（模板见 S001 第 9 节），提交到 task/<任务编号> 分支（不推送）。
+
+
+## 新会话与验证
+
+从 [交接摘要](review/HANDOFF.md) 核对实际分支、范围和授权，按 [场景协议](review/SCENARIOS.md) 定向选测。仅用户指派时执行 [T-P3-034 WebView 固化任务](review/tasks/T-P3-034-WebView验证固化.md)。Windows 默认 powershell.exe，PowerShell 7 可换用 pwsh。不要把原生启动当作 WebView 通过。

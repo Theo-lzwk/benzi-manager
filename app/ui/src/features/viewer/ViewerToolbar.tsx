@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Kbd } from "../../components/Kbd";
 import { Rating } from "../../components/Rating";
 import { WindowButtons } from "./ReaderWindow";
@@ -82,9 +83,8 @@ export function ViewerHeader({
         </span>
         {selected && (
           <Icon
-            name="star"
+            name="bookmarkFilled"
             className="favorite-star"
-            fill="currentColor"
             role="img"
             aria-hidden={false}
             aria-label="已收藏"
@@ -278,6 +278,7 @@ export function ViewerFooter({ view, pages, actions, menus }: ToolbarProps) {
     rate,
   } = actions;
   const { favoriteLabel, previousKey, nextKey } = menus;
+  const focusRating = useRef(false);
   const fitText = zoom ? zoom + "%" : fitLabels[fit];
   return (
     <footer
@@ -395,21 +396,21 @@ export function ViewerFooter({ view, pages, actions, menus }: ToolbarProps) {
           disabled={savingBookmark || !bookmarks.value}
           onClick={() => void toggleBookmark()}
         >
-          <Icon name="star" fill={selected ? "currentColor" : "none"} />
+          <Icon name={selected ? "bookmarkFilled" : "bookmark"} />
           <Hint text={favoriteLabel} keys="B" />
         </button>
         <div className="viewer-anchor">
           <button
             type="button"
+            className="viewer-rating-trigger"
             aria-label="评分"
             aria-expanded={panel === "rating"}
-            onClick={() => toggle("rating")}
+            onClick={(event) => {
+              focusRating.current = event.detail === 0;
+              toggle("rating");
+            }}
           >
-            <Icon
-              name="heart"
-              fill={rating !== null ? "var(--heart)" : "none"}
-              stroke={rating !== null ? "var(--heart)" : "currentColor"}
-            />
+            <Icon name={rating !== null ? "heartFilled" : "heart"} />
             {rating}
             <Hint text="评分" />
           </button>
@@ -417,8 +418,9 @@ export function ViewerFooter({ view, pages, actions, menus }: ToolbarProps) {
             <div
               className="viewer-rating viewer-glass"
               ref={(node) => {
-                if (node && !node.contains(document.activeElement))
-                  node.querySelector("button")?.focus();
+                if (!node || !focusRating.current) return;
+                focusRating.current = false;
+                node.querySelector("button")?.focus();
               }}
             >
               {work.error ? (

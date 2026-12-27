@@ -281,8 +281,8 @@ export function BackendSettings({
           title={indexCopyLabel}
           description={
             <>
-              在每个根目录下建隐藏文件夹 .benzi
-              保存评分、标签和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。
+              在每个根目录下建隐藏文件夹 .benzi 保存评分、Tag
+              和指纹。数据目录丢失后重新添加根目录时可以恢复。这是程序唯一会写入资料库的地方。
               <br />
               打开后会立即写入，可以在『根目录』页看到每个根目录的保存时间。
             </>
@@ -352,7 +352,7 @@ export function BackendSettings({
         id="scan"
         icon="search"
         title="扫描与封面"
-        description="扫描性能、封面生成和标签识别"
+        description="扫描性能、封面生成和 Tag 识别"
       >
         {scanFields.map(({ name, label, description, min, max, auto }) => (
           <SettingField
@@ -399,8 +399,8 @@ export function BackendSettings({
           </SettingField>
         ))}
         <SettingsRow
-          title="重新识别标签"
-          description="按内置词典重新识别全部作品的标签建议，已拒绝的不会再出现"
+          title="重新识别 Tag"
+          description="按内置词典重新识别全部作品的 Tag 建议，已拒绝的不会再出现"
           descriptionId="rebuild-suggestions-description"
         >
           <button
@@ -409,7 +409,7 @@ export function BackendSettings({
             disabled={rebuilding}
             onClick={() => void rebuildSuggestions()}
           >
-            重新识别标签
+            重新识别 Tag
           </button>
         </SettingsRow>
       </SettingsGroup>

@@ -27,7 +27,11 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function summary(save?: () => Promise<void>, versions = 3) {
+async function summary(
+  save?: () => Promise<void>,
+  versions = 3,
+  extraTags: WorkDetail["tags"] = [],
+) {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
     function (this: HTMLElement) {
       return this.classList.contains("summary-grid") ? 462 : 840;
@@ -46,6 +50,7 @@ async function summary(save?: () => Promise<void>, versions = 3) {
         const detail = result as WorkDetail;
         return {
           ...detail,
+          tags: [...detail.tags, ...extraTags],
           editions: Array.from({ length: versions }, (_, i) => ({
             ...detail.editions[0],
             id: i + 1,
@@ -88,16 +93,53 @@ async function summary(save?: () => Promise<void>, versions = 3) {
     },
   };
 }
+test("摘要和详情的作者与社团加粗，原作和语言按正文显示，字段名不折行", async () => {
+  const { styles } = await vi.importActual<{ styles: string }>(
+    "../../styles/loadCss.mjs",
+  );
+  render(<style>{styles}</style>);
+  const { drawer } = await summary(
+    undefined,
+    1,
+    (["circle", "ip", "language"] as const).map((namespace, index) => ({
+      tag: { namespace, name: namespace, id: 101 + index, workCount: 1 },
+      source: "manual",
+      confidence: 1,
+      confirmed: true,
+    })),
+  );
+  function check(container: typeof drawer) {
+    const metadata = container.getByText("加入时间").closest("dl")!;
+    for (const label of metadata.querySelectorAll("dt")) {
+      expect(getComputedStyle(label).whiteSpace).toBe("nowrap");
+    }
+    for (const name of ["示例作者", "circle", "ip", "language"]) {
+      const value = within(metadata).getByText(name);
+      const style = getComputedStyle(value);
+      expect(style.borderTopWidth).toBe("0px");
+      expect(style.whiteSpace).toBe("normal");
+      expect(style.fontWeight === "700").toBe(
+        name === "示例作者" || name === "circle",
+      );
+    }
+  }
+  check(drawer);
+  fireEvent.click(drawer.getByRole("button", { name: "进入详情页" }));
+  const page = within(await screen.findByRole("region", { name: "作品详情" }));
+  await page.findByText("加入时间");
+  check(page);
+});
+
 test("摘要只显示信息、可筛选的只读标签、前三行和阅读与详情入口", async () => {
   const { drawer, invoke, refresh } = await summary();
   expect(drawer.getAllByRole("button", { name: /^打开第/ })).toHaveLength(15);
   fireEvent.click(drawer.getByRole("button", { name: "显示全部（共 25 页）" }));
   expect(drawer.getAllByRole("button", { name: /^打开第/ })).toHaveLength(25);
-  expect(drawer.getByText("标签")).toBeTruthy();
+  expect(drawer.getByText("Tag")).toBeTruthy();
   expect(drawer.queryByRole("combobox")).toBeNull();
-  expect(drawer.queryByRole("button", { name: /删除标签/ })).toBeNull();
+  expect(drawer.queryByRole("button", { name: /删除 Tag/ })).toBeNull();
   expect(
-    drawer.queryByRole("heading", { name: /版本|翻看|建议|文件夹|标签/ }),
+    drawer.queryByRole("heading", { name: /版本|翻看|建议|文件夹|Tag/ }),
   ).toBeNull();
   const bar = drawer
     .getByRole("heading", { name: "作品摘要" })
@@ -114,7 +156,7 @@ test("摘要只显示信息、可筛选的只读标签、前三行和阅读与�
     await drawer.findByRole("button", { name: "打开第 26 页" }),
   ).toBeTruthy();
   expect(drawer.getByText("版本").nextElementSibling?.textContent).toBe("2");
-  fireEvent.click(drawer.getByRole("button", { name: "筛选标签 示例作者" }));
+  fireEvent.click(drawer.getByRole("button", { name: "筛选 Tag 示例作者" }));
   expect(
     await screen.findByRole("button", { name: "移除条件 包含 作者：示例作者" }),
   ).toBeTruthy();
@@ -201,8 +243,8 @@ test("详情翻看默认三行，展开和切换版本，变化通知移除版�
   expect(select.isConnected).toBe(false);
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("edition_open");
   expect(invoke.mock.calls.map(([name]) => name)).not.toContain("progress_set");
-  fireEvent.click(page.getByRole("button", { name: "删除标签 示例作者" }));
-  const confirm = screen.getByRole("dialog", { name: /删除标签/ });
+  fireEvent.click(page.getByRole("button", { name: "删除 Tag 示例作者" }));
+  const confirm = screen.getByRole("dialog", { name: /删除 Tag/ });
   fireEvent.mouseDown(window, { button: 3 });
   expect(confirm.isConnected).toBe(false);
   fireEvent.click(page.getByRole("button", { name: "返回" }));
@@ -261,22 +303,22 @@ test("进入详情页时保存失败保留阅读器，重试成功后再跳转",
 test.each([
   ["接受", "suggestions_accept"],
   ["忽略", "suggestions_reject"],
-])("摘要%s建议后刷新标签和建议，空列表隐藏", async (label, command) => {
+])("摘要%s建议后刷新 Tag 和建议，空列表隐藏", async (label, command) => {
   const { drawer, invoke } = await summary();
-  const list = drawer.getByRole("list", { name: "建议标签" });
+  const list = drawer.getByRole("list", { name: "建议 Tag" });
   invoke.mockClear();
   fireEvent.click(
     within(list).getByRole("button", { name: label + "建议 测试署名" }),
   );
   await waitFor(() =>
-    expect(drawer.queryByRole("list", { name: "建议标签" })).toBeNull(),
+    expect(drawer.queryByRole("list", { name: "建议 Tag" })).toBeNull(),
   );
   expect(invoke).toHaveBeenCalledWith(command, { args: { ids: [1] } });
   for (const name of ["work_get", "suggestions_for_work"])
     expect(invoke).toHaveBeenCalledWith(name, { args: { workId: 1 } });
   if (label === "接受")
     expect(
-      await drawer.findByRole("button", { name: "筛选标签 测试署名" }),
+      await drawer.findByRole("button", { name: "筛选 Tag 测试署名" }),
     ).toBeTruthy();
 });
 

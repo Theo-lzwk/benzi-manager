@@ -1,3 +1,4 @@
+import { accentLabels } from "../theme/accent";
 import { UpdateSection } from "./UpdateSection";
 import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
 import { SettingsSearch } from "./SettingsSearch";
@@ -74,6 +75,13 @@ function PrefControl<K extends PrefName>({
               checked={value === option}
               onChange={() => setValue(option)}
             />
+            {name === "accent" && (
+              <span
+                aria-hidden="true"
+                className="accent-swatch"
+                style={{ backgroundColor: option }}
+              />
+            )}
             {labels[option]}
           </label>
         ))}
@@ -293,6 +301,12 @@ export function SettingsPage({
             labels={{ dark: "深色", light: "浅色" }}
           />
           <PrefControl
+            name="accent"
+            label="主题色"
+            description="用于按钮、图标和选中项，默认为暖阳黄"
+            labels={accentLabels}
+          />
+          <PrefControl
             name="surfaceStyle"
             label="外观材质"
             description="亚克力实时透出并模糊后方窗口与桌面，云母随桌面壁纸取色；柔光渐变保留内置渐变玻璃效果"
@@ -391,7 +405,7 @@ export function SettingsPage({
           </SettingsRow>
           <PrefSwitch
             name="display.titleOnly"
-            label="净化标题（隐藏括号内标签）"
+            label="净化标题（隐藏括号内 Tag）"
             description="隐藏资料库与最近看过的封面卡片底栏，保留封面和标题。"
           />
           <PrefSwitch
@@ -402,7 +416,7 @@ export function SettingsPage({
           <PrefSwitch
             name="search.expandIp"
             label="搜索包括关联原作"
-            description="例如搜『明日方舟』也会找到 Arknights、アークナイツ、Arknights: Endfield，以及你给标签加的其他名字。"
+            description="例如搜『明日方舟』也会找到 Arknights、アークナイツ、Arknights: Endfield，以及你给 Tag 加的其他名字。"
           />
           <SettingsSubgroup
             id="gloss"
@@ -412,7 +426,7 @@ export function SettingsPage({
                 keywords="注音 Google"
                 pref="display.katakanaGloss"
                 title="片假名终结者"
-                description="在标题里的片假名上方用小字标出英文意思，只用于显示，不影响标签和搜索。"
+                description="在标题里的片假名上方用小字标出英文意思，只用于显示，不影响 Tag 和搜索。"
               >
                 {gloss.error ? (
                   <button type="button" onClick={gloss.reload}>

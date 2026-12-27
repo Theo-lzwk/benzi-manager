@@ -1,7 +1,6 @@
 import { useColumns } from "./useColumns";
 import { tagLabel, groupTags, mediaName } from "./tags";
-import { useWorkRating } from "./MobileRating";
-import { useCleanTitle } from "./shared";
+import { MobileRating, useWorkRating } from "./MobileRating";
 import {
   act,
   cleanup,
@@ -15,7 +14,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { useContext, useState } from "react";
 
-import { Navigation, scope, type Page } from "./navigation";
+import { Navigation, Route, scope, type Page } from "./navigation";
 import { capture, restore } from "./scrollAnchor";
 import App, { MobileShell } from "./App";
 import { createApi, ApiError, type Detail, type Comic } from "./api";
@@ -32,7 +31,7 @@ import {
   MediaPlayerProvider,
 } from "./media/MiniPlayerSlot";
 import { WorkDetailView } from "./WorkDetailView";
-import { LibraryView } from "./LibraryView";
+import { AuthorView, LibraryView } from "./LibraryView";
 import { HistoryView } from "./HistoryView";
 import { CollectionsView } from "./CollectionsView";
 import { FavoritesView } from "./FavoritesView";
@@ -151,15 +150,18 @@ function fixture() {
   function Wrapper({
     children,
     initial = {},
+    identity,
   }: {
     children: React.ReactNode;
     initial?: Partial<Settings>;
+    identity?: { role?: "admin" | "reader"; userId?: number };
   }) {
     const [settings, set] = useState({ ...defaults, ...initial });
     return (
       <Context.Provider
         value={{
-          ...useCleanTitle(),
+          clean: !settings.fullTitle,
+          identity,
           api,
           open,
           settings,
@@ -883,7 +885,7 @@ it("标签与评分筛选重置保留当前合集，拒绝逆序评分区间", a
   expect(facets).not.toHaveBeenCalledWith(
     expect.objectContaining({ ratingMin: 8, ratingMax: 2 }),
   );
-  fireEvent.click(screen.getByText("重置"));
+  fireEvent.click(screen.getByText("清空筛选"));
   expect((screen.getByText("应用") as HTMLButtonElement).disabled).toBe(false);
   expect(facets).toHaveBeenLastCalledWith(
     expect.objectContaining({ collectionId: 4, q: "合成搜索" }),
@@ -1609,7 +1611,7 @@ it("访客只读，筛选遮罩阻断搜索，列表和净化标题保留追加�
   });
   expect(screen.queryByLabelText("关闭更多")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
-  fireEvent.click(screen.getByText("净化标题"));
+  fireEvent.click(screen.getByText("完整标题"));
   expect(screen.queryByText(/未读|已读/)).toBeNull();
   const search = screen.getByLabelText("搜索作品");
   const clicked = vi.fn();
@@ -1618,7 +1620,7 @@ it("访客只读，筛选遮罩阻断搜索，列表和净化标题保留追加�
   const drawer = screen.getByRole("dialog");
   expect((drawer as HTMLDialogElement).open).toBe(true);
   expect(drawer.querySelector(".drawer > .line + .drawerBody")).toBeTruthy();
-  await screen.findByText("暂无匹配标签");
+  await screen.findByText("暂无匹配的 Tag");
   fireEvent.click(drawer.closest(".scrim")!);
   expect(clicked).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1860,14 +1862,12 @@ it("收藏三段、系列按卷号排序、管理员改名并回到系列墙", a
     Array.from(container.querySelectorAll(".favorites button"), (el) =>
       el.textContent?.trim(),
     ),
-  ).toEqual(["合集", "系列", "单页书签"]);
+  ).toEqual(["合集", "系列", "书签"]);
   expect(container.querySelector(".favorites svg")).toBeNull();
   await screen.findByText("暂无智能合集");
-  fireEvent.click(screen.getByText("单页书签"));
+  fireEvent.click(screen.getByText("书签"));
   await screen.findByText("暂无单页收藏");
-  expect(screen.getByText("单页书签").getAttribute("aria-pressed")).toBe(
-    "true",
-  );
+  expect(screen.getByText("书签").getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByText("合集"));
   await screen.findByText("暂无智能合集");
   fireEvent.click(screen.getByText("系列"));
@@ -1945,10 +1945,10 @@ it("净化标题保留评分，自定义排序选完或点遮罩即收起", asyn
   );
   await screen.findByText("共 1 本");
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
-  fireEvent.click(screen.getByText("净化标题"));
-  expect(screen.getByText("星海")).toBeTruthy();
+  fireEvent.click(screen.getByText("完整标题"));
+  expect(screen.getByText("[元数据] 星海 (作者) 【样本】")).toBeTruthy();
   expect(document.querySelector(".sort [data-icon=chevron]")).toBeTruthy();
-  expect(localStorage.getItem("mobile.clean")).toBe("true");
+  expect(localStorage.getItem("mobile.clean")).toBeNull();
   expect(screen.getByText("10")).toBeTruthy();
   const button = screen.getByLabelText("排序");
   expect(button.tagName).toBe("BUTTON");
@@ -1962,7 +1962,8 @@ it("净化标题保留评分，自定义排序选完或点遮罩即收起", asyn
     ),
   );
   fireEvent.click(button);
-  fireEvent.click(screen.getByLabelText("关闭排序"));
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.click(document.body);
   expect(screen.queryByRole("menu")).toBeNull();
 });
 it("离开系列时取消详情读取，迟到的改名响应不重新打开旧系列", async () => {
@@ -2204,19 +2205,21 @@ it("详情滚动顶栏按 120px 连续渐变并限幅", () => {
     <MediaPlayerProvider>
       <MobileShell tab={0} select={vi.fn()} detail>
         <section className="detail">
-          <div />
+          <textarea aria-label="笔记" />
         </section>
       </MobileShell>
     </MediaPlayerProvider>,
   );
   const main = container.querySelector("main")!;
-  const pane = container.querySelector(".detail div")!;
+  const notes = screen.getByLabelText("笔记");
   for (const [top, value] of [
     [60, "0.5"],
     [240, "1"],
     [0, "0"],
   ] as const) {
-    fireEvent.scroll(pane, { target: { scrollTop: top } });
+    fireEvent.scroll(main, { target: { scrollTop: top } });
+    expect(main.style.getPropertyValue("--raised")).toBe(value);
+    fireEvent.scroll(notes, { target: { scrollTop: top ? 0 : 180 } });
     expect(main.style.getPropertyValue("--raised")).toBe(value);
   }
 });
@@ -2230,6 +2233,80 @@ function pinch(grid: HTMLElement, from: number, to: number) {
   fireEvent.touchMove(grid, { touches: touches(to) });
   fireEvent.touchEnd(grid, { touches: [] });
 }
+
+it("主书架标题完全离屏后逐渐着色，跟随一段再收起，标题尺寸改变时按实际位置重新计算", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) =>
+      path.endsWith("/me") ? json(server) : json({ items: [card], total: 1 }),
+    ),
+  );
+  let measure: (() => void) | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: () => void) {}
+      observe(node: HTMLElement) {
+        if (node.matches(".shelfSurface > h1")) measure = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  render(<App />);
+  const main = (await screen.findByText(card.title)).closest("main")!;
+  const heading = main.querySelector<HTMLElement>(".shelfSurface > h1")!;
+  let height = 82;
+  vi.spyOn(main, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 24, 400, 600),
+  );
+  vi.spyOn(heading, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 24 + 8 - main.scrollTop, 400, height),
+  );
+  measure!();
+  function check(top: number, raised: number, hidden: number) {
+    fireEvent.scroll(main, { target: { scrollTop: top } });
+    expect(Number(main.style.getPropertyValue("--shelf-raised"))).toBeCloseTo(
+      raised,
+    );
+    expect(Number(main.style.getPropertyValue("--bar-hide"))).toBeCloseTo(
+      hidden,
+    );
+  }
+  check(89, 0, 0);
+  check(90, 0, 0);
+  check(114, 0.5, 0);
+  check(138, 1, 0);
+  const shell = main.closest<HTMLElement>(".shell")!;
+  check(150, 1, 0);
+  expect(Number(shell.style.getPropertyValue("--bar-hide"))).toBe(0.25);
+  check(186, 1, 0);
+  expect(Number(shell.style.getPropertyValue("--bar-hide"))).toBe(1);
+  // 渐变之后完整跟随 192px，再用 144px 收起。半程松手优先展开。
+  check(330, 1, 0);
+  check(366, 1, 0.25);
+  check(402, 1, 0.5);
+  fireEvent(main, new Event("scrollend"));
+  check(402, 1, 0);
+  check(510, 1, 0.75);
+  fireEvent(main, new Event("scrollend"));
+  check(510, 1, 1);
+  check(504, 1, 0.875);
+  fireEvent(main, new Event("scrollend"));
+  check(504, 1, 0);
+  check(648, 1, 1);
+  check(624, 1, 0.5);
+  check(600, 1, 0);
+  check(114, 0.5, 0);
+  height = 118;
+  measure!();
+  expect(Number(main.style.getPropertyValue("--shelf-raised"))).toBe(0);
+  check(150, 0.5, 0);
+  check(0, 0, 0);
+  check(186, 1, 0);
+  check(366, 1, 0);
+  check(402, 1, 0.25);
+});
 
 it("外屏下滑收栏、上滑复现、双击回顶，详情不等网络且返回保留原书架", async () => {
   vi.stubGlobal("innerWidth", 390);
@@ -2258,6 +2335,10 @@ it("外屏下滑收栏、上滑复现、双击回顶，详情不等网络且返�
   fireEvent.scroll(main, { target: { scrollTop: 15 } });
   expect(main.dataset.collapsed).toBeUndefined();
   fireEvent.scroll(main, { target: { scrollTop: 65 } });
+  expect(main.dataset.collapsed).toBeUndefined();
+  fireEvent.scroll(main, { target: { scrollTop: 165 } });
+  expect(main.dataset.collapsed).toBeUndefined();
+  fireEvent.scroll(main, { target: { scrollTop: 440 } });
   expect(main.dataset.collapsed).toBe("true");
   fireEvent.scroll(main, { target: { scrollTop: 26 } });
   expect(main.dataset.collapsed).toBeUndefined();
@@ -2337,13 +2418,14 @@ it("书架双指阈值、内外屏限幅与独立列数记忆，列表未评分�
   const first = mount();
   await screen.findByText(card.title);
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
-  const clean = screen.getByText("净化标题").closest("button")!;
-  expect(clean.closest(".actions")).toBeTruthy();
-  expect(clean.querySelector('[data-icon="cleanTitle"]')).toBeTruthy();
+  const full = screen.getByText("完整标题").closest("button")!;
+  expect(full.closest(".actions")).toBeTruthy();
+  expect(full.querySelector('[data-icon="fitWidth"]')).toBeTruthy();
+  fireEvent.click(full);
   const grid = () => document.querySelector<HTMLElement>(".wall")!;
   const count = (n: number) =>
     expect(grid().style.gridTemplateColumns).toContain("repeat(" + n);
-  pinch(grid(), 130, 110);
+  pinch(grid(), 130, 118);
   count(2);
   pinch(grid(), 160, 100);
   count(3);
@@ -2352,17 +2434,17 @@ it("书架双指阈值、内外屏限幅与独立列数记忆，列表未评分�
   count(4);
   pinch(grid(), 100, 160);
   count(3);
-  fireEvent.click(clean);
   first.unmount();
   mount();
   await screen.findByText(card.title);
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
   expect(
     screen
-      .getByText("净化标题")
+      .getByText("完整标题")
       .closest("button")
       ?.getAttribute("aria-pressed"),
-  ).toBe("true");
+  ).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
   count(3);
   vi.stubGlobal("innerWidth", 800);
   fireEvent.resize(window);
@@ -2433,6 +2515,10 @@ it("日间阅读菜单使用主题玻璃、紧凑设置和独立滚动区，多�
   }>("node:fs");
   const css = readFileSync("src/mobile/mobile.css", "utf8");
   const rules = css.replace(/\s/g, "");
+  const pressed = rules.match(/button\.primary:active:enabled\{([^}]+)/)?.[1];
+  expect(pressed).toContain("opacity:1;");
+  expect(pressed).toContain("background:var(--accent-active);");
+  expect(pressed).toContain("border-color:var(--accent-active);");
   expect(rules).toMatch(/data-theme="light"[^}]+--glass:rgb\(255255255/);
   expect(rules).toMatch(
     /\.readerheader,\.readerfooter\{[^}]*background:var\(--glass\)/,
@@ -2460,6 +2546,62 @@ it("稳定原生标识优先，桥接异常回退已保存的浏览器标识", (
     throw new Error("未就绪");
   });
   expect(deviceIdentity().deviceId).toBe("web-test");
+});
+
+it("管理员回读 Tag 真正编号，刷新失败仅重读，移除出错保留原项且可重试", async () => {
+  const suggestion = { id: 8, namespace: "theme", name: "待选甲" };
+  let accepted = false;
+  let retryRead = true;
+  let deletes = 0;
+  const fetcher = vi.fn(async (path: string) => {
+    if (path.endsWith("/me"))
+      return json({
+        ...server,
+        role: "admin",
+        capabilities: ["integerRatings", "tagRemoval"],
+      });
+    if (path.endsWith("/8/accept")) {
+      accepted = true;
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith("/works/2?ratingVersion=2")) {
+      if (accepted && retryRead) {
+        retryRead = false;
+        return rawJson({}, 500);
+      }
+      return json({
+        ...work,
+        tags: accepted ? [{ ...suggestion, id: 91 }] : [],
+        suggestions: accepted ? [] : [suggestion],
+      });
+    }
+    if (path.endsWith("/tags/91")) {
+      deletes++;
+      return deletes === 1
+        ? rawJson({}, 500)
+        : new Response(null, { status: 204 });
+    }
+    return json({ items: [card], total: 1 });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  fireEvent.click(await screen.findByText(card.title));
+  fireEvent.click(await screen.findByLabelText("采纳 待选甲"));
+  fireEvent.click(await screen.findByText("重新加载 Tag"));
+  const remove = await screen.findByLabelText("移除 Tag 待选甲");
+  expect(
+    fetcher.mock.calls.filter(([p]) => p.endsWith("/8/accept")),
+  ).toHaveLength(1);
+  fireEvent.click(remove);
+  await screen.findByText("Tag 更新失败，请重试");
+  expect(screen.getByRole("button", { name: "待选甲" })).toBeTruthy();
+  fireEvent.click(remove);
+  await waitFor(() => expect(screen.queryByText("待选甲")).toBeNull());
+  expect(deletes).toBe(2);
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/v1/works/2/tags/91",
+    expect.objectContaining({ method: "DELETE" }),
+  );
 });
 
 it("全局净化贯穿详情、作者页与书架，建议标签按管理员操作即时更新", async () => {
@@ -2492,8 +2634,9 @@ it("全局净化贯穿详情、作者页与书架，建议标签按管理员操�
   });
   vi.stubGlobal("fetch", fetcher);
   const { container } = render(<App />);
-  fireEvent.click(await screen.findByText(title));
+  fireEvent.click(await screen.findByText("星海"));
   await screen.findByLabelText("采纳 合成甲");
+  expect(screen.queryByLabelText("移除 Tag 作者甲")).toBeNull();
   expect(container.querySelector(".coverBlur img")?.getAttribute("src")).toBe(
     screen.getByAltText("封面").getAttribute("src"),
   );
@@ -2513,12 +2656,12 @@ it("全局净化贯穿详情、作者页与书架，建议标签按管理员操�
     );
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
   expect(screen.getByText("删除作品")).toBeTruthy();
-  fireEvent.click(screen.getByText("净化标题"));
-  expect(container.querySelector(".workTitle")?.textContent).toBe("星海");
+  fireEvent.click(screen.getByText("完整标题"));
+  expect(container.querySelector(".workTitle")?.textContent).toBe(title);
   fireEvent.click(container.querySelector(".creditLink")!);
   await waitFor(() =>
     expect(container.querySelector(".authorPage .card")?.textContent).toContain(
-      "星海",
+      title,
     ),
   );
   expect(
@@ -2532,7 +2675,7 @@ it("全局净化贯穿详情、作者页与书架，建议标签按管理员操�
   expect(screen.queryByLabelText("采纳 合成甲")).toBeNull();
   expect(screen.queryByText("合成乙")).toBeNull();
   fireEvent.click(screen.getByLabelText("返回书架"));
-  expect(screen.getByText("星海")).toBeTruthy();
+  expect(screen.getByText(title)).toBeTruthy();
 });
 
 it("历史按会话删除并兼容旧 id，保留失败记录", async () => {
@@ -2616,7 +2759,7 @@ it("外屏收藏拼贴与书签缩放，系统返回书架，工具锁和滑动�
   fireEvent.click(screen.getByText("系列"));
   await screen.findByText("系列拼贴");
   expect(container.querySelectorAll(".collage img")).toHaveLength(4);
-  fireEvent.click(screen.getByText("单页书签"));
+  fireEvent.click(screen.getByText("书签"));
   await screen.findByText(/第 3 页/);
   const wall = container.querySelector<HTMLElement>(
     "main:not([hidden]) .wall",
@@ -2624,7 +2767,7 @@ it("外屏收藏拼贴与书签缩放，系统返回书架，工具锁和滑动�
   pinch(wall, 160, 100);
   expect(wall.style.gridTemplateColumns).toContain("repeat(3");
   fireEvent.click(screen.getByText(/第 3 页/));
-  expect(screen.getByText("单页书签")).toBeTruthy();
+  expect(screen.getByText("书签")).toBeTruthy();
   expect(wall.closest("[inert]")).toBeNull();
   expect(container.querySelector(".viewer")).toBeNull();
   act(() => {
@@ -2637,11 +2780,13 @@ it("外屏收藏拼贴与书签缩放，系统返回书架，工具锁和滑动�
   fireEvent.scroll(main, { target: { scrollTop: 54 } });
   expect(main.dataset.collapsed).toBeUndefined();
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
-  fireEvent.click(screen.getByText("净化标题"));
+  fireEvent.click(screen.getByText("完整标题"));
   fireEvent.scroll(main, { target: { scrollTop: 150 } });
   expect(main.dataset.collapsed).toBeUndefined();
   act(() => vi.advanceTimersByTime(410));
   fireEvent.scroll(main, { target: { scrollTop: 199 } });
+  expect(main.dataset.collapsed).toBeUndefined();
+  fireEvent.scroll(main, { target: { scrollTop: 480 } });
   expect(main.dataset.collapsed).toBe("true");
   act(() => vi.advanceTimersByTime(170));
   fireEvent.touchStart(title, { touches: [{ clientX: 5, clientY: 60 }] });
@@ -2677,7 +2822,7 @@ it.each(["admin", "reader"])(
     fireEvent.click(await screen.findByText(card.title));
     await screen.findByText("建议");
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
-    expect(screen.getByText("净化标题")).toBeTruthy();
+    expect(screen.getByText("完整标题")).toBeTruthy();
     if (role === "reader") {
       expect(screen.queryByLabelText("采纳 建议")).toBeNull();
       expect(screen.queryByText("删除作品")).toBeNull();
@@ -3636,25 +3781,24 @@ it("系列搜索在选择系列再返回及重新启动后保留", async () => {
       fetcher.mock.calls.some(([path]) => path.includes("/library/series?q=")),
     ).toBe(true),
   );
-  fireEvent.change(await screen.findByLabelText("名称排序"), {
-    target: { value: "desc" },
-  });
+  fireEvent.click(await screen.findByRole("button", { name: "名称排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "名称降序" }));
   fireEvent.click(await screen.findByText(series.name));
   fireEvent.click(await screen.findByLabelText("返回系列"));
   expect(
     ((await screen.findByLabelText("搜索系列")) as HTMLInputElement).value,
   ).toBe("合成");
   expect(
-    ((await screen.findByLabelText("名称排序")) as HTMLSelectElement).value,
-  ).toBe("desc");
+    (await screen.findByRole("button", { name: "名称排序" })).textContent,
+  ).toContain("名称降序");
   first.unmount();
   render(<App />);
   expect(
     ((await screen.findByLabelText("搜索系列")) as HTMLInputElement).value,
   ).toBe("合成");
   expect(
-    ((await screen.findByLabelText("名称排序")) as HTMLSelectElement).value,
-  ).toBe("desc");
+    (await screen.findByRole("button", { name: "名称排序" })).textContent,
+  ).toContain("名称降序");
 });
 
 it("扫码切换账户时迟到的鉴权结果不得恢复其他账户", async () => {
@@ -3841,9 +3985,9 @@ it("书架更多复用注音和完整标题，访客不能多选", async () => {
     false,
   );
   fireEvent.click(more);
-  expect(screen.getByLabelText("关闭更多")).toBeTruthy();
+  expect(screen.getByRole("menu", { name: "更多" })).toBeTruthy();
   rerender(shelf(true));
-  expect(screen.queryByLabelText("关闭更多")).toBeNull();
+  expect(screen.queryByRole("menu", { name: "更多" })).toBeNull();
   rerender(shelf(false));
   expect(screen.getByLabelText("更多").getAttribute("aria-expanded")).toBe(
     "false",
@@ -3882,9 +4026,8 @@ it("合集可搜索及自然排序，系列达到查询上限时禁用排序", a
   const { rerender } = render(view(0));
   await screen.findByText("合集10");
   expect(screen.queryByRole("heading", { name: "智能合集" })).toBeNull();
-  fireEvent.change(screen.getByLabelText("名称排序"), {
-    target: { value: "asc" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: "名称排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "名称升序" }));
   expect(document.querySelector(".series .card")?.textContent).toContain(
     "合集2",
   );
@@ -3895,9 +4038,3733 @@ it("合集可搜索及自然排序，系列达到查询上限时禁用排序", a
   rerender(view(1));
   await screen.findByText("编号100");
   expect(
-    (screen.getByLabelText("名称排序") as HTMLSelectElement).disabled,
+    (screen.getByRole("button", { name: "名称排序" }) as HTMLButtonElement)
+      .disabled,
   ).toBe(true);
   expect(document.querySelector(".series .card")?.textContent).toContain(
     "编号100",
   );
+});
+
+it("手机阅读器评分覆盖未评/1/2/9/10/清除及重开回读，红心与收藏图标状态准确", async () => {
+  const { Wrapper, api } = fixture();
+  let serverRating: number | null = null;
+  const save = vi
+    .spyOn(api, "setWorkRating")
+    .mockImplementation(async (workId, rating) => {
+      serverRating = rating;
+      return { workId, rating };
+    });
+  const unratedWork = { ...work, rating: null };
+  const view = render(
+    <Wrapper initial={{ layoutMode: "single" }}>
+      <MediaViewerRouter
+        work={unratedWork}
+        target={{ workId: 2 }}
+        exit={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByAltText("第 1 页");
+  await openHud(view.container);
+
+  const rateBtn = screen.getByLabelText("作品评分");
+  expect(rateBtn.querySelector("svg")?.dataset.icon).toBe("heart");
+  fireEvent.click(rateBtn);
+
+  const firstHeart = screen.getByRole("button", { name: "1 颗心" });
+  const fifthHeart = screen.getByRole("button", { name: "5 颗心" });
+  vi.spyOn(firstHeart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 40, 44),
+  );
+  vi.spyOn(fifthHeart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(160, 0, 40, 44),
+  );
+
+  await act(async () => fireEvent.click(firstHeart, { clientX: 8, detail: 1 }));
+  expect(save).toHaveBeenLastCalledWith(2, 1);
+  expect(rateBtn.querySelector("svg")?.dataset.icon).toBe("heartFilled");
+
+  await act(async () =>
+    fireEvent.click(firstHeart, { clientX: 32, detail: 1 }),
+  );
+  expect(save).toHaveBeenLastCalledWith(2, 2);
+
+  await act(async () =>
+    fireEvent.click(fifthHeart, { clientX: 168, detail: 1 }),
+  );
+  expect(save).toHaveBeenLastCalledWith(2, 9);
+
+  await act(async () =>
+    fireEvent.click(fifthHeart, { clientX: 192, detail: 1 }),
+  );
+  expect(save).toHaveBeenLastCalledWith(2, 10);
+
+  await act(async () => fireEvent.click(screen.getByLabelText("重置评分")));
+  expect(save).toHaveBeenLastCalledWith(2, null);
+  expect(rateBtn.querySelector("svg")?.dataset.icon).toBe("heart");
+
+  // 写入 9 分后卸载并重新打开阅读器，验证重开回读
+  await act(async () =>
+    fireEvent.click(fifthHeart, { clientX: 168, detail: 1 }),
+  );
+  expect(serverRating).toBe(9);
+  view.unmount();
+
+  vi.mocked(api.getWorkDetail).mockResolvedValue({
+    ...work,
+    rating: serverRating,
+  });
+  const reopened = render(
+    <Wrapper initial={{ layoutMode: "single" }}>
+      <MediaViewerRouter
+        work={{ ...work, rating: serverRating }}
+        target={{ workId: 2 }}
+        exit={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByAltText("第 1 页");
+  await openHud(reopened.container);
+  const reopenedRate = screen.getByLabelText("作品评分");
+  expect(reopenedRate.querySelector("svg")?.dataset.icon).toBe("heartFilled");
+  expect(reopenedRate.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("手机排序与更多菜单支持再点收起、一步切换、外部点卡片不穿透且选当前排序零请求", async () => {
+  const { Wrapper, api } = fixture();
+  const listWorks = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValue({ items: [card], total: 1 });
+  const openDetail = vi.fn();
+  render(
+    <Wrapper>
+      <LibraryView initial={{}} clear={vi.fn()} detail={openDetail} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  const baseline = listWorks.mock.calls.length;
+
+  const sortBtn = screen.getByRole("button", { name: "排序" });
+  const moreBtn = screen.getByRole("button", { name: "更多" });
+
+  // 反复开关排序菜单：零额外请求
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.click(sortBtn);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.click(sortBtn);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(listWorks).toHaveBeenCalledTimes(baseline);
+
+  // 排序打开时点更多：一步切换
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.click(moreBtn);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(screen.getByText("完整标题")).toBeTruthy();
+
+  // 更多打开时再点更多：收起
+  fireEvent.click(moreBtn);
+  expect(screen.queryByText("完整标题")).toBeNull();
+
+  // 更多打开时点排序：一步切换
+  fireEvent.click(moreBtn);
+  expect(screen.getByText("完整标题")).toBeTruthy();
+  fireEvent.click(sortBtn);
+  expect(screen.queryByText("完整标题")).toBeNull();
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+
+  // 选中当前已选中的“入库时间”：直接收起且零请求不重挂载
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "入库时间" }));
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(listWorks).toHaveBeenCalledTimes(baseline);
+
+  // 菜单打开时点外部卡片：只关闭菜单，绝不穿透打开详情
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  const cardBtn = screen.getByText(card.title).closest("button")!;
+  fireEvent.pointerDown(cardBtn);
+  fireEvent.click(cardBtn);
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(openDetail).not.toHaveBeenCalled();
+
+  // 菜单打开时按 Esc 关闭并把焦点返回触发器，且不产生查询
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(document.activeElement).toBe(sortBtn);
+  expect(listWorks).toHaveBeenCalledTimes(baseline);
+});
+
+it("手机合集与系列名称排序采用自定义下拉、无原生 select，支持键盘交互", async () => {
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "listCollections").mockResolvedValue({
+    items: [10, 2].map((id) => ({
+      id,
+      name: "合集" + id,
+      query: {},
+      tags: [],
+      seriesName: null,
+    })),
+  });
+  render(
+    <Wrapper>
+      <CollectionsView
+        segment={0}
+        select={vi.fn()}
+        choose={vi.fn()}
+        detail={vi.fn()}
+        change={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByText("合集10");
+  expect(document.querySelector(".catalog select")).toBeNull();
+
+  const sortBtn = screen.getByRole("button", { name: "名称排序" });
+  expect(sortBtn.getAttribute("aria-haspopup")).toBe("menu");
+  fireEvent.keyDown(sortBtn, { key: "ArrowDown" });
+  const menu = within(screen.getByRole("menu", { name: "名称排序" }));
+  const defOpt = menu.getByRole("menuitemradio", { name: "默认顺序" });
+  expect(defOpt.getAttribute("aria-checked")).toBe("true");
+  fireEvent.keyDown(defOpt, { key: "ArrowDown" });
+  const ascOpt = menu.getByRole("menuitemradio", { name: "名称升序" });
+  expect(document.activeElement).toBe(ascOpt);
+  fireEvent.keyDown(ascOpt, { key: "Enter" });
+  expect(screen.queryByRole("menu", { name: "名称排序" })).toBeNull();
+  expect(document.activeElement).toBe(sortBtn);
+  expect(document.querySelector(".series .card")?.textContent).toContain(
+    "合集2",
+  );
+});
+
+it("手机柔光渐变独立保存、重启保留、非法旧值回退纯色并与日夜主题联动", async () => {
+  // 非法旧值回退 solid
+  localStorage.setItem(
+    "mobile.settings",
+    JSON.stringify({
+      theme: "dark",
+      surface: "legacy-invalid",
+      accent: "invalid",
+    }),
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(principal);
+      return json({ items: [], total: 0 });
+    }),
+  );
+  const first = render(<App />);
+  await screen.findByText("共 0 本");
+  expect(document.querySelector(".mobile")?.getAttribute("data-surface")).toBe(
+    "solid",
+  );
+
+  // 打开设置 -> 外观与主题 -> 切换柔光渐变并独立切换浅色主题
+  fireEvent.click(screen.getByLabelText("我的"));
+  fireEvent.click(screen.getByText("应用与阅读设置"));
+  fireEvent.click(screen.getByRole("button", { name: /外观与主题/ }));
+  const accent = () =>
+    document.documentElement.style.getPropertyValue("--accent");
+  expect(accent()).toBe("#F2C94C");
+  const colors = within(screen.getByRole("group", { name: "主题色" }));
+  expect(colors.getAllByRole("button")).toHaveLength(9);
+  fireEvent.click(colors.getByRole("button", { name: "樱花粉" }));
+  expect(accent()).toBe("#FB7299");
+  fireEvent.click(colors.getByRole("button", { name: "暖阳黄" }));
+  expect(accent()).toBe("#F2C94C");
+  fireEvent.click(colors.getByRole("button", { name: "薄荷绿" }));
+  const surfaceGroup = screen.getByRole("group", { name: "背景风格" });
+  fireEvent.click(
+    within(surfaceGroup).getByRole("button", { name: "柔光渐变" }),
+  );
+  expect(document.querySelector(".mobile")?.getAttribute("data-surface")).toBe(
+    "gradient",
+  );
+  expect(document.querySelector(".mobile")?.getAttribute("data-theme")).toBe(
+    "dark",
+  );
+
+  const themeGroup = screen.getByRole("group", { name: "主题" });
+  fireEvent.click(within(themeGroup).getByRole("button", { name: "浅色" }));
+  expect(document.querySelector(".mobile")?.getAttribute("data-theme")).toBe(
+    "light",
+  );
+  expect(document.querySelector(".mobile")?.getAttribute("data-surface")).toBe(
+    "gradient",
+  );
+  expect(JSON.parse(localStorage.getItem("mobile.settings")!).surface).toBe(
+    "gradient",
+  );
+  expect(JSON.parse(localStorage.getItem("mobile.settings")!).theme).toBe(
+    "light",
+  );
+
+  // 重启保留
+  expect(accent()).toBe("#50BBA7");
+  first.unmount();
+  expect(accent()).toBe("");
+  render(<App />);
+  expect(accent()).toBe("#50BBA7");
+  await screen.findByText("应用与阅读设置");
+  expect(document.querySelector(".mobile")?.getAttribute("data-surface")).toBe(
+    "gradient",
+  );
+  expect(document.querySelector(".mobile")?.getAttribute("data-theme")).toBe(
+    "light",
+  );
+});
+
+it("手机菜单外部长按超 400ms 不穿透，pointercancel 与右键关闭后下一次点击正常响应", async () => {
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "listWorks").mockResolvedValue({ items: [card], total: 1 });
+  const openDetail = vi.fn();
+  render(
+    <Wrapper>
+      <LibraryView initial={{}} clear={vi.fn()} detail={openDetail} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  const sortBtn = screen.getByRole("button", { name: "排序" });
+  const cardBtn = screen.getByText(card.title).closest("button")!;
+
+  // 1. 外部长按 >400ms（800ms）后松手派发 click：不穿透打开详情
+  vi.useFakeTimers();
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.pointerDown(cardBtn, { button: 0 });
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  act(() => vi.advanceTimersByTime(800));
+  fireEvent.pointerUp(cardBtn, { button: 0 });
+  fireEvent.click(cardBtn);
+  expect(openDetail).not.toHaveBeenCalled();
+
+  // 2. 外部滑动触发 pointercancel 后立即点击卡片：不被误吞，正常打开详情
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.pointerDown(cardBtn, { button: 0 });
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  fireEvent.pointerCancel(window);
+  fireEvent.click(cardBtn);
+  expect(openDetail).toHaveBeenCalledTimes(1);
+
+  // 3. 外部右键（button: 2）关闭菜单后立即左键点击卡片：不被误吞，正常打开详情
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent.pointerDown(cardBtn, { button: 2 });
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  fireEvent.click(cardBtn);
+  expect(openDetail).toHaveBeenCalledTimes(2);
+
+  // 4. 触屏异步 GestureTap：pointerDown(touch) -> 600ms -> pointerUp(touch) -> 10ms -> click 不穿透卡片
+  const touchEvent = (type: "pointerdown" | "pointerup") => {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.assign(ev, { button: 0, pointerType: "touch" });
+    return ev;
+  };
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent(cardBtn, touchEvent("pointerdown"));
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  act(() => vi.advanceTimersByTime(600));
+  fireEvent(cardBtn, touchEvent("pointerup"));
+  act(() => vi.advanceTimersByTime(10));
+  fireEvent.click(cardBtn);
+  expect(openDetail).toHaveBeenCalledTimes(2);
+
+  // 5. 触屏松手未触发 click 后 30ms 内发起下一次新 pointerDown+pointerUp+click：正常响应不被误吞
+  fireEvent.click(sortBtn);
+  expect(screen.getByRole("menu", { name: "排序" })).toBeTruthy();
+  fireEvent(cardBtn, touchEvent("pointerdown"));
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  fireEvent(cardBtn, touchEvent("pointerup"));
+  act(() => vi.advanceTimersByTime(30));
+  fireEvent(cardBtn, touchEvent("pointerdown"));
+  fireEvent(cardBtn, touchEvent("pointerup"));
+  fireEvent.click(cardBtn);
+  expect(openDetail).toHaveBeenCalledTimes(3);
+});
+
+it("手机作者页使用自定义排序下拉而非原生 select，切换有效且选同值零查询", async () => {
+  const { Wrapper, api } = fixture();
+  const listWorks = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValue({ items: [card], total: 1 });
+  render(
+    <Wrapper>
+      <AuthorView name="合成作者" id={99} back={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  expect(document.querySelector(".authorPage select")).toBeNull();
+
+  const baseline = listWorks.mock.calls.length;
+  const sortBtn = screen.getByRole("button", { name: "排序" });
+  expect(sortBtn.getAttribute("aria-haspopup")).toBe("menu");
+
+  // 选中当前已选的“入库时间”：直接收起且零查询
+  fireEvent.click(sortBtn);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "入库时间" }));
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  expect(listWorks).toHaveBeenCalledTimes(baseline);
+
+  // 切换到“评分”：触发一次新查询
+  fireEvent.click(sortBtn);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "评分" }));
+  expect(screen.queryByRole("menu", { name: "排序" })).toBeNull();
+  await waitFor(() => expect(listWorks).toHaveBeenCalledTimes(baseline + 1));
+  expect(listWorks).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTags: [99], sort: "rating" }),
+    expect.any(AbortSignal),
+  );
+});
+
+it("07 手机阅读历史详情按钮在删除左侧且为普通操作色，只读账号保留详情，返回恢复分页与滚动位置", async () => {
+  vi.stubGlobal("innerWidth", 850);
+  let role: "admin" | "reader" = "admin";
+  const page1Entries = [
+    {
+      ...card,
+      id: 901,
+      sessionId: 901,
+      workId: 2,
+      editionId: 301,
+      title: "第一页历史作品",
+      endedAt: Date.now(),
+      startedAt: Date.now() - 120_000,
+      endPage: 4,
+      pageCount: 20,
+      available: true,
+    },
+    {
+      ...card,
+      id: 902,
+      sessionId: 902,
+      workId: 404,
+      editionId: 302,
+      title: "已移除历史作品",
+      endedAt: Date.now() - 86_400_000,
+      startedAt: Date.now() - 86_460_000,
+      endPage: 2,
+      pageCount: 15,
+      available: false,
+    },
+  ];
+  const page2Entries = [
+    {
+      ...card,
+      id: 903,
+      sessionId: 903,
+      workId: 55,
+      editionId: 303,
+      title: "第二页历史作品",
+      endedAt: Date.now() - 172_800_000,
+      startedAt: Date.now() - 172_860_000,
+      endPage: 8,
+      pageCount: 30,
+      available: true,
+    },
+  ];
+  const detailRequests: string[] = [];
+  const deleteRequests: string[] = [];
+  const pageRequests: string[] = [];
+  const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/me")) return json({ ...server, role });
+    if (init?.method === "DELETE" && path.includes("/history/")) {
+      deleteRequests.push(path);
+      return new Response(null, { status: 204 });
+    }
+    if (path.includes("/history")) {
+      if (path.includes("beforeId=902"))
+        return json({ entries: page2Entries, next: null });
+      return json({
+        entries: page1Entries,
+        next: { endedAt: page1Entries[1].endedAt, id: 902 },
+      });
+    }
+    if (path.includes("/works/404"))
+      return json({ error: { code: "not_found", message: "作品不存在" } }, 404);
+    if (path.includes("/works/55")) {
+      detailRequests.push(path);
+      return json({
+        ...work,
+        workId: 55,
+        title: "第二页历史作品",
+        ratingVersion: 2,
+      });
+    }
+    if (path.includes("/works/2")) {
+      detailRequests.push(path);
+      return json({ ...work, workId: 2, ratingVersion: 2 });
+    }
+    if (path.includes("/pages")) {
+      pageRequests.push(path);
+      return json({});
+    }
+    return json({ items: [card], total: 1 });
+  });
+  vi.stubGlobal("fetch", fetcher);
+
+  const view = render(<App />);
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByLabelText("历史"));
+  await screen.findByText("第一页历史作品");
+
+  // 检查第一行按钮顺序、图标与样式类
+  const firstMoment = screen
+    .getByText("第一页历史作品")
+    .closest(".moment") as HTMLElement;
+  const detailBtn = within(firstMoment).getByRole("button", {
+    name: "查看作品详情",
+  });
+  const deleteBtn = within(firstMoment).getByRole("button", {
+    name: "删除历史",
+  });
+  expect(detailBtn.classList.contains("historyDetailBtn")).toBe(true);
+  expect(detailBtn.classList.contains("danger")).toBe(false);
+  expect(deleteBtn.classList.contains("danger")).toBe(true);
+  expect(detailBtn.querySelector("svg")?.dataset.icon).toBe("article");
+  expect(
+    Boolean(
+      detailBtn.compareDocumentPosition(deleteBtn) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+  ).toBe(true);
+
+  // 已移除作品：标题按钮禁用，但详情按钮可点击；404 时由详情页优雅回退到历史页
+  const missingMoment = screen
+    .getByText("已移除历史作品")
+    .closest(".moment") as HTMLElement;
+  expect(
+    (missingMoment.querySelector(".historyTitleBtn") as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  const missingDetailBtn = within(missingMoment).getByRole("button", {
+    name: "查看作品详情",
+  }) as HTMLButtonElement;
+  expect(missingDetailBtn.disabled).toBe(false);
+  fireEvent.click(missingDetailBtn);
+  await screen.findByText("第一页历史作品");
+
+  // 翻到第二页并记录滚动位置 -> 点详情直达完整详情（workId=55，不进阅读器、不删历史）
+  fireEvent.click(screen.getByText("下一页"));
+  await screen.findByText("第二页历史作品");
+  const main = document.querySelector(
+    ".mobile main:not([hidden])",
+  ) as HTMLElement;
+  Object.defineProperty(main, "scrollTop", {
+    value: 180,
+    writable: true,
+    configurable: true,
+  });
+  fireEvent.scroll(main);
+  fireEvent.click(screen.getByRole("button", { name: "查看作品详情" }));
+  await waitFor(() =>
+    expect(detailRequests.some((p) => p.includes("/works/55"))).toBe(true),
+  );
+  expect(pageRequests).toHaveLength(0);
+  expect(deleteRequests).toHaveLength(0);
+
+  // 返回后恢复第二页历史、原分组、滚动位置，且 admin 删除权限不变
+  fireEvent.click(screen.getByLabelText("返回书架"));
+  await screen.findByText("第二页历史作品");
+  const restoredMain = document.querySelector(
+    ".mobile main:not([hidden])",
+  ) as HTMLElement;
+  await waitFor(() => expect(restoredMain.scrollTop).toBe(180));
+  expect(screen.getByRole("button", { name: "删除历史" })).toBeTruthy();
+
+  // 只读 reader 账号：隐藏删除按钮，但仍保留详情按钮且可点击
+  view.unmount();
+  localStorage.clear();
+  role = "reader";
+  render(<App />);
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByLabelText("历史"));
+  await screen.findByText("第一页历史作品");
+  expect(screen.queryByRole("button", { name: "删除历史" })).toBeNull();
+  const readerDetailBtns = screen.getAllByRole("button", {
+    name: "查看作品详情",
+  });
+  expect(readerDetailBtns).toHaveLength(2);
+  fireEvent.click(readerDetailBtns[0]);
+  await waitFor(() =>
+    expect(detailRequests.some((p) => p.includes("/works/2"))).toBe(true),
+  );
+});
+
+it("09 手机筛选页始终显示已选条件并支持单删、取消丢弃草稿、长尾/离线占位与清空筛选保留原查询", async () => {
+  const { Wrapper, api } = fixture();
+  const list = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValue({ total: 0, items: [] });
+  let failTags = false;
+  vi.spyOn(api, "getFacets").mockImplementation(async () => {
+    if (failTags) throw new Error("网络断开");
+    return {
+      tags: [
+        { id: 11, namespace: "language", name: "chinese", count: 8 },
+        { id: 12, namespace: "female", name: "猫耳", count: 5 },
+      ],
+      ratings: [],
+    };
+  });
+  vi.spyOn(api, "listTags").mockImplementation(async (params) => {
+    if (failTags) throw new Error("网络断开");
+    if (params?.q === "深渊") {
+      return {
+        items: [{ id: 99, namespace: "other", name: "深渊", workCount: 1 }],
+      };
+    }
+    return { items: [] };
+  });
+
+  render(
+    <Wrapper>
+      <LibraryView
+        initial={{
+          collectionId: 4,
+          seriesId: 9,
+          sort: "random",
+          desc: false,
+          randomSeed: 202604,
+          label: "合集甲",
+        }}
+        clear={vi.fn()}
+        detail={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByText("共 0 本");
+  fireEvent.change(screen.getByLabelText("搜索作品"), {
+    target: { value: "初始关键词" },
+  });
+  await waitFor(() =>
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        q: "初始关键词",
+        collectionId: 4,
+        seriesId: 9,
+        sort: "random",
+        desc: false,
+        randomSeed: 202604,
+      }),
+      expect.any(AbortSignal),
+    ),
+  );
+
+  // 打开筛选：选择包含、排除、媒体类型与评分下限，实时展示已选条件区
+  fireEvent.click(screen.getByLabelText("筛选"));
+  await screen.findByText(/中文 · 8/);
+  fireEvent.change(screen.getByLabelText("媒体类型"), {
+    target: { value: "comic" },
+  });
+  fireEvent.change(screen.getByLabelText("最低分"), { target: { value: "7" } });
+  const zhRow = (await screen.findByText(/中文 · 8/)).closest(
+    ".tagRow",
+  ) as HTMLElement;
+  fireEvent.click(within(zhRow).getByText("包含"));
+
+  // 搜索长尾标签（不在前 30 聚合中）并排除
+  const tagSearch = screen.getByLabelText("搜索 Tag");
+  fireEvent.change(tagSearch, { target: { value: "深渊" } });
+  await screen.findByText(/深渊 · 1/);
+  const tailRow = screen
+    .getByText(/深渊 · 1/)
+    .closest(".tagRow") as HTMLElement;
+  fireEvent.click(within(tailRow).getByText("排除"));
+
+  // 搜索无结果关键词 -> 候选区显示“暂无匹配的 Tag”，顶部已选条件区仍始终可见
+  fireEvent.change(tagSearch, { target: { value: "不存在的标签" } });
+  await screen.findByText("暂无匹配的 Tag");
+  const activeGroup = screen.getByRole("group", { name: "已选条件" });
+  expect(within(activeGroup).getByText("类型：漫画")).toBeTruthy();
+  expect(within(activeGroup).getByText("评分 ≥ 7")).toBeTruthy();
+  expect(within(activeGroup).getByText("包含：中文")).toBeTruthy();
+  expect(within(activeGroup).getByText("排除：深渊")).toBeTruthy();
+
+  // 逐项移除“评分 ≥ 7” -> 仅该条件移除，其他保留
+  fireEvent.click(
+    within(activeGroup).getByRole("button", { name: "移除条件 评分 ≥ 7" }),
+  );
+  expect(within(activeGroup).queryByText("评分 ≥ 7")).toBeNull();
+  expect(within(activeGroup).getByText("包含：中文")).toBeTruthy();
+  expect(within(activeGroup).getByText("排除：深渊")).toBeTruthy();
+
+  // 取消 -> 丢弃草稿，不触发新查询；重开仍无已选条件
+  const callsBeforeCancel = list.mock.calls.length;
+  fireEvent.click(screen.getByText("取消"));
+  expect(list).toHaveBeenCalledTimes(callsBeforeCancel);
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  await screen.findByText(/中文 · 8/);
+  expect(screen.queryByRole("group", { name: "已选条件" })).toBeNull();
+
+  // 点遮罩与 Esc 同样丢弃草稿不改列表
+  fireEvent.change(screen.getByLabelText("最低分"), { target: { value: "9" } });
+  expect(
+    within(screen.getByRole("group", { name: "已选条件" })).getByText(
+      "评分 ≥ 9",
+    ),
+  ).toBeTruthy();
+  const dialog = screen.getByRole("dialog", { name: "筛选" });
+  fireEvent.click(dialog);
+  expect(list).toHaveBeenCalledTimes(callsBeforeCancel);
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  await screen.findByText(/中文 · 8/);
+  expect(screen.queryByRole("group", { name: "已选条件" })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("最高分"), { target: { value: "5" } });
+  fireEvent(
+    screen.getByRole("dialog", { name: "筛选" }),
+    new Event("cancel", { cancelable: true }),
+  );
+  expect(list).toHaveBeenCalledTimes(callsBeforeCancel);
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  await screen.findByText(/中文 · 8/);
+  expect(screen.queryByRole("group", { name: "已选条件" })).toBeNull();
+
+  // 重新选择包含“中文”与排除“深渊”并点击应用 -> 生效查询一致
+  const zhRow2 = screen.getByText(/中文 · 8/).closest(".tagRow") as HTMLElement;
+  fireEvent.click(within(zhRow2).getByText("包含"));
+  fireEvent.change(screen.getByLabelText("搜索 Tag"), {
+    target: { value: "深渊" },
+  });
+  await screen.findByText(/深渊 · 1/);
+  const tailRow2 = screen
+    .getByText(/深渊 · 1/)
+    .closest(".tagRow") as HTMLElement;
+  fireEvent.click(within(tailRow2).getByText("排除"));
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() =>
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        q: "初始关键词",
+        includeTags: [11],
+        excludeTags: [99],
+        collectionId: 4,
+        seriesId: 9,
+        sort: "random",
+        desc: false,
+        randomSeed: 202604,
+      }),
+      expect.any(AbortSignal),
+    ),
+  );
+
+  // 即使标签接口失败，重开筛选抽屉时已选包含/排除仍可见且可单删
+  failTags = true;
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  const reopenedGroup = screen.getByRole("group", { name: "已选条件" });
+  expect(within(reopenedGroup).getByText("包含：中文")).toBeTruthy();
+  expect(within(reopenedGroup).getByText("排除：深渊")).toBeTruthy();
+
+  // 清空筛选仅清空筛选条件，严格保留原搜索词、排序、方向、随机种子、系列和合集
+  fireEvent.click(screen.getByText("清空筛选"));
+  expect(screen.queryByRole("group", { name: "已选条件" })).toBeNull();
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() => {
+    const lastQuery = list.mock.calls.at(-1)?.[0];
+    expect(lastQuery).toMatchObject({
+      q: "初始关键词",
+      collectionId: 4,
+      seriesId: 9,
+      sort: "random",
+      desc: false,
+      randomSeed: 202604,
+    });
+    expect(lastQuery?.includeTags).toBeUndefined();
+    expect(lastQuery?.excludeTags).toBeUndefined();
+    expect(lastQuery?.kind).toBeUndefined();
+    expect(lastQuery?.ratingMin).toBeUndefined();
+  });
+});
+
+it("09 未知标签且接口加载失败时显示可辨识占位标签并允许移除", async () => {
+  const { Wrapper, api } = fixture();
+  const list = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValue({ total: 0, items: [] });
+  vi.spyOn(api, "getFacets").mockRejectedValue(new Error("离线"));
+  vi.spyOn(api, "listTags").mockRejectedValue(new Error("离线"));
+
+  render(
+    <Wrapper>
+      <LibraryView
+        initial={{ includeTags: [777], excludeTags: [888] }}
+        clear={vi.fn()}
+        detail={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByText("共 0 本");
+  fireEvent.click(screen.getByLabelText("筛选"));
+  const activeGroup = screen.getByRole("group", { name: "已选条件" });
+  expect(within(activeGroup).getByText("包含：Tag #777")).toBeTruthy();
+  expect(within(activeGroup).getByText("排除：Tag #888")).toBeTruthy();
+
+  fireEvent.click(
+    within(activeGroup).getByRole("button", {
+      name: "移除条件 包含：Tag #777",
+    }),
+  );
+  fireEvent.click(
+    within(activeGroup).getByRole("button", {
+      name: "移除条件 排除：Tag #888",
+    }),
+  );
+  expect(screen.queryByRole("group", { name: "已选条件" })).toBeNull();
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() => {
+    const lastQuery = list.mock.calls.at(-1)?.[0];
+    expect(lastQuery?.includeTags).toBeUndefined();
+    expect(lastQuery?.excludeTags).toBeUndefined();
+  });
+});
+
+it("09 取消勾选仅看可用再移除状态标签或重勾后应用不残留 status=ok、不冗余重查且不劫持返回键", async () => {
+  const workRequests: string[] = [];
+  const fetcher = vi.fn(async (path: string) => {
+    if (path.endsWith("/me")) return json({ ...server, role: "admin" });
+    if (path.includes("/library/works")) {
+      workRequests.push(path);
+      return json({ items: [card], total: 1 });
+    }
+    if (path.includes("/library/facets"))
+      return json({ tags: [], ratings: [] });
+    if (path.includes("/library/tags")) return json({ items: [] });
+    return json({ items: [], total: 0 });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  await screen.findByText(card.title);
+  const initialCalls = workRequests.length;
+
+  // 路径 A：取消勾选「仅看可用」→ 点顶部「状态：全部」移除 → 点「应用」
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByLabelText("仅看可用"));
+  const activeGroup = screen.getByRole("group", { name: "已选条件" });
+  fireEvent.click(
+    within(activeGroup).getByRole("button", { name: "移除条件 状态：全部" }),
+  );
+  expect(screen.queryByRole("group", { name: "已选条件" })).toBeNull();
+  fireEvent.click(screen.getByText("应用"));
+  // 等待抽屉关闭动画结束
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "筛选" })).toBeNull(),
+  );
+  expect(workRequests).toHaveLength(initialCalls);
+  expect(workRequests.some((url) => url.includes("status=ok"))).toBe(false);
+  // 根页未残留筛选条件，系统返回键不被 library 返回层误拦截
+  expect(window.__BenziHandleBack?.()).toBe(false);
+
+  // 路径 B：取消勾选「仅看可用」→ 重新勾选「仅看可用」→ 点「应用」
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  const onlyOk = screen.getByLabelText("仅看可用") as HTMLInputElement;
+  fireEvent.click(onlyOk);
+  expect(onlyOk.checked).toBe(false);
+  fireEvent.click(onlyOk);
+  expect(onlyOk.checked).toBe(true);
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "筛选" })).toBeNull(),
+  );
+  expect(workRequests).toHaveLength(initialCalls);
+  expect(workRequests.some((url) => url.includes("status=ok"))).toBe(false);
+  expect(window.__BenziHandleBack?.()).toBe(false);
+});
+
+it("09 随机排序下打开筛选直接应用或清空筛选均保留原 randomSeed 不重排，切离随机后不残留", async () => {
+  const { Wrapper, api } = fixture();
+  const list = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValue({ total: 1, items: [card] });
+  const facets = vi
+    .spyOn(api, "getFacets")
+    .mockResolvedValue({ tags: [], ratings: [] });
+  vi.spyOn(api, "listTags").mockResolvedValue({ items: [] });
+
+  render(
+    <Wrapper>
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+
+  // 通过排序菜单切换到“随机”
+  fireEvent.click(screen.getByRole("button", { name: "排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "随机" }));
+  await waitFor(() => expect(list.mock.calls.at(-1)?.[0]?.sort).toBe("random"));
+  const originalSeed = list.mock.calls.at(-1)?.[0]?.randomSeed;
+  expect(typeof originalSeed).toBe("number");
+  const callsAfterRandom = list.mock.calls.length;
+
+  // 打开筛选直接点「应用」：不触发冗余重载，randomSeed 保持一致
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "筛选" })).toBeNull(),
+  );
+  expect(list).toHaveBeenCalledTimes(callsAfterRandom);
+
+  // 添加条件并应用，再「清空筛选 → 应用」：保留同一 randomSeed 不重排
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.change(screen.getByLabelText("最低分"), { target: { value: "8" } });
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() =>
+    expect(list.mock.calls.at(-1)?.[0]).toMatchObject({
+      sort: "random",
+      ratingMin: 8,
+      randomSeed: originalSeed,
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByText("清空筛选"));
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() => {
+    const query = list.mock.calls.at(-1)?.[0];
+    expect(query).toMatchObject({ sort: "random", randomSeed: originalSeed });
+    expect(query?.ratingMin).toBeUndefined();
+  });
+
+  // 切离随机排序后再打开筛选：facets 不残留 randomSeed
+  fireEvent.click(screen.getByRole("button", { name: "排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "入库时间" }));
+  await waitFor(() => expect(list.mock.calls.at(-1)?.[0]?.sort).toBe("added"));
+  expect(list.mock.calls.at(-1)?.[0]?.randomSeed).toBeUndefined();
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  await waitFor(() =>
+    expect(facets.mock.calls.at(-1)?.[0]?.randomSeed).toBeUndefined(),
+  );
+});
+
+function swipeTouch(
+  target: Element,
+  points: { x: number; y: number; touches?: number }[],
+  { cancel = false, identifier = 1 } = {},
+) {
+  const mk = (x: number, y: number, count = 1) =>
+    Array.from({ length: count }, (_, idx) => ({
+      identifier: identifier + idx,
+      clientX: x + idx * 20,
+      clientY: y,
+      pageX: x + idx * 20,
+      pageY: y,
+      target,
+    }));
+  const first = points[0];
+  fireEvent.touchStart(target, {
+    touches: mk(first.x, first.y, first.touches ?? 1),
+    changedTouches: mk(first.x, first.y, 1),
+  });
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i];
+    fireEvent.touchMove(target, {
+      touches: mk(p.x, p.y, p.touches ?? 1),
+      changedTouches: mk(p.x, p.y, 1),
+    });
+  }
+  const last = points.at(-1)!;
+  if (cancel) {
+    fireEvent.touchCancel(target, {
+      touches: [],
+      changedTouches: mk(last.x, last.y, 1),
+    });
+  } else {
+    fireEvent.touchEnd(target, {
+      touches: [],
+      changedTouches: mk(last.x, last.y, 1),
+    });
+  }
+}
+
+it("10 手机收藏支持合集→系列→单页书签横滑、首尾不循环、点击混用、防误点卡片、各段独立现场与返回不逐段回退", async () => {
+  const collections = Array.from({ length: 12 }, (_, i) => ({
+    id: i + 1,
+    name: `合集${12 - i}`,
+    previewCovers: [],
+  }));
+  const seriesItems = Array.from({ length: 12 }, (_, i) => ({
+    seriesId: i + 101,
+    name: `系列${12 - i}`,
+    workCount: 2,
+    coverEditionId: 3,
+  }));
+  const makeFavGroups = (offset: number) => ({
+    groupedByWork: true,
+    workCount: 40,
+    favoriteCount: 40,
+    groups: Array.from({ length: 20 }, (_, i) => {
+      const workId = offset + i + 1;
+      return {
+        workId,
+        count: 1,
+        items: [
+          {
+            ...card,
+            id: workId * 10,
+            workId,
+            title: `书签作品${workId}`,
+            pageIndex: 0,
+            pageName: "01.jpg",
+            createdAt: 1,
+          },
+        ],
+      };
+    }),
+  });
+  const fetcher = vi.fn(async (path: string) => {
+    if (path.endsWith("/me")) return json(principal);
+    if (path.includes("/collections")) return json({ items: collections });
+    if (path.includes("/library/series")) return json({ items: seriesItems });
+    if (path.includes("/favorites")) {
+      const params = new URL(path, location.origin).searchParams;
+      return json(makeFavGroups(Number(params.get("offset") ?? 0)));
+    }
+    return json({ items: [card], total: 1 });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  vi.stubGlobal("innerWidth", 390);
+
+  render(<App />);
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByLabelText("收藏"));
+  const colCard = await screen.findByText("合集12");
+  expect(colCard.closest(".card")?.getAttribute("data-scroll-anchor")).toBe(
+    "1",
+  );
+
+  // 1) 在合集段设置名称升序、滚动并尝试右滑（首段越界不循环）
+  fireEvent.click(screen.getByRole("button", { name: "名称排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "名称升序" }));
+  expect(document.querySelector(".series .card")?.textContent).toContain(
+    "合集1",
+  );
+  const main = screen.getByRole("main");
+  fireEvent.scroll(main, { target: { scrollTop: 320 } });
+  const firstColBtn = document.querySelector(".series .card")!;
+  swipeTouch(firstColBtn, [
+    { x: 120, y: 260 },
+    { x: 220, y: 264 },
+  ]);
+  // 仍在合集段，且紧随其后的合成 click 不误打开该合集
+  expect(screen.getByText("合集").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(firstColBtn);
+  expect(screen.getByText("合集").getAttribute("aria-pressed")).toBe("true");
+
+  // 2) 在合集卡片上左滑 → 切到「系列」，且合成 click 不误点卡片
+  swipeTouch(firstColBtn, [
+    { x: 260, y: 260 },
+    { x: 140, y: 265 },
+  ]);
+  fireEvent.click(firstColBtn);
+  await screen.findByText("系列12");
+  expect(screen.getByText("系列").getAttribute("aria-pressed")).toBe("true");
+  // 系列段排序独立，默认为默认顺序（不被合集的名称升序污染）
+  expect(
+    screen.getByRole("button", { name: "名称排序" }).textContent,
+  ).toContain("默认顺序");
+  expect(
+    screen
+      .getByText("系列12")
+      .closest(".card")
+      ?.getAttribute("data-scroll-anchor"),
+  ).toBe("101");
+
+  // 在系列段设置为名称降序并滚动到 480px
+  fireEvent.click(screen.getByRole("button", { name: "名称排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "名称降序" }));
+  fireEvent.scroll(main, { target: { scrollTop: 480 } });
+
+  // 3) 在系列卡片上左滑 → 切到「书签」
+  const seriesBtn = document.querySelector(".series .card")!;
+  swipeTouch(seriesBtn, [
+    { x: 280, y: 240 },
+    { x: 160, y: 245 },
+  ]);
+  fireEvent.click(seriesBtn);
+  await screen.findByText("书签作品1");
+  expect(screen.getByText("书签").getAttribute("aria-pressed")).toBe("true");
+
+  // 翻到第 2 页并滚动到 610px，末段左滑越界不循环
+  fireEvent.click(screen.getByText("下一页"));
+  await screen.findByText("书签作品21");
+  fireEvent.scroll(main, { target: { scrollTop: 610 } });
+  const favCard = document.querySelector(".favGroup .card")!;
+  swipeTouch(favCard, [
+    { x: 280, y: 280 },
+    { x: 150, y: 285 },
+  ]);
+  expect(screen.getByText("书签").getAttribute("aria-pressed")).toBe("true");
+
+  // 4) 右滑回「系列」：恢复名称降序与 480px 滚动位置
+  swipeTouch(favCard, [
+    { x: 120, y: 280 },
+    { x: 240, y: 284 },
+  ]);
+  await screen.findByText("系列12");
+  expect(screen.getByText("系列").getAttribute("aria-pressed")).toBe("true");
+  expect(
+    screen.getByRole("button", { name: "名称排序" }).textContent,
+  ).toContain("名称降序");
+  expect(main.scrollTop).toBe(480);
+
+  // 5) 点击与横滑混用：点击「合集」恢复名称升序与 320px 滚动位置
+  fireEvent.click(screen.getByText("合集"));
+  await screen.findByText("合集1");
+  expect(
+    screen.getByRole("button", { name: "名称排序" }).textContent,
+  ).toContain("名称升序");
+  expect(main.scrollTop).toBe(320);
+
+  // 6) 点击「书签」恢复第 2 页（offset=20）与 610px 滚动位置
+  fireEvent.click(screen.getByText("书签"));
+  await screen.findByText("书签作品21");
+  expect(main.scrollTop).toBe(610);
+
+  // 7) 快速反向连滑：书签 → 系列 → 书签
+  swipeTouch(main.querySelector(".favoritesSwipeArea")!, [
+    { x: 120, y: 260 },
+    { x: 240, y: 262 },
+  ]);
+  expect(screen.getByText("系列").getAttribute("aria-pressed")).toBe("true");
+  swipeTouch(main.querySelector(".favoritesSwipeArea")!, [
+    { x: 260, y: 260 },
+    { x: 130, y: 262 },
+  ]);
+  expect(screen.getByText("书签").getAttribute("aria-pressed")).toBe("true");
+  await screen.findByText("书签作品21");
+  expect(main.scrollTop).toBe(610);
+
+  // 8) 多次换段后按一次系统返回直接退出收藏回到书架，不在分段间逐个回退
+  act(() => {
+    expect(window.__BenziHandleBack?.()).toBe(true);
+  });
+  await screen.findByText(card.title);
+  expect(screen.getByLabelText("书架").getAttribute("aria-current")).toBe(
+    "page",
+  );
+});
+
+it("10 收藏空列表可横滑、折叠转屏恢复锚点、登出/切号清理现场且仅挂载当前单段 DOM", async () => {
+  const account = principal;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(account);
+      if (path.includes("/collections")) return json({ items: [] });
+      if (path.includes("/library/series")) return json({ items: [] });
+      if (path.includes("/favorites"))
+        return json({
+          groupedByWork: true,
+          workCount: 0,
+          favoriteCount: 0,
+          groups: [],
+        });
+      if (path.endsWith("/logout")) return new Response(null, { status: 204 });
+      return json({ items: [], total: 0 });
+    }),
+  );
+  vi.stubGlobal("innerWidth", 390);
+  render(<App />);
+  await screen.findByText("共 0 本");
+  fireEvent.click(screen.getByLabelText("收藏"));
+  await screen.findByText("暂无智能合集");
+
+  // 仅挂载当前段 DOM（不同时挂载书签与系列）
+  expect(document.querySelector(".favGroup")).toBeNull();
+  expect(screen.queryByText("暂无单页收藏")).toBeNull();
+
+  // 空列表区域横滑：合集 → 系列 → 单页书签
+  const emptyArea = document.querySelector(".favoritesSwipeArea")!;
+  swipeTouch(emptyArea, [
+    { x: 280, y: 300 },
+    { x: 150, y: 302 },
+  ]);
+  await screen.findByText("暂无系列");
+  expect(screen.queryByText("暂无智能合集")).toBeNull();
+
+  swipeTouch(emptyArea, [
+    { x: 280, y: 300 },
+    { x: 150, y: 304 },
+  ]);
+  await screen.findByText("暂无单页收藏");
+  expect(screen.queryByText("暂无系列")).toBeNull();
+
+  // 折叠展开转屏后仍保留当前段与锚点恢复
+  const main = screen.getByRole("main");
+  fireEvent.scroll(main, { target: { scrollTop: 240 } });
+  vi.stubGlobal("innerWidth", 840);
+  fireEvent(window, new Event("resize"));
+  expect(main.scrollTop).toBe(240);
+
+  // 退出登录后清理已存现场
+  fireEvent.click(screen.getByLabelText("我的"));
+  fireEvent.click(screen.getByText("退出登录"));
+  await screen.findByText("登录");
+  expect(localStorage.getItem(key)).toBeNull();
+
+  // 切换账号后不串用旧现场
+  const nav = new Navigation();
+  nav.start(key);
+  nav.push({
+    tab: 1,
+    segment: 1,
+    segmentStates: {
+      0: { sort: "title", desc: true, query: "token=secret", top: 300 },
+      1: { sort: "added", query: "C:\\private\\path", top: 400 },
+      2: { offset: 20, top: 500 },
+    },
+  });
+  const stored = localStorage.getItem(key)!;
+  expect(stored).not.toContain("secret");
+  expect(stored).not.toContain("private");
+  expect(JSON.parse(stored).at(-1).segmentStates[2]).toEqual({
+    offset: 20,
+    top: 500,
+  });
+  nav.start(scope({ ...principal, userId: 99 }));
+  expect(nav.stack()).toEqual([{ tab: 0 }]);
+});
+
+it("10 书架保活回归：80 本作品滚动约 1450px 后切换收藏并横滑再返回，首帧保持原位且零额外首屏请求", async () => {
+  const more: (() => void)[] = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+        more.push(() => cb([{ isIntersecting: true }]));
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const allWorks = Array.from({ length: 80 }, (_, i) => ({
+    ...card,
+    workId: i + 1,
+    title: `书架作品${i + 1}`,
+  }));
+  const workOffsets: number[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(principal);
+      if (path.includes("/library/works")) {
+        const params = new URL(path, location.origin).searchParams;
+        const offset = Number(params.get("offset") ?? 0);
+        const limit = Number(params.get("limit") ?? 40);
+        workOffsets.push(offset);
+        return json({
+          total: allWorks.length,
+          items: allWorks.slice(offset, offset + limit),
+        });
+      }
+      if (path.includes("/collections"))
+        return json({ items: [{ id: 1, name: "合集A", previewCovers: [] }] });
+      if (path.includes("/library/series"))
+        return json({
+          items: [{ seriesId: 2, name: "系列B", workCount: 1 }],
+        });
+      if (path.includes("/favorites"))
+        return json({
+          groupedByWork: true,
+          workCount: 0,
+          favoriteCount: 0,
+          groups: [],
+        });
+      return json({ items: [], total: 0 });
+    }),
+  );
+  vi.stubGlobal("innerWidth", 390);
+
+  render(<App />);
+  await screen.findByText("书架作品1");
+  // 加载第二批使书架凑齐 80 本
+  while (workOffsets.length < 2 && more.length > 0) {
+    act(() => more.at(-1)!());
+    await screen.findByText("书架作品80");
+  }
+  const callsBeforeLeave = workOffsets.length;
+  const shelfMain = screen.getByText("书架作品80").closest("main")!;
+  fireEvent.scroll(shelfMain, { target: { scrollTop: 1450 } });
+  expect(shelfMain.scrollTop).toBe(1450);
+
+  // 切到收藏并在三段之间横滑
+  fireEvent.click(screen.getByLabelText("收藏"));
+  await screen.findByText("合集A");
+  expect(shelfMain.hidden).toBe(true);
+  const area = document.querySelector(".favoritesSwipeArea")!;
+  swipeTouch(area, [
+    { x: 280, y: 260 },
+    { x: 140, y: 262 },
+  ]);
+  await screen.findByText("系列B");
+  swipeTouch(area, [
+    { x: 280, y: 260 },
+    { x: 140, y: 262 },
+  ]);
+  await screen.findByText("暂无单页收藏");
+
+  // 系统返回回到书架：首帧保持 1450px 原位，且零额外 listWorks 请求
+  act(() => {
+    expect(window.__BenziHandleBack?.()).toBe(true);
+  });
+  expect(shelfMain.hidden).toBe(false);
+  expect(shelfMain.scrollTop).toBe(1450);
+  expect(workOffsets).toHaveLength(callsBeforeLeave);
+});
+
+it("api 正确追踪并在登出或 401 时复位 libraryRefresh 能力", async () => {
+  const onUnauthorized = vi.fn();
+  const api = createApi(onUnauthorized);
+  const onChange = vi.fn();
+  const unsubscribe = api.onCapabilitiesChanged(onChange);
+  expect(api.supportsLibraryRefresh()).toBe(false);
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      if (input.endsWith("/health"))
+        return json({
+          ok: true,
+          serverId: "s1",
+          serverName: "桌面端",
+          appVersion: "0.4.3",
+          apiVersion: 1,
+          capabilities: ["comic", "integerRatings", "libraryRefresh"],
+        });
+      if (input.endsWith("/auth/logout"))
+        return new Response(null, { status: 204 });
+      if (input.endsWith("/auth/login"))
+        return json({
+          token: "t",
+          sessionId: "1",
+          role: "admin",
+          userId: 1,
+          expiresAt: 1,
+          deviceName: "手机",
+          serverId: "s1",
+          serverName: "桌面端",
+          capabilities: ["comic", "integerRatings", "libraryRefresh"],
+        });
+      if (input.endsWith("/auth/me"))
+        return rawJson(
+          { error: { code: "unauthorized", message: "过期" } },
+          401,
+        );
+      return json({});
+    }),
+  );
+
+  await api.health();
+  expect(api.supportsLibraryRefresh()).toBe(true);
+  await api.logout();
+  expect(api.supportsLibraryRefresh()).toBe(false);
+  await api.login("123456", "手机");
+  expect(api.supportsLibraryRefresh()).toBe(true);
+  await expect(api.me()).rejects.toBeInstanceOf(ApiError);
+  expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  expect(api.supportsLibraryRefresh()).toBe(false);
+  expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(4);
+  unsubscribe();
+});
+
+it("管理员在支持 libraryRefresh 时触发扫描、防连点、退避轮询并在完成后刷新列表且保留锚点", async () => {
+  vi.useFakeTimers();
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+
+  const initialCards = Array.from({ length: 3 }, (_, i) => ({
+    ...card,
+    workId: i + 1,
+    editionId: i + 10,
+    title: `旧作品${i + 1}`,
+  }));
+  const updatedCards = [
+    { ...card, workId: 99, editionId: 199, title: "新下载作品" },
+    ...initialCards,
+  ];
+  let refreshed = false;
+  const listWorks = vi.spyOn(api, "listWorks").mockImplementation(async () => ({
+    items: refreshed ? updatedCards : initialCards,
+    total: refreshed ? updatedCards.length : initialCards.length,
+  }));
+  const triggerRefresh = vi
+    .spyOn(api, "triggerLibraryRefresh")
+    .mockResolvedValue({
+      state: "queued",
+      jobIds: [77],
+      deduped: false,
+      rootsTotal: 1,
+      rootsOnline: 1,
+      rootsOffline: 0,
+      completedJobs: 0,
+      totalJobs: 1,
+      failedJobs: 0,
+    });
+  let polls = 0;
+  const getRefreshStatus = vi
+    .spyOn(api, "getLibraryRefreshStatus")
+    .mockImplementation(async (jobIds) => {
+      expect(jobIds).toEqual([77]);
+      polls++;
+      if (polls === 1) {
+        return {
+          state: "running",
+          jobIds: [77],
+          deduped: false,
+          rootsTotal: 1,
+          rootsOnline: 1,
+          rootsOffline: 0,
+          completedJobs: 0,
+          totalJobs: 1,
+          failedJobs: 0,
+        };
+      }
+      refreshed = true;
+      return {
+        state: "done",
+        addedWorks: 6,
+        jobIds: [77],
+        deduped: false,
+        rootsTotal: 1,
+        rootsOnline: 1,
+        rootsOffline: 0,
+        completedJobs: 1,
+        totalJobs: 1,
+        failedJobs: 0,
+      };
+    });
+
+  render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <main>
+        <LibraryView
+          initial={{ sort: "title", desc: false }}
+          clear={vi.fn()}
+          detail={vi.fn()}
+        />
+      </main>
+    </Wrapper>,
+  );
+
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(screen.getByText("旧作品1")).toBeTruthy();
+
+  // 模拟用户滚动到中部并锚定旧作品2，验证刷新不跳顶且保持可见锚点
+  const main = document.querySelector("main")!;
+  main.scrollTop = 320;
+  vi.spyOn(main, "getBoundingClientRect").mockReturnValue({
+    top: 0,
+    bottom: 600,
+    left: 0,
+    right: 390,
+    width: 390,
+    height: 600,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  const card2 = document.querySelector<HTMLElement>('[data-work-id="2"]')!;
+  vi.spyOn(card2, "getBoundingClientRect").mockImplementation(() => {
+    const top = document.querySelector('[data-work-id="99"]') ? 300 : 120;
+    return {
+      top,
+      bottom: top + 200,
+      left: 0,
+      right: 180,
+      width: 180,
+      height: 200,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    };
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const refreshItem = screen.getByRole("menuitem", {
+    name: "刷新",
+  });
+  expect(refreshItem.getAttribute("title")).toContain("扫描");
+  fireEvent.click(refreshItem);
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  // 入队后只显示“扫描中…”，绝不伪报成功，且菜单项禁用防连点
+  expect(triggerRefresh).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("status").textContent).toContain("扫描中…");
+  expect(screen.queryByText("刷新成功")).toBeNull();
+  expect(screen.queryByText(/新增 .* 部作品/)).toBeNull();
+  expect(
+    document.querySelector(
+      '.refreshIndicator[data-busy="true"] svg[data-icon="refresh"]',
+    ),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const scanningMenuItem = screen.getByRole("menuitem", { name: "扫描中…" });
+  expect((scanningMenuItem as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(scanningMenuItem);
+  expect(triggerRefresh).toHaveBeenCalledTimes(1);
+
+  // 400ms 第一次轮询：running
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(getRefreshStatus).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("status").textContent).toContain("扫描中…");
+
+  // 800ms 第二次轮询：done -> 重取当前排序列表，新卡插入使旧作品2下移 180px
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(800);
+  });
+  expect(getRefreshStatus).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("新下载作品")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("新增 6 部作品");
+  expect(
+    screen.getByRole("status").querySelector('svg[data-icon="checkSharp"]'),
+  ).toBeTruthy();
+  expect(document.querySelector(".refreshToast, .refreshBanner")).toBeNull();
+  act(() => vi.advanceTimersByTime(499));
+  expect(screen.getByText("新增 6 部作品")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByText("新增 6 部作品")).toBeNull();
+  // 验证保留了原始排序参数且未跳回页首，而是按旧作品2锚点修正滚动位置
+  expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({
+    sort: "title",
+    desc: false,
+    offset: 0,
+  });
+  expect(main.scrollTop).toBe(500);
+});
+
+it("错配任务不报告新增，重查去重，列表回刷失败保留重试", async () => {
+  vi.useFakeTimers();
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  const list = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValue({ items: [card], total: 1 });
+  const done = {
+    state: "done" as const,
+    jobIds: [7],
+    deduped: false,
+    rootsTotal: 1,
+    rootsOnline: 1,
+    rootsOffline: 0,
+    completedJobs: 1,
+    totalJobs: 1,
+    failedJobs: 0,
+    addedWorks: 5,
+  };
+  const start = vi
+    .spyOn(api, "triggerLibraryRefresh")
+    .mockResolvedValue({ ...done, state: "queued", jobIds: [7, 7] });
+  const poll = vi
+    .spyOn(api, "getLibraryRefreshStatus")
+    .mockResolvedValueOnce({ ...done, jobIds: [8] })
+    .mockResolvedValueOnce(done);
+  render(
+    <Wrapper identity={{ role: "admin" }}>
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(poll.mock.calls[0][0]).toEqual([7]);
+  expect(screen.getByRole("alert").textContent).toContain("扫描任务不匹配");
+  expect(list).toHaveBeenCalledTimes(1);
+  list.mockRejectedValueOnce(new Error("合成回刷错误"));
+  fireEvent.click(screen.getByText("重新查看"));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("扫描已完成，但刷新列表失败，请重试")).toBeTruthy();
+  expect(screen.queryByText("新增 5 部作品")).toBeNull();
+  expect(screen.getByText(/合成回刷错误.*重试/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "重试列表" }));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(poll).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("新增 5 部作品")).toBeTruthy();
+});
+
+it("普通阅读账号与旧服务仅刷新已入库列表，且空列表与短列表均可操作", async () => {
+  const { Wrapper, api } = fixture();
+  let items: (typeof card)[] = [];
+  const listWorks = vi.spyOn(api, "listWorks").mockImplementation(async () => ({
+    items,
+    total: items.length,
+  }));
+  const triggerRefresh = vi.spyOn(api, "triggerLibraryRefresh");
+  const getRefreshStatus = vi.spyOn(api, "getLibraryRefreshStatus");
+
+  // 1) 普通阅读账号 + 空列表，即使服务端支持能力也只能刷新已入库列表
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  const { unmount } = render(
+    <Context.Provider
+      value={{
+        clean: true,
+        identity: { role: "reader", userId: 1 },
+        api,
+        settings: defaults,
+        update: () => {},
+        open: () => {},
+      }}
+    >
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Context.Provider>,
+  );
+  await screen.findByText("已加载全部");
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  expect(screen.queryByRole("menuitem", { name: "刷新" })).toBeNull();
+  items = [card];
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新列表" }));
+  await screen.findByText(card.title);
+  expect(screen.getByRole("status").textContent).toContain("刷新成功");
+  expect(triggerRefresh).not.toHaveBeenCalled();
+  expect(getRefreshStatus).not.toHaveBeenCalled();
+  unmount();
+
+  // 2) 管理员遇到旧服务返回 501：准确降级刷新列表，不伪报扫描成功
+  triggerRefresh.mockRejectedValueOnce(
+    new ApiError(501, "not_implemented", "旧服务不支持", 0),
+  );
+  render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  const callsBefore = listWorks.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("刷新成功"),
+  );
+  expect(listWorks.mock.calls.length).toBeGreaterThan(callsBefore);
+  expect(screen.queryByText(/扫描完成/)).toBeNull();
+});
+
+it("扫描部分失败、无在线根、网络中断与超时重查都不重复入队且反馈准确", async () => {
+  vi.useFakeTimers();
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  vi.spyOn(api, "listWorks").mockResolvedValue({ items: [card], total: 1 });
+
+  // 1) 部分失败 -> 刷新可用作品并明确提示
+  const triggerRefresh = vi
+    .spyOn(api, "triggerLibraryRefresh")
+    .mockResolvedValueOnce({
+      state: "queued",
+      jobIds: [11, 12],
+      deduped: false,
+      rootsTotal: 2,
+      rootsOnline: 2,
+      rootsOffline: 0,
+      completedJobs: 0,
+      totalJobs: 2,
+      failedJobs: 0,
+    });
+  const getRefreshStatus = vi
+    .spyOn(api, "getLibraryRefreshStatus")
+    .mockResolvedValueOnce({
+      state: "partial_failure",
+      jobIds: [11, 12],
+      deduped: false,
+      rootsTotal: 2,
+      rootsOnline: 2,
+      rootsOffline: 0,
+      completedJobs: 2,
+      totalJobs: 2,
+      failedJobs: 1,
+    });
+
+  render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(screen.getByRole("status").textContent).toContain(
+    "部分目录扫描失败，已刷新可用作品",
+  );
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2600);
+  });
+  expect(screen.getByText("部分目录扫描失败，已刷新可用作品")).toBeTruthy();
+
+  // 2) 无在线根 409
+  triggerRefresh.mockRejectedValueOnce(
+    new ApiError(409, "no_online_roots", "当前没有在线的资料库目录", 0),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(screen.getByRole("alert").textContent).toContain(
+    "当前没有在线的资料库目录",
+  );
+
+  // 3) 轮询中网络中断 -> 点“重新查看”只查状态不重复 POST
+  triggerRefresh.mockResolvedValueOnce({
+    state: "queued",
+    jobIds: [21],
+    deduped: false,
+    rootsTotal: 1,
+    rootsOnline: 1,
+    rootsOffline: 0,
+    completedJobs: 0,
+    totalJobs: 1,
+    failedJobs: 0,
+  });
+  getRefreshStatus
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce({
+      state: "done",
+      jobIds: [21],
+      deduped: false,
+      rootsTotal: 1,
+      rootsOnline: 1,
+      rootsOffline: 0,
+      completedJobs: 1,
+      totalJobs: 1,
+      failedJobs: 0,
+    });
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(screen.getByRole("alert").textContent).toContain("网络连接中断");
+  const postsBeforeRecheck = triggerRefresh.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "重新查看" }));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(triggerRefresh).toHaveBeenCalledTimes(postsBeforeRecheck);
+  expect(screen.getByRole("status").textContent).toContain("刷新成功");
+
+  // 4) 超时后提供“仍在扫描，点此重新查看”，点此不重复入队
+  triggerRefresh.mockResolvedValueOnce({
+    state: "queued",
+    jobIds: [31],
+    deduped: false,
+    rootsTotal: 1,
+    rootsOnline: 1,
+    rootsOffline: 0,
+    completedJobs: 0,
+    totalJobs: 1,
+    failedJobs: 0,
+  });
+  getRefreshStatus.mockResolvedValue({
+    state: "running",
+    jobIds: [31],
+    deduped: false,
+    rootsTotal: 1,
+    rootsOnline: 1,
+    rootsOffline: 0,
+    completedJobs: 0,
+    totalJobs: 1,
+    failedJobs: 0,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  // 推进超过 24 次退避轮询触发超时提示
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50_000);
+  });
+  const recheckBtn = screen.getByRole("button", {
+    name: "仍在扫描，点此重新查看",
+  });
+  const postsBeforeTimeoutRecheck = triggerRefresh.mock.calls.length;
+  getRefreshStatus.mockResolvedValueOnce({
+    state: "done",
+    jobIds: [31],
+    deduped: false,
+    rootsTotal: 1,
+    rootsOnline: 1,
+    rootsOffline: 0,
+    completedJobs: 1,
+    totalJobs: 1,
+    failedJobs: 0,
+  });
+  fireEvent.click(recheckBtn);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(triggerRefresh).toHaveBeenCalledTimes(postsBeforeTimeoutRecheck);
+  expect(screen.getByRole("status").textContent).toContain("刷新成功");
+});
+
+it("翻页中刷新取消旧分页、新增被筛选过滤时仍准确完成，且离开或切服丢弃晚到响应", async () => {
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+
+  const page1 = Array.from({ length: 40 }, (_, i) => ({
+    ...card,
+    workId: i + 1,
+    editionId: i + 1,
+    title: `分页作品${i + 1}`,
+  }));
+  const page2 = Array.from({ length: 10 }, (_, i) => ({
+    ...card,
+    workId: 41 + i,
+    editionId: 41 + i,
+    title: `分页作品${41 + i}`,
+  }));
+
+  let page2Aborted = false;
+  let triggerSecondPage!: () => void;
+  let interceptSecondPage = true;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(
+        private cb: (entries: { isIntersecting: boolean }[]) => void,
+      ) {
+        triggerSecondPage = () => this.cb([{ isIntersecting: true }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const listWorks = vi
+    .spyOn(api, "listWorks")
+    .mockImplementation(async (params, signal) => {
+      if (params?.offset === 40 && interceptSecondPage) {
+        interceptSecondPage = false;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            page2Aborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      if (params?.offset === 40) return { items: page2, total: 50 };
+      return { items: page1, total: 50 };
+    });
+
+  let resolveRefresh!: (
+    v: Awaited<ReturnType<typeof api.triggerLibraryRefresh>>,
+  ) => void;
+  vi.spyOn(api, "triggerLibraryRefresh").mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveRefresh = resolve;
+      }),
+  );
+
+  // 1) 翻页中刷新 + 过滤掉新增作品（列表结果总数保持 50 仍准确提示完成）
+  const { rerender } = render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <LibraryView
+        initial={{ ratingMin: 8 }}
+        clear={vi.fn()}
+        detail={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByText("分页作品1");
+  act(() => triggerSecondPage());
+  await waitFor(() =>
+    expect(listWorks.mock.calls.some(([p]) => p?.offset === 40)).toBe(true),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  await act(async () => {
+    resolveRefresh({
+      state: "done",
+      jobIds: [41],
+      deduped: false,
+      rootsTotal: 1,
+      rootsOnline: 1,
+      rootsOffline: 0,
+      completedJobs: 1,
+      totalJobs: 1,
+      failedJobs: 0,
+    });
+  });
+
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("刷新成功"),
+  );
+  expect(page2Aborted).toBe(true);
+  await screen.findByText("分页作品50");
+  // 验证新查询仍保留 ratingMin: 8
+  expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({ ratingMin: 8 });
+
+  // 2) 离开书架（hidden=true）或切换服务器时取消在途刷新并丢弃晚到响应
+  let lateSignalAborted = false;
+  let resolveLate!: (
+    v: Awaited<ReturnType<typeof api.triggerLibraryRefresh>>,
+  ) => void;
+  vi.spyOn(api, "triggerLibraryRefresh").mockImplementationOnce((signal) => {
+    signal?.addEventListener("abort", () => {
+      lateSignalAborted = true;
+    });
+    return new Promise((resolve) => {
+      resolveLate = resolve;
+    });
+  });
+  const callsBeforeLeave = listWorks.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  expect(screen.getByRole("status").textContent).toContain("扫描中…");
+
+  // 离开书架
+  rerender(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <LibraryView
+        initial={{ ratingMin: 8 }}
+        hidden
+        clear={vi.fn()}
+        detail={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  expect(lateSignalAborted).toBe(true);
+
+  // 晚到响应抵达后被彻底丢弃，不会触发多余 listWorks 也不渲染过期状态
+  await act(async () => {
+    resolveLate({
+      state: "done",
+      jobIds: [42],
+      deduped: false,
+      rootsTotal: 1,
+      rootsOnline: 1,
+      rootsOffline: 0,
+      completedJobs: 1,
+      totalJobs: 1,
+      failedJobs: 0,
+    });
+    await Promise.resolve();
+  });
+  expect(listWorks).toHaveBeenCalledTimes(callsBeforeLeave);
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("切换服务器或登出时取消刷新监听并丢弃晚到响应", async () => {
+  const nav = new Navigation();
+  nav.start(scope({ serverId: "server-a", role: "admin", userId: 1 }));
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  const listWorks = vi
+    .spyOn(api, "listWorks")
+    .mockResolvedValue({ items: [card], total: 1 });
+
+  let signalAborted = false;
+  let resolveLate!: (
+    v: Awaited<ReturnType<typeof api.triggerLibraryRefresh>>,
+  ) => void;
+  vi.spyOn(api, "triggerLibraryRefresh").mockImplementationOnce((signal) => {
+    signal?.addEventListener("abort", () => {
+      signalAborted = true;
+    });
+    return new Promise((resolve) => {
+      resolveLate = resolve;
+    });
+  });
+
+  const { rerender } = render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <Route.Provider value={{ nav, page: nav.stack()[0] }}>
+        <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+      </Route.Provider>
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  const callsBeforeSwitch = listWorks.mock.calls.length;
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  expect(screen.getByRole("status").textContent).toContain("扫描中…");
+
+  // 切换到另一台服务器（session 变更）
+  nav.start(scope({ serverId: "server-b", role: "admin", userId: 1 }));
+  rerender(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <Route.Provider value={{ nav, page: nav.stack()[0] }}>
+        <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+      </Route.Provider>
+    </Wrapper>,
+  );
+  expect(signalAborted).toBe(true);
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // 旧服务器的晚到响应被丢弃，不会触发新服务器额外列表刷新或弹出过期提示
+  await act(async () => {
+    resolveLate({
+      state: "done",
+      jobIds: [91],
+      deduped: false,
+      rootsTotal: 1,
+      rootsOnline: 1,
+      rootsOffline: 0,
+      completedJobs: 1,
+      totalJobs: 1,
+      failedJobs: 0,
+    });
+    await Promise.resolve();
+  });
+  expect(listWorks).toHaveBeenCalledTimes(callsBeforeSwitch);
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("保活书架扫描中或列表刷新中切后台再返回不会死锁，且普通账号和旧服务刷新均失效其他保活书架", async () => {
+  // 1) 管理员扫描中 hidden: false -> true -> false 返回后横幅清空、按钮可用并可完成新一轮扫描
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  const updatedCard = { ...card, workId: 88, editionId: 88, title: "二轮新作" };
+  let secondRoundDone = false;
+  vi.spyOn(api, "listWorks").mockImplementation(async () => ({
+    items: secondRoundDone ? [updatedCard, card] : [card],
+    total: secondRoundDone ? 2 : 1,
+  }));
+  let firstAbort = false;
+  const triggerRefresh = vi
+    .spyOn(api, "triggerLibraryRefresh")
+    .mockImplementationOnce(
+      (signal) =>
+        new Promise(() => {
+          signal?.addEventListener("abort", () => {
+            firstAbort = true;
+          });
+        }),
+    )
+    .mockImplementationOnce(async () => {
+      secondRoundDone = true;
+      return {
+        state: "done",
+        jobIds: [95],
+        deduped: false,
+        rootsTotal: 1,
+        rootsOnline: 1,
+        rootsOffline: 0,
+        completedJobs: 1,
+        totalJobs: 1,
+        failedJobs: 0,
+      };
+    });
+
+  const renderAdminShelf = (hidden: boolean) => (
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <LibraryView
+        initial={{}}
+        hidden={hidden}
+        clear={vi.fn()}
+        detail={vi.fn()}
+      />
+    </Wrapper>
+  );
+  const { rerender, unmount } = render(renderAdminShelf(false));
+  await screen.findByText(card.title);
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  expect(screen.getByRole("status").textContent).toContain("扫描中…");
+
+  // 切出到后台（hidden=true）再返回同一书架（hidden=false）
+  rerender(renderAdminShelf(true));
+  expect(firstAbort).toBe(true);
+  expect(screen.queryByRole("status")).toBeNull();
+  rerender(renderAdminShelf(false));
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // 返回后刷新菜单项恢复可点，能够正常完成新一轮扫描刷新
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const retryItem = screen.getByRole("menuitem", {
+    name: "刷新",
+  }) as HTMLButtonElement;
+  expect(retryItem.disabled).toBe(false);
+  fireEvent.click(retryItem);
+  await screen.findByText("二轮新作");
+  expect(triggerRefresh).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("status").textContent).toContain("刷新成功");
+  unmount();
+
+  // 2) 列表刷新中（普通阅读账号）hidden: false -> true -> false 返回不死锁，且失效其他保活书架
+  const nav = new Navigation();
+  nav.start(scope({ serverId: "s-reader", role: "reader", userId: 1 }));
+  const invalidateSpy = vi.spyOn(nav, "invalidateShelves");
+  const readerFixture = fixture();
+  let resolveSlowList!: (value: {
+    items: (typeof card)[];
+    total: number;
+  }) => void;
+  const readerListWorks = vi
+    .spyOn(readerFixture.api, "listWorks")
+    .mockResolvedValueOnce({ items: [card], total: 1 })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowList = resolve;
+        }),
+    )
+    .mockResolvedValue({ items: [card], total: 1 });
+
+  const renderReaderShelf = (hidden: boolean) => (
+    <readerFixture.Wrapper identity={{ role: "reader", userId: 1 }}>
+      <Route.Provider value={{ nav, page: nav.stack()[0] }}>
+        <LibraryView
+          initial={{}}
+          hidden={hidden}
+          clear={vi.fn()}
+          detail={vi.fn()}
+        />
+      </Route.Provider>
+    </readerFixture.Wrapper>
+  );
+  const readerView = render(renderReaderShelf(false));
+  await screen.findByText(card.title);
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新列表" }));
+  expect(screen.getByRole("status").textContent).toContain("正在刷新列表…");
+  expect(invalidateSpy).toHaveBeenCalledTimes(1);
+
+  readerView.rerender(renderReaderShelf(true));
+  readerView.rerender(renderReaderShelf(false));
+  resolveSlowList({ items: [card], total: 1 });
+  expect(screen.queryByRole("status")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const readerRefreshItem = screen.getByRole("menuitem", {
+    name: "刷新列表",
+  }) as HTMLButtonElement;
+  expect(readerRefreshItem.disabled).toBe(false);
+  fireEvent.click(readerRefreshItem);
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("刷新成功"),
+  );
+  expect(invalidateSpy).toHaveBeenCalledTimes(2);
+  expect(readerListWorks.mock.calls.length).toBeGreaterThanOrEqual(3);
+  readerView.unmount();
+
+  // 3) 旧服务返回 501 降级刷新时也失效其他保活书架
+  const legacyNav = new Navigation();
+  legacyNav.start(scope({ serverId: "s-legacy", role: "admin", userId: 1 }));
+  const legacyInvalidateSpy = vi.spyOn(legacyNav, "invalidateShelves");
+  const legacyFixture = fixture();
+  vi.spyOn(legacyFixture.api, "supportsLibraryRefresh").mockReturnValue(true);
+  vi.spyOn(legacyFixture.api, "listWorks").mockResolvedValue({
+    items: [card],
+    total: 1,
+  });
+  vi.spyOn(legacyFixture.api, "triggerLibraryRefresh").mockRejectedValueOnce(
+    new ApiError(501, "not_implemented", "旧服务不支持", 0),
+  );
+  render(
+    <legacyFixture.Wrapper identity={{ role: "admin", userId: 1 }}>
+      <Route.Provider value={{ nav: legacyNav, page: legacyNav.stack()[0] }}>
+        <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+      </Route.Provider>
+    </legacyFixture.Wrapper>,
+  );
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "刷新" }));
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("刷新成功"),
+  );
+  expect(legacyInvalidateSpy).toHaveBeenCalledTimes(1);
+});
+
+it("T-P3-033-r2 B1/B2：柔光渐变同步根背景与滚动状态，收藏末段命名为「书签」", async () => {
+  localStorage.setItem(
+    "mobile.settings",
+    JSON.stringify({ theme: "light", surface: "gradient" }),
+  );
+  let themeMeta = document.querySelector<HTMLMetaElement>(
+    'meta[name="theme-color"]',
+  );
+  const createdMeta = !themeMeta;
+  if (!themeMeta) {
+    themeMeta = document.createElement("meta");
+    themeMeta.name = "theme-color";
+    document.head.append(themeMeta);
+  }
+  const detailWork = {
+    ...card,
+    notes: null,
+    notesUpdatedAt: null,
+    ratingSource: null,
+    acquiredAt: null,
+    tags: [{ id: 23, name: "合成作者", namespace: "author" }],
+    series: [],
+    editions: [
+      {
+        ...card,
+        id: card.editionId,
+        name: "默认版本",
+        sizeBytes: 1024,
+        unavailableReason: null,
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(principal);
+      if (path.includes(`/works/${card.workId}`)) return json(detailWork);
+      if (path.includes("/collections")) return json({ items: [] });
+      if (path.includes("/favorites"))
+        return json({
+          groupedByWork: true,
+          workCount: 0,
+          favoriteCount: 0,
+          groups: [],
+        });
+      return json({ items: [card], total: 1 });
+    }),
+  );
+  try {
+    const view = render(<App />);
+    await screen.findByText(card.title);
+
+    // 1) 柔光渐变将 surface/theme 同步到 html 并让 body 透明，不在 html 写内联实色覆盖渐变底
+    expect(document.documentElement.dataset.surface).toBe("gradient");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.body.style.backgroundColor).toBe("transparent");
+    expect(document.documentElement.style.backgroundColor).toBe("");
+    expect(themeMeta.getAttribute("content")).toBe("#e4ecf7");
+
+    // 2) 首屏未滚动无 data-scrolled，滚动离开顶部后置 true，回到顶部后清除
+    const shelfMain =
+      document.querySelector<HTMLElement>("main:not([hidden])")!;
+    expect(shelfMain.dataset.scrolled).toBeUndefined();
+    fireEvent.scroll(shelfMain, { target: { scrollTop: 96 } });
+    expect(shelfMain.dataset.scrolled).toBe("true");
+    fireEvent.scroll(shelfMain, { target: { scrollTop: 0 } });
+    expect(shelfMain.dataset.scrolled).toBeUndefined();
+
+    // 3) 切到收藏核对顶部分段名称为「书签」且保留单页书签功能与文案
+    fireEvent.scroll(shelfMain, { target: { scrollTop: 120 } });
+    expect(shelfMain.dataset.scrolled).toBe("true");
+    fireEvent.click(screen.getByLabelText("收藏"));
+    const favMain = document.querySelector<HTMLElement>("main:not([hidden])")!;
+    expect(favMain.dataset.scrolled).toBeUndefined();
+    expect(
+      Array.from(document.querySelectorAll(".favorites button"), (el) =>
+        el.textContent?.trim(),
+      ),
+    ).toEqual(["合集", "系列", "书签"]);
+    const bookmarkBtn = screen.getByRole("button", { name: "书签" });
+    fireEvent.click(bookmarkBtn);
+    await screen.findByText("暂无单页收藏");
+    expect(bookmarkBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // 4) 进入作品详情页：未滚动无 data-scrolled 且 --raised 为空，滚动后置 data-scrolled 与 --raised
+    fireEvent.click(screen.getByLabelText("书架"));
+    await new Promise((r) => setTimeout(r, 180));
+    fireEvent.click(await screen.findByText(card.title));
+    await screen.findByRole("button", { name: "返回书架" });
+    const detailMain = document.querySelector<HTMLElement>(
+      "main.workPage:not([hidden])",
+    )!;
+    expect(detailMain.dataset.scrolled).toBeUndefined();
+    expect(detailMain.style.getPropertyValue("--raised")).toBe("");
+    fireEvent.scroll(detailMain, { target: { scrollTop: 90 } });
+    expect(detailMain.dataset.scrolled).toBe("true");
+    expect(Number(detailMain.style.getPropertyValue("--raised"))).toBeCloseTo(
+      0.75,
+      2,
+    );
+
+    // 4b) 从滚动后的详情页切到作者页（同享 main.workPage）时同步复位 data-scrolled 与 --raised
+    const authorLink = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(".creditLink");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    fireEvent.click(authorLink);
+    await screen.findByRole("button", { name: "返回作品详情" });
+    expect(detailMain.scrollTop).toBe(0);
+    expect(detailMain.dataset.scrolled).toBeUndefined();
+    expect(detailMain.style.getPropertyValue("--raised")).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "返回作品详情" }));
+    await screen.findByRole("button", { name: "返回书架" });
+
+    fireEvent.scroll(detailMain, { target: { scrollTop: 0 } });
+    expect(detailMain.dataset.scrolled).toBeUndefined();
+    expect(detailMain.style.getPropertyValue("--raised")).toBe("0");
+
+    // 5) 切回纯色模式恢复实色 body/html 背景，卸载时清理内联背景
+    fireEvent.click(screen.getByRole("button", { name: "返回书架" }));
+    fireEvent.click(screen.getByLabelText("我的"));
+    fireEvent.click(screen.getByText("应用与阅读设置"));
+    fireEvent.click(screen.getByRole("button", { name: /外观与主题/ }));
+    const surfaceGroup = screen.getByRole("group", { name: "背景风格" });
+    fireEvent.click(within(surfaceGroup).getByRole("button", { name: "纯色" }));
+    expect(document.documentElement.dataset.surface).toBe("solid");
+    expect(document.body.style.backgroundColor).toBe("#e9e9e6");
+    expect(document.documentElement.style.backgroundColor).toBe("#e9e9e6");
+    expect(themeMeta.getAttribute("content")).toBe("#e9e9e6");
+    view.unmount();
+    expect(document.body.style.backgroundColor).toBe("");
+    expect(document.documentElement.style.backgroundColor).toBe("");
+  } finally {
+    if (createdMeta) themeMeta.remove();
+  }
+});
+
+it("T-P3-033-r2 B1：外屏搜索层滚动后关闭再重开不残留 data-scrolled", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 840);
+  localStorage.setItem(
+    "mobile.settings",
+    JSON.stringify({ theme: "dark", surface: "gradient" }),
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(principal);
+      return json({ items: [card], total: 1 });
+    }),
+  );
+  const view = render(<App />);
+  await screen.findByText(card.title);
+
+  fireEvent.click(screen.getByLabelText("搜索"));
+  const searchLayer = document.querySelector<HTMLElement>(".searchLayer")!;
+  expect(searchLayer).toBeTruthy();
+  expect(searchLayer.dataset.scrolled).toBeUndefined();
+
+  fireEvent.scroll(searchLayer, { target: { scrollTop: 120 } });
+  expect(searchLayer.dataset.scrolled).toBe("true");
+
+  fireEvent.click(screen.getByLabelText("关闭搜索"));
+  const shelfSurface = document.querySelector<HTMLElement>(".shelfSurface")!;
+  expect(shelfSurface).toBeTruthy();
+  expect(shelfSurface.scrollTop).toBe(0);
+  expect(shelfSurface.dataset.scrolled).toBeUndefined();
+
+  fireEvent.click(screen.getByLabelText("搜索"));
+  const reopenedLayer = document.querySelector<HTMLElement>(".searchLayer")!;
+  expect(reopenedLayer).toBeTruthy();
+  expect(reopenedLayer.scrollTop).toBe(0);
+  expect(reopenedLayer.dataset.scrolled).toBeUndefined();
+  view.unmount();
+});
+
+it("T-P3-033-r2 C1：跨标签快切、即时切换与详情返回不触发书架回顶，已激活主页真双击正常回顶", async () => {
+  vi.stubGlobal("innerWidth", 840);
+  vi.stubGlobal("innerHeight", 970);
+  const works80 = Array.from({ length: 80 }, (_, idx) => ({
+    ...card,
+    workId: idx + 1,
+    editionId: idx + 1001,
+    title: `合成书架作品 ${idx + 1}`,
+  }));
+  let listCalls = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(principal);
+      if (path.includes("/works/") && !path.endsWith("/works")) {
+        return json({
+          ...work,
+          workId: 1,
+          title: "合成书架作品 1",
+          tags: [{ id: 88, namespace: "author", name: "合成作者" }],
+        });
+      }
+      if (path.includes("/works")) {
+        listCalls++;
+        const params = new URL(path, location.origin).searchParams;
+        const offset = Number(params.get("offset") ?? 0);
+        const limit = Number(params.get("limit") ?? 40);
+        return json({
+          total: works80.length,
+          items: works80.slice(offset, offset + limit),
+        });
+      }
+      if (path.includes("/collections"))
+        return json({
+          items: [{ id: 1, name: "合成合集 1", previewCovers: [] }],
+        });
+      if (path.includes("/series"))
+        return json({
+          items: [{ seriesId: 1, name: "合成系列 1", workCount: 2 }],
+        });
+      if (path.includes("/favorites"))
+        return json({
+          groupedByWork: true,
+          workCount: 0,
+          favoriteCount: 0,
+          groups: [],
+        });
+      return json({ items: [], total: 0 });
+    }),
+  );
+
+  const view = render(<App />);
+  const firstTitle = await screen.findByText("合成书架作品 1");
+  const shelfMain = firstTitle.closest("main")!;
+  const scrollToSpy = vi.fn();
+  shelfMain.scrollTo = scrollToSpy;
+  const initialListCalls = listCalls;
+
+  // 1) 未等异步 scroll 事件派发即切换（直接更新 scrollTop 后立刻点收藏）：返回书架仍须保持 1450
+  shelfMain.scrollTop = 1450;
+  fireEvent.click(screen.getByLabelText("收藏"));
+  expect(shelfMain.hidden).toBe(true);
+  // 模拟 Chromium 对 hidden/display:none 容器把 scrollTop 清零
+  shelfMain.scrollTop = 0;
+  fireEvent.click(screen.getByLabelText("书架"));
+  expect(shelfMain.hidden).toBe(false);
+  expect(shelfMain.scrollTop).toBe(1450);
+  expect(scrollToSpy).not.toHaveBeenCalled();
+
+  // 2) 返回书架后立即轻微上滑（1450 -> 1440），不得因旧 p.top=0 误判为下滑收栏
+  fireEvent.scroll(shelfMain, { target: { scrollTop: 1440 } });
+  expect(shelfMain.dataset.collapsed).toBeUndefined();
+
+  // 3) 书架→收藏→书架 连续 10 轮快切（每次模拟 Chromium 隐藏清零），始终保持 1440 且不重挂/不重复请求
+  for (let round = 0; round < 10; round++) {
+    fireEvent.click(screen.getByLabelText("收藏"));
+    expect(shelfMain.hidden).toBe(true);
+    shelfMain.scrollTop = 0;
+    fireEvent.click(screen.getByLabelText("书架"));
+    expect(shelfMain.hidden).toBe(false);
+    expect(shelfMain.scrollTop).toBe(1440);
+  }
+  expect(scrollToSpy).not.toHaveBeenCalled();
+  expect(listCalls).toBe(initialListCalls);
+  expect(screen.getByText("合成书架作品 1").closest("main")).toBe(shelfMain);
+
+  // 4) 跨标签切回书架后紧接第二次点击（触摸连点 detail=1 与原生 dblclick detail=2）均不得误触回顶
+  fireEvent.click(screen.getByLabelText("收藏"));
+  shelfMain.scrollTop = 0;
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  expect(scrollToSpy).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByLabelText("收藏"));
+  shelfMain.scrollTop = 0;
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 2 });
+  fireEvent.doubleClick(screen.getByLabelText("书架"));
+  expect(scrollToSpy).not.toHaveBeenCalled();
+  expect(shelfMain.scrollTop).toBe(1440);
+
+  // 5) 书架点击一次后进入详情再返回，随后单击书架不得与进详情前的点击凑成双击
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  await new Promise((r) => setTimeout(r, 170));
+  fireEvent.click(firstTitle);
+  await screen.findByRole("button", { name: "返回书架" });
+  expect(shelfMain.hidden).toBe(true);
+  shelfMain.scrollTop = 0;
+  fireEvent.click(screen.getByRole("button", { name: "返回书架" }));
+  expect(shelfMain.hidden).toBe(false);
+  expect(shelfMain.scrollTop).toBe(1440);
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  expect(scrollToSpy).not.toHaveBeenCalled();
+
+  // 6) 在详情页点书架切回并立刻连点/触发 dblclick，不得误触回顶
+  await new Promise((r) => setTimeout(r, 170));
+  fireEvent.click(firstTitle);
+  await screen.findByRole("button", { name: "返回书架" });
+  shelfMain.scrollTop = 0;
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 2 });
+  fireEvent.doubleClick(screen.getByLabelText("书架"));
+  expect(scrollToSpy).not.toHaveBeenCalled();
+  expect(shelfMain.scrollTop).toBe(1440);
+
+  // 7) 在已激活书架主页进行真实双击（连续两次 detail=1 点击），正常回顶
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  expect(scrollToSpy).toHaveBeenCalledTimes(1);
+  expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+
+  // 8) 在已激活书架主页进行原生鼠标双击（detail=1 -> detail=2 -> dblclick），只回顶一次
+  scrollToSpy.mockClear();
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 1 });
+  fireEvent.click(screen.getByLabelText("书架"), { detail: 2 });
+  fireEvent.doubleClick(screen.getByLabelText("书架"));
+  expect(scrollToSpy).toHaveBeenCalledTimes(1);
+  expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+
+  view.unmount();
+});
+
+it("T-P3-033-r2 C2：收藏横滑与点击标签具备一致方向过渡、指示器同步且不新增返回栈", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 844);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(principal);
+      if (path.includes("/collections"))
+        return json({
+          items: [{ id: 1, name: "合成合集甲", previewCovers: [] }],
+        });
+      if (path.includes("/series"))
+        return json({
+          items: [{ seriesId: 2, name: "合成系列乙", workCount: 3 }],
+        });
+      if (path.includes("/favorites"))
+        return json({
+          groupedByWork: true,
+          workCount: 0,
+          favoriteCount: 0,
+          groups: [],
+        });
+      return json({ items: [card], total: 1 });
+    }),
+  );
+
+  const view = render(<App />);
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByLabelText("收藏"));
+  await screen.findByText("合成合集甲");
+
+  const bar = view.container.querySelector<HTMLElement>(".segments.favorites")!;
+  const indicator = bar.querySelector<HTMLElement>(".segmentIndicator")!;
+  expect(indicator).toBeTruthy();
+  expect(indicator.getAttribute("aria-hidden")).toBe("true");
+  expect(bar.style.getPropertyValue("--segment-index")).toBe("0");
+
+  const getPane = () =>
+    view.container.querySelector<HTMLElement>(".favoritesSegmentPane")!;
+  expect(getPane().dataset.transition).toBeUndefined();
+
+  const area = view.container.querySelector<HTMLElement>(
+    ".favoritesSwipeArea",
+  )!;
+  const swipe = (fromX: number, toX: number) => {
+    const t0 = [
+      {
+        identifier: 1,
+        clientX: fromX,
+        clientY: 220,
+        pageX: fromX,
+        pageY: 220,
+        target: area,
+      },
+    ];
+    const t1 = [
+      {
+        identifier: 1,
+        clientX: toX,
+        clientY: 222,
+        pageX: toX,
+        pageY: 222,
+        target: area,
+      },
+    ];
+    fireEvent.touchStart(area, { touches: t0 });
+    fireEvent.touchMove(area, { touches: t1 });
+    fireEvent.touchEnd(area, { touches: [], changedTouches: t1 });
+  };
+
+  // 左滑：合集(0) -> 系列(1)
+  swipe(280, 140);
+  await screen.findByText("合成系列乙");
+  expect(bar.style.getPropertyValue("--segment-index")).toBe("1");
+  expect(getPane().dataset.transition).toBe("forward");
+  expect(view.container.querySelectorAll(".favoritesSegmentPane").length).toBe(
+    1,
+  );
+
+  // 左滑：系列(1) -> 书签(2)
+  swipe(280, 140);
+  await screen.findByText("暂无单页收藏");
+  expect(bar.style.getPropertyValue("--segment-index")).toBe("2");
+  expect(getPane().dataset.transition).toBe("forward");
+  expect(view.container.querySelector(".catalog")).toBeNull();
+
+  // 末段左滑越界不切段、不产生空白
+  const paneBeforeBoundary = getPane();
+  swipe(280, 140);
+  expect(bar.style.getPropertyValue("--segment-index")).toBe("2");
+  expect(getPane()).toBe(paneBeforeBoundary);
+
+  // 右滑：书签(2) -> 系列(1)
+  swipe(120, 260);
+  await screen.findByText("合成系列乙");
+  expect(bar.style.getPropertyValue("--segment-index")).toBe("1");
+  expect(getPane().dataset.transition).toBe("backward");
+
+  // 点击顶部标签：系列(1) -> 合集(0)（向后）与 合集(0) -> 书签(2)（向前）
+  fireEvent.click(within(bar).getByRole("button", { name: "合集" }));
+  await screen.findByText("合成合集甲");
+  expect(bar.style.getPropertyValue("--segment-index")).toBe("0");
+  expect(getPane().dataset.transition).toBe("backward");
+
+  fireEvent.click(within(bar).getByRole("button", { name: "书签" }));
+  await screen.findByText("暂无单页收藏");
+  expect(bar.style.getPropertyValue("--segment-index")).toBe("2");
+  expect(getPane().dataset.transition).toBe("forward");
+
+  // 多次横滑与点击不新增返回栈：一次返回即回到书架
+  act(() => {
+    expect(window.__BenziHandleBack?.()).toBe(true);
+  });
+  expect(screen.getByText(card.title).closest("main")?.hidden).toBe(false);
+  view.unmount();
+});
+
+it("T-P3-033-r2 D1：列表模式双指缩放单列不变、独立与内外屏持久化、不误点卡片不跳顶", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 844);
+  const { Wrapper, api } = fixture();
+  const detail = vi.fn();
+  const sampleBooks = Array.from({ length: 6 }, (_, i) => ({
+    ...card,
+    workId: i + 1,
+    editionId: i + 1,
+    title: `合成列表作品 ${i + 1}`,
+    pageCount: 120 + i,
+    rating: i % 2 === 0 ? 9 : null,
+    progress: { page: 10 + i, pageCount: 120 + i, updatedAt: 1 },
+  }));
+  vi.spyOn(api, "listWorks").mockResolvedValue({
+    items: sampleBooks,
+    total: sampleBooks.length,
+  });
+
+  const { container } = render(
+    <Wrapper>
+      <main>
+        <LibraryView initial={{}} clear={vi.fn()} detail={detail} />
+      </main>
+    </Wrapper>,
+  );
+  await screen.findByText("合成列表作品 1");
+
+  // 图墙先缩放到 4 列（外屏）
+  const wall = container.querySelector<HTMLElement>(".wall")!;
+  pinch(wall, 160, 100);
+  pinch(wall, 160, 100);
+  expect(wall.style.gridTemplateColumns).toContain("repeat(4");
+
+  // 切到列表模式并滚动到 420px
+  fireEvent.click(screen.getByLabelText("列表"));
+  const main = container.querySelector<HTMLElement>("main")!;
+  main.scrollTop = 420;
+  const rows = () => container.querySelector<HTMLElement>(".rows")!;
+  const pinchArea = () =>
+    container.querySelector<HTMLElement>(".shelfPinchArea")!;
+  expect(rows().dataset.listSize).toBe("1");
+  expect(container.querySelector(".wall")).toBeNull();
+
+  // 在列表空白区域两指张开放大（1 -> 2 -> 3，且确认 touchmove 调用 preventDefault）
+  const startEv = new Event("touchstart", { bubbles: true, cancelable: true });
+  Object.defineProperty(startEv, "touches", {
+    value: [
+      { identifier: 1, clientX: 80, clientY: 500, target: pinchArea() },
+      { identifier: 2, clientX: 180, clientY: 500, target: pinchArea() },
+    ],
+  });
+  fireEvent(pinchArea(), startEv);
+
+  const move1 = new Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(move1, "touches", {
+    value: [
+      { identifier: 1, clientX: 70, clientY: 500, target: pinchArea() },
+      { identifier: 2, clientX: 192, clientY: 500, target: pinchArea() },
+    ],
+  });
+  fireEvent(pinchArea(), move1);
+  expect(move1.defaultPrevented).toBe(true);
+  expect(rows().dataset.listSize).toBe("2");
+
+  const move2 = new Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(move2, "touches", {
+    value: [
+      { identifier: 1, clientX: 55, clientY: 500, target: pinchArea() },
+      { identifier: 2, clientX: 205, clientY: 500, target: pinchArea() },
+    ],
+  });
+  fireEvent(pinchArea(), move2);
+  expect(rows().dataset.listSize).toBe("3");
+
+  const endEv = new Event("touchend", { bubbles: true, cancelable: true });
+  Object.defineProperty(endEv, "touches", { value: [] });
+  fireEvent(pinchArea(), endEv);
+
+  // 残余 click 不误开详情，滚动位置不跳顶，文字与进度评分完整保留
+  fireEvent.click(screen.getByText("合成列表作品 1"));
+  expect(detail).not.toHaveBeenCalled();
+  expect(main.scrollTop).toBe(420);
+  expect(rows().textContent).toContain("120 页");
+  expect(rows().textContent).toContain("读至 11 页");
+  expect(localStorage.getItem("mobile.listSize.view.shelf.outer")).toBe("3");
+  expect(localStorage.getItem("mobile.columns.view.shelf.outer")).toBe("4");
+
+  // 切回宫格仍为 4 列，再切回列表仍为 3 档
+  fireEvent.click(screen.getByLabelText("宫格"));
+  expect(
+    container.querySelector<HTMLElement>(".wall")!.style.gridTemplateColumns,
+  ).toContain("repeat(4");
+  fireEvent.click(screen.getByLabelText("列表"));
+  expect(rows().dataset.listSize).toBe("3");
+
+  // 折叠展开至内屏：读取独立内屏列表档位（默认 1），捏合缩小到 0 且不影响外屏
+  vi.stubGlobal("innerWidth", 840);
+  vi.stubGlobal("innerHeight", 970);
+  act(() => {
+    fireEvent.resize(window);
+  });
+  expect(rows().dataset.listSize).toBe("1");
+  pinch(rows(), 160, 130);
+  expect(rows().dataset.listSize).toBe("0");
+  expect(localStorage.getItem("mobile.listSize.view.shelf.inner")).toBe("0");
+  expect(localStorage.getItem("mobile.listSize.view.shelf.outer")).toBe("3");
+
+  // 合屏回到外屏恢复 3 档
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 844);
+  act(() => {
+    fireEvent.resize(window);
+  });
+  expect(rows().dataset.listSize).toBe("3");
+});
+
+it("T-P3-033-r2 D1：收藏三区与系列详情全内容区双指起手、跨书签分组缩放、无双层重复触发且不干扰横滑与搜索", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 844);
+  const previewCovers = [{ editionId: 1, coverRev: null }];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/me")) return json(server);
+      if (path.includes("/collections")) {
+        return json({
+          items: [
+            { id: 1, name: "合成合集一", previewCovers },
+            { id: 2, name: "合成合集二", previewCovers },
+          ],
+        });
+      }
+      if (path.includes("/series")) {
+        return json({
+          items: [
+            { seriesId: 10, name: "合成系列一", workCount: 2, previewCovers },
+          ],
+        });
+      }
+      if (path.includes("/favorites")) {
+        return json({
+          groupedByWork: true,
+          workCount: 2,
+          favoriteCount: 2,
+          groups: [
+            {
+              workId: 101,
+              count: 1,
+              items: [
+                {
+                  ...card,
+                  id: 1001,
+                  workId: 101,
+                  editionId: 101,
+                  title: "合成书签作品甲",
+                  pageIndex: 0,
+                },
+              ],
+            },
+            {
+              workId: 102,
+              count: 1,
+              items: [
+                {
+                  ...card,
+                  id: 1002,
+                  workId: 102,
+                  editionId: 102,
+                  title: "合成书签作品乙",
+                  pageIndex: 1,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (path.includes("seriesId=10")) {
+        return json({
+          seriesOrdinals: true,
+          items: [
+            { ...card, workId: 201, editionId: 201, title: "卷一", ordinal: 1 },
+            { ...card, workId: 202, editionId: 202, title: "卷二", ordinal: 2 },
+          ],
+          total: 2,
+        });
+      }
+      return json({ items: [card], total: 1 });
+    }),
+  );
+
+  const view = render(<App />);
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByLabelText("收藏"));
+  await screen.findByText("合成合集一");
+
+  const activeMain = () =>
+    view.container.querySelector<HTMLElement>("main:not([hidden])")!;
+  activeMain().scrollTop = 180;
+
+  // 1) 合集：在 .catalog 空白区域双指捏合（默认 3 -> 4），且搜索框/工具栏排除
+  const catalog = () => activeMain().querySelector<HTMLElement>(".catalog")!;
+  const wall = () => activeMain().querySelector<HTMLElement>(".wall")!;
+  expect(wall().style.gridTemplateColumns).toContain("repeat(3");
+
+  const searchInput =
+    activeMain().querySelector<HTMLElement>(".searchField input")!;
+  pinch(searchInput, 160, 100);
+  expect(wall().style.gridTemplateColumns).toContain("repeat(3");
+
+  pinch(catalog(), 160, 100);
+  expect(wall().style.gridTemplateColumns).toContain("repeat(4");
+  expect(activeMain().scrollTop).toBe(180);
+  // 残余 click 不误开合集，也未切段
+  fireEvent.click(screen.getByText("合成合集一"));
+  expect(screen.getByText("合集").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText("合成合集一")).toBeTruthy();
+
+  // 2) 系列及系列详情：空白区均可双指缩放
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  fireEvent.click(screen.getByText("系列"));
+  await screen.findByText("合成系列一");
+  expect(wall().style.gridTemplateColumns).toContain("repeat(3");
+  pinch(catalog(), 100, 160);
+  expect(wall().style.gridTemplateColumns).toContain("repeat(2");
+
+  // 超过短时防误点窗口后进入系列详情，在 .seriesPinchArea 空白区缩放卷列表
+  now += 170;
+  fireEvent.pointerDown(screen.getByText("合成系列一"));
+  fireEvent.click(screen.getByText("合成系列一"));
+  await screen.findByText("卷一");
+  const seriesArea =
+    activeMain().querySelector<HTMLElement>(".seriesPinchArea")!;
+  expect(wall().style.gridTemplateColumns).toContain("repeat(3");
+  pinch(seriesArea, 160, 100);
+  expect(wall().style.gridTemplateColumns).toContain("repeat(4");
+  fireEvent.click(screen.getByLabelText("返回系列"));
+  await screen.findByText("合成系列一");
+
+  // 3) 书签（两分组）：跨书签分组两指起手缩放 + 单层不重复触发 + 第二指按下取消横滑
+  fireEvent.click(screen.getByText("书签"));
+  await screen.findByText("合成书签作品甲");
+  const walls = () =>
+    Array.from(activeMain().querySelectorAll<HTMLElement>(".favGroup .wall"));
+  expect(walls()).toHaveLength(2);
+  expect(walls()[0].style.gridTemplateColumns).toContain("repeat(2");
+  expect(walls()[1].style.gridTemplateColumns).toContain("repeat(2");
+
+  const card1 = screen.getByText("第 1 页").closest("button")!;
+  const card2 = screen.getByText("第 2 页").closest("button")!;
+  const favArea = activeMain().querySelector<HTMLElement>(
+    ".favoritesPinchArea",
+  )!;
+
+  // 先单指开始向右横滑，随后第二指落在第二组卡片上转为跨组双指捏合：
+  // 横滑立即让出（不切回「系列」），两个分组同步 2 -> 3（仅 1 档，绝无双层重复触发）
+  const t1Start = new Event("touchstart", { bubbles: true, cancelable: true });
+  Object.defineProperty(t1Start, "touches", {
+    value: [{ identifier: 1, clientX: 120, clientY: 180, target: card1 }],
+  });
+  fireEvent(card1, t1Start);
+
+  const t1Move = new Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(t1Move, "touches", {
+    value: [{ identifier: 1, clientX: 160, clientY: 180, target: card1 }],
+  });
+  fireEvent(card1, t1Move);
+
+  const crossStart = new Event("touchstart", {
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(crossStart, "touches", {
+    value: [
+      { identifier: 1, clientX: 160, clientY: 180, target: card1 },
+      { identifier: 2, clientX: 160, clientY: 360, target: card2 },
+    ],
+  });
+  fireEvent(card2, crossStart);
+
+  const crossMove = new Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(crossMove, "touches", {
+    value: [
+      { identifier: 1, clientX: 160, clientY: 200, target: card1 },
+      { identifier: 2, clientX: 160, clientY: 330, target: card2 },
+    ],
+  });
+  fireEvent(card2, crossMove);
+  expect(crossMove.defaultPrevented).toBe(true);
+
+  const crossEnd = new Event("touchend", { bubbles: true, cancelable: true });
+  Object.defineProperty(crossEnd, "touches", { value: [] });
+  Object.defineProperty(crossEnd, "changedTouches", {
+    value: [{ identifier: 1, clientX: 240, clientY: 200, target: card1 }],
+  });
+  fireEvent(card2, crossEnd);
+
+  // 两个分组均只变化 1 档（2 -> 3），未切错段，残余 click 不打开阅读器
+  expect(walls()[0].style.gridTemplateColumns).toContain("repeat(3");
+  expect(walls()[1].style.gridTemplateColumns).toContain("repeat(3");
+  expect(screen.getByText("书签").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(card1);
+  expect(view.container.querySelector(".viewer")).toBeNull();
+
+  // 在书签内层 .wall 上再次捏合也只触发 1 档（3 -> 4），确认无内外双层重复触发
+  pinch(walls()[0], 160, 100);
+  expect(walls()[0].style.gridTemplateColumns).toContain("repeat(4");
+  expect(walls()[1].style.gridTemplateColumns).toContain("repeat(4");
+
+  // 在书签空白区张开放大（4 -> 3）
+  pinch(favArea, 100, 160);
+  expect(walls()[0].style.gridTemplateColumns).toContain("repeat(3");
+  expect(walls()[1].style.gridTemplateColumns).toContain("repeat(3");
+
+  // touchcancel 后干净复位，紧接着正常单指右滑可切回「系列」
+  const cancelStart = new Event("touchstart", {
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(cancelStart, "touches", {
+    value: [
+      { identifier: 1, clientX: 100, clientY: 300, target: favArea },
+      { identifier: 2, clientX: 200, clientY: 300, target: favArea },
+    ],
+  });
+  fireEvent(favArea, cancelStart);
+  const cancelEv = new Event("touchcancel", {
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(cancelEv, "touches", { value: [] });
+  fireEvent(favArea, cancelEv);
+
+  const swipeArea = activeMain().querySelector<HTMLElement>(
+    ".favoritesSwipeArea",
+  )!;
+  fireEvent.touchStart(swipeArea, {
+    touches: [{ identifier: 9, clientX: 100, clientY: 260, target: swipeArea }],
+  });
+  fireEvent.touchMove(swipeArea, {
+    touches: [{ identifier: 9, clientX: 240, clientY: 262, target: swipeArea }],
+  });
+  fireEvent.touchEnd(swipeArea, {
+    touches: [],
+    changedTouches: [
+      { identifier: 9, clientX: 240, clientY: 262, target: swipeArea },
+    ],
+  });
+  await screen.findByText("合成系列一");
+  expect(screen.getByText("系列").getAttribute("aria-pressed")).toBe("true");
+  view.unmount();
+});
+
+it("T-P3-033-r2 E1：书架更多菜单刷新置顶、单行短文案、无选中勾，保留说明与权限降级", async () => {
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  vi.spyOn(api, "listWorks").mockResolvedValue({ items: [card], total: 1 });
+  const triggerRefresh = vi
+    .spyOn(api, "triggerLibraryRefresh")
+    .mockRejectedValueOnce(
+      new ApiError(501, "not_implemented", "旧服务不支持", 0),
+    );
+
+  // 1) 管理员 + 主书架支持扫描：刷新位于第一项（完整标题之前），短文案「刷新」，无 aria-pressed / 选中勾
+  const adminView = render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const items = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      ".moreItems [role='menuitem']",
+    ),
+  );
+  expect(items.map((b) => b.textContent?.trim())).toEqual([
+    "刷新",
+    "完整标题",
+    "多选",
+    "片假名注音",
+  ]);
+  const refreshBtn = items[0];
+  expect(refreshBtn.getAttribute("aria-pressed")).toBeNull();
+  expect(refreshBtn.querySelector('svg[data-icon="refresh"]')).toBeTruthy();
+  expect(refreshBtn.querySelector('svg[data-icon="checkSharp"]')).toBeNull();
+  expect(refreshBtn.getAttribute("title")).toContain("扫描");
+  expect(refreshBtn.getAttribute("aria-description")).toContain("扫描");
+
+  // 点击刷新触发 501 降级，菜单自动收起并弹出横幅反馈
+  fireEvent.click(refreshBtn);
+  expect(screen.queryByRole("menu", { name: "更多" })).toBeNull();
+  expect(triggerRefresh).toHaveBeenCalledTimes(1);
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("刷新成功"),
+  );
+  adminView.unmount();
+
+  // 2) 访客账号：刷新仍在第一项，文案为「刷新列表」，无选中勾且不显示多选
+  const readerView = render(
+    <Wrapper identity={{ role: "reader", userId: 2 }}>
+      <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText(card.title);
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const readerItems = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      ".moreItems [role='menuitem']",
+    ),
+  );
+  expect(readerItems.map((b) => b.textContent?.trim())).toEqual([
+    "刷新列表",
+    "完整标题",
+    "片假名注音",
+  ]);
+  expect(readerItems[0].getAttribute("aria-pressed")).toBeNull();
+  expect(
+    readerItems[0].querySelector('svg[data-icon="checkSharp"]'),
+  ).toBeNull();
+  readerView.unmount();
+});
+
+it("T-P3-033-r2 E2：主书架下拉刷新复用并发锁与切出复位，合集与标签子页仅刷新当前查询不触发全库扫描", async () => {
+  const pullDown = (el: Element, target: Element, endY = 260) => {
+    const start = new Event("touchstart", { bubbles: true, cancelable: true });
+    Object.defineProperty(start, "touches", {
+      value: [{ identifier: 1, clientX: 120, clientY: 100, target }],
+    });
+    fireEvent(el, start);
+
+    const move = new Event("touchmove", { bubbles: true, cancelable: true });
+    Object.defineProperty(move, "touches", {
+      value: [{ identifier: 1, clientX: 122, clientY: endY, target }],
+    });
+    fireEvent(el, move);
+
+    const end = new Event("touchend", { bubbles: true, cancelable: true });
+    Object.defineProperty(end, "touches", { value: [] });
+    Object.defineProperty(end, "changedTouches", {
+      value: [{ identifier: 1, clientX: 122, clientY: endY, target }],
+    });
+    fireEvent(el, end);
+  };
+
+  // 1) 主书架（网格 + 空列表）：下拉达阈值复用 useLibraryRefresh 与并发锁，切出返回复位
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  let items: (typeof card)[] = [];
+  const listWorks = vi.spyOn(api, "listWorks").mockImplementation(async () => ({
+    items,
+    total: items.length,
+  }));
+  let resolveScan!: (
+    v: Awaited<ReturnType<typeof api.triggerLibraryRefresh>>,
+  ) => void;
+  const triggerRefresh = vi
+    .spyOn(api, "triggerLibraryRefresh")
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveScan = resolve;
+        }),
+    )
+    .mockResolvedValue({
+      state: "done",
+      jobIds: [61],
+      deduped: false,
+      rootsTotal: 1,
+      rootsOnline: 1,
+      rootsOffline: 0,
+      completedJobs: 1,
+      totalJobs: 1,
+      failedJobs: 0,
+    });
+
+  const renderMainShelf = (hidden = false) => (
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <main data-testid="shelf-main">
+        <LibraryView
+          initial={{}}
+          hidden={hidden}
+          clear={vi.fn()}
+          detail={vi.fn()}
+        />
+      </main>
+    </Wrapper>
+  );
+  const mainView = render(renderMainShelf(false));
+  await screen.findByText("已加载全部");
+  const mainEl = screen.getByTestId("shelf-main");
+  const pinchArea = mainEl.querySelector<HTMLElement>(".shelfPinchArea")!;
+
+  // 非顶部不触发
+  mainEl.scrollTop = 64;
+  pullDown(pinchArea, pinchArea, 260);
+  expect(triggerRefresh).not.toHaveBeenCalled();
+  mainEl.scrollTop = 0;
+
+  // 空列表顶部下拉达阈值触发扫描
+  pullDown(pinchArea, pinchArea, 260);
+  expect(triggerRefresh).toHaveBeenCalledTimes(1);
+  expect(
+    pinchArea.querySelector(".pullRefresh")?.getAttribute("data-state"),
+  ).toBe("refreshing");
+
+  // 扫描中再次下拉或点菜单均被并发锁拦截，不重复入队
+  pullDown(pinchArea, pinchArea, 260);
+  expect(triggerRefresh).toHaveBeenCalledTimes(1);
+
+  // 切出后台再返回：复位指示器与锁，可再次拉动并正常完成
+  mainView.rerender(renderMainShelf(true));
+  mainView.rerender(renderMainShelf(false));
+  expect(
+    pinchArea.querySelector(".pullRefresh")?.getAttribute("data-state"),
+  ).toBe("idle");
+
+  items = [card];
+  pullDown(pinchArea, pinchArea, 260);
+  await screen.findByText(card.title);
+  expect(triggerRefresh).toHaveBeenCalledTimes(2);
+  await waitFor(() =>
+    expect(
+      pinchArea.querySelector(".pullRefresh")?.getAttribute("data-state"),
+    ).toBe("idle"),
+  );
+  // 清理挂起 promise
+  resolveScan({
+    state: "done",
+    jobIds: [60],
+    deduped: false,
+    rootsTotal: 1,
+    rootsOnline: 1,
+    rootsOffline: 0,
+    completedJobs: 1,
+    totalJobs: 1,
+    failedJobs: 0,
+  });
+  mainView.unmount();
+
+  // 2) 合集作品页（collectionId != null）与标签过滤子页（includeTags）：管理员下拉/菜单均只刷新当前查询，绝不调用 triggerLibraryRefresh
+  for (const initial of [
+    { collectionId: 4, label: "合成合集" },
+    { includeTags: [23], label: "合成标签" },
+  ]) {
+    const subTrigger = vi.spyOn(api, "triggerLibraryRefresh");
+    subTrigger.mockClear();
+    const callsBefore = listWorks.mock.calls.length;
+    const subView = render(
+      <Wrapper identity={{ role: "admin", userId: 1 }}>
+        <main>
+          <LibraryView initial={initial} clear={vi.fn()} detail={vi.fn()} />
+        </main>
+      </Wrapper>,
+    );
+    await screen.findByText(card.title);
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    const firstItem = document.querySelector<HTMLButtonElement>(
+      ".moreItems [role='menuitem']",
+    )!;
+    expect(firstItem.textContent?.trim()).toBe("刷新列表");
+    fireEvent.click(firstItem);
+    await waitFor(() =>
+      expect(listWorks.mock.calls.length).toBeGreaterThan(callsBefore + 1),
+    );
+    expect(subTrigger).not.toHaveBeenCalled();
+
+    const callsBeforePull = listWorks.mock.calls.length;
+    const subArea =
+      subView.container.querySelector<HTMLElement>(".shelfPinchArea")!;
+    pullDown(subArea, subArea, 260);
+    await waitFor(() =>
+      expect(listWorks.mock.calls.length).toBeGreaterThan(callsBeforePull),
+    );
+    expect(subTrigger).not.toHaveBeenCalled();
+    subView.unmount();
+  }
+});
+
+it("T-P3-033-r2 E2 返修：主书架勾选包含标签与搜索词仍支持全库扫描，标签子书架移除入口标签仍仅局部刷新", async () => {
+  const pullDown = (el: Element, target: Element, endY = 260) => {
+    const start = new Event("touchstart", { bubbles: true, cancelable: true });
+    Object.defineProperty(start, "touches", {
+      value: [{ identifier: 1, clientX: 120, clientY: 100, target }],
+    });
+    fireEvent(el, start);
+
+    const move = new Event("touchmove", { bubbles: true, cancelable: true });
+    Object.defineProperty(move, "touches", {
+      value: [{ identifier: 1, clientX: 122, clientY: endY, target }],
+    });
+    fireEvent(el, move);
+
+    const end = new Event("touchend", { bubbles: true, cancelable: true });
+    Object.defineProperty(end, "touches", { value: [] });
+    Object.defineProperty(end, "changedTouches", {
+      value: [{ identifier: 1, clientX: 122, clientY: endY, target }],
+    });
+    fireEvent(el, end);
+  };
+
+  // 1) 主书架（initial = {}）：筛选抽屉勾选包含标签并叠加搜索词后，菜单与下拉仍显示「刷新」并触发全库扫描，完成后按当前筛选刷新
+  const mainFixture = fixture();
+  vi.spyOn(mainFixture.api, "supportsLibraryRefresh").mockReturnValue(true);
+  vi.spyOn(mainFixture.api, "getFacets").mockResolvedValue({
+    tags: [{ id: 11, namespace: "language", name: "合成标签甲", count: 2 }],
+    ratings: [],
+  });
+  vi.spyOn(mainFixture.api, "listTags").mockResolvedValue({
+    items: [
+      { id: 11, namespace: "language", name: "合成标签甲", workCount: 2 },
+    ],
+  });
+  const mainListWorks = vi
+    .spyOn(mainFixture.api, "listWorks")
+    .mockResolvedValue({ items: [card], total: 1 });
+  const mainTriggerRefresh = vi
+    .spyOn(mainFixture.api, "triggerLibraryRefresh")
+    .mockResolvedValue({
+      state: "done",
+      jobIds: [71],
+      deduped: false,
+      rootsTotal: 1,
+      rootsOnline: 1,
+      rootsOffline: 0,
+      completedJobs: 1,
+      totalJobs: 1,
+      failedJobs: 0,
+    });
+
+  const mainView = render(
+    <mainFixture.Wrapper identity={{ role: "admin", userId: 1 }}>
+      <main>
+        <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
+      </main>
+    </mainFixture.Wrapper>,
+  );
+  await screen.findByText(card.title);
+
+  // 打开筛选抽屉，勾选「包含标签」并应用
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  const tagRow = (await screen.findByText(/合成标签甲 · 2/)).closest(
+    ".tagRow",
+  ) as HTMLElement;
+  fireEvent.click(within(tagRow).getByText("包含"));
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() =>
+    expect(mainListWorks).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeTags: [11] }),
+      expect.any(AbortSignal),
+    ),
+  );
+
+  // 叠加搜索词
+  fireEvent.change(screen.getByLabelText("搜索作品"), {
+    target: { value: "合成词" },
+  });
+  await waitFor(() =>
+    expect(mainListWorks).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeTags: [11], q: "合成词" }),
+      expect.any(AbortSignal),
+    ),
+  );
+
+  // 更多菜单第一项仍显示「刷新」，点击触发 POST /api/v1/library/refresh，并按当前筛选刷新列表
+  const mainCallsBeforeMenu = mainListWorks.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const mainFirstItem = document.querySelector<HTMLButtonElement>(
+    ".moreItems [role='menuitem']",
+  )!;
+  expect(mainFirstItem.textContent?.trim()).toBe("刷新");
+  fireEvent.click(mainFirstItem);
+  await waitFor(() => expect(mainTriggerRefresh).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(mainListWorks.mock.calls.length).toBeGreaterThan(
+      mainCallsBeforeMenu,
+    ),
+  );
+  expect(mainListWorks).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTags: [11], q: "合成词" }),
+    expect.any(AbortSignal),
+  );
+
+  // 下拉刷新同样触发全库扫描，并在完成后按当前筛选刷新列表
+  await waitFor(() =>
+    expect(document.querySelector("dialog[open]")).toBeNull(),
+  );
+  const mainArea =
+    mainView.container.querySelector<HTMLElement>(".shelfPinchArea")!;
+  await waitFor(() =>
+    expect(
+      mainArea.querySelector(".pullRefresh")?.getAttribute("data-state"),
+    ).toBe("idle"),
+  );
+  const mainCallsBeforePull = mainListWorks.mock.calls.length;
+  pullDown(mainArea, mainArea, 260);
+  await waitFor(() => expect(mainTriggerRefresh).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(mainListWorks.mock.calls.length).toBeGreaterThan(
+      mainCallsBeforePull,
+    ),
+  );
+  expect(mainListWorks).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTags: [11], q: "合成词" }),
+    expect.any(AbortSignal),
+  );
+  mainView.unmount();
+
+  // 2) 标签子书架（initial = { includeTags: [23], label: "合成标签乙" }）：即使在筛选抽屉移除入口标签，仍保持局部刷新（「刷新列表」），绝不触发全库扫描
+  const tagFixture = fixture();
+  vi.spyOn(tagFixture.api, "supportsLibraryRefresh").mockReturnValue(true);
+  vi.spyOn(tagFixture.api, "getFacets").mockResolvedValue({
+    tags: [{ id: 23, namespace: "theme", name: "合成标签乙", count: 1 }],
+    ratings: [],
+  });
+  vi.spyOn(tagFixture.api, "listTags").mockResolvedValue({
+    items: [{ id: 23, namespace: "theme", name: "合成标签乙", workCount: 1 }],
+  });
+  const tagListWorks = vi
+    .spyOn(tagFixture.api, "listWorks")
+    .mockResolvedValue({ items: [card], total: 1 });
+  const tagTriggerRefresh = vi.spyOn(tagFixture.api, "triggerLibraryRefresh");
+
+  const tagView = render(
+    <tagFixture.Wrapper identity={{ role: "admin", userId: 1 }}>
+      <main>
+        <LibraryView
+          initial={{ includeTags: [23], label: "合成标签乙" }}
+          clear={vi.fn()}
+          detail={vi.fn()}
+        />
+      </main>
+    </tagFixture.Wrapper>,
+  );
+  await screen.findByText(card.title);
+
+  // 打开筛选抽屉，移除入口标签并应用
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  const activeGroup = screen.getByRole("group", { name: "已选条件" });
+  fireEvent.click(
+    within(activeGroup).getByRole("button", {
+      name: "移除条件 包含：合成标签乙",
+    }),
+  );
+  fireEvent.click(screen.getByText("应用"));
+  await waitFor(() => {
+    const lastQuery = tagListWorks.mock.calls.at(-1)?.[0];
+    expect(lastQuery?.includeTags).toBeUndefined();
+  });
+  await waitFor(() =>
+    expect(document.querySelector("dialog[open]")).toBeNull(),
+  );
+
+  // 菜单第一项仍为「刷新列表」，点击仅局部刷新，不触发 triggerLibraryRefresh
+  const tagCallsBeforeMenu = tagListWorks.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const tagFirstItem = document.querySelector<HTMLButtonElement>(
+    ".moreItems [role='menuitem']",
+  )!;
+  expect(tagFirstItem.textContent?.trim()).toBe("刷新列表");
+  fireEvent.click(tagFirstItem);
+  await waitFor(() =>
+    expect(tagListWorks.mock.calls.length).toBeGreaterThan(tagCallsBeforeMenu),
+  );
+  expect(tagTriggerRefresh).not.toHaveBeenCalled();
+
+  // 下拉同样仅局部刷新，不触发 triggerLibraryRefresh
+  const tagArea =
+    tagView.container.querySelector<HTMLElement>(".shelfPinchArea")!;
+  await waitFor(() =>
+    expect(
+      tagArea.querySelector(".pullRefresh")?.getAttribute("data-state"),
+    ).toBe("idle"),
+  );
+  const tagCallsBeforePull = tagListWorks.mock.calls.length;
+  pullDown(tagArea, tagArea, 260);
+  await waitFor(() =>
+    expect(tagListWorks.mock.calls.length).toBeGreaterThan(tagCallsBeforePull),
+  );
+  expect(tagTriggerRefresh).not.toHaveBeenCalled();
+  tagView.unmount();
+});
+
+it("T-P3-033-r2 E3：作者作品页对齐书架工具栏、网格/列表与双指缩放、更多菜单、多选刷新及局部下拉刷新", async () => {
+  const { Wrapper, api } = fixture();
+  vi.spyOn(api, "supportsLibraryRefresh").mockReturnValue(true);
+  const triggerRefresh = vi.spyOn(api, "triggerLibraryRefresh");
+  const books = [
+    { ...card, workId: 101, editionId: 101, title: "[合成] 作者作甲" },
+    { ...card, workId: 102, editionId: 102, title: "[合成] 作者作乙" },
+  ];
+  let currentBooks = books;
+  const listWorks = vi.spyOn(api, "listWorks").mockImplementation(async () => ({
+    items: currentBooks,
+    total: currentBooks.length,
+  }));
+  const assignSeries = vi
+    .spyOn(api, "assignSeries")
+    .mockResolvedValue({ seriesId: 9, name: "作者系列", assigned: 1 });
+  vi.spyOn(api, "listSeries").mockResolvedValue({ items: [] });
+
+  const view = render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <main>
+        <AuthorView name="合成作者" id={99} back={vi.fn()} detail={vi.fn()} />
+      </main>
+    </Wrapper>,
+  );
+  await screen.findByText("作者作甲");
+
+  // 1) 保留返回、作者名、作品数；移除旧版独立净化图标按钮；工具栏复用 .actions 对齐书架
+  expect(screen.getByRole("button", { name: "返回作品详情" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "合成作者" })).toBeTruthy();
+  expect(view.container.querySelector(".authorPage small")?.textContent).toBe(
+    "共 2 本",
+  );
+  expect(
+    view.container.querySelector(".authorPage .tools > .actions"),
+  ).toBeTruthy();
+  expect(
+    view.container.querySelector(
+      '.authorPage .tools button[aria-label="完整标题"]',
+    ),
+  ).toBeNull();
+
+  // 2) 切换列表模式并支持 4 档列表双指缩放
+  fireEvent.click(screen.getByRole("button", { name: "列表" }));
+  const rows = view.container.querySelector<HTMLElement>(".rows")!;
+  expect(rows).toBeTruthy();
+  expect(rows.dataset.listSize).toBe("1");
+  const pinchArea =
+    view.container.querySelector<HTMLElement>(".shelfPinchArea")!;
+  const startEv = new Event("touchstart", { bubbles: true, cancelable: true });
+  Object.defineProperty(startEv, "touches", {
+    value: [
+      { identifier: 1, clientX: 80, clientY: 220, target: rows },
+      { identifier: 2, clientX: 160, clientY: 220, target: rows },
+    ],
+  });
+  fireEvent(pinchArea, startEv);
+  const moveEv = new Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(moveEv, "touches", {
+    value: [
+      { identifier: 1, clientX: 80, clientY: 220, target: rows },
+      { identifier: 2, clientX: 210, clientY: 220, target: rows },
+    ],
+  });
+  fireEvent(pinchArea, moveEv);
+  const endEv = new Event("touchend", { bubbles: true, cancelable: true });
+  Object.defineProperty(endEv, "touches", { value: [] });
+  fireEvent(pinchArea, endEv);
+  expect(rows.dataset.listSize).toBe("2");
+
+  // 3) 更多菜单：第一项「刷新列表」（仅刷作者查询，绝不触发全库扫描）+ 完整标题 + 多选 + 片假名注音
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const menuItems = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      ".moreItems [role='menuitem']",
+    ),
+  );
+  expect(menuItems.map((b) => b.textContent?.trim())).toEqual([
+    "刷新列表",
+    "完整标题",
+    "多选",
+    "片假名注音",
+  ]);
+  const callsBeforeMenuRefresh = listWorks.mock.calls.length;
+  fireEvent.click(menuItems[0]);
+  await waitFor(() =>
+    expect(listWorks.mock.calls.length).toBeGreaterThan(callsBeforeMenuRefresh),
+  );
+  expect(triggerRefresh).not.toHaveBeenCalled();
+  expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({
+    includeTags: [99],
+  });
+
+  // 4) 多选归入系列触发当前作者列表刷新并保持 includeTags: [99]
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "多选" }));
+  const firstAuthorCard = screen.getByText("作者作甲");
+  fireEvent.pointerDown(firstAuthorCard);
+  fireEvent.click(firstAuthorCard);
+  fireEvent.click(screen.getByRole("button", { name: "归入系列" }));
+  fireEvent.change(screen.getByLabelText("系列名"), {
+    target: { value: "作者系列" },
+  });
+  const callsBeforeAssign = listWorks.mock.calls.length;
+  currentBooks = [books[0]];
+  fireEvent.click(screen.getByRole("button", { name: "确认归入系列" }));
+  await waitFor(() =>
+    expect(assignSeries).toHaveBeenCalledWith([101], "作者系列"),
+  );
+  await waitFor(() =>
+    expect(listWorks.mock.calls.length).toBeGreaterThan(callsBeforeAssign),
+  );
+  expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({
+    includeTags: [99],
+  });
+  await screen.findByText("已归入 1 部");
+
+  // 5) 作者页下拉刷新仅刷新当前作者查询，绝不触发 /library/refresh
+  const callsBeforePull = listWorks.mock.calls.length;
+  const pullStart = new Event("touchstart", {
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(pullStart, "touches", {
+    value: [{ identifier: 1, clientX: 120, clientY: 100, target: pinchArea }],
+  });
+  fireEvent(pinchArea, pullStart);
+  const pullMove = new Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(pullMove, "touches", {
+    value: [{ identifier: 1, clientX: 120, clientY: 260, target: pinchArea }],
+  });
+  fireEvent(pinchArea, pullMove);
+  const pullEnd = new Event("touchend", { bubbles: true, cancelable: true });
+  Object.defineProperty(pullEnd, "touches", { value: [] });
+  fireEvent(pinchArea, pullEnd);
+  await waitFor(() =>
+    expect(listWorks.mock.calls.length).toBeGreaterThan(callsBeforePull),
+  );
+  expect(triggerRefresh).not.toHaveBeenCalled();
+  expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({
+    includeTags: [99],
+  });
+
+  // 6) 随机排序保留 randomSeed，并且通过 Navigation 详情返回后保留列表模式、排序、随机种子与 includeTags
+  fireEvent.click(screen.getByRole("button", { name: "排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "随机" }));
+  await waitFor(() =>
+    expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({
+      includeTags: [99],
+      sort: "random",
+      randomSeed: expect.any(Number),
+    }),
+  );
+  view.unmount();
+
+  // 6b) 通过 Navigation 模拟作者页 -> 进详情 -> 返回，确认保留 list/sort/seed 与 includeTags
+  const nav = new Navigation();
+  nav.start(scope({ serverId: "author-return", role: "admin", userId: 1 }));
+  nav.push({ tab: 0, author: { id: 99, name: "合成作者" } });
+  const authorPage = nav.stack().at(-1)!;
+  const navView = render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <Route.Provider value={{ nav, page: authorPage }}>
+        <AuthorView name="合成作者" id={99} back={vi.fn()} detail={vi.fn()} />
+      </Route.Provider>
+    </Wrapper>,
+  );
+  await screen.findByText("作者作甲");
+  fireEvent.click(screen.getByRole("button", { name: "列表" }));
+  fireEvent.click(screen.getByRole("button", { name: "排序" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "随机" }));
+  await waitFor(() =>
+    expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({
+      includeTags: [99],
+      sort: "random",
+      randomSeed: expect.any(Number),
+    }),
+  );
+  const savedSeed = listWorks.mock.calls.at(-1)?.[0]?.randomSeed;
+  navView.unmount();
+
+  // 模拟从详情返回重新挂载 AuthorView（同 page 状态）
+  const returnView = render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <Route.Provider value={{ nav, page: authorPage }}>
+        <AuthorView name="合成作者" id={99} back={vi.fn()} detail={vi.fn()} />
+      </Route.Provider>
+    </Wrapper>,
+  );
+  await screen.findByText("作者作甲");
+  expect(returnView.container.querySelector(".rows")).toBeTruthy();
+  expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({
+    includeTags: [99],
+    sort: "random",
+    randomSeed: savedSeed,
+  });
+  returnView.unmount();
+
+  // 7) 访客在作者页看不到多选
+  const readerAuthor = render(
+    <Wrapper identity={{ role: "reader", userId: 2 }}>
+      <AuthorView name="合成作者" id={99} back={vi.fn()} detail={vi.fn()} />
+    </Wrapper>,
+  );
+  await screen.findByText("作者作甲");
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  expect(screen.queryByRole("menuitem", { name: "多选" })).toBeNull();
+  expect(screen.getByRole("menuitem", { name: "刷新列表" })).toBeTruthy();
+  readerAuthor.unmount();
+});
+
+it("T-P3-033-r2 E3：系列卷列表保留卷号排序与编辑权限，并支持更多菜单置顶刷新列表", async () => {
+  const { Wrapper, api } = fixture();
+  const listWorks = vi.spyOn(api, "listWorks").mockResolvedValue({
+    items: [
+      { ...card, workId: 1, editionId: 1, title: "第一卷", ordinal: 1 },
+      { ...card, workId: 2, editionId: 2, title: "第二卷", ordinal: 2 },
+    ],
+    total: 2,
+    seriesOrdinals: true,
+  });
+  const selected = { seriesId: 7, name: "合成系列", workCount: 2 };
+  render(
+    <Wrapper identity={{ role: "admin", userId: 1 }}>
+      <CollectionsView
+        choose={vi.fn()}
+        selected={selected}
+        select={vi.fn()}
+        detail={vi.fn()}
+        segment={1}
+        change={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByText("第 1 卷");
+  expect(screen.getByRole("button", { name: "重命名系列" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "更换封面" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const items = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      ".moreItems [role='menuitem']",
+    ),
+  );
+  expect(items.map((b) => b.textContent?.trim())).toEqual([
+    "刷新列表",
+    "完整标题",
+    "删除系列",
+  ]);
+  const callsBefore = listWorks.mock.calls.length;
+  fireEvent.click(items[0]);
+  await waitFor(() =>
+    expect(listWorks.mock.calls.length).toBeGreaterThan(callsBefore),
+  );
+  expect(listWorks.mock.calls.at(-1)?.[0]).toMatchObject({ seriesId: 7 });
+  await screen.findByText("刷新成功");
+});
+
+it.each([
+  [undefined, undefined],
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+])(
+  "旧净化 %s 与完整标题 %s 迁移后跨重启使用单一开关",
+  async (clean, fullTitle) => {
+    if (clean !== undefined)
+      localStorage.setItem("mobile.clean", String(clean));
+    if (fullTitle !== undefined)
+      localStorage.setItem("mobile.settings", JSON.stringify({ fullTitle }));
+    const raw = "[测试] 星空 (合成)";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) =>
+        path.endsWith("/me")
+          ? json(server)
+          : json({ total: 1, items: [{ ...card, title: raw }] }),
+      ),
+    );
+    const first = render(<App />);
+    await screen.findByText(fullTitle ? raw : "星空");
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    expect(screen.queryByText("净化标题")).toBeNull();
+    const toggle = screen.getByRole("menuitem", { name: "完整标题" });
+    expect(toggle.getAttribute("aria-pressed")).toBe(String(!!fullTitle));
+    fireEvent.click(toggle);
+    expect(screen.getByText(fullTitle ? "星空" : raw)).toBeTruthy();
+    first.unmount();
+    render(<App />);
+    await screen.findByText(fullTitle ? "星空" : raw);
+  },
+);
+
+it("手机每半心实时往返，失捕、取消、切书和合成点击不重复写分", () => {
+  const save = vi.fn();
+  const rating = (key: number) => (
+    <MobileRating key={key} value={7} onChange={save} />
+  );
+  const view = render(rating(1));
+  const row = screen.getByRole("group", { name: "评分" });
+  const button = screen.getByLabelText("1 颗心");
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 0, 200, 44),
+  );
+  const event = (type: string, clientX: number, pointerId = 3) =>
+    fireEvent(
+      button,
+      new PointerEvent(type, { pointerId, clientX, bubbles: true, button: 0 }),
+    );
+  const score = screen.getByLabelText("当前评分");
+  event("pointerdown", 29);
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]) {
+    event("pointermove", 10 + (n - 1) * 20);
+    expect(score.textContent).toBe(n + " / 10");
+    expect(button.getAttribute("aria-disabled")).not.toBe("true");
+  }
+  event("pointerup", 155, 4);
+  expect(save).not.toHaveBeenCalled();
+  event("pointerup", 155);
+  fireEvent.click(button, { detail: 1 });
+  expect(save).toHaveBeenCalledExactlyOnceWith(8);
+  for (const reason of ["pointercancel", "lostpointercapture"]) {
+    event("pointerdown", 20);
+    event("pointermove", 195);
+    event(reason, 195);
+    event("pointerup", 195);
+    expect(score.textContent).toBe("7 / 10");
+  }
+  event("pointerdown", 20);
+  view.rerender(rating(2));
+  event("pointerup", 195);
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
+it("禁用期间按下、启用后松手忽略合成点击，仍支持键盘和重置", () => {
+  const save = vi.fn();
+  const rating = (disabled: boolean) => (
+    <MobileRating disabled={disabled} value={5} onChange={save} />
+  );
+  const view = render(rating(true));
+  const heart = screen.getByLabelText("1 颗心");
+  fireEvent.pointerDown(heart, { pointerId: 2, button: 0 });
+  view.rerender(rating(false));
+  fireEvent.pointerUp(heart, { pointerId: 2, button: 0 });
+  fireEvent.click(heart, { detail: 1 });
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(heart, { detail: 0 });
+  fireEvent.click(screen.getByLabelText("重置评分"), { detail: 1 });
+  expect(save.mock.calls).toEqual([[2], [null]]);
 });

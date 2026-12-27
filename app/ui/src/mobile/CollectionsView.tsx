@@ -1,5 +1,5 @@
 import { Cover, PageHeader } from "./MobileParts";
-import { useRef, useEffect, useState } from "react";
+import { useRef, useEffect, useState, type CSSProperties } from "react";
 import {
   More,
   MenuRow,
@@ -16,9 +16,20 @@ import {
   ProgressiveList,
 } from "./FavoritesView";
 import { usePageValue } from "./navigation";
+import { RefreshBanner } from "./LibraryView";
+import { useLibraryRefresh } from "./useLibraryRefresh";
 import { useColumns } from "./useColumns";
+import { useSegmentSwipe } from "./useSegmentSwipe";
 import { IconButton } from "./Icon";
+import { MobileSortMenu, type MobileSortOption } from "./MobileSortMenu";
 import type { Api, Card, Cover as CoverData, Series } from "./api";
+
+type CollectionSortKey = "default" | "asc" | "desc";
+const collectionSortOptions: readonly MobileSortOption<CollectionSortKey>[] = [
+  { value: "default", label: "默认顺序" },
+  { value: "asc", label: "名称升序" },
+  { value: "desc", label: "名称降序" },
+];
 
 async function volumes(
   api: Api,
@@ -137,6 +148,133 @@ function SeriesCover({ series }: { series: Series }) {
     </div>
   );
 }
+function CatalogSegment({
+  seriesTab,
+  choose,
+  select,
+}: {
+  seriesTab: boolean;
+  choose: (c: { id: number; name: string }) => void;
+  select: (s?: Series) => void;
+}) {
+  const { api } = useMobile();
+  const {
+    columns: count,
+    cycleColumns,
+    style,
+    pinchRef,
+  } = useColumns(seriesTab ? "series" : "collections");
+  const [text, setText] = usePageValue<"query" | "seriesQuery", string>(
+    seriesTab ? "seriesQuery" : "query",
+    "",
+  );
+  const [order, setOrder] = usePageValue<"sort", string>("sort", "added");
+  const [desc, setDesc] = usePageValue<"desc", boolean>("desc", false);
+  const tools = { columns: count, cycleColumns };
+
+  function ordered<T extends { name: string }>(items: T[], complete = true) {
+    if (!complete || order !== "title") return items;
+    return [...items].sort(
+      (a, b) =>
+        (desc ? -1 : 1) *
+        a.name.localeCompare(b.name, "zh-CN", { numeric: true }),
+    );
+  }
+  function controls(complete: boolean) {
+    const sortValue: CollectionSortKey =
+      !complete || order !== "title" ? "default" : desc ? "desc" : "asc";
+    return (
+      <FavoriteTools {...tools}>
+        <MobileSortMenu
+          label="名称排序"
+          align="right"
+          disabled={!complete}
+          value={sortValue}
+          options={collectionSortOptions}
+          onChange={(next) => {
+            setOrder(next === "default" ? "added" : "title");
+            setDesc(next === "desc");
+          }}
+        />
+      </FavoriteTools>
+    );
+  }
+
+  return (
+    <div className="catalog" ref={pinchRef}>
+      <Search
+        label={seriesTab ? "搜索系列" : "搜索合集"}
+        apply={setText}
+        initial={text}
+      />
+      <Resource
+        key={seriesTab ? "series:" + text : "collections"}
+        loading={
+          <>
+            {controls(false)}
+            <FavoriteStatus>载入中…</FavoriteStatus>
+          </>
+        }
+        load={async () =>
+          seriesTab
+            ? (await api.listSeries(text)).items
+            : (await api.listCollections()).items
+        }
+      >
+        {(items) => {
+          const complete = !seriesTab || items.length < 100;
+          const matches = seriesTab
+            ? items
+            : items.filter((c) =>
+                c.name.toLocaleLowerCase().includes(text.toLocaleLowerCase()),
+              );
+          return (
+            <>
+              {controls(complete)}
+              {!complete && (
+                <p className="muted">
+                  最多显示 100 个系列，请缩小搜索范围后排序
+                </p>
+              )}
+              {matches.length ? (
+                <section className="wall series" style={style}>
+                  {ordered<(typeof items)[number]>(matches, complete).map(
+                    (item) => {
+                      const series = "seriesId" in item;
+                      const itemId = series ? item.seriesId : item.id;
+                      return (
+                        <button
+                          className="card"
+                          data-scroll-anchor={itemId}
+                          key={itemId}
+                          onClick={() => (series ? select(item) : choose(item))}
+                        >
+                          {series ? (
+                            <SeriesCover series={item} />
+                          ) : (
+                            <Collage covers={item.previewCovers} />
+                          )}
+                          <span>{item.name}</span>
+                          {series && (
+                            <small className="muted">{item.workCount} 本</small>
+                          )}
+                        </button>
+                      );
+                    },
+                  )}
+                </section>
+              ) : (
+                <FavoriteStatus>
+                  {seriesTab ? "暂无系列" : "暂无智能合集"}
+                </FavoriteStatus>
+              )}
+            </>
+          );
+        }}
+      </Resource>
+    </div>
+  );
+}
 export function CollectionsView({
   choose,
   selected,
@@ -158,53 +296,46 @@ export function CollectionsView({
   const {
     columns: count,
     cycleColumns,
-    ...columns
-  } = useColumns(
-    selected ? "volumes" : segment === 1 ? "series" : "collections",
-  );
-
-  const [filter, setFilter] = usePageValue<"query", string>("query", "");
-  const [order, setOrder] = usePageValue<"sort", string>("sort", "added");
-  const [desc, setDesc] = usePageValue<"desc", boolean>("desc", false);
+    style,
+    pinchRef,
+  } = useColumns("volumes", { enabled: !!selected });
   const tools = { columns: count, cycleColumns };
-  const seriesTab = segment === 1;
-  function ordered<T extends { name: string }>(items: T[], complete = true) {
-    if (!complete || order !== "title") return items;
-    return [...items].sort(
-      (a, b) =>
-        (desc ? -1 : 1) *
-        a.name.localeCompare(b.name, "zh-CN", { numeric: true }),
-    );
+  const activeSegment = segment === 1 || segment === 2 ? segment : 0;
+  const [transition, setTransition] = useState<{
+    segment: number;
+    dir: "forward" | "backward" | null;
+    seq: number;
+  }>({ segment: activeSegment, dir: null, seq: 0 });
+  if (transition.segment !== activeSegment) {
+    setTransition({
+      segment: activeSegment,
+      dir: activeSegment > transition.segment ? "forward" : "backward",
+      seq: transition.seq + 1,
+    });
   }
-  function controls(complete: boolean) {
-    return (
-      <FavoriteTools {...tools}>
-        <select
-          aria-label="名称排序"
-          disabled={!complete}
-          value={
-            !complete || order !== "title" ? "default" : desc ? "desc" : "asc"
-          }
-          onChange={(e) => {
-            setOrder(e.target.value === "default" ? "added" : "title");
-            setDesc(e.target.value === "desc");
-          }}
-        >
-          <option value="default">默认顺序</option>
-          <option value="asc">名称升序</option>
-          <option value="desc">名称降序</option>
-        </select>
-      </FavoriteTools>
-    );
-  }
+  const swipe = useSegmentSwipe({
+    enabled: !selected,
+    segment: activeSegment,
+    onChange: change,
+  });
   const [action, manage] = useState<"delete" | "cover">();
-  const [query, setQuery] = usePageValue<"seriesQuery", string>(
-    "seriesQuery",
-    "",
-  );
   const [editing, edit] = useState<Series>();
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
+  const [volumeRevision, setVolumeRevision] = useState(0);
+  const volumeToken = useRef(0);
+  const volumeRefresh = useLibraryRefresh({
+    api,
+    identity,
+    hidden: !selected,
+    session: selected?.seriesId,
+    allowScan: false,
+    onRequestListReload: () => {
+      const token = ++volumeToken.current;
+      setVolumeRevision(token);
+      return token;
+    },
+  });
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -331,7 +462,19 @@ export function CollectionsView({
                 />
               )}
               {!action && (
-                <More>
+                <More
+                  top={
+                    <MenuRow
+                      icon="刷新"
+                      disabled={busy || volumeRefresh.busy}
+                      title="刷新当前系列卷列表"
+                      aria-description="刷新当前系列卷列表"
+                      onClick={() => void volumeRefresh.trigger()}
+                    >
+                      {volumeRefresh.menuLabel}
+                    </MenuRow>
+                  }
+                >
                   {identity?.role === "admin" && (
                     <MenuRow
                       icon="删除系列"
@@ -374,55 +517,79 @@ export function CollectionsView({
           </div>
         )}
         <FavoriteTools {...tools} />
-        <ProgressiveList
-          key={selected.seriesId}
-          load={(offset, signal) =>
-            volumes(api, selected.seriesId, offset, signal)
-          }
-        >
-          {(books) => (
-            <div className="wall" {...columns}>
-              {!books.length && "暂无作品"}
-              {books.map((w) => (
-                <button
-                  className="card"
-                  data-work-id={w.workId}
-                  key={w.workId}
-                  disabled={
-                    busy ||
-                    action === "delete" ||
-                    (action === "cover" && (!w.available || w.kind !== "comic"))
-                  }
-                  onClick={() =>
-                    action === "cover"
-                      ? void apply(w.editionId)
-                      : detail(w.workId)
-                  }
-                >
-                  <Cover
-                    src={
-                      w.available && w.kind === "comic"
-                        ? api.comicCoverUrl(w.editionId, w.coverRev)
-                        : undefined
+        <RefreshBanner refresh={volumeRefresh} />
+        <div className="seriesPinchArea" ref={pinchRef}>
+          <ProgressiveList
+            key={`${selected.seriesId}:${volumeRevision}`}
+            load={async (offset, signal) => {
+              const settle = (ok: boolean) => {
+                if (!offset && !signal.aborted)
+                  volumeRefresh.onListSettled(volumeRevision, ok);
+              };
+              try {
+                const page = await volumes(
+                  api,
+                  selected.seriesId,
+                  offset,
+                  signal,
+                );
+                settle(true);
+                return page;
+              } catch (error) {
+                settle(false);
+                throw error;
+              }
+            }}
+          >
+            {(books) => (
+              <div className="wall" style={style}>
+                {!books.length && "暂无作品"}
+                {books.map((w) => (
+                  <button
+                    className="card"
+                    data-work-id={w.workId}
+                    key={w.workId}
+                    disabled={
+                      busy ||
+                      action === "delete" ||
+                      (action === "cover" &&
+                        (!w.available || w.kind !== "comic"))
                     }
-                    fallback="暂无封面"
-                  />
-                  {w.ordinal != null && <small>第 {w.ordinal} 卷</small>}
-                  <Title text={w.title} />
-                </button>
-              ))}
-            </div>
-          )}
-        </ProgressiveList>
+                    onClick={() =>
+                      action === "cover"
+                        ? void apply(w.editionId)
+                        : detail(w.workId)
+                    }
+                  >
+                    <Cover
+                      src={
+                        w.available && w.kind === "comic"
+                          ? api.comicCoverUrl(w.editionId, w.coverRev)
+                          : undefined
+                      }
+                      fallback="暂无封面"
+                    />
+                    {w.ordinal != null && <small>第 {w.ordinal} 卷</small>}
+                    <Title text={w.title} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </ProgressiveList>
+        </div>
       </>
     );
   return (
     <>
-      <div className="segments favorites pageBar">
-        {["合集", "系列", "单页书签"].map((name, i) => (
+      <div
+        className="segments favorites pageBar"
+        style={{ "--segment-index": activeSegment } as CSSProperties}
+      >
+        <span className="segmentIndicator" aria-hidden="true" />
+        {["合集", "系列", "书签"].map((name, i) => (
           <button
             key={name}
-            aria-pressed={segment === i}
+            aria-pressed={activeSegment === i}
             onClick={() => change(i)}
           >
             {name}
@@ -430,87 +597,24 @@ export function CollectionsView({
         ))}
       </div>
 
-      {segment === 2 ? (
-        <FavoritesView />
-      ) : (
-        <div className="catalog">
-          <Search
-            key={segment}
-            label={seriesTab ? "搜索系列" : "搜索合集"}
-            apply={seriesTab ? setQuery : setFilter}
-            initial={seriesTab ? query : filter}
-          />
-          <Resource
-            key={seriesTab ? "series:" + query : "collections"}
-            loading={
-              <>
-                {controls(false)}
-                <FavoriteStatus>载入中…</FavoriteStatus>
-              </>
-            }
-            load={async () =>
-              seriesTab
-                ? (await api.listSeries(query)).items
-                : (await api.listCollections()).items
-            }
-          >
-            {(items) => {
-              const complete = !seriesTab || items.length < 100;
-              const matches = seriesTab
-                ? items
-                : items.filter((c) =>
-                    c.name
-                      .toLocaleLowerCase()
-                      .includes(filter.toLocaleLowerCase()),
-                  );
-              return (
-                <>
-                  {controls(complete)}
-                  {!complete && (
-                    <p className="muted">
-                      最多显示 100 个系列，请缩小搜索范围后排序
-                    </p>
-                  )}
-                  {matches.length ? (
-                    <section className="wall series" {...columns}>
-                      {ordered<(typeof items)[number]>(matches, complete).map(
-                        (item) => {
-                          const series = "seriesId" in item;
-                          return (
-                            <button
-                              className="card"
-                              key={series ? item.seriesId : item.id}
-                              onClick={() =>
-                                series ? select(item) : choose(item)
-                              }
-                            >
-                              {series ? (
-                                <SeriesCover series={item} />
-                              ) : (
-                                <Collage covers={item.previewCovers} />
-                              )}
-                              <span>{item.name}</span>
-                              {series && (
-                                <small className="muted">
-                                  {item.workCount} 本
-                                </small>
-                              )}
-                            </button>
-                          );
-                        },
-                      )}
-                    </section>
-                  ) : (
-                    <FavoriteStatus>
-                      {seriesTab ? "暂无系列" : "暂无智能合集"}
-                    </FavoriteStatus>
-                  )}
-                </>
-              );
-            }}
-          </Resource>
+      <div className="favoritesSwipeArea" {...swipe}>
+        <div
+          key={transition.seq}
+          className="favoritesSegmentPane"
+          data-transition={transition.dir ?? undefined}
+        >
+          {activeSegment === 2 ? (
+            <FavoritesView />
+          ) : (
+            <CatalogSegment
+              key={activeSegment}
+              seriesTab={activeSegment === 1}
+              choose={choose}
+              select={select}
+            />
+          )}
         </div>
-      )}
+      </div>
     </>
   );
 }

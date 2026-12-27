@@ -22,7 +22,7 @@ test("在线标签默认关闭，开启后显示来源、许可、下载与更�
   const invoke = vi.fn(createLibraryMock(1));
   mockIPC(invoke);
   render(<OnlineSettingsGroup />);
-  const toggle = screen.getByRole("switch", { name: "允许在线查找标签" });
+  const toggle = screen.getByRole("switch", { name: "允许在线查找 Tag" });
   await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(screen.getByText(/只在你点按钮时联网/)).toBeTruthy();
@@ -30,7 +30,7 @@ test("在线标签默认关闭，开启后显示来源、许可、下载与更�
   fireEvent.click(toggle);
   await screen.findByText("未下载");
   expect(
-    screen.getByText("标签词表来自 EhTagTranslation 项目（CC BY-NC-SA 3.0）"),
+    screen.getByText("Tag 词表来自 EhTagTranslation 项目（CC BY-NC-SA 3.0）"),
   ).toBeTruthy();
   expect(invoke.mock.calls.some(([name]) => name === "ehtag_update")).toBe(
     false,
@@ -79,9 +79,9 @@ test("词表搜索失败时可以重试，不显示空结果", async () => {
   });
   fireEvent.click(screen.getByText("搜索词表"));
   const button = await screen.findByText("搜索失败，重试搜索词表");
-  expect(screen.queryByText(/没有可添加的标签/)).toBeNull();
+  expect(screen.queryByText(/没有可添加的 Tag/)).toBeNull();
   fireEvent.click(button);
-  await screen.findByText(/没有可添加的标签/);
+  await screen.findByText(/没有可添加的 Tag/);
 });
 
 function MappingTest() {
@@ -116,7 +116,7 @@ test("联网关闭仍可筛选已屏蔽记录并取消屏蔽", async () => {
   fireEvent.click(
     screen.getByRole("button", { name: "不导入", pressed: true }),
   );
-  await screen.findByText("没有已屏蔽的标签");
+  await screen.findByText("没有已屏蔽的 Tag");
   fireEvent.click(screen.getByLabelText("已屏蔽"));
   screen.getByText(/作者 · 合成对应/);
   expect(
@@ -157,7 +157,7 @@ test("离线包已安装时空对照表也可用", async () => {
   await mock("offline_packs_import");
   mockIPC(mock);
   render(<MappingTest />);
-  await screen.findByText("在线标签对照");
+  await screen.findByText("在线 Tag 对照");
 });
 
 test("从词表添加、常用、不导入、改对应与未对照筛选", async () => {
@@ -188,12 +188,12 @@ test("从词表添加、常用、不导入、改对应与未对照筛选", async
     ).toBe("true"),
   );
   fireEvent.click(screen.getByText("改对应"));
-  fireEvent.change(screen.getByLabelText("对应标签名"), {
+  fireEvent.change(screen.getByLabelText("对应 Tag 名"), {
     target: { value: "合成作者" },
   });
   fireEvent.click(screen.getByText("保存对应"));
   await screen.findByText(/作者 · 合成作者/);
   fireEvent.click(screen.getByRole("checkbox", { name: "未对照" }));
-  await screen.findByText("没有未对照的标签");
+  await screen.findByText("没有未对照的 Tag");
   expect(screen.queryByText(/作者 · 合成作者/)).toBeNull();
 });

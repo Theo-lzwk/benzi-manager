@@ -4,7 +4,8 @@ import {
   ViewButtons,
 } from "../../components/BrowseToolbar";
 import { Icon } from "../../components/Icon";
-import { MoreMenu, ToolbarPopover } from "../../components/ToolbarPopover";
+import { SortMenu, type SortOption } from "../../components/SortMenu";
+import { MoreMenu } from "../../components/ToolbarPopover";
 import type { LibraryQuery, SortKey } from "../../ipc";
 import { DisplayOptions } from "./DisplayOptions";
 import type { SearchAssist } from "../../ipc";
@@ -18,6 +19,10 @@ export const sortLabels: Record<SortKey, string> = {
   page_count: "页数",
   random: "随机",
 };
+
+const librarySortOptions: SortOption<SortKey>[] = (
+  Object.keys(sortLabels) as SortKey[]
+).map((value) => ({ value, label: sortLabels[value] }));
 
 export type LibraryView = "grid" | "list";
 
@@ -67,29 +72,17 @@ export function LibraryToolbar({
         {filterCount > 0 && <span className="filter-count">{filterCount}</span>}
       </button>
       <div className="sort-tools">
-        <ToolbarPopover label="排序" trigger={sortLabels[query.sort]} menu>
-          {(close) =>
-            (Object.keys(sortLabels) as SortKey[]).map((sort) => (
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={query.sort === sort}
-                data-popover-focus={query.sort === sort || undefined}
-                tabIndex={-1}
-                key={sort}
-                onClick={() => {
-                  update({
-                    sort,
-                    randomSeed: sort === "random" ? Date.now() : null,
-                  });
-                  close();
-                }}
-              >
-                {sortLabels[sort]}
-              </button>
-            ))
+        <SortMenu
+          label="排序"
+          value={query.sort}
+          options={librarySortOptions}
+          onChange={(sort) =>
+            update({
+              sort,
+              randomSeed: sort === "random" ? Date.now() : null,
+            })
           }
-        </ToolbarPopover>
+        />
         <button
           type="button"
           className="order-button"

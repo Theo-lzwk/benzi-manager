@@ -2,9 +2,20 @@ import { createContext, useContext, useLayoutEffect, useState } from "react";
 import type { Cursor, Filters, Identity, Series } from "./api";
 import type { Target } from "./shared";
 
+export type SegmentIndex = 0 | 1 | 2;
+export type SegmentState = {
+  sort?: string;
+  desc?: boolean;
+  query?: string;
+  offset?: number;
+  top?: number;
+  anchor?: { id: number; offset: number; index: number };
+};
+
 export type Page = {
   tab: number;
   segment?: number;
+  segmentStates?: Partial<Record<SegmentIndex, SegmentState>>;
   series?: Series;
   filter?: Pick<Filters, "includeTags" | "collectionId"> & { label?: string };
   detail?: number;
@@ -76,6 +87,36 @@ function clean(f: Filters): Filters {
     status: choice(f.status, ["ok", "all", "missing"] as const),
   };
 }
+function cleanAnchor(anchor: Page["anchor"]): Page["anchor"] {
+  return anchor &&
+    id(anchor.id) &&
+    num(anchor.index) &&
+    Number.isFinite(anchor.offset)
+    ? {
+        id: anchor.id,
+        index: anchor.index,
+        offset: anchor.offset,
+      }
+    : undefined;
+}
+function cleanSegmentState(value: unknown): SegmentState | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const out: SegmentState = {};
+  const sort = choice(raw.sort, sorts);
+  if (sort !== undefined) out.sort = sort;
+  const desc = bool(raw.desc);
+  if (desc !== undefined) out.desc = desc;
+  if (raw.query) {
+    const q = label(raw.query);
+    if (q) out.query = q;
+  }
+  if (num(raw.offset)) out.offset = raw.offset;
+  if (Number.isFinite(raw.top)) out.top = raw.top as number;
+  const anchor = cleanAnchor(raw.anchor as Page["anchor"]);
+  if (anchor) out.anchor = anchor;
+  return Object.keys(out).length ? out : undefined;
+}
 // 读写都按白名单重建，不展开历史、书签或配对响应。
 function snapshot(p: Page): Page {
   if (!p || !num(p.tab) || p.tab > 3) throw Error("无效页面");
@@ -84,6 +125,14 @@ function snapshot(p: Page): Page {
   else if (p.author && id(p.author.id))
     out.author = { id: p.author.id, name: label(p.author.name) };
   if (num(p.segment) && p.segment < 3) out.segment = p.segment;
+  if (p.segmentStates && typeof p.segmentStates === "object") {
+    const cleaned: Partial<Record<SegmentIndex, SegmentState>> = {};
+    for (const seg of [0, 1, 2] as const) {
+      const entry = cleanSegmentState(p.segmentStates[seg]);
+      if (entry) cleaned[seg] = entry;
+    }
+    if (Object.keys(cleaned).length) out.segmentStates = cleaned;
+  }
   if (p.series && id(p.series.seriesId))
     out.series = {
       seriesId: p.series.seriesId,
@@ -108,17 +157,8 @@ function snapshot(p: Page): Page {
       page: num(page) ? page : undefined,
     };
   } else if (p.panel === true) out.panel = true;
-  if (
-    p.anchor &&
-    id(p.anchor.id) &&
-    num(p.anchor.index) &&
-    Number.isFinite(p.anchor.offset)
-  )
-    out.anchor = {
-      id: p.anchor.id,
-      index: p.anchor.index,
-      offset: p.anchor.offset,
-    };
+  const anchor = cleanAnchor(p.anchor);
+  if (anchor) out.anchor = anchor;
   if (Number.isFinite(p.top)) out.top = p.top;
   if (num(p.seed)) out.seed = p.seed;
   if (num(p.offset)) out.offset = p.offset;
@@ -170,6 +210,17 @@ export class Navigation {
     this.publish([...this.pages]);
   }
   private listeners = new Set<() => void>();
+  private beforeNavigate?: (current: Page) => void;
+  setBeforeNavigate(fn?: (current: Page) => void) {
+    this.beforeNavigate = fn;
+    return () => {
+      if (this.beforeNavigate === fn) this.beforeNavigate = undefined;
+    };
+  }
+  private captureCurrent() {
+    const current = this.pages.at(-1);
+    if (current) this.beforeNavigate?.(current);
+  }
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
     return () => {
@@ -236,6 +287,7 @@ export class Navigation {
     this.start();
   }
   home() {
+    this.captureCurrent();
     this.publish([this.pages[0]]);
   }
   remember<K extends keyof Page>(page: Page, key: K, value: Page[K]) {
@@ -261,6 +313,7 @@ export class Navigation {
     return this.key === key;
   }
   push(page: Page) {
+    this.captureCurrent();
     const pages =
       this.pages.length < limit
         ? this.pages
@@ -268,11 +321,13 @@ export class Navigation {
     this.publish([...pages, page]);
   }
   update(patch: Partial<Page>) {
+    this.captureCurrent();
     Object.assign(this.pages.at(-1)!, patch);
     this.publish([...this.pages]);
   }
   pop = () => {
     if (this.pages.length === 1) return false;
+    this.captureCurrent();
     this.publish(this.pages.slice(0, -1));
     return true;
   };

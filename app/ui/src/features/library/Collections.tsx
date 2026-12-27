@@ -139,7 +139,7 @@ export function useCollections(
       ready: true,
     });
     for (const label of item.missingTags)
-      notify("合集里的标签「" + label + "」已不存在，已忽略");
+      notify("合集里的 Tag「" + label + "」已不存在，已忽略");
   }
   const index = items.findIndex((row) => row.id === menu?.item.id);
   const title = dialog?.kind === "rename" ? "重命名合集" : "保存为合集";

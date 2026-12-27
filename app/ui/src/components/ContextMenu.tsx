@@ -21,7 +21,7 @@ function actionIcon(label: string) {
   if (/复制/.test(label)) return "copy";
   if (/上移/.test(label)) return "arrowUp";
   if (/下移/.test(label)) return "arrowDown";
-  if (/标签/.test(label)) return "tag";
+  if (/Tag/.test(label)) return "tag";
   if (/目录|文件夹/.test(label)) return "folder";
   if (/更新/.test(label)) return "refresh";
   if (/资源管理器/.test(label)) return "folder";

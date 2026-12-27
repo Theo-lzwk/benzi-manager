@@ -101,7 +101,7 @@ function AliasForm({
         />
         {draft.namespace !== null && (
           <label>
-            目标标签名
+            目标 Tag 名
             <input
               required
               disabled={saving}
@@ -143,7 +143,7 @@ export function TagAliases({
 
   function updated() {
     changed();
-    notify("已排队重新识别标签");
+    notify("已排队重新识别 Tag");
   }
 
   async function remove(alias: TagAliasDto) {

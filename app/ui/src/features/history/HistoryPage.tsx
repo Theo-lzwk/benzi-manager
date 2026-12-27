@@ -259,6 +259,18 @@ function Timeline({
                           {reason && <> · {unavailableLabels[reason]}</>}
                         </span>
                         <button
+                          type="button"
+                          className="icon-action history-detail"
+                          aria-label="查看作品详情"
+                          title="查看作品详情"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            openDetail(entry.workId);
+                          }}
+                        >
+                          <Icon name="article" width={14} height={14} />
+                        </button>
+                        <button
                           className="icon-action danger"
                           aria-label="删除"
                           title="删除"
