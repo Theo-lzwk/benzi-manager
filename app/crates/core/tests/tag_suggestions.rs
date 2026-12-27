@@ -1343,3 +1343,28 @@ fn cancellation_preserves_only_finished_batches_and_leaves_version_stale() {
     assert_eq!(f.db.read(repo::total).unwrap(), 500);
     assert_eq!(f.version(), None);
 }
+
+#[test]
+fn merge_hides_redundant_local_pending_only_for_already_linked_works() {
+    let f = Fixture::new();
+    f.seed(4, "合成标题");
+    f.db.write(|tx|{
+        let from=tags::get_or_create(tx,Ns::Content,"old",1)?;
+        let to=tags::get_or_create(tx,Ns::Author,"new",1)?;
+        for id in [1,2]{
+            tags::add_manual(tx,WorkId(id),to,1)?;
+        }
+        tx.execute_batch("INSERT INTO tag_suggestions(work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at)
+                VALUES (1,'content','old','old',0.9,'local','pending',1,1),
+                       (2,'content','old','old',0.9,'online','pending',1,1),
+                       (3,'content','old','old',0.9,'local','pending',1,1),
+                       (4,'content','old','old',0.9,'local','rejected',1,1)")?;
+        tags::merge(tx,from,to)?;
+        let mut query=tx.prepare("SELECT work_id,origin,state FROM tag_suggestions WHERE namespace='author' AND name='new' ORDER BY work_id")?;
+        let rows=query.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows,vec![(2,"online".into(),"pending".into()),(3,"local".into(),"pending".into()),(4,"local".into(),"rejected".into())]);
+        assert_eq!(tags::get(tx,to)?.work_count,2);
+        Ok(())
+    }).unwrap();
+}

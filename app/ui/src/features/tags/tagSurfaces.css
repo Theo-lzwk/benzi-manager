@@ -1,0 +1,145 @@
+/* 限定在 Tag 页面及详情共用的改名弹窗，保留外围主题和强调色。 */
+:root[data-theme="light"] :is(.tag-settings-page, dialog.tag-settings-dialog) {
+  --panel: #fff;
+  --surface: #f7f9fc;
+  --border: #e6e8ea;
+  --text: #1c1d1f;
+  --text-dim: #626871;
+  --raised: #edf1f6;
+}
+:is(.tag-settings-page, dialog.tag-settings-dialog) {
+  --glass-surface: var(--panel);
+  --glass-border: var(--border);
+  --glass-bg-strong: var(--panel);
+  color: var(--text);
+}
+.tag-settings-page :is(.tag-list-panel, .name-table, .tag-settings-panel),
+:is(.tag-settings-page, .tag-settings-dialog) dialog,
+dialog.tag-settings-dialog {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  backdrop-filter: none;
+}
+.tag-settings-page :is(.tag-list-panel, .name-table) {
+  gap: 0;
+  padding: 0 14px;
+}
+.tag-settings-page .tag-list-panel {
+  container-type: inline-size;
+}
+.tag-settings-page
+  :is(.tag-list-panel, .name-table)
+  > :is(.tag-settings-filters, .tag-settings-heading, .tag-results-tail) {
+  margin-inline: -14px;
+  padding: 12px 14px;
+  background: var(--surface);
+}
+.tag-settings-page
+  :is(.tag-list-panel, .name-table)
+  > :is(.tag-settings-filters, .tag-settings-heading):first-child {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  border-bottom: 1px solid var(--border);
+}
+.tag-settings-page
+  :is(.tag-list-panel, .name-table)
+  > :is(.tag-settings-heading, .tag-results-tail):last-child {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.tag-settings-page .tag-list-panel > :is(p, h3, .online-tools) {
+  padding-block: 12px;
+}
+.tag-table :is(th, td):first-child {
+  font-variant-numeric: tabular-nums;
+}
+.tag-table th {
+  height: 40px;
+  font-weight: 600;
+}
+.tag-table td {
+  padding-block: 10px;
+}
+.tag-table .library-link {
+  margin-inline-start: -4px;
+  min-height: 32px;
+}
+.tag-table .tag-settings-buttons {
+  gap: 4px;
+  justify-content: flex-end;
+}
+.tag-list-panel .tag-table th:last-child {
+  text-align: right;
+  padding-inline-end: 18px;
+}
+.existing-tags th:last-child {
+  width: 286px;
+}
+.existing-tags :is(.tag-settings-hint, .tag-merge-hint) {
+  display: block;
+  margin-top: 3px;
+}
+.tag-aliases th:last-child {
+  width: 178px;
+}
+.tag-aliases :is(td, th):nth-child(2) {
+  width: 56px;
+  text-align: center;
+}
+@container (max-width: 620px) {
+  .existing-tags th:last-child,
+  .tag-aliases th:last-child {
+    width: 110px;
+  }
+  .tag-aliases :is(td, th):nth-child(2) {
+    width: 36px;
+  }
+}
+
+/* 原生 dialog 进入顶层后仍继承页面变量。确认弹窗也可在作品详情的改名窗中嵌套。 */
+:is(.tag-settings-page, .tag-settings-dialog)
+  dialog.confirm-dialog
+  > .modal-content,
+dialog.tag-settings-dialog > .modal-content {
+  --dialog-inset: 20px;
+  padding: var(--dialog-inset);
+  grid-template-columns: minmax(0, 1fr);
+}
+:is(.tag-settings-page, .tag-settings-dialog)
+  dialog.confirm-dialog
+  > .modal-content
+  > h2,
+dialog.tag-settings-dialog > .modal-content > :is(h2, h3):first-child {
+  background: var(--surface);
+  margin: calc(-1 * var(--dialog-inset)) calc(-1 * var(--dialog-inset)) 0;
+  padding: 14px var(--dialog-inset);
+  border-bottom: 1px solid var(--border);
+  font-size: 17px;
+}
+:is(.tag-settings-page, .tag-settings-dialog) .confirm-dialog .dialog-message {
+  padding-top: 16px;
+  color: var(--text);
+}
+:is(.tag-settings-page, dialog.tag-settings-dialog) .dialog-actions {
+  background: var(--surface);
+  margin-inline: calc(-1 * var(--dialog-inset));
+  margin-bottom: calc(-1 * var(--dialog-inset));
+  padding: 12px var(--dialog-inset);
+  border-top: 1px solid var(--border);
+}
+.tag-settings-page .import-tools,
+.tag-settings-page .import-grid-head,
+.tag-settings-page .import-grid-head:hover {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.tag-settings-page .import-tools {
+  margin-inline: -20px;
+  padding-inline: 20px;
+}
+@media (max-width: 760px) {
+  .tag-settings-page .import-tools {
+    margin-inline: -12px;
+    padding-inline: 12px;
+  }
+}

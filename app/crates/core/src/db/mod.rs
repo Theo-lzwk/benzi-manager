@@ -5,13 +5,13 @@ pub mod migrate;
 pub mod repo;
 mod search;
 
-use crate::error::DbError;
+use crate::{error::DbError, online::Dictionary, query::mapped};
 use migrate::{timestamp, Kind};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex, RwLock},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -26,20 +26,26 @@ type WriteTask = Box<dyn FnOnce(&mut Connection) + Send>;
 struct Database {
     writes: Option<mpsc::Sender<WriteTask>>,
     writer: Option<JoinHandle<()>>,
-    readers: Mutex<mpsc::Receiver<Connection>>,
-    return_reader: mpsc::Sender<Connection>,
+    dictionary: RwLock<Arc<Dictionary>>,
+    readers: Mutex<mpsc::Receiver<Reader>>,
+    return_reader: mpsc::Sender<Reader>,
+}
+
+struct Reader {
+    conn: Connection,
+    mappings: Option<mapped::Cache>,
 }
 
 struct ReadLease<'a> {
-    connection: Option<Connection>,
-    destination: &'a mpsc::Sender<Connection>,
+    connection: Option<Reader>,
+    destination: &'a mpsc::Sender<Reader>,
 }
 
 impl Drop for ReadLease<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
-            if !connection.is_autocommit() {
-                if let Err(error) = connection.execute_batch("ROLLBACK") {
+            if !connection.conn.is_autocommit() {
+                if let Err(error) = connection.conn.execute_batch("ROLLBACK") {
                     log::error!(
                         "归还读连接时回滚失败 code={}",
                         DbError::from(error).code().as_str()
@@ -73,6 +79,18 @@ impl Database {
         }
         configure(&connection)?;
         migrate::apply(&mut connection, data_dir, kind, kind.migrations())?;
+        if kind == Kind::Library {
+            // 打开主库与恢复备份均核实身份。已初始化的库不得重新分配 UID。
+            let valid: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_options WHERE singleton=1
+                 AND uid=(SELECT lower(replace(value,'-','')) FROM meta WHERE key='db_uuid'))",
+                [],
+                |r| r.get(0),
+            )?;
+            if !valid {
+                return Err(DbError::MigrationHistory);
+            }
+        }
         if kind == Kind::Thumbs {
             // quick_check 只校验 SQLite 结构，缺少业务表或列的缓存也需要重建。
             connection.prepare(
@@ -89,7 +107,12 @@ impl Database {
             let reader = open_sqlite(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             configure(&reader)?;
             reader.pragma_update(None, "query_only", true)?;
-            return_reader.send(reader).map_err(|_| DbError::Closed)?;
+            return_reader
+                .send(Reader {
+                    conn: reader,
+                    mappings: None,
+                })
+                .map_err(|_| DbError::Closed)?;
         }
 
         let (writes, requests) = mpsc::channel::<WriteTask>();
@@ -103,6 +126,7 @@ impl Database {
             writes: Some(writes),
             writer: Some(writer),
             readers: Mutex::new(readers),
+            dictionary: Default::default(),
             return_reader,
         })
     }
@@ -154,16 +178,17 @@ impl Database {
             .map_err(|_| DbError::Closed)?
             .recv()
             .map_err(|_| DbError::Closed)?;
-        let lease = ReadLease {
+        let mut lease = ReadLease {
             connection: Some(connection),
             destination: &self.return_reader,
         };
-        let reader = lease.connection.as_ref().ok_or(DbError::Closed)?;
-        if !reader.is_autocommit() {
+        let reader = lease.connection.as_mut().ok_or(DbError::Closed)?;
+        if !reader.conn.is_autocommit() {
             // 上一次归还时回滚失败，不能把旧快照交给新的读者。
-            reader.execute_batch("ROLLBACK")?;
+            reader.conn.execute_batch("ROLLBACK")?;
         }
-        f(reader)
+        let dictionary = self.dictionary.read().map_err(|_| DbError::Closed)?.clone();
+        mapped::with_cache(&reader.conn, &mut reader.mappings, dictionary, f)
     }
 }
 
@@ -336,6 +361,15 @@ impl LibraryDb {
         let db = Database::start(&path, writer, "benzi-library")?;
         db.run_on_writer(search::backfill)?;
         Ok(Self(db, path))
+    }
+
+    /// 与本库的对照表共用已校验的本地词典。切换词典后，下一次搜索重建名字索引。
+    pub fn set_search_dictionary(&self, dict: Arc<Dictionary>) {
+        *self
+            .0
+            .dictionary
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = dict;
     }
 
     /// 返回此主库文件的规范化路径。

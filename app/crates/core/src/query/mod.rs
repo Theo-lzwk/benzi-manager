@@ -6,6 +6,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension};
 mod assist;
+pub(crate) mod mapped;
 pub use assist::{search_assist, SearchAssist, SearchSuggestion};
 mod library;
 #[cfg(test)]

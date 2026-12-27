@@ -66,6 +66,17 @@ import {
   type OfflinePackDto,
   type PluginsSetConfigArgs,
   type OnlineSettings,
+  type LocalMapping,
+  type LocalTerm,
+  type LocalVocabulary,
+  type TagsChange,
+  type TagsChangeArgs,
+  type LocalMappingSave,
+  type LocalImportDiscovery,
+  type LocalImportSelection,
+  type LocalImportRecalculate,
+  type LocalImportStatus,
+  type LocalImportSettings,
   type GalleryFetchArgs,
   type MetadataApplyArgs,
   type MetadataSearchArgs,
@@ -292,6 +303,73 @@ export function createLibraryMock(
       offline: p.id === pack.id,
       enabled: true,
     })),
+  };
+  const localMappings = new Map<string, LocalMapping>();
+  let vocabularyRevision = 0;
+  const knownNames = new Map([
+    ["artist:spring", 1],
+    ["artist:haru", 1],
+  ]);
+  function vocabulary(): LocalVocabulary {
+    const current = countTags([...tags.values()]);
+    const words = new Set([
+      ...knownNames.keys(),
+      "other:spring",
+      ...localMappings.keys(),
+    ]);
+    const rows = Array.from(words, (rawTag): LocalTerm => {
+      const rule = localMappings.get(rawTag);
+      const target =
+        current.find((t) =>
+          rule?.name
+            ? t.name === rule.name && rule.namespace === t.namespace
+            : t.id === knownNames.get(rawTag),
+        ) ?? null;
+      const candidates: TagDto[] =
+        rawTag === "other:spring"
+          ? ["春天", "泉水"].map((name) => ({
+              name,
+              namespace: "content",
+              id: 0,
+              workCount: 0,
+            }))
+          : [];
+      return {
+        rawTag,
+        namespace: target?.namespace ?? rule?.namespace ?? "content",
+        name: target?.name ?? rule?.name ?? "",
+        translation: rawTag === "other:spring" ? "春天" : null,
+        workCount: target?.workCount ?? 0,
+        target,
+        candidates,
+        status:
+          rule?.action === "block"
+            ? "blocked"
+            : rule?.action === "map"
+              ? "mapped"
+              : target
+                ? "known"
+                : "ambiguous",
+      };
+    });
+    return { rows, revision: vocabularyRevision, cancellableBatchIds: [] };
+  }
+  let localImport: LocalImportStatus = {
+    enabled: false,
+    libraryUid: "synthetic",
+    onScan: false,
+    autoConfirmed: false,
+    batches: [],
+    rules: {
+      archives: false,
+      author: "pending",
+      circle: "pending",
+      ip: "pending",
+      character: "pending",
+      language: "pending",
+      content: "pending",
+      attribute: "pending",
+    },
   };
   let online: OnlineSettings = {
     enabled: false,
@@ -874,7 +952,10 @@ export function createLibraryMock(
     return {
       card,
       editions: [edition],
-      tags: getWorkTags(id),
+      tags: getWorkTags(id).map((entry) => ({
+        ...entry,
+        tag: countTags([entry.tag])[0],
+      })),
       series: seriesFor(id),
       folderPath,
       acquiredAt: null,
@@ -1711,6 +1792,163 @@ export function createLibraryMock(
         };
         return plugins;
       }
+      case "local_import_status":
+        return {
+          ...localImport,
+          revision: vocabularyRevision,
+          cancellableBatchIds: [],
+        };
+      case "local_vocabulary":
+        return vocabulary();
+      case "local_import_save": {
+        const { enabled, onScan, rules, confirmAuto } =
+          args as LocalImportSettings;
+        localImport = {
+          ...localImport,
+          enabled,
+          onScan,
+          rules,
+          autoConfirmed: localImport.autoConfirmed || confirmAuto,
+        };
+        return localImport;
+      }
+      case "local_mapping_list":
+        return [...localMappings.values()];
+      case "local_mapping_save": {
+        const { changes, revision } = args as LocalMappingSave;
+        if (revision !== undefined && revision !== vocabularyRevision)
+          fail("conflict", "规则已变化，请重新检查");
+        for (const m of changes) {
+          const previous = localMappings.get(m.rawTag);
+          if (m.action === "map" && previous?.action === "block")
+            fail("conflict", "请先取消屏蔽");
+          if (m.action === "clear") {
+            if (previous?.action === "block" && previous.name)
+              localMappings.set(m.rawTag, { ...previous, action: "map" });
+            else localMappings.delete(m.rawTag);
+          } else if (m.action === "block" && previous)
+            localMappings.set(m.rawTag, { ...previous, action: "block" });
+          else localMappings.set(m.rawTag, m);
+        }
+        vocabularyRevision++;
+        return [...localMappings.values()];
+      }
+      case "local_import_folders":
+        return ["示例目录", "示例目录/第二辑"];
+      case "local_import_discover":
+      case "local_import_recalculate": {
+        const selection =
+          (args as LocalImportRecalculate).selection ??
+          (args as LocalImportSelection);
+        const ids = selection.workIds.length
+          ? selection.workIds
+          : [...cards.keys()].filter(
+              (id) => !selection.rootId || rootOf.get(id) === selection.rootId,
+            );
+        const validWorks = Math.ceil(ids.length * 0.7);
+        const abnormal = ids.length > 5 ? 1 : 0;
+        const words = [
+          ["artist:azure", "青蓝", "author"],
+          ["group:crescent", "新月", "circle"],
+          ["language:chinese", "中文", "language"],
+          ["parody:starry night", "星夜", "ip"],
+          ["character:moon", "月", "character"],
+          ["summer", "summer", ""],
+          ["other:full color", "全彩", "content"],
+          ["other:adventure", "冒险", "content"],
+        ];
+        const works = ids.slice(0, Math.min(validWorks, 30)).map((id, i) => ({
+          workId: id,
+          title: "合成作品 " + id,
+          editions: [
+            { editionId: id, source: "comic_info", status: "ok", reason: "" },
+          ],
+          tags: words
+            .slice(0, i === 0 ? 8 : 3 + (i % 6))
+            .map(([rawTag, name, ns]) => {
+              const mapped = localMappings.get(rawTag);
+              const namespace = mapped?.namespace ?? ns;
+              const blocked = mapped?.action === "block";
+              const action = selection.excludedRawTags.includes(rawTag)
+                ? "excluded"
+                : blocked
+                  ? "blocked"
+                  : namespace
+                    ? "pending"
+                    : "skipped";
+              return {
+                name: mapped?.name ?? name,
+                namespace,
+                rawTag,
+                action,
+                reason: blocked
+                  ? "blocked"
+                  : namespace
+                    ? ""
+                    : "unknown_namespace",
+              };
+            }),
+        }));
+        const tags = works.flatMap((w) => w.tags);
+        return {
+          sample: {
+            token: "synthetic",
+            total: ids.length,
+            works,
+            counts: {
+              checked: works.length,
+              valid: works.length,
+              existing: 0,
+              added: 0,
+              blocked: tags.filter((t) => t.action === "blocked").length,
+              pending: tags.filter((t) => t.action === "pending").length,
+              conflicts: 0,
+              failed: 0,
+              skipped: 0,
+            },
+          },
+          validWorks,
+          abnormal,
+          missing: ids.length - validWorks - abnormal,
+          skipped: 0,
+          issues: abnormal
+            ? [
+                {
+                  workId: ids.at(-1)!,
+                  title: "示例异常作品",
+                  tags: [],
+                  editions: [
+                    {
+                      editionId: 1,
+                      source: "comic_info",
+                      status: "failed",
+                      reason: "invalid_metadata",
+                    },
+                  ],
+                },
+              ]
+            : [],
+        } satisfies LocalImportDiscovery;
+      }
+      case "local_import_execute":
+        return { batchId: 1 };
+      case "local_import_preview":
+        return {
+          token: "empty",
+          total: 0,
+          works: [],
+          counts: {
+            checked: 0,
+            valid: 0,
+            existing: 0,
+            blocked: 0,
+            pending: 0,
+            added: 0,
+            conflicts: 0,
+            failed: 0,
+            skipped: 0,
+          },
+        };
       case "online_settings_get":
         return online;
       case "online_settings_set":
@@ -1850,23 +2088,71 @@ export function createLibraryMock(
         const { fromTagId, toTagId } = args as TagsMergeArgs;
         return mergeTags(fromTagId, toTagId);
       }
+      case "tags_change":
       case "tags_rename": {
-        const { tagId, name } = args as TagsRenameArgs;
+        const change =
+          name === "tags_change" ? (args as TagsChangeArgs) : undefined;
+        const { tagId, name: nextName } = args as TagsRenameArgs;
         const tag = required(tags.get(tagId), "找不到示例标签");
         const target = [...tags.values()].find(
           (other) =>
             other.id !== tagId &&
-            other.namespace === tag.namespace &&
-            normalizeTag(other.name) === normalizeTag(name),
+            other.namespace === (change?.namespace ?? tag.namespace) &&
+            normalizeTag(other.name) === normalizeTag(nextName),
         );
+        let impact: TagsChange | undefined;
+        if (change) {
+          const token = JSON.stringify([
+            tag.id,
+            tag.name,
+            tag.namespace,
+            target?.id,
+            change.namespace,
+            nextName,
+            vocabularyRevision,
+          ]);
+          const rawTags = vocabulary()
+            .rows.filter((r) => r.target?.id === tag.id)
+            .map((r) => r.rawTag);
+          impact = {
+            tag: countTags([tag])[0],
+            conflict: target ? countTags([target])[0] : null,
+            rawTags,
+            uncertain: [],
+            cancellableBatchIds: [],
+            token,
+          };
+          if (
+            change.libraryUid !== localImport.libraryUid ||
+            change.oldName !== tag.name ||
+            change.oldNamespace !== tag.namespace ||
+            (change.token !== null && change.token !== token)
+          )
+            fail("conflict", "标签已变化，请重试");
+          if (change.token === null) return impact;
+          for (const raw of rawTags) {
+            const rule = localMappings.get(raw);
+            if (rule?.name)
+              localMappings.set(raw, {
+                ...rule,
+                name: nextName,
+                namespace: change.namespace,
+              });
+            if (knownNames.has(raw)) knownNames.set(raw, target?.id ?? tag.id);
+          }
+          vocabularyRevision++;
+        }
         if (target) {
           mergeTags(tagId, target.id);
-          return target;
+          return impact ? { ...impact, tag: target } : target;
         }
         const old = tag.name;
-        tag.name = name.trim();
+        const oldNamespace = tag.namespace;
+        tag.namespace = change?.namespace ?? oldNamespace;
+        tag.name = nextName.trim();
         for (const alias of aliases.values()) {
-          if (alias.namespace === tag.namespace && alias.name === old) {
+          if (alias.namespace === oldNamespace && alias.name === old) {
+            alias.namespace = tag.namespace;
             if (normalizeTag(alias.pattern) === normalizeTag(tag.name))
               aliases.delete(alias.id);
             else alias.name = tag.name;
@@ -1878,7 +2164,7 @@ export function createLibraryMock(
             getWorkTags(id).some((entry) => entry.tag.id === tagId),
           ),
         );
-        return tag;
+        return impact ? { ...impact, tag } : tag;
       }
       case "folders_list": {
         const { rootId, parent } = args as FoldersArgs;
@@ -2015,11 +2301,16 @@ export function createLibraryMock(
         return listSuggestions(args as SuggestionsListArgs);
       case "suggestions_for_work":
         return suggestions.get((args as WorkArgs).workId) ?? [];
+      case "suggestions_accept_non_local":
       case "suggestions_accept":
       case "suggestions_reject": {
         const ids = new Set((args as SuggestionIdsArgs).ids);
-        return decideSuggestionItems(name === "suggestions_accept", (item) =>
-          ids.has(item.id),
+        return decideSuggestionItems(
+          name !== "suggestions_reject",
+          (item) =>
+            ids.has(item.id) &&
+            (name !== "suggestions_accept_non_local" ||
+              item.origin !== "local"),
         );
       }
       case "suggestions_accept_where":

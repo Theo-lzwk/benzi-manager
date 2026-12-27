@@ -153,6 +153,66 @@ export type LibraryQuery = { expandAliases: boolean, text: string | null, rootId
 
 export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
 
+export type LocalImportBatch = { id: number, state: string, scope: string, createdAt: number, total: number, counts: LocalImportCounts, };
+
+export type LocalImportCancelCheck = { libraryUid: string, checkId: string, };
+
+export type LocalImportCommand = "pause" | "resume" | "cancel" | "retry";
+
+export type LocalImportControl = { libraryUid: string, batchId: number, action: LocalImportCommand, };
+
+export type LocalImportCounts = { checked: number, valid: number, existing: number, blocked: number, pending: number, added: number, conflicts: number, failed: number, skipped: number, };
+
+export type LocalImportDiff = { namespace: string, name: string, rawTag: string, action: string, reason: string, };
+
+export type LocalImportDiscovery = { sample: LocalImportSample, validWorks: number, missing: number, abnormal: number, skipped: number, issues: Array<LocalImportWork>, };
+
+export type LocalImportEvidence = { editionId: EditionId, source: string, status: string, reason: string, };
+
+export type LocalImportExecute = { selection: LocalImportSelection, token: string, full: boolean, };
+
+export type LocalImportMode = "skip" | "pending" | "auto";
+
+export type LocalImportProgress = { checkId: string | null, checked: number, total: number, };
+
+export type LocalImportRecalculate = { selection: LocalImportSelection, token: string, };
+
+export type LocalImportRules = { archives: boolean, author: LocalImportMode, circle: LocalImportMode, ip: LocalImportMode, character: LocalImportMode, language: LocalImportMode, content: LocalImportMode, attribute: LocalImportMode, };
+
+export type LocalImportSample = { token: string, total: number, works: Array<LocalImportWork>, counts: LocalImportCounts, };
+
+export type LocalImportScope = { libraryUid: string, rootId: RootId | null, };
+
+export type LocalImportSelection = { libraryUid: string, checkId?: string, rootId: RootId | null, directory: string | null, recursive: boolean, workIds: Array<WorkId>, excludedRawTags: Array<string>, };
+
+export type LocalImportSettings = { libraryUid: string, enabled: boolean, onScan: boolean, rules: LocalImportRules, confirmAuto: boolean, revision?: number, cancelBatchIds?: number[], };
+
+export type LocalImportStart = { libraryUid: string, rootId: RootId | null, token: string, full: boolean, };
+
+export type LocalImportStarted = { batchId: number, };
+
+export type LocalImportStatus = { libraryUid: string, enabled: boolean, onScan: boolean, rules: LocalImportRules, autoConfirmed: boolean, batches: Array<LocalImportBatch>, revision?: number, cancellableBatchIds?: number[], };
+
+export type LocalImportUndo = { removable: number, protected: number, };
+
+export type LocalImportUndoArgs = { libraryUid: string, batchId: number, confirm: boolean, };
+
+export type LocalImportWork = { workId: WorkId, title: string, editions: Array<LocalImportEvidence>, tags: Array<LocalImportDiff>, };
+
+export type LocalMapping = { rawTag: string, action: LocalMappingAction, namespace: TagNamespace | null, name: string | null, };
+
+export type LocalMappingAction = "map" | "block" | "clear";
+
+export type LocalMappingList = { libraryUid: string, };
+
+export type LocalMappingSave = { libraryUid: string, changes: Array<LocalMapping>, revision?: number, cancelBatchIds?: number[], };
+
+export type LocalTerm = { rawTag: string, namespace: TagNamespace | null, name: string, status: LocalTermStatus, workCount: number, target: TagDto | null, candidates: Array<TagDto>, translation: string | null, canReset?: boolean, };
+
+export type LocalTermStatus = "mapped" | "blocked" | "ambiguous" | "known" | "pending";
+
+export type LocalVocabulary = { rows: Array<LocalTerm>, revision: number, cancellableBatchIds: number[], };
+
 export type LogLevel = "info" | "debug";
 
 export type MetadataApplyArgs = { workId: WorkId, provider: string, externalId: string, extraJson: string | null, tags: Array<MetadataApplyTag>, };
@@ -351,7 +411,7 @@ export type SuggestionDto = { id: number, namespace: TagNamespace, name: string,
 
 export type SuggestionIdsArgs = { ids: number[], };
 
-export type SuggestionOrigin = "filename" | "title" | "online";
+export type SuggestionOrigin = "filename" | "title" | "online" | "local";
 
 export type SuggestionsChanged = { total: number, };
 
@@ -386,6 +446,10 @@ export type TagSource = "manual" | "plugin" | "rule" | "folder" | "filename";
 export type TagUsageDto = { ipNames: IpNames | null, aliases: Array<TagAliasDto>, otherNames: Array<string>, tag: TagDto, works: number, aliasOf: string | null, };
 
 export type TagUsagePage = { items: Array<TagUsageDto>, next: number | null, };
+
+export type TagsChange = { tag: TagDto, conflict: TagDto | null, rawTags: Array<string>, uncertain: Array<string>, historyWorks?: number, cancellableBatchIds: number[], token: string, };
+
+export type TagsChangeArgs = { libraryUid: string, tagId: TagId, oldName: string, oldNamespace: TagNamespace, namespace: TagNamespace, name: string, token: string | null, };
 
 export type TagsListArgs = { namespace: TagNamespace | null, prefix: string | null, limit: number, };
 
@@ -514,8 +578,24 @@ export const commands = {
   pluginsSetConfig: (args: PluginsSetConfigArgs): Promise<PluginsStateDto> => call("plugins_set_config", { args }),
   onlineSettingsGet: (): Promise<OnlineSettings> => call("online_settings_get"),
   onlineSettingsSet: (args: OnlineSettings): Promise<OnlineSettings> => call("online_settings_set", { args }),
+  localImportStatus: (): Promise<LocalImportStatus> => call("local_import_status"),
+  localImportSave: (args: LocalImportSettings): Promise<LocalImportStatus> => call("local_import_save", { args }),
+  localImportDiscover: (args: LocalImportSelection): Promise<LocalImportDiscovery> => call("local_import_discover", { args }),
+  localImportRecalculate: (args: LocalImportRecalculate): Promise<LocalImportDiscovery> => call("local_import_recalculate", { args }),
+  localImportFolders: (args: LocalImportScope): Promise<Array<string>> => call("local_import_folders", { args }),
+  localImportProgress: (): Promise<LocalImportProgress> => call("local_import_progress"),
+  localImportCancelCheck: (args: LocalImportCancelCheck): Promise<null> => call("local_import_cancel_check", { args }),
+  localImportExecute: (args: LocalImportExecute): Promise<LocalImportStarted> => call("local_import_execute", { args }),
+  localImportPreview: (args: LocalImportScope): Promise<LocalImportSample> => call("local_import_preview", { args }),
+  localImportStart: (args: LocalImportStart): Promise<LocalImportStarted> => call("local_import_start", { args }),
+  localImportControl: (args: LocalImportControl): Promise<null> => call("local_import_control", { args }),
+  localImportUndo: (args: LocalImportUndoArgs): Promise<LocalImportUndo> => call("local_import_undo", { args }),
   ehtagStatus: (): Promise<EhtagStatus> => call("ehtag_status"),
   ehtagUpdate: (): Promise<EhtagStatus> => call("ehtag_update"),
+  tagsChange: (args: TagsChangeArgs): Promise<TagsChange> => call("tags_change", { args }),
+  localVocabulary: (args: LocalMappingList): Promise<LocalVocabulary> => call("local_vocabulary", { args }),
+  localMappingList: (args: LocalMappingList): Promise<Array<LocalMapping>> => call("local_mapping_list", { args }),
+  localMappingSave: (args: LocalMappingSave): Promise<Array<LocalMapping>> => call("local_mapping_save", { args }),
   onlineTagsMapList: (args: OnlineListArgs): Promise<Array<OnlineTag>> => call("online_tags_map_list", { args }),
   metadataRefsList: (args: WorkArgs): Promise<Array<WorkOnlineRefDto>> => call("metadata_refs_list", { args }),
   metadataSearch: (args: MetadataSearchArgs): Promise<MetadataSearchResult> => call("metadata_search", { args }),
@@ -564,6 +644,7 @@ export const commands = {
   suggestionsList: (args: SuggestionsListArgs): Promise<SuggestionsPage> => call("suggestions_list", { args }),
   suggestionsForWork: (args: WorkArgs): Promise<Array<SuggestionDto>> => call("suggestions_for_work", { args }),
   suggestionsAccept: (args: SuggestionIdsArgs): Promise<number> => call("suggestions_accept", { args }),
+  suggestionsAcceptNonLocal: (args: SuggestionIdsArgs): Promise<number> => call("suggestions_accept_non_local", { args }),
   suggestionsReject: (args: SuggestionIdsArgs): Promise<number> => call("suggestions_reject", { args }),
   suggestionsAcceptWhere: (args: SuggestionsFilterArgs): Promise<number> => call("suggestions_accept_where", { args }),
   suggestionsRebuild: (): Promise<JobId> => call("suggestions_rebuild"),

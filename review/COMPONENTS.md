@@ -11,6 +11,7 @@
 | 筛选 | features/library/ActiveFilters.tsx、components/TagChip.tsx、mobile/filterChips.ts | 草稿与生效值分离，包含、排除、清空和范围互不误伤 |
 | 导航、横滑 | mobile/App.tsx、navigation.ts、scrollAnchor.ts、useSegmentSwipe.ts、usePinchScale.ts、usePullToRefresh.ts | 旧滚动现场、手势冲突、身份隔离 |
 | 阅读与图像 | features/viewer、mobile/FoldComicReader.tsx、usePagePreloader.ts | 未解码和缓存命中分别验证，缩放与翻页不串状态 |
+| 作品附带元数据、自动 Tag | features/tags/LocalImportPanel.tsx、LocalImportResults.tsx、app/src-tauri/src/local_import.rs、app/crates/core/src/{local_metadata.rs,local_import.rs} | 读取 inspect_scope 后只读 preview。执行和撤销均核对库身份，复用在线词表的本地映射、别名和否决。禁止联网回退。 |
 | 远程刷新 | app/crates/server/src、app/src-tauri/src/remote.rs、roots.rs、jobs.rs（仓库根相对路径） | 复用鉴权、管理员限制、增量任务队列和结果反馈 |
 | 验证 | [测试矩阵](TEST_MATRIX.md)、[工具入口](VALIDATION.md) | [场景协议](SCENARIOS.md)，复用 android-check.ps1 与 test-android-check.ps1 |
 

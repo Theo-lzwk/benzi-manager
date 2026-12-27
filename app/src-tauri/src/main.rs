@@ -15,6 +15,8 @@ mod index_copies;
 mod ipc;
 mod jobs;
 mod library;
+mod local_import;
+mod local_mapping;
 mod logging;
 mod online;
 mod page_actions;

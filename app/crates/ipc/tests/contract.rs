@@ -149,6 +149,7 @@ fn dto_json_round_trips_match_wire_fixtures() {
         TagUsageDto,
         TagUsagePage,
         TagsMergeArgs,
+        TagsChangeArgs,
         TagsRenameArgs,
         TagAliasDto,
         TagAliasUpsertArgs,
@@ -293,7 +294,7 @@ fn error_shape_and_retryability_match_the_contract() {
 
 #[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 135);
+    assert_eq!(COMMANDS.len(), 152);
     assert_eq!(EVENTS.len(), 12);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -309,6 +310,18 @@ fn command_and_event_names_are_unique() {
     assert!(names.contains("app_log"));
     assert!(names.contains("app_open_logs"));
     for name in [
+        "local_import_status",
+        "local_import_save",
+        "local_import_discover",
+        "local_import_recalculate",
+        "local_import_progress",
+        "local_import_cancel_check",
+        "local_import_folders",
+        "local_import_execute",
+        "local_import_preview",
+        "local_import_start",
+        "local_import_control",
+        "local_import_undo",
         "collections_list",
         "collections_create",
         "collections_update",
@@ -332,6 +345,10 @@ fn command_and_event_names_are_unique() {
         "online_settings_set",
         "ehtag_status",
         "ehtag_update",
+        "tags_change",
+        "local_vocabulary",
+        "local_mapping_list",
+        "local_mapping_save",
         "online_tags_map_list",
         "metadata_refs_list",
         "metadata_search",
@@ -354,6 +371,7 @@ fn command_and_event_names_are_unique() {
         "suggestions_list",
         "suggestions_for_work",
         "suggestions_accept",
+        "suggestions_accept_non_local",
         "suggestions_reject",
         "suggestions_accept_where",
         "suggestions_rebuild",

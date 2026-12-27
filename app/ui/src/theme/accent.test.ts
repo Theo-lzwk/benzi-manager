@@ -15,9 +15,16 @@ function contrast(a: string, b: string) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-test("主题色旧数据和非法值回退暖阳黄", () => {
-  for (const value of [undefined, null, "#ffe100", ["#2196F3"]])
-    expect(readAccent(value)).toBe("#F2C94C");
+test("主题色旧数据和非法值回退活力黄", () => {
+  for (const value of [
+    undefined,
+    null,
+    "#F2C94C",
+    "#FFD54F",
+    "#ffe100",
+    ["#2196F3"],
+  ])
+    expect(readAccent(value)).toBe("#FFCC00");
 });
 
 test.each(accents)("%s 浅深色按钮、选中项和焦点对比度", (accent) => {

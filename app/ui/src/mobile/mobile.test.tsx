@@ -2806,7 +2806,9 @@ it.each(["admin", "reader"])(
         return json({
           ...work,
           editions: [{ ...work.editions[0], adPages: [] }],
-          suggestions: [{ id: 33, namespace: "ip", name: "建议" }],
+          suggestions: [
+            { id: 33, namespace: "ip", name: "建议", source: "local" },
+          ],
         });
       if (path.endsWith("/works/trash")) {
         deleted = true;
@@ -2820,7 +2822,7 @@ it.each(["admin", "reader"])(
     vi.stubGlobal("fetch", fetcher);
     render(<App />);
     fireEvent.click(await screen.findByText(card.title));
-    await screen.findByText("建议");
+    expect((await screen.findByText("建议")).title).toBe("待选 · 本地元数据");
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     expect(screen.getByText("完整标题")).toBeTruthy();
     if (role === "reader") {
@@ -4249,7 +4251,7 @@ it("手机柔光渐变独立保存、重启保留、非法旧值回退纯色并�
     JSON.stringify({
       theme: "dark",
       surface: "legacy-invalid",
-      accent: "invalid",
+      accent: "#FFD54F",
     }),
   );
   vi.stubGlobal(
@@ -4271,13 +4273,13 @@ it("手机柔光渐变独立保存、重启保留、非法旧值回退纯色并�
   fireEvent.click(screen.getByRole("button", { name: /外观与主题/ }));
   const accent = () =>
     document.documentElement.style.getPropertyValue("--accent");
-  expect(accent()).toBe("#F2C94C");
+  expect(accent()).toBe("#FFCC00");
   const colors = within(screen.getByRole("group", { name: "主题色" }));
-  expect(colors.getAllByRole("button")).toHaveLength(9);
+  expect(colors.getAllByRole("button")).toHaveLength(7);
   fireEvent.click(colors.getByRole("button", { name: "樱花粉" }));
   expect(accent()).toBe("#FB7299");
-  fireEvent.click(colors.getByRole("button", { name: "暖阳黄" }));
-  expect(accent()).toBe("#F2C94C");
+  fireEvent.click(colors.getByRole("button", { name: "活力黄" }));
+  expect(accent()).toBe("#FFCC00");
   fireEvent.click(colors.getByRole("button", { name: "薄荷绿" }));
   const surfaceGroup = screen.getByRole("group", { name: "背景风格" });
   fireEvent.click(
@@ -5283,13 +5285,12 @@ it("10 书架保活回归：80 本作品滚动约 1450px 后切换收藏并横�
 
   render(<App />);
   await screen.findByText("书架作品1");
-  // 加载第二批使书架凑齐 80 本
-  while (workOffsets.length < 2 && more.length > 0) {
-    act(() => more.at(-1)!());
-    await screen.findByText("书架作品80");
-  }
+  // 首张卡出现时用于翻页的观察器可能尚未挂载，等它就绪再触发第二批。
+  await waitFor(() => expect(more.length).toBeGreaterThan(0));
+  if (workOffsets.length < 2) act(() => more.at(-1)!());
+  const lastCard = await screen.findByText("书架作品80");
   const callsBeforeLeave = workOffsets.length;
-  const shelfMain = screen.getByText("书架作品80").closest("main")!;
+  const shelfMain = lastCard.closest("main")!;
   fireEvent.scroll(shelfMain, { target: { scrollTop: 1450 } });
   expect(shelfMain.scrollTop).toBe(1450);
 
@@ -7201,6 +7202,10 @@ it("T-P3-033-r2 E2：主书架下拉刷新复用并发锁与切出复位，合�
     );
     expect(subTrigger).not.toHaveBeenCalled();
 
+    // 查询已发出时菜单刷新仍可能持锁，等本次成功反馈后才开始下一次手势。
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("刷新成功"),
+    );
     const callsBeforePull = listWorks.mock.calls.length;
     const subArea =
       subView.container.querySelector<HTMLElement>(".shelfPinchArea")!;

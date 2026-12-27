@@ -12,7 +12,7 @@ text_enum! {
         ScanIncremental => "scan_incremental", Verify => "verify",
         ApplyFolderRules => "apply_folder_rules", ThumbsGc => "thumbs_gc", Backup => "backup",
         AdCheck => "ad_check",
-        SuggestTags => "suggest_tags", RestoreIndex => "restore_index",
+        SuggestTags => "suggest_tags", RestoreIndex => "restore_index", LocalImport => "local_import",
     }
 }
 

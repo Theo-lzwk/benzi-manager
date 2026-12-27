@@ -44,7 +44,7 @@ const hints = {
   layoutMode: "自动模式按折叠状态和屏幕比例切换单双页",
   quality: "原图保留细节，WebP 节省流量",
   theme: "跟随系统可自动切换浅色与深色",
-  accent: "用于按钮、图标和选中项，默认为暖阳黄",
+  accent: "用于按钮、图标和选中项，默认为活力黄",
   surface: "纯色简洁清晰，柔光渐变增添柔和层次",
 };
 const choices = {

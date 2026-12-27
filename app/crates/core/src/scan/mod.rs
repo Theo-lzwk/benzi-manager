@@ -344,9 +344,13 @@ fn run_scan_inner(
     };
     s.summary.status = status;
     let whole = req.subtree.is_none();
+    let subtree = req.subtree.clone();
     s.write(move |tx| {
         let time = now();
         scans::finish(tx, id, status, time, duration, stats)?;
+        if matches!(status, ScanOutcome::Ok | ScanOutcome::Partial) && mode != ScanMode::Verify {
+            crate::local_import::scanned(tx, root, subtree.as_deref())?;
+        }
         if whole && status == ScanOutcome::Ok && mode != ScanMode::Verify {
             roots::update_scan_times(
                 tx,

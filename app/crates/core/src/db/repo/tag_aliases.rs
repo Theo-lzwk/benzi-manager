@@ -153,7 +153,8 @@ pub(crate) fn remember_old_name(
             "INSERT INTO tag_aliases(pattern,pattern_norm,namespace,name,created_at,updated_at)
          VALUES (?1,?2,?3,?4,?5,?5)
          ON CONFLICT(pattern_norm) DO UPDATE SET pattern=excluded.pattern,
-         namespace=excluded.namespace,name=excluded.name,updated_at=excluded.updated_at",
+         namespace=excluded.namespace,name=excluded.name,updated_at=excluded.updated_at
+         WHERE tag_aliases.namespace IS NULL",
             params![from.name, pattern_norm.trim(), namespace, name, now],
         )?;
     }
@@ -225,6 +226,10 @@ impl Aliases {
 
     pub(crate) fn load(conn: &Connection) -> Result<Self, DbError> {
         Ok(Self::from_list(&list(conn)?))
+    }
+
+    pub(crate) fn has_ignored(&self) -> bool {
+        self.direct.values().any(Option::is_none)
     }
 
     /// 文件名解析用的别名查找。`ip` 为 false 时不用原作推导映射，

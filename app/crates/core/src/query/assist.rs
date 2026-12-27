@@ -1,4 +1,4 @@
-use super::{search::parse_search, search_fold};
+use super::{mapped, search::parse_search, search_fold};
 use crate::{
     db::repo::tags::{self, Tag, TagNamespace as Ns},
     error::DbError,
@@ -59,6 +59,7 @@ pub(super) fn words(conn: &Connection, text: &str, expand: bool) -> Result<Strin
         return Ok(serde_json::json!(tokens).to_string());
     }
     let groups = Groups::load(conn)?;
+    let mapped = mapped::load(conn, &groups)?;
     let mut words = Vec::new();
     for (n, scope, negative) in tokens {
         let mut ids = Vec::new();
@@ -76,6 +77,14 @@ pub(super) fn words(conn: &Connection, text: &str, expand: bool) -> Result<Strin
                 }
             }
         }
+        ids.extend(
+            mapped
+                .iter()
+                .filter(|m| m.matches(&n, scope))
+                .map(|m| m.id.0),
+        );
+        ids.sort_unstable();
+        ids.dedup();
         // 已包含较短匹配串的长名字不会额外命中标题或系列。
         extra.sort_by_key(|s| s.len());
         let mut terms: Vec<&str> = Vec::new();
@@ -112,6 +121,7 @@ pub fn search_assist(conn: &Connection, text: &str, limit: u32) -> Result<Search
         .transpose()?;
     let conn = snapshot.as_deref().unwrap_or(conn);
     let groups = Groups::load(conn)?;
+    let mapped = mapped::load(conn, &groups)?;
     let mut related = Vec::new();
     let mut suggestions = Vec::new();
     let tokens = super::search::parse_tokens(text, true);
@@ -128,14 +138,27 @@ pub fn search_assist(conn: &Connection, text: &str, limit: u32) -> Result<Search
                 matched.insert(id.0, group);
             }
         }
+        let mut originals = HashMap::new();
+        for item in mapped.iter().filter(|m| m.matches(n, scope)) {
+            if !negative
+                && !search_fold(&item.display).contains(n)
+                && !related.contains(&item.display)
+            {
+                related.push(item.display.clone());
+            }
+            originals
+                .entry(item.id.0)
+                .or_insert_with(Vec::new)
+                .push((&item.alias, &item.key));
+        }
         if index + 1 != tokens.len() || (n.is_empty() && *scope == "any") {
             continue;
         }
-        let ids: Vec<_> = matched.keys().collect();
+        let ids: Vec<_> = matched.keys().chain(originals.keys()).collect();
         let mut stmt = conn.prepare_cached(
             "SELECT t.id,t.namespace,t.name,(SELECT count(*) FROM work_tags WHERE tag_id=t.id)
-            FROM tags t WHERE (?1 IS NULL OR t.namespace=?1) AND (instr(coalesce(t.search_key,t.name_norm),?2)>0
-            OR t.id IN (SELECT value FROM json_each(?3))) ORDER BY t.id",
+            FROM tags t WHERE ((?1 IS NULL OR t.namespace=?1) AND instr(coalesce(t.search_key,t.name_norm),?2)>0)
+            OR t.id IN (SELECT value FROM json_each(?3)) ORDER BY t.id",
         )?;
         let rows = stmt.query_map(
             rusqlite::params![Ns::parse(scope), n, serde_json::json!(ids).to_string()],
@@ -146,7 +169,10 @@ pub fn search_assist(conn: &Connection, text: &str, limit: u32) -> Result<Search
             let direct = rank(&search_fold(&tag.name), n);
             let best = matched
                 .get(&tag.id.0)
-                .and_then(|g| g.names.iter().min_by_key(|(_, key)| rank(key, n)));
+                .into_iter()
+                .flat_map(|g| g.names.iter().map(|(s, k)| (s, k)))
+                .chain(originals.get(&tag.id.0).into_iter().flatten().copied())
+                .min_by_key(|(_, key)| rank(key, n));
             let alias = best.filter(|(_, key)| rank(key, n) < direct);
             let score = alias.map_or(direct, |(_, key)| rank(key, n));
             let priority = alias.is_some() && tag.namespace == Ns::Ip;

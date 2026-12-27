@@ -74,7 +74,6 @@ test("浅色与深色模式下桌面书签常驻橙色且双端阅读器评分�
               <div class="hearts"><button type="button"><svg class="heart"></svg></button></div>
               <output>5 / 10</output>
               <button type="button" class="icon-action rating-reset"></button>
-              <span class="muted">来自文件夹</span>
             </div>
           </div>
         </footer>
@@ -86,8 +85,14 @@ test("浅色与深色模式下桌面书签常驻橙色且双端阅读器评分�
           <button type="button" class="icon readerFavBtn"></button>
           <button type="button" class="icon readerRateBtn"></button>
         </div>
-        <div class="quickRatingPopover">
-          <div class="hearts"><button type="button"><svg class="heart"></svg></button></div>
+        <div class="options quickRatingPopover">
+          <div class="dragRating">
+            <div class="rating">
+              <div class="hearts"><button type="button"><svg class="heart"></svg></button></div>
+              <output>9 / 10</output>
+            </div>
+          </div>
+          <button type="button" class="icon"></button>
         </div>
       </div>
     </div>`;
@@ -158,7 +163,7 @@ test("浅色与深色模式下桌面书签常驻橙色且双端阅读器评分�
       );
       expect(normalizeRgb(getComputedStyle(pinSvg).color)).toBe(accentIcon);
       expect(accentIcon).toBe(
-        theme === "light" ? "rgb(128, 98, 0)" : "rgb(240, 207, 112)",
+        theme === "light" ? "rgb(112, 90, 0)" : "rgb(255, 231, 135)",
       );
 
       // 悬停与按下态也显式覆盖子 SVG 为 var(--bookmark-color)
@@ -185,21 +190,38 @@ test("浅色与深色模式下桌面书签常驻橙色且双端阅读器评分�
       );
 
       // 5 个 32px 的心形按钮占中列，两侧各保留一个重置按钮的宽度。
+      const desktopScore = getComputedStyle(ratingBox.querySelector("output"));
+      expect(desktopScore.gridArea).toBe("1 / 2");
+      expect(desktopScore.textAlign).toBe("center");
+      // 手机分数独占整行，重置按钮只与红心同行。
+      expect(getComputedStyle(mobilePopover).display).toBe("grid");
+      for (const wrapper of [".dragRating", ".rating"]) {
+        expect(
+          getComputedStyle(mobilePopover.querySelector(wrapper)).display,
+        ).toBe("contents");
+      }
+      const mobileScore = getComputedStyle(
+        mobilePopover.querySelector("output"),
+      );
+      expect(mobileScore.gridColumn).toBe("1 / -1");
+      expect(mobileScore.textAlign).toBe("center");
+      expect(
+        getComputedStyle(mobilePopover.querySelector(".icon")).gridArea,
+      ).toBe("2 / 3");
+      expect(
+        getComputedStyle(mobilePopover.querySelector(".hearts")).gridArea,
+      ).toBe("2 / 2");
+      expect(getComputedStyle(mobilePopover).gridTemplateColumns).toBe(
+        "44px minmax(0, 1fr) 44px",
+      );
       expect(getComputedStyle(ratingBox).gridTemplateColumns).toBe(
-        "28px 160px 28px",
+        "32px 160px 32px",
       );
       expect(
         getComputedStyle(ratingBox.querySelector(".hearts")).gridArea,
-      ).toBe("3 / 2");
+      ).toBe("2 / 2");
       const reset = ratingBox.querySelector(".rating-reset");
-      reset.remove();
-      expect(getComputedStyle(ratingBox).gridTemplateColumns).toBe(
-        "28px 160px 28px",
-      );
-      ratingBox.querySelector(".muted").before(reset);
-      expect(getComputedStyle(ratingBox.querySelector(".muted")).gridRow).toBe(
-        "1",
-      );
+      expect(getComputedStyle(reset).gridArea).toBe("2 / 3");
       const heartButton = ratingBox.querySelector(".hearts button");
       const style = getComputedStyle(heartButton);
       expect(style.backgroundColor).toMatch(/transparent|rgba\(0, 0, 0, 0\)/);

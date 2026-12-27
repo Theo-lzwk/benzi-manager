@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ConfirmDialog, Modal } from "../../components/Feedback";
+import { Modal } from "../../components/Feedback";
 import {
   commands,
   toIpcError,
@@ -8,16 +8,16 @@ import {
   type TagNamespace,
   type TagUsageDto,
 } from "../../ipc";
+import { Icon } from "../../components/Icon";
 import { useFeedback } from "../../state/feedback";
 import { normalizeTag, tagNames } from "../detail/tagNames";
+import { useResource } from "../../state/useResource";
+import { useTagChange } from "./useTagChange";
+import { TagWorkCount } from "./TagWorkCount";
 import { TagResults } from "./TagResults";
 
 function tagLabel(tag: TagDto) {
   return `${tagNames[tag.namespace]}：${tag.name}`;
-}
-
-function mergeMessage(source: TagUsageDto, target: TagDto) {
-  return `把「${source.tag.name}」（${source.works} 件作品）合并到「${target.name}」？这一步不能撤销。`;
 }
 
 async function mergeTargets(
@@ -34,16 +34,22 @@ async function mergeTargets(
 
 function TagNames({
   source,
+  libraryUid,
   close,
   changed,
 }: {
   source: TagUsageDto;
+  libraryUid: string;
   close: () => void;
   changed: () => void;
 }) {
   const [name, setName] = useState(source.tag.name);
-  const [busy, setBusy] = useState(false);
-  const [target, setTarget] = useState<TagDto>();
+  const [aliasBusy, setBusy] = useState(false);
+  const rename = useTagChange(libraryUid, () => {
+    changed();
+    close();
+  });
+  const busy = aliasBusy || rename.busy;
   const { report } = useFeedback();
 
   const [aliases, setAliases] = useState(source.aliases);
@@ -95,59 +101,23 @@ function TagNames({
         {language && <small className="muted">{language}</small>}
         <span style={{ flex: 1 }}>{value}</span>
         {value !== source.tag.name && (
-          <button disabled={busy} onClick={() => void rename(undefined, value)}>
+          <button
+            disabled={busy}
+            onClick={() =>
+              void rename.change(source.tag, { ...source.tag, name: value })
+            }
+          >
+            <Icon name="tag" />
             设为显示名
           </button>
         )}
         {alias && (
           <button disabled={busy} onClick={() => void editAlias(alias)}>
+            <Icon name="trash" />
             删除
           </button>
         )}
       </div>
-    );
-  }
-
-  async function rename(mergeInto?: TagDto, next = name) {
-    setBusy(true);
-    try {
-      if (mergeInto) {
-        setTarget(undefined);
-        await commands.tagsMerge({
-          fromTagId: source.tag.id,
-          toTagId: mergeInto.id,
-        });
-      } else {
-        const trimmed = next.trim();
-        const [existing] = await mergeTargets(
-          source,
-          trimmed,
-          source.tag.namespace,
-        );
-        if (existing) {
-          setTarget(existing);
-          return;
-        }
-        await commands.tagsRename({ tagId: source.tag.id, name: trimmed });
-      }
-      changed();
-      close();
-    } catch (error) {
-      report(error);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (target) {
-    return (
-      <ConfirmDialog
-        title="合并 Tag"
-        message={mergeMessage(source, target)}
-        action="合并"
-        onCancel={() => setTarget(undefined)}
-        onConfirm={() => void rename(target)}
-      />
     );
   }
 
@@ -200,14 +170,15 @@ function TagNames({
       </form>
       {conflict && <p role="alert">{conflict}</p>}
       <p className="tag-settings-hint">
-        同一命名空间内已有同名 Tag 时，会合并到该 Tag。
+        将同步更新 {source.works} 部作品和关联的原名称。同分类已有同名 Tag
+        时，需确认合并。
       </p>
       <form
         className="tag-settings-form"
         onSubmit={(event) => {
           event.preventDefault();
           if (name.trim() && name.trim() !== source.tag.name && !busy)
-            void rename();
+            void rename.change(source.tag, { ...source.tag, name });
         }}
       >
         <label>
@@ -233,6 +204,7 @@ function TagNames({
           </button>
         </div>
       </form>
+      {rename.dialog}
     </Modal>
   );
 }
@@ -253,12 +225,11 @@ export function ExistingTags({
     source: TagUsageDto;
     query?: string;
   }>();
-  const [confirm, setConfirm] = useState<{
-    source: TagUsageDto;
-    target: TagDto;
-  }>();
-  const [busy, setBusy] = useState(false);
-  const { notify, report } = useFeedback();
+  const status = useResource(commands.localImportStatus);
+  const merge = useTagChange(status.value?.libraryUid, changed);
+  const [looking, setBusy] = useState(false);
+  const busy = looking || merge.busy || !status.value;
+  const { report } = useFeedback();
 
   async function suggestMerge(source: TagUsageDto, name: string) {
     setBusy(true);
@@ -277,7 +248,7 @@ export function ExistingTags({
       }
       const candidates = await mergeTargets(source, name, alias.namespace);
       if (candidates.length === 1)
-        setConfirm({ source, target: candidates[0] });
+        await merge.change(source.tag, candidates[0], candidates[0].id);
       else setChoice({ source, query: name });
     } catch (error) {
       report(error);
@@ -286,32 +257,23 @@ export function ExistingTags({
     }
   }
 
-  async function merge({ source, target }: NonNullable<typeof confirm>) {
-    setConfirm(undefined);
-    setBusy(true);
-    try {
-      const count = await commands.tagsMerge({
-        fromTagId: source.tag.id,
-        toTagId: target.id,
-      });
-      changed();
-      notify(`已合并 Tag，影响 ${count} 件作品`);
-    } catch (error) {
-      report(error);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
-    <section className="tag-settings-panel">
-      <h3>已有 Tag</h3>
+    <section className="tag-list-panel">
+      {status.error && <button onClick={status.reload}>重试读取资料库</button>}
       <TagResults
         revision={revision}
         render={(item) => (
           <>
-            <div className="tag-settings-item">
-              <strong>{tagLabel(item.tag)}</strong>
+            <td>
+              <TagWorkCount
+                tag={item.tag}
+                count={item.works}
+                onFilterTag={onFilterTag}
+              />
+            </td>
+            <td>{tagNames[item.tag.namespace]}</td>
+            <td>
+              <strong>{item.tag.name}</strong>
               {item.otherNames.length > 0 && (
                 <span
                   className="tag-settings-hint"
@@ -322,55 +284,54 @@ export function ExistingTags({
                     " 等 " + item.otherNames.length + " 个"}
                 </span>
               )}
-              <button
-                type="button"
-                className="library-link"
-                onClick={() => onFilterTag(item.tag)}
-              >
-                {item.works} 件作品 →
-              </button>
               {item.aliasOf !== null && (
                 <span className="tag-merge-hint">
                   可以合并到 {item.aliasOf}
                 </span>
               )}
-            </div>
-            <div className="tag-settings-buttons">
-              <button
-                type="button"
-                disabled={busy}
-                aria-label={`名字 ${item.tag.name}`}
-                onClick={() => setRename(item)}
-              >
-                名字
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                aria-label={`合并到… ${item.tag.name}`}
-                onClick={() => setChoice({ source: item })}
-              >
-                合并到…
-              </button>
-              {item.aliasOf !== null && (
+            </td>
+            <td>
+              <div className="tag-settings-buttons">
                 <button
                   type="button"
                   disabled={busy}
-                  aria-label={`合并 ${item.tag.name}`}
-                  onClick={() => {
-                    if (item.aliasOf !== null)
-                      void suggestMerge(item, item.aliasOf);
-                  }}
+                  aria-label={`名字 ${item.tag.name}`}
+                  onClick={() => setRename(item)}
                 >
-                  合并
+                  <Icon name="edit" />
+                  名字
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`合并到… ${item.tag.name}`}
+                  onClick={() => setChoice({ source: item })}
+                >
+                  <Icon name="arrow" />
+                  合并到…
+                </button>
+                {item.aliasOf !== null && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`合并 ${item.tag.name}`}
+                    onClick={() => {
+                      if (item.aliasOf !== null)
+                        void suggestMerge(item, item.aliasOf);
+                    }}
+                  >
+                    <Icon name="checkSharp" />
+                    合并
+                  </button>
+                )}
+              </div>
+            </td>
           </>
         )}
       />
-      {rename && (
+      {rename && status.value && (
         <TagNames
+          libraryUid={status.value.libraryUid}
           source={rename}
           close={() => setRename(undefined)}
           changed={changed}
@@ -398,9 +359,10 @@ export function ExistingTags({
                   aria-label={`选择 ${tagLabel(tag)}`}
                   onClick={() => {
                     setChoice(undefined);
-                    setConfirm({ source: choice.source, target: tag });
+                    void merge.change(choice.source.tag, tag, tag.id);
                   }}
                 >
+                  <Icon name="check" />
                   选择
                 </button>
               </>
@@ -413,15 +375,7 @@ export function ExistingTags({
           </div>
         </Modal>
       )}
-      {confirm && (
-        <ConfirmDialog
-          title="合并 Tag"
-          message={mergeMessage(confirm.source, confirm.target)}
-          action="合并"
-          onCancel={() => setConfirm(undefined)}
-          onConfirm={() => void merge(confirm)}
-        />
-      )}
+      {merge.dialog}
     </section>
   );
 }

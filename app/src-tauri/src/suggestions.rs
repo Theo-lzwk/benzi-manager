@@ -91,6 +91,17 @@ impl Service {
         Ok(self.accepted(accepted))
     }
 
+    pub(crate) fn suggestions_accept_non_local(
+        &self,
+        args: wire::SuggestionIdsArgs,
+    ) -> Result<u32, IpcError> {
+        let accepted = self
+            .db
+            .write(move |tx| repo::accept_non_local(tx, &args.ids, now_ms()))
+            .map_err(database)?;
+        Ok(self.accepted(accepted))
+    }
+
     pub(crate) fn suggestions_reject(
         &self,
         args: wire::SuggestionIdsArgs,

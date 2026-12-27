@@ -107,6 +107,7 @@ fn item(row: &Row<'_>, start: usize) -> rusqlite::Result<Item> {
     let origin = match row.get_ref(start + 4)?.as_str()? {
         "filename" => naming::Origin::Filename,
         "online" => naming::Origin::Online,
+        "local" => naming::Origin::Local,
         "title" => naming::Origin::Title,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
@@ -292,6 +293,22 @@ pub(crate) struct Generation<'a> {
     pub now: i64,
 }
 
+// 仅在真正写入另一来源时保护本地批次。预览和未选中项不进入此处。
+pub(crate) fn protect_local(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    ns: &str,
+    norm: &str,
+) -> Result<(), DbError> {
+    tx.prepare_cached(
+        "UPDATE local_changes SET protected=1
+        WHERE batch IN (SELECT batch FROM local_items WHERE work=?1)
+        AND work=?1 AND ns=?2 AND norm=?3 AND protected=0",
+    )?
+    .execute(params![work, ns, norm])?;
+    Ok(())
+}
+
 pub(crate) fn replace(
     tx: &Transaction<'_>,
     work: WorkId,
@@ -327,9 +344,7 @@ pub(crate) fn replace(
     }
     let mut blocked = blocked_keys(tx, work, options.aliases)?;
     let mut pending = Vec::new();
-    let mut existing = tx.prepare_cached(
-        "SELECT id,namespace,name,state='rejected' OR origin='online' FROM tag_suggestions WHERE work_id=?1 ORDER BY id",
-    )?;
+    let mut existing = tx.prepare_cached("SELECT id,namespace,name,state='rejected' OR origin IN ('online','local') FROM tag_suggestions WHERE work_id=?1 ORDER BY id")?;
     let mut rows = existing.query([work])?;
     while let Some(row) = rows.next()? {
         let namespace: TagNamespace = row.get(1)?;
@@ -343,17 +358,31 @@ pub(crate) fn replace(
             ));
         }
     }
-    for key in blocked {
-        merged.remove(&key);
+    for key in &blocked {
+        if merged.remove(key).is_some() {
+            // 先有本地建议或自动关联，随后文件名也生成同词。撤销不得删除另一来源。
+            protect_local(tx, work, key.0, &key.1)?;
+        }
     }
     let mut changes = 0;
     let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
     let mut updates = Vec::new();
+    let mut retain = tx.prepare_cached(
+        "UPDATE tag_suggestions SET origin='local',source_provider='local',updated_at=?5
+        WHERE id=?1 AND work_id=?2 AND state='pending' AND origin IN ('filename','title')
+        AND EXISTS(SELECT 1 FROM local_evidence WHERE work=?2 AND ns=?3 AND norm=?4 AND active=1)",
+    )?;
     for (id, key) in pending {
         if let Some(suggestion) = merged.remove(&key) {
             updates.push((id, suggestion));
         } else {
-            changes += delete.execute([id])?;
+            // 文件名已不匹配，但当前附带文件仍支持同词，保留旧 ID 与人工状态。
+            if !blocked.contains(&key) && retain.execute(params![id, work, key.0, key.1, now])? != 0
+            {
+                changes += 1;
+            } else {
+                changes += delete.execute([id])?;
+            }
         }
     }
     let mut refresh = tx.prepare_cached(
@@ -534,6 +563,21 @@ pub fn accept(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<Accepted, D
         tx,
         "SELECT id,work_id,namespace,name,confidence,online_alias FROM tag_suggestions
          WHERE state='pending' AND id IN (SELECT value FROM json_each(?1)) ORDER BY id",
+        [serde_json::json!(ids).to_string()],
+        now,
+    )
+}
+
+/// 文件名及在线建议的快捷确认。重建可保留原 ID 并切换到本地来源，
+/// 因此在采纳事务内重新按来源筛选，和逐项接受共用写入与计数。
+pub fn accept_non_local(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<Accepted, DbError> {
+    if ids.is_empty() || ids.len() > crate::db::MAX_BATCH_SIZE || ids.iter().any(|&id| id <= 0) {
+        return Err(DbError::InvalidArgument("建议编号或数量无效"));
+    }
+    accept_selected(
+        tx,
+        "SELECT id,work_id,namespace,name,confidence,online_alias FROM tag_suggestions
+         WHERE state='pending' AND origin<>'local' AND id IN (SELECT value FROM json_each(?1)) ORDER BY id",
         [serde_json::json!(ids).to_string()],
         now,
     )

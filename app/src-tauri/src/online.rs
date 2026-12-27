@@ -210,9 +210,9 @@ impl Service {
     }
     fn vocabulary(&self) -> Result<(Arc<Dictionary>, EhtagStatus), IpcError> {
         self.check_online()?;
-        self.local_vocabulary()
+        self.local_dictionary()
     }
-    fn local_vocabulary(&self) -> Result<(Arc<Dictionary>, EhtagStatus), IpcError> {
+    pub(crate) fn local_dictionary(&self) -> Result<(Arc<Dictionary>, EhtagStatus), IpcError> {
         let mut cache = self
             .vocabulary
             .lock()
@@ -231,6 +231,7 @@ impl Service {
                 )
             })
             .clone();
+        self.db.set_search_dictionary(dict.clone());
         let version = (dict.version != 0).then(|| dict.version.to_string());
         let downloaded_at = fs::metadata(path)
             .and_then(|m| m.modified())
@@ -247,7 +248,8 @@ impl Service {
         ))
     }
     pub(crate) fn ehtag_status(&self) -> Result<EhtagStatus, IpcError> {
-        Ok(self.vocabulary()?.1)
+        // 本地补标也需要词表状态。下载和在线查找仍各自验证授权。
+        Ok(self.local_dictionary()?.1)
     }
     pub(crate) fn ehtag_update(&self) -> Result<EhtagStatus, IpcError> {
         self.check_online()?;
@@ -269,7 +271,7 @@ impl Service {
         &self,
         args: OnlineListArgs,
     ) -> Result<Vec<OnlineTag>, IpcError> {
-        let (dict, _) = self.local_vocabulary()?;
+        let (dict, _) = self.local_dictionary()?;
         let rows = self
             .db
             .read(move |conn| {
@@ -334,7 +336,12 @@ impl Service {
                     now_ms(),
                 )
             })
-            .map_err(database)?;
+            .map_err(|cause| match cause {
+                benzi_core::error::DbError::Conflict(message) => {
+                    IpcError::new(benzi_ipc::ErrorCode::Conflict, message).with_detail(message)
+                }
+                other => database(other),
+            })?;
         self.wake();
         Ok(())
     }

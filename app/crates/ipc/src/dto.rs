@@ -106,7 +106,11 @@ wire_enums! {
     LogLevel { Info, Debug }
     RootOfflineReason { VolumeOffline, RootMissing }
     HistoryUnavailable { VolumeOffline, RootMissing, Missing }
-    SuggestionOrigin { Filename, Title, Online }
+    SuggestionOrigin { Filename, Title, Online, Local }
+    LocalMappingAction { Map, Block, Clear }
+    LocalTermStatus { Mapped, Blocked, Ambiguous, Known, Pending }
+    LocalImportMode { Skip, Pending, Auto }
+    LocalImportCommand { Pause, Resume, Cancel, Retry }
 }
 
 // 兼容旧版 RootDto 往返。外层 None 仅表示旧数据缺字段，内层 None 表示显式 null。
@@ -612,7 +616,99 @@ wire_structs! {
     }
     PluginsStateDto { online_enabled: bool, timeout_secs: u32, proxy_url: Option<String>, plugins: Vec<PluginSourceDto> }
     OnlineSettings { enabled: bool, new_tag_name: String, content_limit: u8 }
+    LocalImportRules {
+        archives: bool, author: LocalImportMode, circle: LocalImportMode, ip: LocalImportMode,
+        character: LocalImportMode, language: LocalImportMode, content: LocalImportMode, attribute: LocalImportMode,
+    }
+    LocalImportSettings {
+        library_uid: String, enabled: bool, on_scan: bool, rules: LocalImportRules, confirm_auto: bool,
+        #[ts(optional,type="number")] revision: Option<i64>,
+        #[ts(optional,type="number[]")] cancel_batch_ids: Option<Vec<i64>>,
+    }
+    LocalImportStatus {
+        library_uid: String, enabled: bool, on_scan: bool, rules: LocalImportRules, auto_confirmed: bool,
+        batches: Vec<LocalImportBatch>,
+        #[ts(optional,type="number")] revision: Option<i64>,
+        #[ts(optional,type="number[]")] cancellable_batch_ids: Option<Vec<i64>>,
+    }
+    LocalImportCounts {
+        #[ts(type="number")] checked: i64,
+        #[ts(type="number")] valid: i64,
+        #[ts(type="number")] existing: i64,
+        #[ts(type="number")] blocked: i64,
+        #[ts(type="number")] pending: i64,
+        #[ts(type="number")] added: i64,
+        #[ts(type="number")] conflicts: i64,
+        #[ts(type="number")] failed: i64,
+        #[ts(type="number")] skipped: i64,
+    }
+    LocalImportBatch {
+        #[ts(type="number")] id: i64,
+        state: String, scope: String,
+        #[ts(type="number")] created_at: i64,
+        #[ts(type="number")] total: i64,
+        counts: LocalImportCounts,
+    }
+    LocalImportSelection {
+        library_uid: String,
+        #[ts(optional)] check_id: Option<String>,
+        #[serde(deserialize_with = "Deserialize::deserialize")] root_id: Option<RootId>,
+        #[serde(deserialize_with = "Deserialize::deserialize")] directory: Option<String>, recursive: bool,
+        work_ids: Vec<WorkId>, excluded_raw_tags: Vec<String>,
+    }
+    LocalImportDiscovery {
+        sample: LocalImportSample,
+        #[ts(type="number")] valid_works: i64,
+        #[ts(type="number")] missing: i64,
+        #[ts(type="number")] abnormal: i64,
+        #[ts(type="number")] skipped: i64,
+        issues: Vec<LocalImportWork>,
+    }
+    LocalImportRecalculate { selection: LocalImportSelection, token: String }
+    LocalImportExecute { selection: LocalImportSelection, token: String, full: bool }
+    LocalImportProgress { check_id: Option<String>, #[ts(type="number")] checked: i64, #[ts(type="number")] total: i64 }
+    LocalImportCancelCheck { library_uid: String, check_id: String }
+    LocalImportScope { library_uid: String, root_id: Option<RootId> }
+    LocalImportSample {
+        token: String, #[ts(type="number")] total: i64, works: Vec<LocalImportWork>, counts: LocalImportCounts,
+    }
+    LocalImportWork { work_id: WorkId, title: String, editions: Vec<LocalImportEvidence>, tags: Vec<LocalImportDiff> }
+    LocalImportEvidence { edition_id: EditionId, source: String, status: String, reason: String }
+    LocalImportDiff { namespace: String, name: String, raw_tag: String, action: String, reason: String }
+    LocalImportStart { library_uid: String, root_id: Option<RootId>, token: String, full: bool }
+    LocalImportStarted { #[ts(type="number")] batch_id: i64 }
+    LocalImportControl { library_uid: String, #[ts(type="number")] batch_id: i64, action: LocalImportCommand }
+    LocalImportUndoArgs { library_uid: String, #[ts(type="number")] batch_id: i64, confirm: bool }
+    LocalImportUndo { #[ts(type="number")] removable: i64, #[ts(type="number")] protected: i64 }
     EhtagStatus { version: Option<String>, downloaded_at: Option<f64>, failed: bool }
+    LocalMappingList { library_uid: String }
+    LocalMappingSave {
+        library_uid: String, changes: Vec<LocalMapping>,
+        #[ts(optional,type="number")] revision: Option<i64>,
+        #[ts(optional,type="number[]")] cancel_batch_ids: Option<Vec<i64>>,
+    }
+    LocalVocabulary {
+        rows: Vec<LocalTerm>,
+        #[ts(type="number")] revision: i64,
+        #[ts(type="number[]")] cancellable_batch_ids: Vec<i64>,
+    }
+    LocalTerm {
+        raw_tag: String, namespace: Option<TagNamespace>, name: String, status: LocalTermStatus,
+        #[ts(type="number")] work_count: i64,
+        target: Option<TagDto>, candidates: Vec<TagDto>, translation: Option<String>,
+        #[ts(optional)] can_reset: Option<bool>,
+    }
+    TagsChangeArgs {
+        library_uid: String, tag_id: TagId, old_name: String, old_namespace: TagNamespace,
+        namespace: TagNamespace, name: String, token: Option<String>,
+    }
+    TagsChange {
+        tag: TagDto, conflict: Option<TagDto>, raw_tags: Vec<String>, uncertain: Vec<String>,
+        #[ts(optional,type="number")] history_works: Option<i64>,
+        #[ts(type="number[]")] cancellable_batch_ids: Vec<i64>,
+        token: String,
+    }
+    LocalMapping { raw_tag: String, action: LocalMappingAction, namespace: Option<TagNamespace>, name: Option<String> }
     OnlineListArgs { search: Option<String>, unmapped: bool }
     OnlineTag {
         namespace: String, raw: String, zh: Option<String>, encounters: u32,

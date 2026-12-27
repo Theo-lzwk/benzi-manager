@@ -209,7 +209,11 @@ function Details({
   }
   function pendingSuggestion(t: Author) {
     return (
-      <span key={"s-" + t.id} className="suggestion" title="待选">
+      <span
+        key={"s-" + t.id}
+        className="suggestion"
+        title={t.source === "local" ? "待选 · 本地元数据" : "待选"}
+      >
         {tagLabel(t)}
         {admin && (
           <>

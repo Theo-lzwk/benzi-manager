@@ -597,29 +597,32 @@ article {
   left: 50%;
   bottom: calc(100% + 10px);
   transform: translateX(-50%);
-  width: min(320px, calc(100% - 24px - var(--left) - var(--right)));
+  width: min(296px, calc(100% - 16px - 2 * max(var(--left), var(--right))));
   min-height: 0;
   margin: 0;
   align-items: center;
-  flex-direction: row;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  gap: 0;
 }
-.quickRatingPopover .rating,
+/* 两侧等宽，中央五颗心平分连续的拖动命中区。 */
+.reader .quickRatingPopover .rating {
+  display: contents;
+}
 .quickRatingPopover .hearts {
-  flex: 1;
+  grid-area: 2 / 2;
   flex-wrap: nowrap;
   min-width: 0;
   gap: 0;
-}
-.reader .quickRatingPopover .rating {
-  flex-direction: column-reverse;
-}
-.quickRatingPopover .hearts {
   width: 100%;
   touch-action: none;
   user-select: none;
 }
 .quickRatingPopover output {
+  font: inherit;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  text-align: center;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
 }
@@ -632,8 +635,12 @@ article {
   padding: 0;
 }
 .reader .quickRatingPopover .icon {
-  align-self: flex-end;
+  grid-area: 2 / 3;
   width: 44px;
+}
+.reader .quickRatingPopover .icon:disabled {
+  color: var(--sub);
+  opacity: 0.48;
 }
 .reader .quickRatingPopover .hearts button {
   color: var(--heart);
@@ -724,6 +731,9 @@ article {
   box-shadow: 0 4px 18px #0003;
   border-radius: 16px;
   padding: 8px 12px;
+}
+.reader .options.quickRatingPopover {
+  padding: 8px 4px 4px;
 }
 .reader input[type="range"] {
   padding: 0;

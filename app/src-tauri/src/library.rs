@@ -873,7 +873,7 @@ impl Service {
         dto::tag(tag)
     }
 
-    fn tag_changed(&self, ids: Vec<WorkId>) {
+    pub(crate) fn tag_changed(&self, ids: Vec<WorkId>) {
         self.wake();
         self.events.suggestions_changed(&self.db);
         if ids.is_empty() {

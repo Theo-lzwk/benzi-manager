@@ -438,6 +438,7 @@ export function providerName(id: string) {
     (
       {
         offline_eh: "离线数据包 (E-Hentai)",
+        local: "本地元数据",
         eh: "E-Hentai",
         chaika: "Chaika",
         hitomi: "Hitomi",

@@ -25,6 +25,7 @@
 | 下拉、主题、设置 | Desktop.test.tsx SettingsPage.test.tsx mobile.test.tsx | 关闭零请求、触控不穿透、浅深色、大字 |
 | 手机筛选与收藏 | filterChips.test.ts useSegmentSwipe.test.ts usePinchScale.test.ts usePullToRefresh.test.ts mobile.test.tsx | 草稿、横纵冲突、分段返回、账号隔离 |
 | 扫描与迁移 | `cargo test -p benzi-core --test scanner --test scan_pages --test migrations` | 按模块选择，空包、合法残留 ZIP、备份、旧库升级和源文件只读 |
+| 本地元数据与批次 | `cargo test -p benzi-core --test local_metadata --test local_import --test migrations --test tag_suggestions --test online`、LocalImportPanel.test.tsx、TagSettingsPage.test.tsx、mobile.test.tsx | L3 追加队列、扫描及受影响 IPC / HTTP 集成。验证损坏和冲突、旧预览、重启、否决、源树只读、人工保护和撤销，真实库不进自动化 |
 | 跨端刷新 | mobile.test.tsx 加 `cargo test -p benzi-server -p benzi-manager` | 真实 HTTP 与队列、角色拒绝、同源、连点去重、切服晚到、旧客户端、源文件不变 |
 | 安卓 Kotlin、Manifest、Gradle | [Android 验证入口](VALIDATION.md) 的单测、构建与隔离安装 | 原生启动、边缘返回、后台恢复、旋转、WebView 联动 |
 

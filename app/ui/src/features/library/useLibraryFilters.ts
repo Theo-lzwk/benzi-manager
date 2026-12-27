@@ -19,6 +19,30 @@ type State = {
   ready: boolean;
 };
 
+export type TagChange = { from: TagDto; to: TagDto };
+
+/** 当前筛选与前进、后退快照共用，避免恢复旧标签或已合并的编号。 */
+export function syncFilterTag(state: State, { from, to }: TagChange): State {
+  const { query, tags } = state;
+  const affected = (id: number) => id === from.id || id === to.id;
+  if (
+    !query.includeTags.some(affected) &&
+    !query.excludeTags.some(affected) &&
+    !tags.some((tag) => affected(tag.id))
+  )
+    return state;
+  const resolve = (id: number) => (id === from.id ? to.id : id);
+  const included = new Set(query.includeTags.map(resolve));
+  // 与 readLibraryQuery 保持一致，合并后包含和排除发生冲突时优先包含。
+  const excluded = new Set(query.excludeTags.map(resolve));
+  if (included.has(to.id)) excluded.delete(to.id);
+  return {
+    ...state,
+    query: { ...query, includeTags: [...included], excludeTags: [...excluded] },
+    tags: [...tags.filter((tag) => !affected(tag.id)), to],
+  };
+}
+
 async function restoreTags(ids: number[], labels: TagDto[]) {
   const known = new Map(labels.map((tag) => [tag.id, tag]));
   const missingLabel = ids.some((id) => !known.has(id));
@@ -226,6 +250,9 @@ export function useLibraryFilters() {
 
   return {
     snapshot: state,
+    syncTag(change: TagChange) {
+      setState((current) => syncFilterTag(current, change));
+    },
     request,
     restoreSnapshot(snapshot: State) {
       // 默认对象是重置偏好的哨兵，历史恢复也需要持久化空筛选。

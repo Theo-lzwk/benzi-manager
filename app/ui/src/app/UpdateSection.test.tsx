@@ -56,7 +56,7 @@ test("检查失败后重试显示最新版本", async () => {
   );
   expect(row.contains(await screen.findByRole("alert"))).toBe(true);
   click("重试");
-  await screen.findByText("已是最新版本（v1.0.0）");
+  await screen.findByText("正式版暂无更新");
 });
 test("版本卡片的两个操作同排，重新检查可返回最新状态", async () => {
   vi.spyOn(commands, "appUpdateCheck")
@@ -71,7 +71,7 @@ test("版本卡片的两个操作同排，重新检查可返回最新状态", as
       ?.contains(screen.getByRole("button", { name: "重新检查" })),
   ).toBe(true);
   click("重新检查");
-  await screen.findByText("已是最新版本（v1.0.0）");
+  await screen.findByText("正式版暂无更新");
 });
 test("便携版显示新版本、安装失败重试及进度", async () => {
   vi.spyOn(commands, "appUpdateCheck").mockResolvedValue(available);
@@ -120,7 +120,7 @@ test("安装失败后可以重新检查更新", async () => {
   click("下载并安装");
   await screen.findByRole("alert");
   click("检查更新");
-  await screen.findByText("已是最新版本（v1.0.0）");
+  await screen.findByText("正式版暂无更新");
   expect(screen.queryByRole("alert")).toBeNull();
 });
 

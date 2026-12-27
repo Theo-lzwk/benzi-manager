@@ -5,6 +5,7 @@ type TagChipProps = { label: string } & (
   | ({ variant: "removable"; onActivate: () => void; onRemove: () => void } & (
       | {
           kind: "work";
+          onEdit?: () => void;
           tagId: number;
           automatic: boolean;
           highlighted: boolean;
@@ -97,6 +98,16 @@ export function TagChip(props: TagChipProps) {
       >
         {label}
       </button>
+      {work?.onEdit && (
+        <button
+          aria-label={"编辑 Tag " + label}
+          title="编辑 Tag 与原词对照"
+          onClick={work.onEdit}
+          disabled={work.busy || work.tagId < 1}
+        >
+          ✎
+        </button>
+      )}
       <button
         type="button"
         disabled={work?.busy}

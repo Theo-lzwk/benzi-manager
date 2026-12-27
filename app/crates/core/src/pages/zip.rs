@@ -221,12 +221,26 @@ fn eof(file: &mut File) -> Result<(u64, Vec<u8>), ScanError> {
     Ok((pos, tail))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Pages,
+    Recovered,
+    Metadata,
+}
+
+/// 旁文件须有可信的原始中央目录，不恢复尾部残留，也不解压任何图片。
+pub(crate) fn metadata_index(file: &mut File) -> Result<ZipIndex, ScanError> {
+    let size = file.metadata()?.len();
+    let (pos, tail) = eof(file)?;
+    parse(file, pos, &tail, size, Purpose::Metadata)
+}
+
 fn parse(
     file: &mut File,
     pos: u64,
     tail: &[u8],
     file_size: u64,
-    recovered: bool,
+    purpose: Purpose,
 ) -> Result<ZipIndex, ScanError> {
     let (off, size, count, limit) = directory(file, tail, pos)?;
     let stop = off.checked_add(size).ok_or(Corrupt)?;
@@ -234,12 +248,13 @@ fn parse(
         || size > MAX_DIRECTORY
         || count > size / 46
         || count > MAX_ENTRIES
+        || (purpose == Purpose::Metadata && (count > 20_000 || size > 8 << 20))
         || (count == 0 && off != 0)
     {
         return Err(Corrupt);
     }
     let central_bytes = read_at(file, off, size as usize)?;
-    build(file, central_bytes, count, off..stop, file_size, recovered)
+    build(file, central_bytes, count, off..stop, file_size, purpose)
 }
 
 fn build(
@@ -248,7 +263,7 @@ fn build(
     count: u64,
     central_range: Range<u64>,
     file_size: u64,
-    recovered: bool,
+    purpose: Purpose,
 ) -> Result<ZipIndex, ScanError> {
     let off = central_range.start;
     let mut entries = Vec::new();
@@ -260,6 +275,13 @@ fn build(
             return Err(Corrupt);
         }
         let (item, used) = entry(rest, off)?;
+        if purpose == Purpose::Metadata {
+            let attributes = u32le(rest, 38)?;
+            // 只接受普通文件和目录。拒绝 Unix 链接、特殊设备和 Windows 重解析点。
+            if !matches!(attributes >> 28, 0 | 4 | 8) || attributes & 0x400 != 0 {
+                return Err(Corrupt);
+            }
+        }
         records.push((item.local_header_offset, entries.len(), &rest[..used]));
         if !item.is_directory
             && item
@@ -272,6 +294,9 @@ fn build(
         }
         entries.push(item);
         rest = &rest[used..];
+    }
+    if purpose == Purpose::Metadata && pages.is_empty() {
+        return Err(Corrupt);
     }
     // 可选的中央目录数字签名。
     if !rest.is_empty()
@@ -306,7 +331,7 @@ fn build(
     Ok(ZipIndex {
         entries,
         pages,
-        recovered,
+        recovered: purpose == Purpose::Recovered,
         central_range,
         central_bytes,
         file_size,
@@ -447,7 +472,14 @@ fn local_index(file: &mut File, old: u64, file_size: u64) -> Result<ZipIndex, Sc
             if count == 0 {
                 return Err(Corrupt);
             }
-            let index = build(file, records, count, offset..offset, file_size, true)?;
+            let index = build(
+                file,
+                records,
+                count,
+                offset..offset,
+                file_size,
+                Purpose::Recovered,
+            )?;
             // 仅凭本地头不能证明这是一个空包。
             return if index.pages.is_empty() {
                 Err(Corrupt)
@@ -482,7 +514,7 @@ pub(super) fn index_file(file: &mut File) -> Result<ZipIndex, ScanError> {
     let mut stale = None;
     match end {
         Ok((pos, tail)) => {
-            match parse(file, pos, &tail, file_size, false) {
+            match parse(file, pos, &tail, file_size, Purpose::Pages) {
                 Ok(index) => return Ok(index),
                 Err(Corrupt) => {}
                 Err(e) => return Err(e),
@@ -529,7 +561,7 @@ pub(super) fn index_file(file: &mut File) -> Result<ZipIndex, ScanError> {
             if attempts > 16 {
                 return Err(Corrupt);
             }
-            match parse(file, pos, tail, file_size, true) {
+            match parse(file, pos, tail, file_size, Purpose::Recovered) {
                 Ok(index) => return Ok(index),
                 Err(Corrupt) => {}
                 Err(e) => return Err(e),

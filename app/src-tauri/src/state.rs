@@ -280,6 +280,7 @@ pub(crate) struct Service {
     pub(crate) remote: Mutex<crate::remote::RemoteServerManager>,
     pub(crate) gloss: crate::gloss::Translator,
     pub(crate) backups: crate::backup::Backups,
+    pub(crate) import_session: crate::local_import::ImportSession,
     pub(crate) vocabulary: Mutex<crate::online::Vocabulary>,
     pub(crate) copies: crate::index_copies::Copies,
     pub(crate) db: Arc<LibraryDb>,
@@ -381,10 +382,11 @@ impl Service {
         started: Instant,
     ) -> Arc<Self> {
         let (notes, receiver) = mpsc::channel();
-        Arc::new(Self {
+        let service = Arc::new(Self {
             remote: Default::default(),
             gloss: Default::default(),
             backups: Default::default(),
+            import_session: Default::default(),
             vocabulary: Default::default(),
             copies: Default::default(),
             watchers: Mutex::new(Watchers::new(RealWatchFactory {
@@ -408,7 +410,12 @@ impl Service {
             notes,
             receiver: Mutex::new(Some(receiver)),
             stopping: AtomicBool::new(false),
-        })
+        });
+        // 首次从书架或手机搜索时也可用本地译名。缺失、损坏或路径受限均不阻断启动。
+        if service.data_dir.join("ehtag").exists() {
+            let _ = service.local_dictionary();
+        }
+        service
     }
 
     fn start(self: &Arc<Self>) {

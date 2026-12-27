@@ -37,6 +37,7 @@ pub enum Origin {
     Filename,
     Title,
     Online,
+    Local,
 }
 
 impl Origin {
@@ -45,6 +46,7 @@ impl Origin {
         match self {
             Self::Filename => "filename",
             Self::Online => "online",
+            Self::Local => "local",
             Self::Title => "title",
         }
     }
@@ -81,6 +83,21 @@ pub fn ip_key(name: &str) -> String {
 /// 返回附录 B 中原作写法的规范名。
 pub fn canonical_ip(name: &str) -> Option<&'static str> {
     IP.names.get(&ip_key(name)).map(String::as_str)
+}
+
+pub(crate) fn local_language(name: &str) -> Option<&'static str> {
+    FILENAME.local_language(name.nfkc().collect::<String>().trim())
+}
+
+pub(crate) fn synonyms(namespace: TagNamespace, canonical: &str) -> &[String] {
+    if namespace == TagNamespace::Content {
+        return CONTENT
+            .synonyms
+            .get(canonical)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+    }
+    FILENAME.synonyms(namespace, canonical).unwrap_or_default()
 }
 
 pub(crate) fn canonical_tag(namespace: TagNamespace, name: &str) -> Option<&str> {

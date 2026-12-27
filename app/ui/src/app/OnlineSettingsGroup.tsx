@@ -10,7 +10,7 @@ import { commands, type OnlineSettings } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { useResource } from "../state/useResource";
 
-function Vocabulary({ disabled }: { disabled: boolean }) {
+export function Vocabulary({ disabled }: { disabled: boolean }) {
   const status = useResource(commands.ehtagStatus);
   const [busy, setBusy] = useState(false);
   const { report } = useFeedback();

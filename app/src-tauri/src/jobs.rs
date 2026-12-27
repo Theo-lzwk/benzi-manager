@@ -237,6 +237,26 @@ pub(crate) fn handlers(service: &Arc<Service>) -> Vec<Arc<dyn JobHandler>> {
             }),
         ),
     ]);
+    let imports = Mutex::new(());
+    handlers.push(wrap(
+        JobKind::LocalImport.as_str(),
+        Box::new(move |service, job, ctx| {
+            let Some(_lease) = try_enter(&imports) else {
+                return Ok(JobOutcome::Busy);
+            };
+            let (dict, _) = service
+                .local_dictionary()
+                .map_err(|e| JobError::Code(crate::error::core_code(e.code)))?;
+            benzi_core::local_import::run(&service.db, job, ctx, dict, |works| {
+                service.events.suggestions_changed(&service.db);
+                service.events.changes(
+                    vec![],
+                    works.into_iter().map(|w| benzi_ipc::WorkId(w.0)).collect(),
+                    vec![],
+                );
+            })
+        }),
+    ));
     let events = service.events.clone();
     let db = service.db.clone();
     let suggest =

@@ -26,7 +26,7 @@ type Session = Server &
     deviceName: string;
     expiresAt: number;
   };
-type Tag = { id: number; namespace: string; name: string };
+type Tag = { id: number; namespace: string; name: string; source?: string };
 type Progress = { page: number; pageCount: number; updatedAt: number };
 type Book = {
   workId: number;

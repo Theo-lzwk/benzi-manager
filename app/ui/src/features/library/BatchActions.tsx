@@ -14,10 +14,12 @@ import { TagEditor } from "../detail/TagEditor";
 import { tagNames } from "../detail/tagNames";
 
 export function BatchActions({
+  autoTag,
   workIds,
   refresh,
   clear,
 }: {
+  autoTag?: (ids: WorkId[]) => void;
   workIds: WorkId[];
   refresh: number;
   clear: () => void;
@@ -57,6 +59,15 @@ export function BatchActions({
       aria-busy={busy}
     >
       <output aria-live="polite">已选 {count}</output>
+      {autoTag && (
+        <button
+          disabled={busy || !workIds.length}
+          onClick={() => autoTag(workIds)}
+        >
+          <Icon name="tag" />
+          自动打 Tag
+        </button>
+      )}
       <OnlineLookup ids={workIds} batch onOpenChange={setLookingUp} />
       <button aria-label="批量归入系列" onClick={() => setSeries(workIds)}>
         <Icon name="series" />

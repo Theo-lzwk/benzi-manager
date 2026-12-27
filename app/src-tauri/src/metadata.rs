@@ -192,7 +192,7 @@ impl Service {
             let body = send(p, request).map_err(ipc_error)?;
             p.metadata(&input, &body).map_err(ipc_error)?
         };
-        let (dict, _) = self.local_vocabulary()?;
+        let (dict, _) = self.local_dictionary()?;
         let rows = self
             .db
             .read(|conn| online::preview(conn, work, &m.provider, &m.raw_tags, &dict))
@@ -240,7 +240,7 @@ impl Service {
         if !plugin.info().offline {
             plugin.lookup(&input).map_err(ipc_error)?;
         }
-        let (dict, _) = self.local_vocabulary()?;
+        let (dict, _) = self.local_dictionary()?;
         let reference = online::WorkOnlineRef {
             provider: args.provider,
             external_id: args.external_id,

@@ -1,3 +1,4 @@
+import { displayVersion } from "./displayVersion";
 import { useAccent } from "../theme/accent";
 import { materialIconPaths } from "../components/materialIcons";
 import {
@@ -38,7 +39,11 @@ import {
   LibraryPage,
   type LibraryPosition,
 } from "../features/library/LibraryPage";
-import { useLibraryFilters } from "../features/library/useLibraryFilters";
+import {
+  useLibraryFilters,
+  syncFilterTag,
+  type TagChange,
+} from "../features/library/useLibraryFilters";
 import { RootsPage } from "../features/roots/RootsPage";
 import { DuplicatesPage } from "../features/duplicates/DuplicatesPage";
 import { StatsPage } from "../features/stats/StatsPage";
@@ -599,7 +604,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const updates = useUpdates(
     startup?.state === "ready" && automatic === "true",
   );
-  const [tagsOpen, toggleTags] = useSidebarGroup("tags");
+  const [tagSelection, setTagSelection] = useState<WorkId[]>([]);
   const [foldersOpen, toggleFolders] = useSidebarGroup("folders");
   const [jump, setJump] = useState(0);
   const [libraryFilterCollapsed, setLibraryFilterCollapsed] = useState(false);
@@ -624,7 +629,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   };
   function captureRegularPosition() {
     const scroll = document.querySelector<HTMLElement>(
-      ".main-area :is(.collage-wall,.favorites-page,.home-scroll,.history-page,.detail-page)",
+      ".main-area :is(.collage-wall,.favorites-page,.home-scroll,.history-page,.detail-page,.tag-settings-page)",
     );
     if (scroll) captureScrollMemory(memory, scroll);
   }
@@ -645,6 +650,20 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const back = useRef<Entry[]>([]);
   const forward = useRef<Entry[]>([]);
 
+  const syncChangedTag = useEffectEvent((change: TagChange) => {
+    filters.syncTag(change);
+    for (const entry of [...back.current, ...forward.current]) {
+      entry.snapshot = syncFilterTag(entry.snapshot, change);
+    }
+  });
+  useEffect(() => {
+    function onTagChanged(event: Event) {
+      syncChangedTag((event as CustomEvent<TagChange>).detail);
+    }
+    window.addEventListener("benzi:tag-changed", onTagChanged);
+    return () => window.removeEventListener("benzi:tag-changed", onTagChanged);
+  }, []);
+
   function resetFilters() {
     lastLibraryPosition.current = undefined;
     setLibraryFilterCollapsed(false);
@@ -657,7 +676,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     }
   }
 
+  const [returnToTags, setReturnToTags] = useState(false);
   function remember() {
+    setReturnToTags(page === "tags");
     back.current.push(currentEntry());
     if (back.current.length > 20) back.current.shift();
     forward.current = [];
@@ -697,6 +718,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     const entry = from.current.pop();
     if (!entry) return;
     to.current.push(currentEntry());
+    setReturnToTags(back.current.at(-1)?.page === "tags");
     setMemory(entry.memory);
     setRestorePosition(entry.position);
     setDetail(undefined);
@@ -782,6 +804,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
         }
         onClick={() => {
           if (id === "roots") roots.reload();
+          if (id === "tags" && page === "library" && returnToTags) {
+            navigate(3);
+            return;
+          }
+          if (id === "tags" && page !== "tags") {
+            setTagSelection([]);
+          }
           setPage(id);
         }}
       >
@@ -806,7 +835,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
           <h1>
             本子管理器{" "}
             <span className="version">
-              v{info.value?.version ?? __APP_VERSION__}
+              {displayVersion(info.value?.version)}
             </span>
           </h1>
         </div>
@@ -828,27 +857,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             {link("series", "系列", "series")}
             {collections.sidebar}
             {link("favorites", "收藏", "bookmark")}
-            {!collapsed && (
-              <button
-                type="button"
-                aria-expanded={tagsOpen}
-                aria-current={
-                  !tagsOpen && (page === "tags" || page === "suggestions")
-                    ? "page"
-                    : undefined
-                }
-                onClick={toggleTags}
-              >
-                <Icon name="chevron" />
-                Tag{!tagsOpen && count}
-              </button>
-            )}
-            {(collapsed || tagsOpen) && (
-              <div className="sidebar-children">
-                {link("suggestions", "待确认", "list")}
-                {link("tags", "Tag 设置", "tag")}
-              </div>
-            )}
+            {link("tags", "Tag 管理", "tag")}
+            {link("suggestions", "待确认", "list")}
             {!collapsed && (
               <button
                 type="button"
@@ -1069,6 +1079,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                     }}
                   >
                     <LibraryPage
+                      backToTags={returnToTags ? () => navigate(3) : undefined}
+                      autoTag={(ids) => {
+                        setTagSelection(ids);
+                        setPage("tags");
+                      }}
                       readPosition={readPosition}
                       pendingRatings={pendingRatings}
                       reading={readingActive}
@@ -1140,6 +1155,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {page === "tags" && (
                 <TagSettingsPage
+                  selected={tagSelection}
                   onFilterTag={showOnly}
                   libraryRevision={libraryRefresh}
                   refreshSuggestions={refreshSuggestions}
@@ -1214,6 +1230,10 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {page === "settings" && (
                 <SettingsPage
+                  onOpenTags={() => {
+                    setTagSelection([]);
+                    setPage("tags");
+                  }}
                   updates={<UpdateView {...updates} />}
                   info={info.value}
                   onReset={resetFilters}

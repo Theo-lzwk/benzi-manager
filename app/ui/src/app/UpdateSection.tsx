@@ -139,11 +139,7 @@ export function UpdateView({
               </button>
             </>
           ) : (
-            <span>
-              {result
-                ? "已是最新版本（v" + result.currentVersion + "）"
-                : "未检查"}
-            </span>
+            <span>{result ? "正式版暂无更新" : "未检查"}</span>
           )}
           {(!failure || failure.install) && (
             <button

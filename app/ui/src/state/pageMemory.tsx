@@ -7,7 +7,9 @@ import {
   type ReactNode,
 } from "react";
 import { CardPreferences } from "../components/CardPreferences";
-import type { SortKey } from "../ipc";
+import type { SortKey, TagNamespace } from "../ipc";
+import type { TagTab } from "../features/tags/TagSettingsPage";
+import type { NameView } from "../features/tags/NameTable";
 import type { CollageScale } from "../components/CardScale";
 
 // 每个历史条目独享，只存当前会话的视图参数。
@@ -20,6 +22,12 @@ type Values = {
   memberSort: SortKey | "ordinal";
   memberList: boolean;
   favoritesOffset: number;
+  tagTab: TagTab;
+  tagDictionary: string;
+  tagQuery: string;
+  tagNamespace: TagNamespace | null;
+  mappedTerms: NameView;
+  blockedTerms: NameView;
 };
 export type PageMemory = {
   values: Partial<Values>;
@@ -98,7 +106,7 @@ export function PageContent({
   const main = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const area = main.current?.querySelector<HTMLElement>(
-      ".home-scroll,.detail-page",
+      ".home-scroll,.detail-page,.tag-settings-page",
     );
     if (!area) return;
     return bindScrollMemory(memory, area);

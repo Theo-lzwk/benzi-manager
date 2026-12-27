@@ -37,6 +37,7 @@ import {
   useSuggestionAction,
 } from "../suggestions/suggestionActions";
 import { SeriesNameInput } from "../library/BatchActions";
+import { EditWorkTag } from "./EditWorkTag";
 import { TagEditor } from "./TagEditor";
 import { namespaces, normalizeTag, tagNames } from "./tagNames";
 
@@ -84,6 +85,7 @@ export function DetailPage({
   );
   const suggestionAction = useSuggestionAction();
   const [optimistic, setOptimistic] = useState<{ edit: Edit }>();
+  const [editing, setEditing] = useState<TagDto>();
   const [confirmTag, setConfirmTag] = useState<WorkTagDto>();
   const [highlightedTag, setHighlightedTag] = useState<TagId>();
   const detail =
@@ -429,6 +431,7 @@ export function DetailPage({
                             automatic={entry.source !== "manual"}
                             busy={!!optimistic}
                             onActivate={() => onFilterTag(entry.tag)}
+                            onEdit={() => setEditing(entry.tag)}
                             onRemove={() => requestTagRemoval(entry)}
                           />
                         ))}
@@ -625,6 +628,17 @@ export function DetailPage({
         <p className="loading" role="status">
           {resource.error ? errorMessage(resource.error) : "正在读取作品详情…"}
         </p>
+      )}
+      {editing && (
+        <EditWorkTag
+          tag={editing}
+          refresh={() => {
+            resource.reload();
+            refreshSuggestions();
+            onChanged(workId);
+          }}
+          close={() => setEditing(undefined)}
+        />
       )}
       {confirmTag && (
         <ConfirmDialog

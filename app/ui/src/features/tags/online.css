@@ -15,24 +15,25 @@
   width: min(240px, 100%);
 }
 .online-row {
-  border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  padding-block: 4px;
+  border-bottom: 1px solid var(--border);
+  padding: 4px;
+}
+.online-row .online-tools > span:nth-child(2) {
+  flex: 1 1 160px;
 }
 .online-row button[aria-pressed="true"] {
   font-weight: 700;
-  outline: 2px solid currentColor;
 }
 
 .mapping-search {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px 12px;
 }
 .mapping-search > label:first-child {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   font-weight: 600;
 }
 .mapping-search input[type="search"] {
-  width: 100%;
+  flex: 1 1 180px;
 }
 .mapping-search > label:last-child {
   min-height: 36px;

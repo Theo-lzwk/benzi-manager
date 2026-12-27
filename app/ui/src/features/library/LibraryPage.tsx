@@ -84,6 +84,8 @@ export type LibraryPosition = {
 };
 
 export function LibraryPage({
+  backToTags,
+  autoTag,
   readPosition,
   pendingRatings,
   restorePosition,
@@ -106,6 +108,8 @@ export function LibraryPage({
   openViewer,
   preview,
 }: {
+  backToTags?: () => void;
+  autoTag?: (ids: WorkId[]) => void;
   readPosition?: React.Ref<() => LibraryPosition>;
 
   restorePosition?: LibraryPosition;
@@ -916,6 +920,11 @@ export function LibraryPage({
       }}
     >
       <div className="page-heading">
+        {backToTags && (
+          <button type="button" className="library-link" onClick={backToTags}>
+            ← 返回 Tag 管理
+          </button>
+        )}
         <h2>资料库</h2>
         {result.value && (
           <span className="collection-total">
@@ -1090,6 +1099,7 @@ export function LibraryPage({
           />
         ))}
       <BatchActions
+        autoTag={autoTag}
         workIds={currentResults ? workIds : emptyIds}
         refresh={refresh}
         clear={() => {

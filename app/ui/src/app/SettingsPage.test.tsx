@@ -618,7 +618,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   ).toEqual(defaultListColumns);
   expect(localStorage.getItem("benzi.ui.theme")).toBe("light");
   const colors = within(screen.getByRole("group", { name: "主题色" }));
-  expect(colors.getAllByRole("radio")).toHaveLength(9);
+  expect(colors.getAllByRole("radio")).toHaveLength(7);
   fireEvent.click(colors.getByRole("radio", { name: "深邃紫" }));
   const surfaces = within(screen.getByRole("group", { name: "外观材质" }));
   expect(surfaces.getAllByRole("radio")).toHaveLength(4);
@@ -643,7 +643,7 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   ).toBe(true);
   expect(page.getAttribute("data-tree-style")).toBe("true");
   expect(
-    colors.getByRole<HTMLInputElement>("radio", { name: "暖阳黄" }).checked,
+    colors.getByRole<HTMLInputElement>("radio", { name: "活力黄" }).checked,
   ).toBe(true);
   expect(Object.keys(localStorage).sort()).toEqual(["benzi.ui", "unrelated"]);
   expect(
@@ -973,6 +973,7 @@ test("关于与更新显示运行模式、默认自动检查并打开数据目�
     />,
   );
   await screen.findByText("安装版");
+  expect(screen.getByText("v" + __APP_VERSION__)).toBeTruthy();
   expect(
     screen
       .getByRole("switch", { name: "启动时自动检查更新" })

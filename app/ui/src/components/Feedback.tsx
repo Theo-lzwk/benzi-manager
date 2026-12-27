@@ -124,11 +124,13 @@ export function Modal({
   children,
   onClose,
   className,
+  closeOnBackdrop = true,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   className?: string;
+  closeOnBackdrop?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const toastHost = useRef<HTMLDivElement>(null);
@@ -156,7 +158,7 @@ export function Modal({
         onClose();
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (closeOnBackdrop && event.target === event.currentTarget) onClose();
       }}
     >
       <div

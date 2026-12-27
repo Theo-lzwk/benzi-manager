@@ -52,6 +52,7 @@ export function Rating({
   fromFolder,
   disabled,
   hideReset,
+  reserveReset,
   dragPreview,
   onChange,
 }: {
@@ -59,6 +60,7 @@ export function Rating({
   fromFolder?: boolean;
   disabled?: boolean;
   hideReset?: boolean;
+  reserveReset?: boolean;
   dragPreview?: number | null;
   onChange: (value: number | null) => void;
 }) {
@@ -153,10 +155,11 @@ export function Rating({
       <output aria-label="当前评分">
         {shown === null ? "未评分" : shown + " / 10"}
       </output>
-      {!hideReset && value !== null && !disabled && (
+      {!hideReset && (reserveReset || (value !== null && !disabled)) && (
         <button
           type="button"
           className="icon-action rating-reset"
+          disabled={disabled || value === null}
           title="重置评分"
           aria-label="重置评分"
           onClick={() => {

@@ -115,6 +115,11 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "integer_ratings",
         sql: include_str!("integer_ratings.sql"),
     },
+    Migration {
+        version: 22,
+        name: "local_import",
+        sql: include_str!("local_import.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[

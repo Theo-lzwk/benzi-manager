@@ -8,14 +8,44 @@ import { useResource } from "../../state/useResource";
 import { namespaces, tagNames } from "../detail/tagNames";
 import { useSuggestionAction } from "../suggestions/suggestionActions";
 
+// 这里只处理小批量已有建议。大库转到待确认页，避免无上限扫描或只接受不完整的快照。
+async function existingIds(namespace: TagNamespace) {
+  const ids = new Set<number>();
+  let cursor: number | null = null;
+  for (let page = 0; page < 10; page++) {
+    const { works, next } = await commands.suggestionsList({
+      namespace,
+      highOnly: false,
+      cursor,
+      limit: 100,
+    });
+    for (const { items } of works) {
+      for (const item of items) {
+        if (
+          item.namespace !== namespace ||
+          !["filename", "title", "online"].includes(item.origin)
+        )
+          continue;
+        if (!Number.isSafeInteger(item.id) || item.id <= 0) return null;
+        ids.add(item.id);
+        if (ids.size > 1000) return null;
+      }
+    }
+    if (next === null) return [...ids];
+    if (cursor !== null && next >= cursor) return null;
+    cursor = next;
+  }
+  return null;
+}
+
 export function AutoAcceptSettings({ refresh }: { refresh: () => void }) {
   const settings = useResource(readSettings);
-  const { report } = useFeedback();
+  const { report, notify } = useFeedback();
   const { busy, run } = useSuggestionAction();
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState<{
     namespace: TagNamespace;
-    count: number;
+    ids: number[];
   }>();
   const enabled = settings.value?.suggestAutoAccept;
 
@@ -32,11 +62,9 @@ export function AutoAcceptSettings({ refresh }: { refresh: () => void }) {
       }));
       settings.update(() => applied);
       if (enabled && applied.suggestAutoAccept.includes(namespace)) {
-        const summary = await commands.suggestionsSummary();
-        const count =
-          summary.byNamespace.find((row) => row.namespace === namespace)
-            ?.count ?? 0;
-        if (count > 0) setConfirm({ namespace, count });
+        const ids = await existingIds(namespace);
+        if (!ids) notify("已有建议较多或列表已变化，请到「待确认」页处理。");
+        else if (ids.length) setConfirm({ namespace, ids });
       }
     } catch (error) {
       report(error);
@@ -48,9 +76,9 @@ export function AutoAcceptSettings({ refresh }: { refresh: () => void }) {
 
   return (
     <section className="tag-settings-panel">
-      <h3>自动接受</h3>
+      <h3>文件名与在线建议</h3>
       <p className="tag-settings-hint">
-        开启后，自动接受该命名空间新识别的 Tag 建议。
+        开关立即生效，自动接受此分类的新建议。本地元数据另按分类规则处理。
       </p>
       {enabled ? (
         <ul className="auto-accept-list">
@@ -76,18 +104,15 @@ export function AutoAcceptSettings({ refresh }: { refresh: () => void }) {
       {confirm && (
         <ConfirmDialog
           title={`${tagNames[confirm.namespace]}的待确认建议`}
-          message={`同时接受现有的 ${confirm.count} 条吗？`}
+          message={`同时接受已查到的 ${confirm.ids.length} 条文件名与在线建议吗？本地元数据待选项不受影响。`}
           action="接受"
           onCancel={() => setConfirm(undefined)}
           onConfirm={() => {
             setConfirm(undefined);
             void run(
-              () =>
-                commands.suggestionsAcceptWhere({
-                  namespace: confirm.namespace,
-                  highOnly: false,
-                }),
-              confirm.count,
+              // 后端在同一事务里再次检查来源。快照之后的新建议不在确认范围内。
+              () => commands.suggestionsAcceptNonLocal({ ids: confirm.ids }),
+              confirm.ids.length,
               refresh,
             );
           }}

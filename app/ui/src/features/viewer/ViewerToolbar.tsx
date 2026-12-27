@@ -417,6 +417,9 @@ export function ViewerFooter({ view, pages, actions, menus }: ToolbarProps) {
           {panel === "rating" && (
             <div
               className="viewer-rating viewer-glass"
+              title={
+                work.value?.ratingSource === "folder" ? "来自文件夹" : undefined
+              }
               ref={(node) => {
                 if (!node || !focusRating.current) return;
                 focusRating.current = false;
@@ -431,7 +434,7 @@ export function ViewerFooter({ view, pages, actions, menus }: ToolbarProps) {
                 <Rating
                   value={rating}
                   disabled={savingRating || !work.value}
-                  fromFolder={work.value?.ratingSource === "folder"}
+                  reserveReset
                   onChange={(value) => void rate(value)}
                 />
               )}

@@ -934,6 +934,33 @@ async fn assets_and_traversal() {
 }
 
 #[tokio::test]
+async fn local_import_suggestions_remain_read_only_for_guests() {
+    let (host, mut app) = setup();
+    let cfg = &mut Arc::get_mut(&mut app).unwrap().cfg;
+    cfg.guest_enabled = true;
+    cfg.guest_password_hash = Some(hash_password("654321").unwrap());
+    host.db.write(|tx|{
+        tx.execute_batch("INSERT INTO tag_suggestions(id,work_id,namespace,name,name_norm,confidence,origin,state,created_at,updated_at,source_provider)
+        VALUES(92,1,'author','示例','示例',0.9,'local','pending',1,1,'local');")?;
+        Ok(())
+    }).unwrap();
+    let mut c = Client::new(&app);
+    for (password, status) in [("654321", 403), ("123456", 204)] {
+        let identity = c
+            .api("POST", "auth/login", json!({"password":password}), 200)
+            .await;
+        c.token = identity["token"].as_str().unwrap().to_owned();
+        let detail = c.get("works/1").await;
+        assert_eq!(detail["suggestions"][0]["source"], "local");
+        c.api("POST", "works/1/tags/92/accept", Value::Null, status)
+            .await;
+    }
+    let detail = c.get("works/1").await;
+    assert_eq!(detail["tags"][0]["name"], "示例");
+    assert_eq!(detail["suggestions"], json!([]));
+}
+
+#[tokio::test]
 async fn remote_roles_and_management() {
     let (host, mut app) = setup();
     let base = "http://127.0.0.1:18420";

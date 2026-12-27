@@ -313,6 +313,16 @@ fn zip_page(
     if mode == PageRead::Full && entry.size > MAX_PAGE_BYTES {
         return Err(PageError::Corrupt);
     }
+    zip_bytes(&mut file, &entry, central_start, mode).map(result)
+}
+
+/// 由调用方先限制单项和总量，再按索引长度读取并检查完整条目的 CRC。
+pub(crate) fn zip_bytes(
+    file: &mut File,
+    entry: &super::ZipEntry,
+    central_start: u64,
+    mode: PageRead,
+) -> Result<Vec<u8>, PageError> {
     if !matches!(entry.method, 0 | 8) {
         return Err(PageError::Unsupported);
     }
@@ -358,7 +368,7 @@ fn zip_page(
                 .take(limit)
                 .read_to_end(&mut bytes)?;
         }
-        return Ok(result(bytes));
+        return Ok(bytes);
     }
     if entry.method == 0 {
         if entry.compressed_size != entry.size {
@@ -366,12 +376,12 @@ fn zip_page(
         }
         input.take(entry.size).read_to_end(&mut bytes)?;
     } else {
-        inflate(BufReader::new(input), &entry, &mut bytes)?;
+        inflate(BufReader::new(input), entry, &mut bytes)?;
     }
     if bytes.len() as u64 != entry.size || crc32fast::hash(&bytes) != entry.crc32 {
         return Err(PageError::Corrupt);
     }
-    Ok(result(bytes))
+    Ok(bytes)
 }
 
 fn inflate(

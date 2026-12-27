@@ -1,8 +1,6 @@
 import { useLayoutEffect } from "react";
 
 export const accentLabels = {
-  "#F2C94C": "暖阳黄",
-  "#FFD54F": "明亮黄",
   "#FFCC00": "活力黄",
   "#50BBA7": "薄荷绿",
   "#FB7299": "樱花粉",

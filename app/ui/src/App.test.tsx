@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { writeUiPref } from "./state/uiPrefs";
 import appIcon from "./assets/app-icon.png";
 import { App } from "./App";
+import { trialVersion } from "./app/displayVersion";
 import { reportFailure } from "./components/Feedback";
 import {
   commands,
@@ -211,6 +212,7 @@ test("外观随材质与主题同步，过期回复和卸载不留下透视状�
 test("显示版本、数据与日志目录，深浅主题可切换", async () => {
   const mock = createLibraryMock(0, lifetime.signal);
   const openLogs = vi.fn(() => null);
+  const heading = "本子管理器 v" + (trialVersion || "9.9.9-test");
   const info: AppInfo = {
     version: "9.9.9-test",
     dataDir: String.raw`\\?\X:\示例数据`,
@@ -230,9 +232,7 @@ test("显示版本、数据与日志目录，深浅主题可切换", async () =>
   );
   const { unmount } = render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
-  expect(
-    await screen.findByRole("heading", { name: "本子管理器 v9.9.9-test" }),
-  ).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
   expect(
     await screen.findByRole("heading", { name: "添加你的第一个资料库文件夹" }),
   ).toBeTruthy();
@@ -271,7 +271,7 @@ test("显示版本、数据与日志目录，深浅主题可切换", async () =>
   fireEvent.click(screen.getByRole("button", { name: "切换到深色" }));
   expect(document.documentElement.dataset.theme).toBe("dark");
   expect(localStorage.getItem("benzi.ui.theme")).toBe("dark");
-  await screen.findByRole("heading", { name: "本子管理器 v9.9.9-test" });
+  await screen.findByRole("heading", { name: heading });
 });
 
 test("根目录区分磁盘未连接、根目录找不到和目录内的失效版本", async () => {

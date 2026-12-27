@@ -225,6 +225,7 @@
   },
   "TagUsagePage": { "items": [], "next": null },
   "TagsMergeArgs": { "fromTagId": 5, "toTagId": 6 },
+  "TagsChangeArgs": { "libraryUid": "demo", "tagId": 5, "oldName": "旧名", "oldNamespace": "ip", "namespace": "author", "name": "新名", "token": null },
   "TagsRenameArgs": { "tagId": 5, "name": "合成新名" },
   "TagAliasDto": { "id": 1, "pattern": "合成写法", "namespace": null, "name": null },
   "TagAliasUpsertArgs": { "id": null, "pattern": "合成写法", "namespace": "ip", "name": "合成原作" },

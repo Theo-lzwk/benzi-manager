@@ -1,6 +1,7 @@
 import { useCallback, useId, useState } from "react";
 import { commands, type OnlineTag, type TagNamespace } from "../../ipc";
 import { useResource } from "../../state/useResource";
+import { Icon } from "../../components/Icon";
 import { useFeedback } from "../../state/feedback";
 import { namespaces, tagNames } from "../detail/tagNames";
 import "./online.css";
@@ -12,8 +13,6 @@ export function OnlineMappings({
   revision: number;
   changed: () => void;
 }) {
-  const settings = useResource(commands.onlineSettingsGet);
-  const packs = useResource(commands.offlinePacksList, revision);
   const [filter, setFilter] = useState<"all" | "unmapped" | "skip">("all");
   const [query, search] = useState("");
   const [term, submit] = useState("");
@@ -30,13 +29,6 @@ export function OnlineMappings({
   );
   const rows = useResource(load, revision);
   const results = useResource(lookup, revision);
-  if (
-    !settings.value?.enabled &&
-    !packs.value?.some((p) => p.installed) &&
-    !rows.value?.length &&
-    !rows.error
-  )
-    return null;
   const visible = rows.value?.filter((row) =>
     filter === "skip"
       ? row.pref === "skip"
@@ -44,7 +36,7 @@ export function OnlineMappings({
   );
   const showLookup = term && filter !== "skip";
   return (
-    <section className="tag-settings-panel">
+    <section className="tag-list-panel">
       <h3>在线 Tag 对照</h3>
       <form
         className="online-tools mapping-search"
@@ -66,6 +58,7 @@ export function OnlineMappings({
           }}
         />
         <button type="submit" disabled={!query.trim()}>
+          <Icon name="search" />
           搜索词表
         </button>
         <label>
@@ -109,22 +102,26 @@ export function OnlineMappings({
       )}
       {rows.error ? (
         <button onClick={rows.reload}>重试读取对照</button>
-      ) : visible?.length === 0 ? (
+      ) : !visible ? (
+        <p role="status">正在读取在线对照…</p>
+      ) : visible.length === 0 ? (
         <p className="tag-settings-hint">
           {filter === "skip"
             ? "没有已屏蔽的 Tag"
             : filter === "unmapped"
               ? "没有未对照的 Tag"
-              : "暂无 Tag，可先从词表添加。"}
+              : "还没有在线对照。可离线搜索已下载的词表，或前往「词库与规则 → 中文词表」查看下载选项。"}
         </p>
       ) : (
-        visible?.map((row) => (
-          <Row
-            key={row.namespace + ":" + row.raw}
-            row={row}
-            changed={changed}
-          />
-        ))
+        <div>
+          {visible.map((row) => (
+            <Row
+              key={row.namespace + ":" + row.raw}
+              row={row}
+              changed={changed}
+            />
+          ))}
+        </div>
       )}
     </section>
   );
@@ -166,7 +163,7 @@ function Row({
     }
   }
   return (
-    <div className="online-row">
+    <div className={pref === "skip" ? "online-row term-blocked" : "online-row"}>
       <div className="online-tools">
         <span>
           <strong>
@@ -176,27 +173,33 @@ function Row({
         </span>
         {add ? (
           <button disabled={busy} onClick={() => void save("add")}>
+            <Icon name="plus" />
             添加
           </button>
         ) : (
           <>
             <span>
-              {target
-                ? tagNames[target.namespace] + " · " + target.name
-                : pref === "skip"
-                  ? "不导入"
+              {pref === "skip"
+                ? "已屏蔽"
+                : target
+                  ? tagNames[target.namespace] + " · " + target.name
                   : "未对照"}{" "}
               · 遇到 {encounters} 次
             </span>
             <button disabled={busy} onClick={() => edit(!editing)}>
+              <Icon name={editing ? "close" : "edit"} />
               {editing ? "取消" : "改对应"}
             </button>
             <button
               disabled={busy}
+              className={pref === "skip" ? "term-restore" : "term-block"}
+              aria-label="不导入"
+              title={pref === "skip" ? "恢复导入" : "屏蔽此原词"}
               aria-pressed={pref === "skip"}
               onClick={() => void save(pref === "skip" ? "clear" : "skip")}
             >
-              不导入
+              <Icon name={pref === "skip" ? "eye" : "eyeOff"} />
+              {pref === "skip" ? "恢复导入" : "不导入"}
             </button>
             <button
               disabled={busy}
@@ -284,7 +287,10 @@ function Editor({
           <option key={t.id} value={tagNames[t.namespace] + ":" + t.name} />
         ))}
       </datalist>
-      <button disabled={disabled || !name.trim()}>保存对应</button>
+      <button disabled={disabled || !name.trim()}>
+        <Icon name="save" />
+        保存对应
+      </button>
     </form>
   );
 }

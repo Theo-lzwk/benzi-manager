@@ -13,6 +13,8 @@ pub mod folders;
 pub mod gloss;
 pub mod index_copy;
 pub mod jobs;
+pub mod local_import;
+pub mod local_metadata;
 pub mod naming;
 pub mod offline_packs;
 pub mod online;

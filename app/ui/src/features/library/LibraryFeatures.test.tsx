@@ -933,7 +933,7 @@ test("详情删除独立，点标签或系列清除其他条件并保留排序",
   );
 });
 
-test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载记住两组", async () => {
+test("侧栏独立显示 Tag 管理与待确认，文件夹折叠保留选中状态", async () => {
   setup();
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
   const pending = await nav.findByRole("button", { name: /待确认\s*\d+/ });
@@ -950,20 +950,18 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
     "系列",
     "合集",
     "收藏",
-    "Tag",
+    "Tag 管理",
     "待确认",
-    "Tag 设置",
     "文件夹",
     "根目录",
     "文件夹含义",
     "数据统计",
     "重复作品",
   ]);
-  fireEvent.click(nav.getByRole("button", { name: "Tag 设置" }));
-  const tags = nav.getByRole("button", { name: "Tag" });
+  const tags = nav.getByRole("button", { name: "Tag 管理" });
   fireEvent.click(tags);
   expect(tags.getAttribute("aria-current")).toBe("page");
-  expect(tags.querySelector(".sidebar-count")?.textContent).toBe(total);
+  expect(pending.querySelector(".sidebar-count")?.textContent).toBe(total);
   fireEvent.click(nav.getByRole("button", { name: "根目录" }));
   const folders = nav.getByRole("button", { name: "文件夹" });
   fireEvent.click(folders);
@@ -972,7 +970,12 @@ test("侧栏按顺序分组，折叠保留数量和选中状态，重新挂载�
   cleanup();
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
-  expect(button(/^Tag/).getAttribute("aria-expanded")).toBe("false");
+  expect(
+    within(screen.getByRole("navigation", { name: "主导航" })).getByRole(
+      "button",
+      { name: "Tag 管理" },
+    ),
+  ).toBeTruthy();
   expect(button("文件夹").getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("button", { name: "根目录" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Tag 设置" })).toBeNull();
@@ -1114,7 +1117,18 @@ test("合集保存、重名提示、计数、替换筛选与侧键历史、更�
   await waitFor(() =>
     expect(screen.getByTitle("压缩包").textContent).toBe("压缩包8"),
   );
+  fireEvent.click(button("收起侧栏"));
+  expect(screen.queryByTitle("压缩包")).toBeNull();
+  expect(button("收藏")).toBeTruthy();
+  expect(button("合集")).toBeTruthy();
+  fireEvent.click(button("展开侧栏"));
+  expect(
+    (await screen.findByTitle("压缩包")).getAttribute("aria-current"),
+  ).toBe("page");
   fireEvent.click(button("收起合集"));
+  fireEvent.click(button("收起侧栏"));
+  fireEvent.click(button("展开侧栏"));
+  expect(button("展开合集")).toBeTruthy();
   expect(screen.queryByTitle("压缩包")).toBeNull();
 });
 
@@ -1699,3 +1713,105 @@ test("点普通标签、系列与统计页标签仍保持默认展开筛选栏",
   expect(screen.getByRole("region", { name: "筛选条件" })).toBeTruthy();
   expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe("true");
 });
+
+test("书架批量入口带入选择，预览不创建任务", async () => {
+  const { sent } = setup({ count: 4 });
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  fireEvent.keyDown(grid, { ctrlKey: true, key: "a" });
+  fireEvent.click(button("自动打 Tag"));
+  fireEvent.click(
+    await screen.findByRole("switch", { name: "启用本地元数据" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "检查并预览" }));
+  await screen.findByText(/抽样预览 ·/);
+  expect(sent("local_import_discover")).toEqual([
+    expect.objectContaining({ workIds: [1, 2, 3, 4], rootId: null }),
+  ]);
+  expect(sent("local_import_execute")).toEqual([]);
+});
+
+function tagChanged(from: TagDto, to: TagDto) {
+  fireEvent(
+    window,
+    new CustomEvent("benzi:tag-changed", { detail: { from, to } }),
+  );
+}
+
+test("详情改名或合并后，前进后退与持久化使用新名称和目标编号", async () => {
+  localStorage.setItem(
+    "benzi.ui.libraryQuery",
+    JSON.stringify({ includeTags: [1], sort: "title" }),
+  );
+  const { sent } = setup();
+  await screen.findByRole("button", { name: "移除条件 包含 作者：示例作者" });
+  fireEvent.click(await screen.findByText(sample(1)));
+  fireEvent.click(await screen.findByRole("button", { name: "进入详情页" }));
+  await screen.findByRole("region", { name: "作品详情" });
+  const renamed: TagDto = { ...author, name: "新作者" };
+  tagChanged(author, renamed);
+  await waitFor(() =>
+    expect(
+      JSON.parse(localStorage.getItem("benzi.ui.libraryTagLabels")!),
+    ).toEqual([renamed]),
+  );
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByRole("button", { name: "移除条件 包含 作者：新作者" });
+  const merged: TagDto = {
+    ...author,
+    id: 3,
+    namespace: "circle",
+    name: "新社团",
+  };
+  tagChanged(renamed, merged);
+  await screen.findByRole("button", { name: "移除条件 包含 社团：新社团" });
+  fireEvent.mouseDown(window, { button: 4 });
+  await screen.findByRole("region", { name: "作品详情" });
+  await waitFor(() =>
+    expect(
+      JSON.parse(localStorage.getItem("benzi.ui.libraryQuery")!),
+    ).toMatchObject({ includeTags: [3], sort: "title" }),
+  );
+  fireEvent.mouseDown(window, { button: 3 });
+  await screen.findByRole("button", { name: "移除条件 包含 社团：新社团" });
+  await waitFor(() =>
+    expect(sent<LibraryQuery>("library_query").at(-1)).toMatchObject({
+      includeTags: [3],
+      excludeTags: [],
+      sort: "title",
+    }),
+  );
+  expect(
+    JSON.parse(localStorage.getItem("benzi.ui.libraryTagLabels")!),
+  ).toEqual([merged]);
+});
+
+test.each([
+  { includeTags: [], excludeTags: [1], included: [], excluded: [3] },
+  { includeTags: [1, 3], excludeTags: [], included: [3], excluded: [] },
+  { includeTags: [], excludeTags: [3, 1], included: [], excluded: [3] },
+  { includeTags: [3], excludeTags: [1], included: [3], excluded: [] },
+  { includeTags: [1], excludeTags: [3], included: [3], excluded: [] },
+])(
+  "合并去重，包含 $includeTags 排除 $excludeTags，保持无关条件",
+  async ({ includeTags, excludeTags, included, excluded }) => {
+    localStorage.setItem(
+      "benzi.ui.libraryQuery",
+      JSON.stringify({ includeTags, excludeTags, formats: ["zip"] }),
+    );
+    const { sent } = setup();
+    await screen.findByRole("button", { name: /移除条件 .*作者：示例作者/ });
+    const merged = { ...author, id: 3, name: "合并后" };
+    tagChanged(author, merged);
+    await screen.findByRole("button", { name: /移除条件 .*作者：合并后/ });
+    await waitFor(() =>
+      expect(sent<LibraryQuery>("library_query").at(-1)).toMatchObject({
+        includeTags: included,
+        excludeTags: excluded,
+        formats: ["zip"],
+      }),
+    );
+    expect(
+      JSON.parse(localStorage.getItem("benzi.ui.libraryTagLabels")!),
+    ).toEqual([merged]);
+  },
+);

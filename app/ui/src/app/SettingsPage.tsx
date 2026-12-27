@@ -1,3 +1,4 @@
+import { displayVersion } from "./displayVersion";
 import { accentLabels } from "../theme/accent";
 import { UpdateSection } from "./UpdateSection";
 import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
@@ -172,10 +173,12 @@ function PreloadControl() {
 export function SettingsPage({
   updates,
   info,
+  onOpenTags,
   onReset,
 }: {
   info?: AppInfo;
   updates?: React.ReactNode;
+  onOpenTags?: () => void;
   onReset: () => void;
 }) {
   const settings = useResource(readSettings);
@@ -303,7 +306,7 @@ export function SettingsPage({
           <PrefControl
             name="accent"
             label="主题色"
-            description="用于按钮、图标和选中项，默认为暖阳黄"
+            description="用于按钮、图标和选中项，默认为活力黄"
             labels={accentLabels}
           />
           <PrefControl
@@ -548,6 +551,23 @@ export function SettingsPage({
             labels={{ back: "返回", page: "翻页" }}
           />
         </SettingsGroup>
+        {onOpenTags && (
+          <SettingsGroup
+            id="tags"
+            icon="tag"
+            title="Tag 管理"
+            description="本地元数据、自动打 Tag 与批次撤销"
+          >
+            <SettingsRow
+              title="本地元数据"
+              description="从作品附带文件提取 Tag，可先抽样查看差异"
+            >
+              <button type="button" onClick={onOpenTags}>
+                打开 Tag 设置
+              </button>
+            </SettingsRow>
+          </SettingsGroup>
+        )}
         <OnlinePermissions />
         <OfflinePacksGroup />
         <RemoteSettingsGroup />
@@ -589,7 +609,7 @@ export function SettingsPage({
             {null}
           </SettingsRow>
           <SettingsRow title="版本" description="当前应用版本">
-            {info?.version ?? __APP_VERSION__}
+            {displayVersion(info?.version)}
           </SettingsRow>
           <SettingsRow title="数据目录" description="设置与数据库的存放位置">
             <span className="path">

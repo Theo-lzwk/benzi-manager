@@ -113,15 +113,25 @@ test("联网关闭仍可筛选已屏蔽记录并取消屏蔽", async () => {
   expect(screen.queryByText("artist:beta")).toBeNull();
   screen.getByText("artist:alpha");
   expect(screen.queryByText(/作者 · 合成对应/)).toBeNull();
-  fireEvent.click(
-    screen.getByRole("button", { name: "不导入", pressed: true }),
-  );
+  const restore = screen.getByRole("button", { name: "不导入", pressed: true });
+  expect(restore.closest(".online-row.term-blocked")).toBeTruthy();
+  expect(restore.classList.contains("term-restore")).toBe(true);
+  expect(restore.textContent).toBe("恢复导入");
+  expect(restore.querySelector('[data-icon="eye"]')).toBeTruthy();
+  fireEvent.click(restore);
   await screen.findByText("没有已屏蔽的 Tag");
   fireEvent.click(screen.getByLabelText("已屏蔽"));
   screen.getByText(/作者 · 合成对应/);
-  expect(
-    screen.getAllByRole("button", { name: "不导入", pressed: false }),
-  ).toHaveLength(2);
+  const buttons = screen.getAllByRole("button", {
+    name: "不导入",
+    pressed: false,
+  });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) {
+    expect(button.closest(".term-blocked")).toBeNull();
+    expect(button.classList.contains("term-block")).toBe(true);
+    expect(button.querySelector('[data-icon="eyeOff"]')).toBeTruthy();
+  }
 });
 
 test("离线包预览跨作品遵守屏蔽偏好，清除后恢复", async () => {

@@ -12,6 +12,8 @@ import {
   type TagUsageDto,
   type TagUsagePage,
 } from "../../ipc";
+import { usePageState } from "../../state/pageMemory";
+import { Icon } from "../../components/Icon";
 import { useFeedback } from "../../state/feedback";
 import { NamespaceSelect } from "./NamespaceSelect";
 
@@ -106,13 +108,32 @@ function TagPages({
   const items = page?.items.filter(({ tag }) => tag.id !== exclude) ?? [];
   return (
     <>
-      {items.length > 0 && (
-        <ul className="tag-settings-list">
-          {items.map((item) => (
-            <li key={item.tag.id}>{render(item)}</li>
-          ))}
-        </ul>
-      )}
+      {items.length > 0 &&
+        (exclude === undefined ? (
+          <table className="tag-table existing-tags" aria-label="已有 Tag">
+            <thead>
+              <tr>
+                <th scope="col">关联作品</th>
+                <th scope="col">分类</th>
+                <th scope="col">显示名称</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <tr key={item.tag.id} data-scroll-anchor={"tag-" + item.tag.id}>
+                  {render(item)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <ul className="tag-settings-list">
+            {items.map((item) => (
+              <li key={item.tag.id}>{render(item)}</li>
+            ))}
+          </ul>
+        ))}
       {loading && <p role="status">正在加载 Tag…</p>}
       {!loading && !failed && items.length === 0 && cursor == null && (
         <p className="tag-settings-hint">没有符合条件的 Tag</p>
@@ -129,6 +150,7 @@ function TagPages({
               disabled={loading}
               onClick={() => void load(cursor)}
             >
+              <Icon name="arrowDown" />
               加载更多
             </button>
           </div>
@@ -149,8 +171,16 @@ export function TagResults({
   exclude?: number;
   render: (row: TagUsageDto) => ReactNode;
 }) {
-  const [namespace, setNamespace] = useState<TagNamespace | null>(null);
-  const [query, setQuery] = useState(initialQuery);
+  const [namespace, setNamespace] = usePageState(
+    "tagNamespace",
+    null,
+    exclude === undefined,
+  );
+  const [query, setQuery] = usePageState(
+    "tagQuery",
+    initialQuery,
+    exclude === undefined,
+  );
   const id = useId();
   const search = query.trim();
   return (

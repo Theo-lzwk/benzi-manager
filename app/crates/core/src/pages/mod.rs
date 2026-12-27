@@ -3,10 +3,12 @@ mod catalog;
 pub use catalog::CatalogCache;
 mod read;
 mod zip;
+pub(crate) use read::zip_bytes;
 pub use read::{
     read_page, read_page_cached, read_raw_page, read_raw_page_cached, EditionLocation,
     EditionSource, ImageMime, PageBytes, PageError, PageRead, RawPage,
 };
+pub(crate) use zip::metadata_index;
 pub use zip::{zip_index, ZipEntry, ZipIndex};
 
 use crate::scan::ScanError;

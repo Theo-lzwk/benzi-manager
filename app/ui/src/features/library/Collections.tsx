@@ -33,7 +33,7 @@ export function useCollections(
   const [expanded, toggle] = useSidebarGroup("collections");
   const [sidebar] = useUiPref("sidebar.collapsed");
   const collapsed = sidebar === "true";
-  const open = collapsed || expanded;
+  const open = !collapsed && expanded;
   const [items, setItems] = useState<SmartCollection[]>([]);
   const [reload, setReload] = useState(0);
   const [loaded, setLoaded] = useState<{ revision: number; reload: number }>();
@@ -113,7 +113,7 @@ export function useCollections(
       if (dialog.kind === "create") {
         const { id } = await commands.collectionsCreate({ name: value, query });
         filters.associate(id);
-        if (!open) toggle();
+        if (!expanded && !collapsed) toggle();
       } else
         await commands.collectionsUpdate({ id: dialog.item.id, name: value });
     });
@@ -208,7 +208,6 @@ export function useCollections(
                 type="button"
                 key={item.id}
                 title={item.name}
-                aria-label={collapsed ? item.name : undefined}
                 disabled={stale}
                 aria-current={highlighted === item.id ? "page" : undefined}
                 onClick={() => choose(item)}
@@ -225,7 +224,7 @@ export function useCollections(
                   });
                 }}
               >
-                {collapsed ? <Icon name="folder" /> : <span>{item.name}</span>}
+                <span>{item.name}</span>
                 <span className="sidebar-count">{item.count}</span>
               </button>
             ))}

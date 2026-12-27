@@ -283,6 +283,38 @@ fn invokes_every_command_through_the_registered_handler() {
                 json!({"args":{"enabled":false,"bindMode":"loopback","port":18420,"externalUrl":null,"trustProxy":false,"serverName":"Test","newPassword":null,"revokeSessionsOnPasswordChange":true}})
             }
             Some(args) if args == "RemoteRevokeArgs" => json!({"args":{"sessionId":null}}),
+            Some(args) if args == "LocalImportSettings" => {
+                json!({"args":{"libraryUid":"demo","enabled":false,"onScan":false,"confirmAuto":false,
+                "rules":{"archives":false,"author":"pending","circle":"pending","ip":"pending","character":"pending","language":"pending","content":"pending","attribute":"pending"}}})
+            }
+            Some(args) if args == "LocalImportSelection" => {
+                json!({"args":{"libraryUid":"demo","rootId":null,"directory":null,"recursive":true,"workIds":[],"excludedRawTags":[]}})
+            }
+            Some(args) if args == "LocalImportCancelCheck" => {
+                json!({"args":{"libraryUid":"demo","checkId":"demo-check"}})
+            }
+            Some(args) if args == "LocalImportRecalculate" => {
+                json!({"args":{"selection":{"libraryUid":"demo","rootId":null,"directory":null,"recursive":true,"workIds":[],"excludedRawTags":[]},"token":"demo"}})
+            }
+            Some(args) if args == "LocalImportExecute" => {
+                json!({"args":{"selection":{"libraryUid":"demo","rootId":null,"directory":null,"recursive":true,"workIds":[],"excludedRawTags":[]},"token":"demo","full":false}})
+            }
+            Some(args) if args == "LocalImportScope" => {
+                json!({"args":{"libraryUid":"demo","rootId":null}})
+            }
+            Some(args) if args == "LocalImportStart" => {
+                json!({"args":{"libraryUid":"demo","rootId":null,"token":"sample","full":false}})
+            }
+            Some(args) if args == "LocalImportControl" => {
+                json!({"args":{"libraryUid":"demo","batchId":1,"action":"pause"}})
+            }
+            Some(args) if args == "LocalImportUndoArgs" => {
+                json!({"args":{"libraryUid":"demo","batchId":1,"confirm":false}})
+            }
+            Some(args) if args == "LocalMappingList" => json!({"args":{"libraryUid":"demo"}}),
+            Some(args) if args == "LocalMappingSave" => {
+                json!({"args":{"libraryUid":"demo","changes":[]}})
+            }
             Some(args) if args == "RemotePinRevealArgs" => json!({"args":{"role":"admin"}}),
             Some(args) if args == "RemotePinRegenerateArgs" => {
                 json!({"args":{"revokeSessions":true}})
@@ -381,7 +413,7 @@ fn allows_app_info_when_migration_history_is_invalid() {
     let (_app, window) = open_app(data.path());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        21
+        22
     );
     assert_eq!(
         fail(&window, "settings_get", json!({})),
@@ -459,7 +491,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        21
+        22
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -592,6 +624,75 @@ fn query_body() -> Value {
         "ratingMax": null, "unrated": false, "formats": [], "seriesId": null,
         "status": "ok", "sort": "added", "descending": true, "randomSeed": null
     }})
+}
+
+#[test]
+fn suggestions_accept_non_local_rechecks_origin_and_returns_actual_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState::open(app_config(tmp.path()), |_| {}).unwrap();
+    let service = state.service().unwrap();
+    let (_app, window) = mock_app(state);
+    service.db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES (1,'合成','合成',0,0);
+             INSERT INTO tag_suggestions(id,work_id,namespace,name,name_norm,confidence,origin,created_at,updated_at)
+             VALUES (11,1,'author','甲','甲',0.8,'filename',1,1),
+                    (12,1,'circle','乙','乙',0.8,'title',1,1),
+                    (13,1,'character','丙','丙',0.7,'online',1,1),
+                    (14,1,'author','丁','丁',0.8,'filename',1,1);",
+        )?;
+        Ok(())
+    }).unwrap();
+    let pending = || {
+        call::<Vec<SuggestionDto>>(
+            &window,
+            "suggestions_for_work",
+            json!({"args":{"workId":1}}),
+        )
+    };
+    let ids = pending()
+        .into_iter()
+        .map(|item| item.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 4);
+    // 服务已把原先的文件名建议转为本地来源，界面仍持有同一个 ID。
+    service
+        .db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE tag_suggestions SET origin='local',source_provider='local' WHERE id=11",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let cmd = "suggestions_accept_non_local";
+    for invalid in [
+        vec![],
+        vec![0],
+        vec![-1, 12],
+        vec![12; benzi_core::db::MAX_BATCH_SIZE + 1],
+    ] {
+        assert_eq!(
+            fail(&window, cmd, json!({"args":{"ids":invalid}})),
+            ErrorCode::InvalidArgument
+        );
+    }
+    assert_eq!(pending().len(), 4);
+    assert_eq!(call::<u32>(&window, cmd, json!({"args":{"ids":ids}})), 3);
+    let left = pending();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, 11);
+    assert_eq!(left[0].origin, SuggestionOrigin::Local);
+    assert_eq!(
+        call::<u32>(&window, cmd, json!({"args":{"ids":[11,12,12,999]}})),
+        0
+    );
+    assert_eq!(
+        call::<u32>(&window, "suggestions_accept", json!({"args":{"ids":[11]}})),
+        1
+    );
+    assert!(pending().is_empty());
 }
 
 #[cfg(windows)]
@@ -1744,7 +1845,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        21
+        22
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -4218,10 +4319,9 @@ fn online_commands_disabled_by_default() {
         fail(&window, "ehtag_update", json!({})),
         benzi_ipc::ErrorCode::OnlineDisabled
     );
-    assert_eq!(
-        fail(&window, "ehtag_status", json!({})),
-        benzi_ipc::ErrorCode::OnlineDisabled
-    );
+    assert!(call::<EhtagStatus>(&window, "ehtag_status", json!({}))
+        .version
+        .is_none());
 }
 
 #[test]
@@ -4235,6 +4335,13 @@ fn online_dictionary_and_mapping_round_trip() {
     )
     .unwrap();
     let (_app, window) = open_app(tmp.path());
+    // 未授权在线查找时也应能显示本地已安装的词表。
+    assert_eq!(
+        call::<EhtagStatus>(&window, "ehtag_status", json!({}))
+            .version
+            .as_deref(),
+        Some("6")
+    );
     let settings = json!({"enabled":true,"newTagName":"zh","contentLimit":15});
     call::<OnlineSettings>(&window, "online_settings_set", json!({"args":settings}));
     assert_eq!(
@@ -4269,6 +4376,377 @@ fn online_dictionary_and_mapping_round_trip() {
     let aliases = call::<Vec<TagAliasDto>>(&window, "tag_aliases_list", json!({}));
     assert_eq!(aliases.len(), 1);
     assert_eq!(aliases[0].pattern, "synthetic blue");
+}
+
+#[cfg(windows)]
+#[test]
+fn local_import_discovery_through_ipc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("synthetic");
+    let folder = root.join("subset").join("work");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("01.bmp"), synthetic_bmp()).unwrap();
+    let xml =
+        "<ComicInfo><Tags>artist:alpha, character:bravo</Tags><PageCount>1</PageCount></ComicInfo>";
+    fs::write(folder.join("ComicInfo.xml"), xml).unwrap();
+    let (app, window) = open_app(&tmp.path().join("data"));
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let root: RootDto = call(&window, "roots_add", json!({"args":{"path":root}}));
+    wait_for(|| {
+        call::<Vec<RootDto>>(&window, "roots_list", json!({}))[0]
+            .last_full_scan_at
+            .is_some()
+    });
+    let status = || call::<LocalImportStatus>(&window, "local_import_status", json!({}));
+    let initial = status();
+    let uid = initial.library_uid;
+    let mut rules = initial.rules;
+    rules.author = LocalImportMode::Auto;
+    call::<LocalImportStatus>(
+        &window,
+        "local_import_save",
+        json!({"args":{"libraryUid":uid,"enabled":true,"onScan":false,"rules":rules,"confirmAuto":true}}),
+    );
+    let dirs: Vec<String> = call(
+        &window,
+        "local_import_folders",
+        json!({"args":{"libraryUid":uid,"rootId":root.id}}),
+    );
+    assert_eq!(dirs, ["subset"]);
+    let mut selection = json!({"libraryUid":uid,"rootId":root.id,"directory":"../outside","recursive":false,"workIds":[],"excludedRawTags":[]});
+    assert_eq!(
+        fail(&window, "local_import_discover", json!({"args":selection})),
+        ErrorCode::InvalidArgument
+    );
+    selection["directory"] = json!("subset");
+    selection["checkId"] = json!("first");
+    let old: LocalImportDiscovery =
+        call(&window, "local_import_discover", json!({"args":selection}));
+    selection["checkId"] = json!("second");
+    let first: LocalImportDiscovery =
+        call(&window, "local_import_discover", json!({"args":selection}));
+    assert_ne!(old.sample.token, first.sample.token);
+    assert_eq!(
+        fail(
+            &window,
+            "local_import_recalculate",
+            json!({"args":{"selection":selection,"token":old.sample.token}})
+        ),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        fail(
+            &window,
+            "local_import_cancel_check",
+            json!({"args":{"libraryUid":uid,"checkId":"first"}})
+        ),
+        ErrorCode::Conflict
+    );
+    let mut wrong = selection.clone();
+    wrong["libraryUid"] = json!("foreign");
+    assert_eq!(
+        fail(
+            &window,
+            "local_import_recalculate",
+            json!({"args":{"selection":wrong,"token":first.sample.token}})
+        ),
+        ErrorCode::Conflict
+    );
+    assert_eq!((first.valid_works, first.sample.counts.added), (1, 1));
+    let progress: LocalImportProgress = call(&window, "local_import_progress", json!({}));
+    assert_eq!((progress.checked, progress.total), (1, 1));
+    selection["excludedRawTags"] = json!(["artist:alpha"]);
+    let updated: LocalImportDiscovery = call(
+        &window,
+        "local_import_recalculate",
+        json!({"args":{"selection":selection,"token":first.sample.token}}),
+    );
+    assert_eq!(
+        (
+            updated.sample.counts.added,
+            updated.sample.counts.pending,
+            updated.sample.counts.skipped
+        ),
+        (0, 1, 0)
+    );
+    assert!(updated.sample.works[0]
+        .tags
+        .iter()
+        .any(|d| d.raw_tag == "artist:alpha" && d.action == "excluded" && d.namespace == "author"));
+    assert!(status().batches.is_empty());
+    let submit = |token: &str| json!({"args":{"selection":selection,"token":token,"full":false}});
+    assert_eq!(
+        fail(&window, "local_import_execute", submit(&first.sample.token)),
+        ErrorCode::Conflict
+    );
+    let batch: LocalImportStarted = call(
+        &window,
+        "local_import_execute",
+        submit(&updated.sample.token),
+    );
+    wait_for(|| status().batches[0].state == "completed");
+    let result = status().batches.remove(0);
+    assert_eq!((result.counts.added, result.counts.pending), (0, 1));
+    assert_eq!(
+        fail(
+            &window,
+            "local_import_execute",
+            submit(&updated.sample.token)
+        ),
+        ErrorCode::Conflict
+    );
+    let undo: LocalImportUndo = call(
+        &window,
+        "local_import_undo",
+        json!({"args":{"libraryUid":uid,"batchId":batch.batch_id,"confirm":true}}),
+    );
+    assert_eq!(undo.removable, 1);
+    assert_eq!(
+        fs::read_to_string(folder.join("ComicInfo.xml")).unwrap(),
+        xml
+    );
+}
+
+#[test]
+fn local_import_preview_apply_and_undo_through_ipc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("synthetic");
+    let folder = root.join("sample");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("01.bmp"), synthetic_bmp()).unwrap();
+    let xml =
+        "<ComicInfo><Tags>artist:alpha, character:bravo</Tags><PageCount>1</PageCount></ComicInfo>";
+    fs::write(folder.join("ComicInfo.xml"), xml).unwrap();
+    let (app, window) = open_app(&tmp.path().join("data"));
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let root: RootDto = call(&window, "roots_add", json!({"args":{"path":root}}));
+    wait_for(|| {
+        call::<Vec<RootDto>>(&window, "roots_list", json!({}))[0]
+            .last_full_scan_at
+            .is_some()
+    });
+    let status = || call::<LocalImportStatus>(&window, "local_import_status", json!({}));
+    let initial = status();
+    assert!(!initial.enabled);
+    let uid = &initial.library_uid;
+    let mut rules = initial.rules;
+    rules.author = LocalImportMode::Auto;
+    let save = |confirm| json!({"args":{"libraryUid":uid,"enabled":true,"onScan":false,"rules":rules,"confirmAuto":confirm}});
+    assert_eq!(
+        fail(&window, "local_import_save", save(false)),
+        ErrorCode::InvalidArgument
+    );
+    assert!(call::<LocalImportStatus>(&window, "local_import_save", save(true)).auto_confirmed);
+    let scope = json!({"args":{"libraryUid":uid,"rootId":root.id}});
+    let sample: LocalImportSample = call(&window, "local_import_preview", scope);
+    assert_eq!(
+        (
+            sample.counts.valid,
+            sample.counts.added,
+            sample.counts.pending
+        ),
+        (1, 1, 1)
+    );
+    assert!(status().batches.is_empty());
+    let work = json!({"args":{"workId":sample.works[0].work_id}});
+    let suggestions =
+        || call::<Vec<sourced::SuggestionDto>>(&window, "suggestions_for_work", work.clone());
+    assert!(!suggestions()
+        .iter()
+        .any(|s| s.origin == SuggestionOrigin::Local));
+    let start = |token: &str| json!({"args":{"libraryUid":uid,"rootId":root.id,"token":token,"full":false}});
+    assert_eq!(
+        fail(&window, "local_import_start", start("expired")),
+        ErrorCode::Conflict
+    );
+    let batch = call::<LocalImportStarted>(&window, "local_import_start", start(&sample.token));
+    wait_for(|| status().batches[0].state == "completed");
+    assert!(suggestions()
+        .iter()
+        .any(|s| s.origin == SuggestionOrigin::Local
+            && s.source_provider.as_deref() == Some("local")));
+    let undo = |confirm: bool| {
+        call::<LocalImportUndo>(
+            &window,
+            "local_import_undo",
+            json!({"args":{"libraryUid":uid,"batchId":batch.batch_id,"confirm":confirm}}),
+        )
+    };
+    assert_eq!(undo(false).removable, 2);
+    assert_eq!(undo(true).removable, 2);
+    assert_eq!(undo(true).removable, 0);
+    assert!(!suggestions()
+        .iter()
+        .any(|s| s.origin == SuggestionOrigin::Local));
+    assert_eq!(
+        fs::read_to_string(folder.join("ComicInfo.xml")).unwrap(),
+        xml
+    );
+}
+
+#[test]
+fn local_mapping_batch_and_rescan_through_ipc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let root = tmp.path().join("synthetic");
+    let folder = root.join("sample");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(data.join("ehtag")).unwrap();
+    fs::write(
+        data.join("ehtag/db.text.json"),
+        include_bytes!("../../../crates/core/tests/online.json"),
+    )
+    .unwrap();
+    fs::write(folder.join("01.bmp"), synthetic_bmp()).unwrap();
+    let xml="<ComicInfo><Tags>artist:Synthetic Blue, plain, hidden, nextword</Tags><PageCount>1</PageCount></ComicInfo>";
+    fs::write(folder.join("ComicInfo.xml"), xml).unwrap();
+    let (app, window) = open_app(&data);
+    let service = app.state::<AppState>().service().unwrap();
+    wait_for(|| service.scheduler().is_ok());
+    let status = || call::<LocalImportStatus>(&window, "local_import_status", json!({}));
+    let init = status();
+    let uid = &init.library_uid;
+    let mut rules = init.rules;
+    rules.author = LocalImportMode::Auto;
+    rules.content = LocalImportMode::Auto;
+    let args = json!({"args":{"libraryUid":uid,"enabled":true,"onScan":true,"rules":rules,"confirmAuto":true}});
+    call::<LocalImportStatus>(&window, "local_import_save", args);
+    let list = || {
+        call::<Vec<LocalMapping>>(
+            &window,
+            "local_mapping_list",
+            json!({"args":{"libraryUid":uid}}),
+        )
+    };
+    let save = |changes: Value| json!({"args":{"libraryUid":uid,"changes":changes}});
+    let map = |raw: &str, name: &str| json!({"rawTag":raw,"action":"map","namespace":"content","name":name});
+    let block = json!({"rawTag":"hidden","action":"block","namespace":null,"name":null});
+    let mut wrong = save(json!([block]));
+    wrong["args"]["libraryUid"] = json!("wrong");
+    assert_eq!(
+        fail(&window, "local_mapping_save", wrong),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        fail(
+            &window,
+            "local_mapping_save",
+            save(json!([block, map("plain", " ")]))
+        ),
+        ErrorCode::InvalidArgument
+    );
+    assert!(list().is_empty());
+    let saved = call::<Vec<LocalMapping>>(
+        &window,
+        "local_mapping_save",
+        save(json!([block, map("ＰＬＡＩＮ", "通用词")])),
+    );
+    assert_eq!(saved.len(), 2);
+    assert_eq!(list(), saved);
+    let root: RootDto = call(&window, "roots_add", json!({"args":{"path":root}}));
+    wait_for(|| {
+        status()
+            .batches
+            .first()
+            .is_some_and(|b| b.state == "completed" && b.counts.added == 2 && b.counts.blocked == 1)
+    });
+    let scope = json!({"args":{"libraryUid":uid,"rootId":root.id}});
+    let old = call::<LocalImportSample>(&window, "local_import_preview", scope.clone());
+    let work = json!({"args":{"workId":old.works[0].work_id}});
+    let names = || {
+        call::<WorkDetail>(&window, "work_get", work.clone())
+            .tags
+            .into_iter()
+            .map(|t| t.tag.name)
+            .collect::<Vec<_>>()
+    };
+    assert!(names().contains(&"合成蓝".to_owned()));
+    assert!(names().contains(&"通用词".to_owned()));
+    let clear = json!({"rawTag":"hidden","action":"clear","namespace":null,"name":null});
+    call::<Vec<LocalMapping>>(
+        &window,
+        "local_mapping_save",
+        save(json!([clear, map("nextword", "新增词")])),
+    );
+    assert_eq!(list().len(), 2);
+    assert_eq!(
+        fail(
+            &window,
+            "local_import_start",
+            json!({"args":{"libraryUid":uid,"rootId":root.id,"token":old.token,"full":false}})
+        ),
+        ErrorCode::Conflict
+    );
+    let sample = call::<LocalImportSample>(&window, "local_import_preview", scope);
+    assert_eq!(sample.counts.blocked, 0);
+    assert_eq!(sample.counts.added, 1);
+    call::<JobId>(
+        &window,
+        "roots_rescan",
+        json!({"args":{"rootId":root.id,"mode":"full"}}),
+    );
+    wait_for(|| names().contains(&"新增词".to_owned()));
+    assert_eq!(names().len(), 3);
+    let vocab = || {
+        call::<LocalVocabulary>(
+            &window,
+            "local_vocabulary",
+            json!({"args":{"libraryUid":uid}}),
+        )
+    };
+    wait_for(|| vocab().cancellable_batch_ids.is_empty());
+    let before = vocab();
+    let term = before
+        .rows
+        .iter()
+        .find(|r| r.raw_tag == "artist:Synthetic Blue")
+        .unwrap();
+    assert_eq!(term.translation.as_deref(), Some("合成蓝"));
+    assert_eq!(term.work_count, 1);
+    let id = term.target.as_ref().unwrap().id;
+    let mut request = json!({"args":{"libraryUid":uid,"tagId":id,"oldNamespace":"author","oldName":"合成蓝","namespace":"circle","name":"新蓝","token":null}});
+    let first = call::<TagsChange>(&window, "tags_change", request.clone());
+    assert_eq!(first.raw_tags, ["artist:Synthetic Blue"]);
+    assert_eq!(first.tag.work_count, 1);
+    assert!(first.conflict.is_none());
+    let block =
+        json!({"rawTag":"artist:Synthetic Blue","action":"block","namespace":null,"name":null});
+    call::<Vec<LocalMapping>>(&window, "local_mapping_save", save(json!([block])));
+    request["args"]["token"] = json!(first.token);
+    assert_eq!(
+        fail(&window, "tags_change", request.clone()),
+        ErrorCode::Conflict
+    );
+    assert!(names().contains(&"合成蓝".to_string()));
+    request["args"]["token"] = Value::Null;
+    let next = call::<TagsChange>(&window, "tags_change", request.clone());
+    request["args"]["token"] = json!(next.token);
+    let result = call::<TagsChange>(&window, "tags_change", request);
+    assert_eq!(result.tag.id, id);
+    assert_eq!(result.tag.namespace, TagNamespace::Circle);
+    assert!(names().contains(&"新蓝".to_string()));
+    let scope = json!({"args":{"libraryUid":uid,"rootId":root.id}});
+    let after = call::<LocalImportSample>(&window, "local_import_preview", scope.clone());
+    assert!(after.works[0]
+        .tags
+        .iter()
+        .any(|t| t.action == "blocked" && t.name == "新蓝"));
+    let restore =
+        json!({"rawTag":"artist:Synthetic Blue","action":"clear","namespace":null,"name":null});
+    call::<Vec<LocalMapping>>(&window, "local_mapping_save", save(json!([restore])));
+    let after = call::<LocalImportSample>(&window, "local_import_preview", scope);
+    assert!(after.works[0]
+        .tags
+        .iter()
+        .any(|t| t.action == "existing" && t.name == "新蓝"));
+    assert_eq!(after.counts.added, 0);
+    assert!(call::<Vec<WorkOnlineRefDto>>(&window, "metadata_refs_list", work).is_empty());
+    assert_eq!(
+        fs::read_to_string(folder.join("ComicInfo.xml")).unwrap(),
+        xml
+    );
 }
 
 #[test]

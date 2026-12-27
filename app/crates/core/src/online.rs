@@ -1,4 +1,5 @@
 //! 在线标签的本地词表、偏好及归类。网络只在应用层访问。
+pub(crate) mod local;
 use crate::{
     db::repo::{
         normalize, tag_aliases,
@@ -108,6 +109,8 @@ struct Translation {
 pub struct Dictionary {
     pub version: u32,
     entries: BTreeMap<String, BTreeMap<String, String>>,
+    // 解析词表时建立一次，不能为每个普通原词扫描整张词表。
+    local_names: HashMap<String, Vec<(String, Ns, String)>>,
 }
 impl Dictionary {
     /// 只保留受支持的标签和译名。
@@ -137,6 +140,29 @@ impl Dictionary {
         if dict.entries.is_empty() {
             return Err(bad);
         }
+        for (source, terms) in &dict.entries {
+            for (raw, zh) in terms {
+                let Some(category) = namespace(source, raw) else {
+                    continue;
+                };
+                if !zh.is_empty() && !zh.contains(char::is_control) {
+                    let key = normalize(raw).trim().to_owned();
+                    dict.local_names.entry(key.clone()).or_default().push((
+                        source.clone(),
+                        category,
+                        zh.clone(),
+                    ));
+                    let translated = normalize(zh).trim().to_owned();
+                    if translated != key {
+                        dict.local_names.entry(translated).or_default().push((
+                            source.clone(),
+                            category,
+                            zh.clone(),
+                        ));
+                    }
+                }
+            }
+        }
         Ok(dict)
     }
     /// 查找非空中文名。
@@ -147,6 +173,20 @@ impl Dictionary {
             .map(String::as_str)
             .filter(|s| !s.is_empty())
     }
+    // 文件中常见首字母大写或全角。没有精确译名时，仅接受同来源的唯一译名。
+    pub(crate) fn local_translation(&self, ns: &str, raw: &str) -> Option<&str> {
+        self.zh(ns, raw).or_else(|| {
+            let mut matches = self
+                .local_names
+                .get(normalize(raw).trim())?
+                .iter()
+                .filter(|(source, _, _)| ns.is_empty() || source == ns)
+                .map(|(_, _, name)| name.as_str());
+            let first = matches.next()?;
+            matches.all(|name| name == first).then_some(first)
+        })
+    }
+
     /// 按原文、译名或带命名空间的原文搜索。
     pub fn search<'a>(&'a self, query: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
         let q = normalize(query.trim());
@@ -184,9 +224,10 @@ pub struct Classified {
 pub struct Entry {
     pub encounters: u32,
     pub pref: Option<String>,
-    manual: Option<TagId>,
+    pub(crate) manual: Option<TagId>,
 }
 pub struct Classifier<'a> {
+    skipped: std::collections::HashSet<(String, String)>,
     dict: &'a Dictionary,
     groups: Groups,
     existing: HashMap<(Ns, String), TagId>,
@@ -245,7 +286,21 @@ impl<'a> Classifier<'a> {
                     manual,
                 });
         }
+        // 旧库的偏好可能先于 online_tags 记录，且词形可能只差大小写或宽度。
+        let skipped = crate::local_metadata::mapping::skips(conn)?
+            .into_iter()
+            .map(|(ns, word)| crate::local_metadata::mapping::key(&format!("{ns}:{word}")))
+            .collect();
+        for ((ns, word), entry) in &mut entries {
+            if std::collections::HashSet::contains(
+                &skipped,
+                &crate::local_metadata::mapping::key(&format!("{ns}:{word}")),
+            ) {
+                entry.pref = Some("skip".into());
+            }
+        }
         Ok(Self {
+            skipped,
             dict,
             existing,
             groups: Groups::load(conn)?,
@@ -270,6 +325,12 @@ impl<'a> Classifier<'a> {
         let Some(n) = namespace(ns, raw) else {
             return Target::Skip("不支持该标签");
         };
+        if self
+            .skipped
+            .contains(&crate::local_metadata::mapping::key(&format!("{ns}:{raw}")))
+        {
+            return Target::Skip("不导入");
+        }
         if let Some(entry) = self.entries.get(&(ns.into(), raw.into())) {
             if entry.pref.as_deref() == Some("skip") {
                 return Target::Skip("不导入");
@@ -319,6 +380,64 @@ pub fn record(tx: &Transaction<'_>, ns: &str, raw: &str, seen: bool) -> Result<(
 }
 /// 保存对照或偏好，别名和重建任务在同一事务生效。
 pub fn set(
+    tx: &Transaction<'_>,
+    ns: &str,
+    raw: &str,
+    action: &str,
+    target: Option<(Ns, &str)>,
+    now: i64,
+) -> Result<(), DbError> {
+    use crate::{local_import, local_metadata::mapping};
+    // 在线管理没有终止批次的确认流程。影响本地归类的更改必须等待旧批次结束。
+    let variants = if matches!(action, "skip" | "map" | "favorite" | "clear") {
+        let k = mapping::key(&format!("{ns}:{raw}"));
+        mapping::skips(tx)?
+            .into_iter()
+            .filter(|(prefix, word)| mapping::key(&format!("{prefix}:{word}")) == k)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let was_blocked = !variants.is_empty();
+    let shared = action == "map" || (action == "skip") != was_blocked;
+    if shared {
+        let uid: String =
+            tx.query_row("SELECT uid FROM local_options WHERE singleton=1", [], |r| {
+                r.get(0)
+            })?;
+        if !local_import::cancellable(tx, &uid)?.is_empty() {
+            return Err(DbError::Conflict(
+                "请先完成或取消未结束的本地导入任务，再修改在线对照。",
+            ));
+        }
+    }
+    for (prefix, word) in variants {
+        tx.execute(
+            "DELETE FROM online_tag_prefs WHERE namespace=?1 AND raw=?2 AND pref='skip'",
+            params![prefix, word],
+        )?;
+    }
+    set_in_transaction(tx, ns, raw, action, target, now)?;
+    if shared {
+        tx.execute(
+            "UPDATE local_options SET revision=revision+1 WHERE singleton=1",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+// 本地保存逻辑已复核取消范围，并统一递增修订。
+pub(crate) fn block_for_mapping(
+    tx: &Transaction<'_>,
+    ns: &str,
+    raw: &str,
+    now: i64,
+) -> Result<(), DbError> {
+    set_in_transaction(tx, ns, raw, "skip", None, now)
+}
+
+fn set_in_transaction(
     tx: &Transaction<'_>,
     ns: &str,
     raw: &str,
@@ -497,20 +616,38 @@ pub fn preview(
     raw_tags: &[String],
     dict: &Dictionary,
 ) -> Result<Vec<TagDiff>, DbError> {
-    preview_with_limits(conn, work, provider, raw_tags, dict, false)
+    preview_with_limits(conn, work, provider, raw_tags, dict, Policy::Online(false))
 }
 
-fn preview_with_limits(
+pub(crate) enum Policy<'a> {
+    Local(&'a crate::local_metadata::mapping::HistoryIndex),
+    Online(bool),
+}
+
+pub(crate) fn preview_with_limits(
     conn: &Connection,
     work: WorkId,
     provider: &str,
     raw_tags: &[String],
     dict: &Dictionary,
-    count_blocked: bool,
+    policy: Policy<'_>,
 ) -> Result<Vec<TagDiff>, DbError> {
+    let count_blocked = !matches!(policy, Policy::Online(false));
     let opts = settings(conn)?;
     let classifier = Classifier::load(conn, dict)?;
     let aliases = tag_aliases::Aliases::load(conn)?;
+    let local = match policy {
+        Policy::Local(history) => Some((
+            local::Resolver::load(conn, &classifier, &aliases, raw_tags)?,
+            history,
+        )),
+        Policy::Online(_) => None,
+    };
+    let key_for = if local.is_some() {
+        local::preview_key
+    } else {
+        suggestions::comparison_key
+    };
     let mut states = HashMap::new();
     let mut stmt=conn.prepare("SELECT namespace,name,'existing' FROM work_tags JOIN tags ON tags.id=tag_id WHERE work_id=?1
 UNION ALL SELECT namespace,name,'rejected' FROM tag_vetoes JOIN tags ON tags.id=tag_id WHERE work_id=?1
@@ -520,11 +657,18 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
         let (ns, name, state): (Ns, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
         let mut put = |n: Ns, s: &str| {
             states
-                .entry((n, suggestions::comparison_key(n, s)))
+                .entry((n, key_for(n, s)))
                 .or_insert_with(|| state.clone());
         };
         put(ns, &name);
-        if let Some((n, s)) = aliases.resolve_tag(ns, &name) {
+        // 同名的其他分类不能借全局别名伪造当前目标的已有、拒绝或待选状态。
+        // 统一改名已在原事务迁移作品关系和建议，旧名也不再参与状态推断。
+        if let Some((n, s)) = aliases.resolve_tag(ns, &name).filter(|(n, _)| {
+            *n == ns
+                && !local
+                    .as_ref()
+                    .is_some_and(|(resolver, _)| resolver.is_old_name(&name))
+        }) {
             put(n, s);
         }
     }
@@ -539,7 +683,27 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
             continue;
         }
 
-        let (target, name, count, alias) = match classifier.classify(ns, raw).target {
+        let choice = if let Some((resolver, history)) = &local {
+            match resolver.resolve(tag, history)? {
+                Ok(target) => target,
+                Err((namespace, name, reason)) => {
+                    result.push(TagDiff {
+                        provider: provider.into(),
+                        raw_tag: tag.clone(),
+                        namespace,
+                        name,
+                        status: "skipped",
+                        reason,
+                        default_selected: false,
+                        online_alias: None,
+                    });
+                    continue;
+                }
+            }
+        } else {
+            classifier.classify(ns, raw).target
+        };
+        let (target, name, count, alias) = match choice {
             Target::Skip(reason) => {
                 skipped.push((
                     ns,
@@ -585,20 +749,45 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
             (3, 0)
         };
 
-        let (target, name) = aliases
-            .resolve_tag(target, &name)
-            .map(|(n, s)| (n, s.to_owned()))
-            .unwrap_or((target, name));
+        let (target, name) = if local.is_some() {
+            (target, name)
+        } else {
+            aliases
+                .resolve_tag(target, &name)
+                .filter(|(n, _)| *n == target)
+                .map(|(n, s)| (n, s.to_owned()))
+                .unwrap_or((target, name))
+        };
         ranked.push((rank, target, name, alias, tag));
     }
     ranked.sort_by_key(|x| x.0);
     let (mut chars, mut content) = (0, 0usize);
     for (_, n, name, alias, tag) in ranked {
-        let key = suggestions::comparison_key(n, &name);
+        let key = key_for(n, &name);
         if !seen.insert((n, key.clone())) {
+            // 同义词只占一次限额、写一次，但保留每个原词供本次排除及独立屏蔽。
+            if local.is_some() {
+                result.push(TagDiff {
+                    provider: provider.into(),
+                    raw_tag: tag.clone(),
+                    namespace: Some(n),
+                    name,
+                    status: "skipped",
+                    reason: "synonym",
+                    default_selected: false,
+                    online_alias: None,
+                });
+            }
             continue;
         }
-        let state = states.get(&(n, key)).map(String::as_str);
+        let state = states
+            .get(&(n, key))
+            .or_else(|| {
+                let (resolver, _) = local.as_ref()?;
+                let (raw_ns, raw_key) = resolver.original_key(tag, n)?;
+                states.get(&(raw_ns, raw_key))
+            })
+            .map(String::as_str);
         // 旧批量上限按候选位置计算，避免重试时逐次导入上限之后的标签。
         if count_blocked || state.is_none() {
             chars += usize::from(n == Ns::Character);
@@ -659,7 +848,36 @@ pub fn apply(
     dict: &Dictionary,
     defaults_only: bool,
 ) -> Result<(u64, suggestions::Accepted), DbError> {
-    let items = preview_with_limits(tx, work, &reference.provider, raw_tags, dict, defaults_only)?
+    let rows = preview_with_limits(
+        tx,
+        work,
+        &reference.provider,
+        raw_tags,
+        dict,
+        Policy::Online(defaults_only),
+    )?;
+    if !defaults_only {
+        // metadata_apply 只传用户勾选的原词。若预览后本地批次抢先提交，
+        // 登记另一来源的实际确认；默认批量过滤、屏蔽和仅预览均不计入。
+        for row in &rows {
+            if !matches!(row.status, "existing" | "pending") {
+                continue;
+            }
+            let Some(ns) = row.namespace else { continue };
+            let key = suggestions::comparison_key(ns, &row.name);
+            suggestions::protect_local(tx, work, ns.as_str(), &key)?;
+            if row.status == "pending" {
+                tx.execute(
+                    "UPDATE tag_suggestions SET origin='online',source_provider=?4,online_alias=?5,updated_at=?6
+                    WHERE work_id=?1 AND origin='local' AND state='pending' AND id IN
+                    (SELECT target FROM local_changes WHERE batch IN (SELECT batch FROM local_items WHERE work=?1)
+                     AND work=?1 AND ns=?2 AND norm=?3 AND kind='pending')",
+                    params![work, ns, key, reference.provider, row.online_alias, reference.fetched_at],
+                )?;
+            }
+        }
+    }
+    let items = rows
         .into_iter()
         .filter(|t| t.status == "new" && (!defaults_only || t.default_selected))
         .filter_map(|t| Some((t.namespace?, t.name, t.online_alias)))

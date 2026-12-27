@@ -195,7 +195,8 @@ mod tests {
         let data = tempdir().unwrap();
         let dir = data.path();
         let migrations = migrate::library_migrations();
-        let old = &migrations[..migrations.len() - 1];
+        // v20 是半分制最后一个版本；此处固定旧夹具，避免后续迁移移动测试边界。
+        let old = &migrations[..20];
         let mut conn = Connection::open(dir.join("library.db")).unwrap();
         migrate::apply_library(&mut conn, dir, old).unwrap();
         conn.execute("INSERT INTO works(title,title_norm,rating,created_at,updated_at) VALUES('test','test',17,1,1)",[]).unwrap();

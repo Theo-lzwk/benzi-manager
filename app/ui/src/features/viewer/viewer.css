@@ -549,32 +549,37 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   max-height: calc(100vh - 100px);
 }
 .viewer-rating {
-  padding: 10px 12px;
+  padding: 8px 8px 6px;
   border-radius: 14px;
   width: max-content;
 }
-/* 固定重置列，来源单独放在上方。保存时增删内容不能挪动鼠标下的半心。 */
+/* 重置栏左右对称，避免保存和清空改变五颗心的命中区。 */
 .viewer-rating .rating {
   margin-top: 0;
   display: grid;
-  grid-template-columns: 28px 160px 28px;
+  grid-template-columns: 32px 160px 32px;
+  gap: 2px 0;
+  font: inherit;
 }
 .viewer-rating .rating output {
-  grid-area: 2 / 2;
+  grid-area: 1 / 2;
   text-align: center;
+  font: inherit;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
 .viewer-rating .hearts {
-  grid-area: 3 / 2;
+  grid-area: 2 / 2;
 }
 .viewer-rating .rating-reset {
-  grid-area: 3 / 3;
+  grid-area: 2 / 3;
+  justify-self: center;
 }
-.viewer-rating .rating > .muted {
-  grid-column: 1 / -1;
-  grid-row: 1;
+.viewer .viewer-rating .rating-reset:disabled {
+  color: var(--text-dim);
+  opacity: 0.48;
 }
-@media (max-width: 740px) {
+@media (max-width: 1160px) {
   .viewer-progress .viewer-anchor:has(> .viewer-rating) {
     position: static;
   }

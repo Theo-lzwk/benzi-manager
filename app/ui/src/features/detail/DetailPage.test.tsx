@@ -622,3 +622,54 @@ test("详情联想、加入系列、回车改卷号、失焦清空和移出", as
   await waitFor(async () => expect(await saved()).toBeUndefined());
   expect(page.queryByLabelText("卷号 新系列")).toBeNull();
 });
+
+test("详情统一改名与分类只提交一次，保留输入且不触发单部增删或历史导入", async () => {
+  const { drawer, invoke } = await summary();
+  fireEvent.click(drawer.getByRole("button", { name: "进入详情页" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "编辑 Tag 示例作者" }),
+  );
+  const modal = await screen.findByRole("dialog", { name: "编辑作品 Tag" });
+  const editor = within(modal);
+  expect(editor.getByText(/同步更新 30 部作品/)).toBeTruthy();
+  expect(editor.queryByText(/记住|仅修改|检查历史/)).toBeNull();
+  const field = editor.getByRole("textbox", { name: "名称" });
+  expect(field.hasAttribute("list")).toBe(false);
+  fireEvent.change(field, { target: { value: "合成新名" } });
+  fireEvent.click(modal);
+  expect(field.isConnected).toBe(true);
+  fireEvent.change(editor.getByLabelText("分类"), {
+    target: { value: "circle" },
+  });
+  fireEvent.click(editor.getByText("保存"));
+  await screen.findByRole("button", { name: "编辑 Tag 合成新名" });
+  const args = {
+    libraryUid: "synthetic",
+    tagId: 1,
+    oldName: "示例作者",
+    oldNamespace: "author",
+    name: "合成新名",
+    namespace: "circle",
+  };
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === "tags_change")).toEqual([
+    ["tags_change", { args: { ...args, token: null } }],
+    ["tags_change", { args: { ...args, token: expect.any(String) } }],
+  ]);
+  expect(
+    invoke.mock.calls.filter(([cmd]) =>
+      [
+        "work_add_tag",
+        "work_remove_tag",
+        "local_mapping_save",
+        "local_import_execute",
+      ].includes(cmd),
+    ),
+  ).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Tag 合成新名" }));
+  fireEvent.click(
+    within(
+      await screen.findByRole("dialog", { name: "编辑作品 Tag" }),
+    ).getByText("取消"),
+  );
+  expect(screen.queryByRole("dialog", { name: "编辑作品 Tag" })).toBeNull();
+});

@@ -57,12 +57,18 @@ pub struct TagChip {
 }
 
 /// 标签资料与对应作品数。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Tag {
+    #[serde(serialize_with = "serialize_id")]
     pub id: TagId,
     pub namespace: TagNamespace,
     pub name: String,
     pub work_count: i64,
+}
+
+fn serialize_id<S: serde::Serializer>(id: &TagId, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_i64(id.0)
 }
 
 /// 标签及指定作品集合内的计数。标签资料仍带全库计数。
@@ -335,6 +341,37 @@ pub fn usage(
     Ok(UsagePage { items, next })
 }
 
+// 双方任一作品已有相反的人工决定时，拒绝整笔合并，避免删除旧关联或复活否决。
+pub(crate) fn check_destination(c: &Connection, from: &Tag, to: &Tag) -> Result<(), DbError> {
+    let blocked: bool = c.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM work_tags w JOIN tag_vetoes v ON v.work_id=w.work_id
+             WHERE (w.tag_id=?1 AND v.tag_id=?2) OR (w.tag_id=?2 AND v.tag_id=?1)
+           UNION ALL SELECT 1 FROM work_tags w JOIN tag_suggestions s ON s.work_id=w.work_id
+             WHERE s.state='rejected' AND ((w.tag_id=?1 AND s.namespace=?3 AND s.name_norm=?4)
+               OR (?1<>?2 AND w.tag_id=?2 AND s.namespace=?5 AND s.name_norm=?6))
+           UNION ALL SELECT 1 FROM tag_suggestions s JOIN tag_vetoes v ON v.work_id=s.work_id
+             WHERE s.state='pending' AND ((v.tag_id=?1 AND s.namespace=?3 AND s.name_norm=?4)
+               OR (?1<>?2 AND v.tag_id=?2 AND s.namespace=?5 AND s.name_norm=?6))
+        )",
+        params![
+            from.id,
+            to.id,
+            to.namespace,
+            normalize(&to.name).trim(),
+            from.namespace,
+            normalize(&from.name).trim()
+        ],
+        |r| r.get(0),
+    )?;
+    if blocked {
+        return Err(DbError::Conflict(
+            "部分关联作品曾拒绝或移除这个标签。已保留原标签，请换一个名称或先核对这些作品。",
+        ));
+    }
+    Ok(())
+}
+
 /// 在同一事务内合并标签，返回受影响的作品 ID。
 pub fn merge(tx: &Transaction<'_>, from: TagId, to: TagId) -> Result<Vec<WorkId>, DbError> {
     let from_tag = get(tx, from)?;
@@ -342,6 +379,7 @@ pub fn merge(tx: &Transaction<'_>, from: TagId, to: TagId) -> Result<Vec<WorkId>
         return Ok(Vec::new());
     }
     let to_tag = get(tx, to)?;
+    check_destination(tx, &from_tag, &to_tag)?;
     let works = affected_works(tx, &from_tag)?;
     tx.execute(
         concat!(
@@ -365,8 +403,31 @@ pub fn merge(tx: &Transaction<'_>, from: TagId, to: TagId) -> Result<Vec<WorkId>
     )?;
     move_suggestions(tx, &from_tag, to_tag.namespace, &to_tag.name)?;
     tag_aliases::remember_old_name(tx, &from_tag, to_tag.namespace, &to_tag.name, now_ms())?;
+    local_name(tx, &from_tag, &to_tag)?;
     tx.execute("DELETE FROM tags WHERE id=?1", [from])?;
     Ok(works)
+}
+
+// 全局别名无法同时表示两个分类的同名标签。另存来源分类和稳定 ID，合并时一并迁移。
+fn local_name(tx: &Transaction<'_>, from: &Tag, to: &Tag) -> Result<(), DbError> {
+    let now = now_ms();
+    if from.id != to.id {
+        tx.execute("UPDATE settings SET value=?1,updated_at=?2 WHERE key GLOB 'local.renamed.*' AND value=?3",params![to.id.0.to_string(),now,from.id.0.to_string()])?;
+    }
+    let old = normalize(&from.name);
+    let new = normalize(&to.name);
+    if from.namespace != to.namespace || old.trim() != new.trim() {
+        let key = format!(
+            "local.renamed.{}",
+            serde_json::json!([from.namespace, old.trim()])
+        );
+        tx.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES(?1,?2,?3)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            params![key, to.id.0.to_string(), now],
+        )?;
+    }
+    Ok(())
 }
 
 fn affected_works(conn: &Connection, tag: &Tag) -> Result<Vec<WorkId>, DbError> {
@@ -391,6 +452,15 @@ fn move_suggestions(
     let from_norm = normalize(&from.name);
     let to_norm = normalize(name);
     if from.namespace != namespace || from_norm.trim() != to_norm.trim() {
+        // 合并时目标已实际关联，旧名下的本地待选失去作用。
+        // 限定旧键和来源，不清理其他作品上的同名记录，也不触碰拒绝和其他来源。
+        tx.execute(
+            "DELETE FROM tag_suggestions AS src
+             WHERE namespace=?1 AND name_norm=?2 AND origin='local' AND state='pending'
+             AND EXISTS(SELECT 1 FROM work_tags w JOIN tags t ON t.id=w.tag_id
+                        WHERE w.work_id=src.work_id AND t.namespace=?3 AND t.name_norm=?4)",
+            params![from.namespace, from_norm.trim(), namespace, to_norm.trim()],
+        )?;
         // 同一作品目标已有记录时保留原目标 ID，拒绝优先于待确认。
         tx.execute(
             "UPDATE tag_suggestions AS dst SET state='rejected'
@@ -424,6 +494,16 @@ fn move_suggestions(
 
 /// 改名并更新搜索键，同命名空间撞名时合并到已有标签。
 pub fn rename(tx: &Transaction<'_>, id: TagId, name: &str) -> Result<(Tag, Vec<WorkId>), DbError> {
+    rename_in(tx, id, get(tx, id)?.namespace, name)
+}
+
+/// 保留原 ID 调整分类和名称，冲突时沿用合并路径。
+pub(crate) fn rename_in(
+    tx: &Transaction<'_>,
+    id: TagId,
+    namespace: TagNamespace,
+    name: &str,
+) -> Result<(Tag, Vec<WorkId>), DbError> {
     let from = get(tx, id)?;
     let normalized = normalize(name);
     let normalized = normalized.trim();
@@ -433,7 +513,7 @@ pub fn rename(tx: &Transaction<'_>, id: TagId, name: &str) -> Result<(Tag, Vec<W
     let target = tx
         .query_row(
             "SELECT id FROM tags WHERE namespace=?1 AND name_norm=?2 AND id<>?3",
-            params![from.namespace, normalized, id],
+            params![namespace, normalized, id],
             |row| row.get(0),
         )
         .optional()?;
@@ -441,14 +521,26 @@ pub fn rename(tx: &Transaction<'_>, id: TagId, name: &str) -> Result<(Tag, Vec<W
         let works = merge(tx, id, target)?;
         return Ok((get(tx, target)?, works));
     }
-    let works = affected_works(tx, &from)?;
-    move_suggestions(tx, &from, from.namespace, name)?;
-    tx.execute(
-        "UPDATE tags SET name=?2,name_norm=?3,search_key=?4 WHERE id=?1",
-        params![id, name, normalized, search_fold(name)],
+    check_destination(
+        tx,
+        &from,
+        &Tag {
+            id,
+            namespace,
+            name: name.into(),
+            work_count: 0,
+        },
     )?;
-    tag_aliases::remember_old_name(tx, &from, from.namespace, name, now_ms())?;
-    Ok((get(tx, id)?, works))
+    let works = affected_works(tx, &from)?;
+    move_suggestions(tx, &from, namespace, name)?;
+    tx.execute(
+        "UPDATE tags SET name=?2,name_norm=?3,search_key=?4,namespace=?5 WHERE id=?1",
+        params![id, name, normalized, search_fold(name), namespace],
+    )?;
+    tag_aliases::remember_old_name(tx, &from, namespace, name, now_ms())?;
+    let result = get(tx, id)?;
+    local_name(tx, &from, &result)?;
+    Ok((result, works))
 }
 
 text_enum! {

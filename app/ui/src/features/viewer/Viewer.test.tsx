@@ -2075,6 +2075,8 @@ test("阅读器底栏评分图标切换与 1/2/9/10/清除及重开回读保持�
   expect(rateIcon()?.getAttribute("stroke")).toBe("none");
 
   fireEvent.click(rateBtn());
+  const reset = button("重置评分");
+  expect(reset.hasAttribute("disabled")).toBe(true);
   const firstHeart = button("1 颗心");
   const fifthHeart = button("5 颗心");
   vi.spyOn(firstHeart, "getBoundingClientRect").mockReturnValue(
@@ -2120,7 +2122,11 @@ test("阅读器底栏评分图标切换与 1/2/9/10/清除及重开回读保持�
   });
 
   // 清零为 null
-  await act(async () => fireEvent.click(button("重置评分")));
+  expect(button("重置评分")).toBe(reset);
+  expect(reset.hasAttribute("disabled")).toBe(false);
+  await act(async () => fireEvent.click(reset));
+  expect(button("重置评分")).toBe(reset);
+  expect(reset.hasAttribute("disabled")).toBe(true);
   expect(invoke).toHaveBeenCalledWith("work_set_rating", {
     args: { workId: 71, rating: null },
   });

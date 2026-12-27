@@ -64,6 +64,16 @@ pub(super) static FILENAME: LazyLock<FilenameDictionary> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../dictionaries/filename.json")).unwrap_or_default()
 });
 
+// 只用于本地元数据。全局词典的比较键已用于旧批次、待选、否决与撤销，不能改写。
+static LOCAL_LANGUAGES: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+    let mut names = FILENAME.languages.clone();
+    names
+        .entry("中文".into())
+        .or_default()
+        .extend(["汉语".into(), "漢語".into()]);
+    names
+});
+
 impl FilenameDictionary {
     pub(super) fn event(&self, name: &str) -> Option<String> {
         self.events.iter().find_map(|rule| {
@@ -75,6 +85,24 @@ impl FilenameDictionary {
 
     pub(super) fn language(&self, name: &str) -> Option<&str> {
         canonical_name(&self.languages, name)
+    }
+
+    pub(crate) fn local_language(&self, name: &str) -> Option<&str> {
+        canonical_name(&LOCAL_LANGUAGES, name)
+    }
+
+    pub(crate) fn synonyms(
+        &self,
+        ns: crate::db::repo::tags::TagNamespace,
+        name: &str,
+    ) -> Option<&[String]> {
+        use crate::db::repo::tags::TagNamespace as Ns;
+        match ns {
+            Ns::Language => LOCAL_LANGUAGES.get(name),
+            Ns::Attribute => self.attributes.get(name),
+            _ => None,
+        }
+        .map(Vec::as_slice)
     }
 
     pub(super) fn attribute(&self, name: &str) -> Option<&str> {
@@ -185,6 +213,7 @@ struct ContentEntry {
 pub(super) struct ContentDictionary {
     pub(super) version: u32,
     tags: Vec<(String, Vec<Alias>)>,
+    pub(super) synonyms: HashMap<String, Vec<String>>,
 }
 
 struct Alias {
@@ -240,6 +269,11 @@ pub(super) static CONTENT: LazyLock<ContentDictionary> = LazyLock::new(|| {
             .unwrap_or_default();
     ContentDictionary {
         version: file.version,
+        synonyms: file
+            .tags
+            .iter()
+            .map(|t| (t.name.clone(), t.ja.iter().chain(&t.en).cloned().collect()))
+            .collect(),
         tags: file
             .tags
             .into_iter()

@@ -6,6 +6,7 @@ import {
   type TagAliasDto,
   type TagAliasUpsertArgs,
 } from "../../ipc";
+import { Icon } from "../../components/Icon";
 import { useFeedback } from "../../state/feedback";
 import { tagNames } from "../detail/tagNames";
 import { NamespaceSelect } from "./NamespaceSelect";
@@ -160,10 +161,11 @@ export function TagAliases({
   }
 
   return (
-    <section className="tag-settings-panel">
+    <section className="tag-list-panel">
       <div className="tag-settings-heading">
         <h3>别名</h3>
         <button type="button" disabled={busy} onClick={() => setEditor("new")}>
+          <Icon name="plus" />
           新增别名
         </button>
       </div>
@@ -175,40 +177,57 @@ export function TagAliases({
       {!failed && aliases === undefined && <p role="status">正在读取别名…</p>}
       {aliases?.length === 0 && <p className="tag-settings-hint">还没有别名</p>}
       {!!aliases?.length && (
-        <ul className="tag-settings-list">
-          {aliases.map((alias) => (
-            <li key={alias.id}>
-              <div className="tag-settings-item">
-                <strong>{alias.pattern}</strong>
-                <span>
-                  {" "}
-                  →{" "}
-                  {alias.namespace === null
-                    ? "忽略"
-                    : `${tagNames[alias.namespace]}：${alias.name}`}
-                </span>
-              </div>
-              <div className="tag-settings-buttons">
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label={`编辑别名 ${alias.pattern}`}
-                  onClick={() => setEditor(alias)}
-                >
-                  编辑
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label={`删除别名 ${alias.pattern}`}
-                  onClick={() => setRemoving(alias)}
-                >
-                  删除
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
+        <table className="tag-table tag-aliases" aria-label="别名">
+          <thead>
+            <tr>
+              <th scope="col">别名</th>
+              <th scope="col" aria-label="对应"></th>
+              <th scope="col">分类</th>
+              <th scope="col">显示名称</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {aliases.map((alias) => (
+              <tr key={alias.id}>
+                <td>{alias.pattern}</td>
+                <td className="muted">→</td>
+                <td>
+                  {alias.namespace === null ? "—" : tagNames[alias.namespace]}
+                </td>
+                <td>
+                  {alias.namespace === null ? (
+                    <span className="muted">忽略</span>
+                  ) : (
+                    <strong>{alias.name}</strong>
+                  )}
+                </td>
+                <td>
+                  <div className="tag-settings-buttons">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`编辑别名 ${alias.pattern}`}
+                      onClick={() => setEditor(alias)}
+                    >
+                      <Icon name="edit" />
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`删除别名 ${alias.pattern}`}
+                      onClick={() => setRemoving(alias)}
+                    >
+                      <Icon name="trash" />
+                      删除
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
       {editor && (
         <AliasForm
