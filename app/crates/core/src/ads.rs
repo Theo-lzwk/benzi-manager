@@ -10,7 +10,10 @@ use crate::{
     },
     error::{DbError, ErrorCode},
     jobs::{now_ms, JobContext, JobError, JobKind, JobResource, JobSpec, JobTarget},
-    pages::{read_raw_page, EditionLocation, PageError, PageRead},
+    pages::{
+        read_raw_page, read_raw_page_cached, CatalogCache, EditionLocation, PageError, PageRead,
+        RawPage,
+    },
     thumbs::{
         cover_rev,
         render::{dhash, page_rgb},
@@ -397,6 +400,22 @@ fn runs(tail: std::ops::Range<u32>, manual: &BTreeMap<u32, bool>, hits: &mut Hit
     }
 }
 
+fn check_page(
+    location: &EditionLocation,
+    page: u32,
+    catalog: &CatalogCache,
+) -> Result<RawPage, PageError> {
+    if location.format == editions::EditionFormat::Folder {
+        return read_raw_page(location, page, PageRead::Full);
+    }
+    // 只复用本次检查的归档页表。每页仍完整读取并校验，失败后重新建表。
+    let result = read_raw_page_cached(location, page, PageRead::Full, catalog);
+    if result.is_err() {
+        catalog.clear();
+    }
+    result
+}
+
 /// 前 3 页和末尾 10 页各算一次指纹，仅在尾部倒序探测二维码。
 pub fn check(
     db: &LibraryDb,
@@ -425,6 +444,7 @@ pub fn check(
     let tail = first.max(count.saturating_sub(10))..count;
     let rules = db.read(|conn| Rules::load(conn, id))?;
     // 即使版本修订号相同也要复核人工决定，包括首尾探测范围之外的页。
+    let catalog = CatalogCache::default();
     let mut manual = rules.manual.clone();
     for (&p, (name, hash)) in &rules.identities {
         if ctx.is_some_and(JobContext::is_cancelled) {
@@ -433,7 +453,7 @@ pub fn check(
         let stale = if p >= count {
             true
         } else {
-            match read_raw_page(location, p, PageRead::Full) {
+            match check_page(location, p, &catalog) {
                 Ok(raw) => raw.name != *name || page_content_hash(&raw.bytes) != *hash,
                 Err(PageError::OutOfRange) => true,
                 // 无法核实人工决定时保留原有状态，避免它为连续规则提供证据。
@@ -500,7 +520,7 @@ pub fn check(
                 && rules.signature(e.hash).is_none()
         };
         // 只复用同一页字节和文件名对应的识别结果，避免给旧命中补上新图的证明。
-        let decoded = read_raw_page(location, p, PageRead::Full)
+        let decoded = check_page(location, p, &catalog)
             .map_err(|e| e.code())
             .and_then(|raw| {
                 let hash = page_content_hash(&raw.bytes);
@@ -669,5 +689,46 @@ pub(crate) fn enqueue_cover(tx: &Transaction, id: EditionId) -> Result<(), DbErr
     let mut job = crate::thumbs::cover_job(id, volume, 2);
     job.dedupe_key = None;
     jobs::enqueue(tx, &job, now_ms())?;
+    Ok(())
+}
+
+// 两页共用一次完整建表；坏页仍须校验 CRC，之后不得沿用旧表。
+#[test]
+fn check_page_reuses_archive_until_read_failure() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Cursor, Write};
+    let dir = tempfile::tempdir()?;
+    let location = EditionLocation {
+        path: dir.path().join("book.cbz"),
+        format: editions::EditionFormat::Cbz,
+    };
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for page in 0..3 {
+        writer.start_file(
+            format!("{page}.jpg"),
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )?;
+        writer.write_all(&[page; 16])?;
+    }
+    let mut bytes = writer.finish()?.into_inner();
+    let offset = bytes.windows(16).position(|b| b == [2; 16]).unwrap();
+    bytes[offset] ^= 1;
+    std::fs::write(&location.path, bytes)?;
+
+    let catalog = CatalogCache::default();
+    for page in 0..2 {
+        assert_eq!(
+            check_page(&location, page, &catalog)?.bytes,
+            [page as u8; 16]
+        );
+    }
+    assert_eq!(catalog.parse_count(), 1);
+    assert!(matches!(
+        check_page(&location, 2, &catalog),
+        Err(PageError::Corrupt)
+    ));
+    assert_eq!(catalog.parse_count(), 1);
+    assert_eq!(check_page(&location, 0, &catalog)?.bytes, [0; 16]);
+    assert_eq!(catalog.parse_count(), 2);
     Ok(())
 }

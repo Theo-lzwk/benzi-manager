@@ -134,6 +134,78 @@ impl Gate {
 }
 
 #[test]
+fn background_ads_leave_one_slot_per_volume_and_drain() {
+    struct Pool;
+    impl VolumeState for Pool {
+        fn is_online(&self, _: VolumeId) -> bool {
+            true
+        }
+        fn generation(&self, _: VolumeId) -> u64 {
+            0
+        }
+        fn io_limit(&self, id: VolumeId) -> usize {
+            if id == VolumeId(1) {
+                1
+            } else {
+                2
+            }
+        }
+    }
+    struct Block(&'static str, Arc<Gate>);
+    impl JobHandler for Block {
+        fn kind(&self) -> &'static str {
+            self.0
+        }
+        fn run(&self, _: &Job, _: &JobContext) -> Result<JobOutcome, JobError> {
+            self.1.wait();
+            Ok(JobOutcome::Done)
+        }
+    }
+    let f = Fixture::new();
+    let gate = Arc::new(Gate::default());
+    let scheduler = Scheduler::start(
+        f.db.clone(),
+        vec![
+            Arc::new(Block("ad_check", gate.clone())),
+            Arc::new(Block("fingerprint", gate.clone())),
+        ],
+        Arc::new(Pool),
+        SchedulerConfig::default(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    let enqueue = |volume, kind, priority| {
+        scheduler
+            .enqueue(JobSpec {
+                kind,
+                dedupe_key: None,
+                ..spec(1, priority, JobResource::Io(VolumeId(volume)))
+            })
+            .unwrap()
+    };
+    scheduler.set_paused(true);
+    let one = enqueue(1, JobKind::AdCheck, 3);
+    let first = enqueue(2, JobKind::AdCheck, 3);
+    let second = enqueue(2, JobKind::AdCheck, 3);
+    let other = enqueue(3, JobKind::AdCheck, 3);
+    scheduler.set_paused(false);
+    for id in [one, first, other] {
+        f.state(id, JobState::Running);
+    }
+    // 第二轮领取必须扣除在跑的广告，也要让同级指纹越过受限的旧广告。
+    let fp = enqueue(2, JobKind::Fingerprint, 3);
+    let urgent = enqueue(3, JobKind::AdCheck, 2);
+    f.state(fp, JobState::Running);
+    f.state(urgent, JobState::Running);
+    assert_eq!(f.job(second).state, JobState::Queued);
+    gate.open();
+    for id in [one, first, second, other, fp, urgent] {
+        f.state(id, JobState::Done);
+    }
+    scheduler.shutdown(LIMIT).unwrap();
+}
+
+#[test]
 fn jobs_priority_at_next_slot() {
     let f = Fixture::new();
     let reader_page = f.db.write(|tx| Ok(tx.query_row(

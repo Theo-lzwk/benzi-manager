@@ -143,6 +143,7 @@ impl Workers {
 
 struct Running {
     kind: JobKind,
+    priority: u8,
     target: Option<JobTarget>,
     resource: JobResource,
     cancelled: Arc<AtomicBool>,
@@ -587,18 +588,31 @@ impl Dispatcher {
             })
     }
 
-    fn slots(&self) -> Vec<(JobResource, usize)> {
+    fn slots(&self) -> Vec<repo::ClaimSlots> {
         self.resources
             .iter()
             .filter_map(|&resource| {
                 let limit = self.resource_limit(resource);
-                let used = self
-                    .running
-                    .values()
-                    .filter(|r| r.resource == resource)
-                    .count();
+                let running = self.running.values().filter(|r| r.resource == resource);
+                let used = running.clone().count();
                 let free = limit.saturating_sub(used);
-                (free > 0).then_some((resource, free))
+                if free == 0 {
+                    return None;
+                }
+                // 多名额卷上的低优广告不能占满全卷。其他任务仍可使用全部空位。
+                let background_ads = if matches!(resource, JobResource::Io(_)) && limit > 1 {
+                    let active = running
+                        .filter(|r| r.kind == JobKind::AdCheck && r.priority == 3)
+                        .count();
+                    free.min((limit - 1).saturating_sub(active))
+                } else {
+                    free
+                };
+                Some(repo::ClaimSlots {
+                    resource,
+                    free,
+                    background_ads,
+                })
             })
             .collect()
     }
@@ -645,8 +659,13 @@ impl Dispatcher {
             // 若有工作交出，完成通知会重新调度；未填满的池仍需按时领取延迟任务。
             let remaining: Vec<_> = slots
                 .iter()
-                .filter_map(|&(r, n)| {
-                    (jobs.iter().filter(|j| j.task.resource == r).count() < n).then_some(r)
+                .filter_map(|slot| {
+                    (jobs
+                        .iter()
+                        .filter(|j| j.task.resource == slot.resource)
+                        .count()
+                        < slot.free)
+                        .then_some(slot.resource)
                 })
                 .collect();
             let due = if !failed.is_empty() {
@@ -688,6 +707,7 @@ impl Dispatcher {
                 id,
                 Running {
                     kind: job.task.kind,
+                    priority: job.task.priority,
                     target: job.task.target,
                     resource: job.task.resource,
                     cancelled,

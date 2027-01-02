@@ -876,10 +876,16 @@ pub fn discover_resources(
     Ok((resources, failed))
 }
 
+pub(crate) struct ClaimSlots {
+    pub resource: JobResource,
+    pub free: usize,
+    pub background_ads: usize,
+}
+
 /// 按各资源空位原子领取。逐行解码 RETURNING 的结果，使坏行单独进入失败终态。
-pub fn claim_available(
+pub(crate) fn claim_available(
     tx: &Transaction<'_>,
-    slots: &[(JobResource, usize)],
+    slots: &[ClaimSlots],
     max_priority: u8,
     now: i64,
     mut cover_slots: usize,
@@ -888,15 +894,21 @@ pub fn claim_available(
         "WITH ordinary AS (
             SELECT id,priority FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
             AND resource=?2 AND (not_before IS NULL OR not_before<=?3) AND kind<>'cover'
+            AND NOT (kind='ad_check' AND priority=3)
             ORDER BY priority,id LIMIT ?4
          ), covers AS (
             SELECT id,priority FROM jobs WHERE state='queued' AND priority BETWEEN 1 AND ?1
             AND resource=?2 AND (not_before IS NULL OR not_before<=?3) AND kind='cover'
             ORDER BY priority,id LIMIT ?5
+         ), background_ads AS (
+            SELECT id,priority FROM jobs WHERE state='queued' AND priority=3 AND ?1>=3
+            AND resource=?2 AND (not_before IS NULL OR not_before<=?3) AND kind='ad_check'
+            ORDER BY id LIMIT ?6
          )
          UPDATE jobs SET state='running',started_at=?3,updated_at=?3 WHERE id IN (
             SELECT id FROM (
                 SELECT * FROM ordinary UNION ALL SELECT * FROM covers
+                UNION ALL SELECT * FROM background_ads
                 ORDER BY priority,id LIMIT ?4
             )
          ) RETURNING ",
@@ -904,13 +916,14 @@ pub fn claim_available(
     ))?;
     let mut jobs = Vec::new();
     let mut failed = Vec::new();
-    for &(resource, limit) in slots {
+    for slot in slots {
         let mut rows = claim.query(params![
             max_priority,
-            resource.key(),
+            slot.resource.key(),
             now,
-            i64::try_from(limit).unwrap_or(i64::MAX),
-            i64::try_from(cover_slots.min(limit)).unwrap_or(i64::MAX),
+            i64::try_from(slot.free).unwrap_or(i64::MAX),
+            i64::try_from(cover_slots.min(slot.free)).unwrap_or(i64::MAX),
+            i64::try_from(slot.background_ads).unwrap_or(i64::MAX),
         ])?;
         while let Some(row) = rows.next()? {
             match as_job(row) {

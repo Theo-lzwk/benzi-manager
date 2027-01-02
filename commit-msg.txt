@@ -1,8 +1,10 @@
-test: 等调度器就绪后再准备跨库读页样本
+perf(release): 发布 v0.4.6，改善后台检查广告时的桌面刷新响应
 
-Task: T-P3-105
-变更：回环测试先启动服务，再使用现有暂停扫描逻辑准备两个同版本样本。
-检查：cargo test -p benzi-manager --bin benzi-manager --offline --locked --no-run 编译通过。
-检查：--exact state::selection_tests::resources::remote_legacy_loopback_stays_on_its_library_across_switch_restart_choose_and_detach 通过。
-观察：前一轮 11 项已在远端通过。新出现的读页 409 未在本地单独复现，消除测试准备时的扫描竞态，未改断言或正式逻辑。
-进度：本次发布累计返修 2 轮，已获准合线，完整 CI 通过后发布并核验。
+Task: T-P3-112
+变更：压缩合入 T-P3-106 至 111，单次广告检查复用 ZIP 和 CBZ 页表，保留完整校验。
+变更：限制同卷低优广告检查并发，保留原扫描优先级，更新工程规范与交接。
+变更：统一工作区、内部依赖、桌面及前端版本为 0.4.6，更新 README 和更新日志。
+检查：候选 a5a78caf 的 Windows CI 53296515579 通过，发布仅改版本与文档。
+检查：cargo metadata --offline --locked --format-version 1、git diff --cached --check 通过。
+观察：隔离合成库八名额场景刷新中位数由 828.6 降至 8.5 ms，广告排空由 914 增至 1408 ms。
+观察：未测真实慢盘和三库带快照启动，正式构建与更新清单由发布流程复核。
