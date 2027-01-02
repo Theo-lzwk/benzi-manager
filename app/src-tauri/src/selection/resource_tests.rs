@@ -696,15 +696,16 @@ fn remote_legacy_loopback_stays_on_its_library_across_switch_restart_choose_and_
         let a = host.service().unwrap();
         let legacy = a.record.library_uid.clone();
         let managed = b.record.library_uid.clone();
-        let (rev, red) = image(&a, &temp.path().join("red"), [0, 0, 255]);
-        let (same, blue) = image(&b, &temp.path().join("blue"), [255, 0, 0]);
-        assert_eq!(rev, same);
         host.start();
         let until = Instant::now() + Duration::from_secs(10);
         while a.services_status().state != ServicesState::Ready {
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(5));
         }
+        // 等调度器就绪，image 才能在添加根目录前暂停扫描，保持两库的合成版本不变。
+        let (rev, red) = image(&a, &temp.path().join("red"), [0, 0, 255]);
+        let (same, blue) = image(&b, &temp.path().join("blue"), [255, 0, 0]);
+        assert_eq!(rev, same);
         let token = client
             .post(format!("{base}/auth/login"))
             .json(&serde_json::json!({"password":"452713", "deviceName":"合成手机"}))

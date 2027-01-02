@@ -1,8 +1,8 @@
-test: 按正式启动流程规范化分库和恢复测试的临时目录
+test: 等调度器就绪后再准备跨库读页样本
 
 Task: T-P3-105
-变更：分库与旧备份恢复测试在直接调用内部入口前按宿主流程展开 Windows 短目录名。
+变更：回环测试先启动服务，再使用现有暂停扫描逻辑准备两个同版本样本。
 检查：cargo test -p benzi-manager --bin benzi-manager --offline --locked --no-run 编译通过。
-检查：以 8.3 短路径设置 TMP 和 TEMP，修正前定点复现 PathNotAllowed。
-检查：同一短目录下运行 partition::tests:: 和旧备份中断恢复用例，13 项通过，覆盖主线失败的 11 项。
-观察：累计返修 1 次，仅改测试初始化。未修改正式程序、目录保护、断言和 CI 范围。
+检查：--exact state::selection_tests::resources::remote_legacy_loopback_stays_on_its_library_across_switch_restart_choose_and_detach 通过。
+观察：前一轮 11 项已在远端通过。新出现的读页 409 未在本地单独复现，消除测试准备时的扫描竞态，未改断言或正式逻辑。
+进度：本次发布累计返修 2 轮，已获准合线，完整 CI 通过后发布并核验。
