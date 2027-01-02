@@ -9,7 +9,8 @@ use std::{process::Command, time::Instant};
 const PROBE: PlatformVolumeProbe = PlatformVolumeProbe;
 
 fn setup(temp: &Path) -> (PathBuf, Registry, Plan) {
-    let data = temp.join("data");
+    // 模拟宿主启动时的路径规范化，Windows 的临时目录可能含 8.3 短名。
+    let data = paths::resolve(&temp.join("data")).unwrap();
     drop(LibraryDb::open(&data).unwrap());
     let db = Connection::open(data.join("library.db")).unwrap();
     for id in 1..=2 {

@@ -424,7 +424,7 @@ fn legacy_pending_process_exit_always_preserves_one_complete_generation() {
         "",
     ] {
         let temp = TempDir::new().unwrap();
-        let data = temp.path().join("data");
+        let data = paths::resolve(&temp.path().join("data")).unwrap();
         let uid = {
             let host = open(&data);
             let service = host.service().unwrap();

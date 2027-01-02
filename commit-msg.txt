@@ -1,9 +1,8 @@
-chore(release): 发布 v0.4.5，支持多资料库和桌面笔记检索
+test: 按正式启动流程规范化分库和恢复测试的临时目录
 
 Task: T-P3-105
-变更：统一桌面、前端、工作区和内部依赖为 0.4.5，移除试用标识，Android 继承版本码 405。
-变更：更新 README、更新日志与交接，说明标签合并保护及访客笔记可见范围。
-检查：cargo metadata --locked --offline、pnpm -C ui lint、typecheck 通过。
-检查：pnpm -C ui test --maxWorkers=2 src/App.test.tsx 通过 49 项，build 与 build:mobile 通过。
-检查：沿用 ca33f745 的主线验收，业务代码未改，正式提交由远端工作流复验。
-观察：桌面构建有大分块提示。发布后核验正式资产和旧版客户端更新签名。
+变更：分库与旧备份恢复测试在直接调用内部入口前按宿主流程展开 Windows 短目录名。
+检查：cargo test -p benzi-manager --bin benzi-manager --offline --locked --no-run 编译通过。
+检查：以 8.3 短路径设置 TMP 和 TEMP，修正前定点复现 PathNotAllowed。
+检查：同一短目录下运行 partition::tests:: 和旧备份中断恢复用例，13 项通过，覆盖主线失败的 11 项。
+观察：累计返修 1 次，仅改测试初始化。未修改正式程序、目录保护、断言和 CI 范围。
