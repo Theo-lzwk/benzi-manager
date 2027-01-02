@@ -15,6 +15,7 @@ use std::{
 
 const ROOTS_FILE: &str = "roots.json";
 mod preflight;
+pub(crate) use preflight::{inspect_source, ReadSource};
 
 // 规范化已有前缀，保留尚待创建的每段目录。
 pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
@@ -78,6 +79,59 @@ pub(crate) fn within(path: &Path, parent: &Path) -> bool {
 
 pub(crate) fn overlaps(left: &Path, right: &Path) -> bool {
     within(left, right) || within(right, left)
+}
+
+/// 宿主控制的目录禁止重解析点，包含还不存在的路径的已有祖先。
+pub(crate) fn check_directory(path: &Path) -> Result<(), IpcError> {
+    for part in path.ancestors() {
+        match fs::symlink_metadata(part) {
+            Ok(meta) if !meta.is_dir() || is_link(&meta) => {
+                return Err(error(ErrorCode::PathNotAllowed));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(e)),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn identity(path: &Path) -> io::Result<same_file::Handle> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // 与 cli 的目录保护一致，仅请求属性，避免对祖先目录要求通用读权限。
+        let file = OpenOptions::new()
+            .read(true)
+            .access_mode(0)
+            .custom_flags(0x02000000)
+            .open(path)?;
+        same_file::Handle::from_file(file)
+    }
+    #[cfg(not(windows))]
+    same_file::Handle::from_path(path)
+}
+
+/// 同一目录被映射在其他路径下时，逐级比对卷和文件身份。
+pub(crate) fn physical_overlap(left: &Path, right: &Path) -> Result<bool, IpcError> {
+    Ok(overlaps(left, right) || physical_within(left, right)? || physical_within(right, left)?)
+}
+
+/// 复制单个页面允许写到根的上级目录，不能把双向重叠当作包含关系。
+pub(crate) fn physical_within(child: &Path, parent: &Path) -> Result<bool, IpcError> {
+    if within(child, parent) {
+        return Ok(true);
+    }
+    if !parent.try_exists().map_err(io_error)? {
+        return Ok(false);
+    }
+    let id = identity(parent).map_err(io_error)?;
+    for part in child.ancestors() {
+        if part.try_exists().map_err(io_error)? && identity(part).map_err(io_error)? == id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn listable(path: &Path) -> io::Result<()> {
@@ -306,16 +360,27 @@ pub(crate) fn check_data_dir(
     probe: &dyn VolumeProbe,
 ) -> Result<DataPreflight, IpcError> {
     if let Some(library) = configured_library {
-        let library = match resolve(library) {
-            Ok(path) => path,
+        let intersects = match resolve(library) {
+            Ok(path) => physical_overlap(data, &path)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(21) => {
-                std::path::absolute(library).map_err(io_error)?
+                overlaps(data, &std::path::absolute(library).map_err(io_error)?)
             }
             Err(e) => return Err(io_error(e)),
         };
-        if overlaps(data, &library) {
+        if intersects {
             return Err(error(ErrorCode::PathNotAllowed));
         }
+    }
+    for name in [
+        "webview2",
+        "backups",
+        "backups/manual",
+        "libraries",
+        "generations",
+        crate::partition::OPERATIONS,
+        "registration-snapshots",
+    ] {
+        check_directory(&data.join(name))?;
     }
     let webview = resolve(&data.join("webview2")).map_err(io_error)?;
     if !within(&webview, data) || webview == data {
@@ -336,9 +401,28 @@ pub(crate) fn check_data_dir(
                 }
             };
             match manifest {
-                RootPaths::Registered(roots) => {
+                RootPaths::Versioned {
+                    format_version: 1,
+                    roots: Some(roots),
+                }
+                | RootPaths::Registered(roots) => {
                     check_registered_roots(data, &roots, probe)?;
                     registered = Some(roots);
+                }
+                RootPaths::Versioned {
+                    format_version: 1,
+                    roots: None,
+                } => {}
+                RootPaths::Initializing {
+                    format_version: 1,
+                    initializing: true,
+                    ..
+                } if !data.join("library.db").try_exists().map_err(io_error)? => {}
+                RootPaths::Versioned { .. } | RootPaths::Initializing { .. } => {
+                    return Ok(database_fault(
+                        0,
+                        error(ErrorCode::Database).with_detail("roots.json 版本不支持"),
+                    ))
                 }
                 RootPaths::Legacy(paths) => {
                     for path in &paths {
@@ -364,17 +448,29 @@ fn database_fault(schema_version: u32, error: IpcError) -> DataPreflight {
     }
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RegisteredRoot {
     pub(crate) path: PathBuf,
     pub(crate) volume_serial: u32,
     pub(crate) rel_path: String,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RootPaths {
+#[derive(Deserialize, Serialize, Eq, PartialEq, Debug)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum RootPaths {
+    Initializing {
+        #[serde(rename = "formatVersion")]
+        format_version: u32,
+        initializing: bool,
+        roots: [RegisteredRoot; 0],
+    },
+    Versioned {
+        #[serde(rename = "formatVersion")]
+        format_version: u32,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        roots: Option<Vec<RegisteredRoot>>,
+    },
     Registered(Vec<RegisteredRoot>),
     Legacy(Vec<PathBuf>),
 }
@@ -386,7 +482,11 @@ fn manifest_root_error(error: IpcError, path: &Path) -> IpcError {
     ))
 }
 
-fn check_root(data: &Path, root: &Path, manifest_path: Option<&Path>) -> Result<(), IpcError> {
+pub(crate) fn check_root(
+    data: &Path,
+    root: &Path,
+    manifest_path: Option<&Path>,
+) -> Result<(), IpcError> {
     let with_manifest_detail = |error| match manifest_path {
         Some(path) => manifest_root_error(error, path),
         None => error,
@@ -398,7 +498,7 @@ fn check_root(data: &Path, root: &Path, manifest_path: Option<&Path>) -> Result<
         return Err(error(ErrorCode::PathNotAllowed));
     }
     match resolve(root) {
-        Ok(path) if overlaps(data, &path) => Err(error(ErrorCode::PathNotAllowed)),
+        Ok(path) if physical_overlap(data, &path)? => Err(error(ErrorCode::PathNotAllowed)),
         Ok(_) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(21) => Ok(()),
         Err(e) => Err(with_manifest_detail(io_error(e))),
@@ -416,6 +516,9 @@ pub(crate) fn check_registered_roots(
     let mounted = probe.mounted_volumes().map_err(platform)?;
     for root in roots {
         check_root(data, &root.path, Some(&root.path))?;
+        // 即使原卷不在线，也须检查相对路径语法。
+        benzi_platform::volume_path(&root.path, &root.rel_path)
+            .map_err(|e| manifest_root_error(platform(e), &root.path))?;
         for volume in mounted
             .volumes
             .iter()
@@ -488,17 +591,24 @@ pub(crate) fn registered_roots(
 
 // 先使旧清单失效。若提交后未能替换清单，下次启动走只读预检。
 fn invalidate_roots_file(data: &Path) -> Result<(), IpcError> {
-    match fs::remove_file(data.join(ROOTS_FILE)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_error(e)),
-    }
+    // 即使根事务中断，旧版也必须在写回 WAL 或创建平行主库之前停下。
+    crate::registry::write(
+        &data.join(ROOTS_FILE),
+        &RootPaths::Versioned {
+            format_version: 1,
+            roots: None,
+        },
+    )
 }
 
 pub(crate) fn write_roots_file(data: &Path, paths: &[RegisteredRoot]) -> Result<(), IpcError> {
     let destination = data.join(ROOTS_FILE);
     check_file_destination(&destination)?;
-    let mut json = serde_json::to_vec(paths).map_err(|e| with_cause(ErrorCode::Io, &e))?;
+    let mut json = serde_json::to_vec(&RootPaths::Versioned {
+        format_version: 1,
+        roots: Some(paths.to_vec()),
+    })
+    .map_err(|e| with_cause(ErrorCode::Io, &e))?;
     json.push(b'\n');
     if fs::read(&destination).is_ok_and(|current| current == json) {
         return Ok(());
@@ -522,12 +632,13 @@ impl RootsManifest {
         let path = data.join(ROOTS_FILE);
         check_file_destination(&path)?;
         let bytes = fs::read(path).map_err(io_error)?;
-        if !serde_json::from_slice::<Vec<RegisteredRoot>>(&bytes)
-            .is_ok_and(|entries| entries == self.entries)
+        if !matches!(serde_json::from_slice::<RootPaths>(&bytes),
+            Ok(RootPaths::Versioned { format_version:1,roots:Some(entries) }) if entries == self.entries)
         {
             return Err(error(ErrorCode::Database).with_detail("根目录清单损坏或与登记信息不一致"));
         }
-        Ok(bytes)
+        // 导出包仍使用原有数组格式，版本标记只属于宿主目录。
+        serde_json::to_vec(&self.entries).map_err(|e| with_cause(ErrorCode::Io, &e))
     }
 
     pub(crate) fn copy_roots(
@@ -571,15 +682,10 @@ impl RootsManifest {
         Ok(())
     }
 
-    pub(crate) fn remember(&mut self, root: RegisteredRoot) {
-        self.entries.retain(|entry| {
-            entry.volume_serial != root.volume_serial || entry.rel_path != root.rel_path
-        });
-        self.entries.push(root);
-    }
-
-    pub(crate) fn sync(&mut self, db: &LibraryDb, data: &Path, probe: &dyn VolumeProbe) {
-        if let Err(e) = self.try_sync(db, data, probe) {
+    /// 数据库事务已完成。即使落盘失败也保留准确的内存清单，供下次备份或根变更重试。
+    pub(crate) fn committed(&mut self, entries: Vec<RegisteredRoot>, data: &Path) {
+        self.entries = entries;
+        if let Err(e) = self.flush(data) {
             log::warn!(
                 "根目录清单待同步 code={}",
                 crate::error::core_code(e.code).as_str()
@@ -599,6 +705,10 @@ impl RootsManifest {
         self.entries = db
             .read(|conn| Ok(registered_roots(conn, probe, &self.entries)))
             .map_err(database)??;
+        self.flush(data)
+    }
+
+    fn flush(&mut self, data: &Path) -> Result<(), IpcError> {
         self.write(data).or_else(|_| self.write(data))?;
         self.pending = false;
         Ok(())

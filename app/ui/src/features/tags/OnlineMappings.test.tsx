@@ -42,6 +42,30 @@ test("在线标签默认关闭，开启后显示来源、许可、下载与更�
   await waitFor(() => expect(screen.queryByText("更新")).toBeNull());
 });
 
+test("词表状态读取失败可重试，查状态不触发下载", async () => {
+  const mock = createLibraryMock(1);
+  let failed = false;
+  const invoke = vi.fn(async (name: string) => {
+    if (name === "online_settings_get")
+      return { enabled: true, newTagName: "zh", contentLimit: 10 };
+    if (name === "ehtag_status" && !failed) {
+      failed = true;
+      throw new Error("模拟读取失败");
+    }
+    return mock(name);
+  });
+  mockIPC(invoke);
+  render(<OnlineSettingsGroup />);
+  fireEvent.click(await screen.findByRole("button", { name: "重试读取词表" }));
+  await screen.findByText("未下载");
+  const button = screen.getByRole("button", { name: "下载" });
+  expect(button).toHaveProperty("disabled", false);
+  expect(button.querySelector('[data-icon="arrowDown"]')).toBeTruthy();
+  expect(invoke.mock.calls.some(([name]) => name === "ehtag_update")).toBe(
+    false,
+  );
+});
+
 test("词表下载失败可重试", async () => {
   mockIPC((name) =>
     name === "online_settings_get"
@@ -130,7 +154,7 @@ test("联网关闭仍可筛选已屏蔽记录并取消屏蔽", async () => {
   for (const button of buttons) {
     expect(button.closest(".term-blocked")).toBeNull();
     expect(button.classList.contains("term-block")).toBe(true);
-    expect(button.querySelector('[data-icon="eyeOff"]')).toBeTruthy();
+    expect(button.querySelector('[data-icon="block"]')).toBeTruthy();
   }
 });
 
@@ -187,8 +211,13 @@ test("从词表添加、常用、不导入、改对应与未对照筛选", async
   expect(screen.queryByText("添加")).toBeNull();
   fireEvent.click(screen.getByText("搜索词表"));
   fireEvent.click(await screen.findByText("添加"));
-  fireEvent.click(await screen.findByText("☆ 常用"));
-  await screen.findByText("★ 常用");
+  const star = await screen.findByRole("button", {
+    name: "常用",
+    pressed: false,
+  });
+  expect(star.querySelector('[data-icon="star"]')).toBeTruthy();
+  fireEvent.click(star);
+  await screen.findByRole("button", { name: "常用", pressed: true });
   fireEvent.click(screen.getByRole("button", { name: "不导入" }));
   await waitFor(() =>
     expect(

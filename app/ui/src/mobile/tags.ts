@@ -13,6 +13,13 @@ const labels: Record<string, string> = {
   ip: "原作",
   personal: "个人 Tag",
 };
+export function tagGroup(namespace: string | null) {
+  return !namespace
+    ? "待分类"
+    : Object.hasOwn(labels, namespace)
+      ? labels[namespace]
+      : "其他 Tag";
+}
 export const kinds = {
   "": "全部类型",
   comic: "漫画",
@@ -63,9 +70,7 @@ export function groupTags<T extends { namespace: string; name: string }>(
 ) {
   const groups = new Map<string, T[]>();
   for (const tag of tags) {
-    const label = Object.hasOwn(labels, tag.namespace)
-      ? labels[tag.namespace]
-      : "其他 Tag";
+    const label = tagGroup(tag.namespace);
     if (
       !tag.name?.trim() ||
       !(label + tag.name + tagLabel(tag))

@@ -1,3 +1,4 @@
+import { samplePrefix } from "../mocks/desktop";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -62,7 +63,15 @@ test("首页、资料库更多菜单、合集及系列拼贴与列表切换", as
     { shouldMockEvents: true },
   );
   render(<App />);
-  expect(screen.getByRole("heading", { name: "推荐队列" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "推荐队列" })).toBeNull();
+  const shortcuts = within(
+    await screen.findByRole("navigation", { name: "本库快捷入口" }),
+  );
+  for (const name of ["最近添加", "高评分", "探索"])
+    expect(shortcuts.getByRole("button", { name })).toHaveProperty(
+      "disabled",
+      false,
+    );
   expect(screen.getByRole("region", { name: "后台状态" }).parentElement).toBe(
     screen.getByRole("button", { name: "设置" }).parentElement,
   );
@@ -72,7 +81,7 @@ test("首页、资料库更多菜单、合集及系列拼贴与列表切换", as
   await click("更多");
   expect(screen.queryByRole("menuitem", { name: "合集总览" })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "重置搜索和筛选" }));
-  localStorage.setItem("benzi.ui.coverFit", "contain");
+  localStorage.setItem(samplePrefix + "coverFit", "contain");
   await click("合集");
   const collection = await screen.findByRole("button", {
     name: /示例选集.*4 部作品/,
@@ -130,7 +139,7 @@ test("首页、资料库更多菜单、合集及系列拼贴与列表切换", as
   const grid = await screen.findByRole("grid", { name: "作品列表" });
   const cells = await within(grid).findAllByRole("gridcell");
   expect(zoom(cells[0], 100)).toBe(false);
-  expect(localStorage.getItem("benzi.ui.gridDensity")).toBeNull();
+  expect(localStorage.getItem(samplePrefix + "gridDensity")).toBeNull();
 });
 
 function side(button = 3) {
@@ -211,14 +220,14 @@ test("Ctrl 滚轮在档位边界也拦截，普通滚轮不拦截，排序可回
     expect(zoom(grid, deltaY)).toBe(false);
     if (deltaY === 100)
       expect(["6", "8"]).toContain(
-        localStorage.getItem("benzi.ui.gridDensity"),
+        localStorage.getItem(samplePrefix + "gridDensity"),
       );
   }
-  expect(localStorage.getItem("benzi.ui.gridDensity")).toBe("5");
+  expect(localStorage.getItem(samplePrefix + "gridDensity")).toBe("5");
   await click("文字列表");
   const rows = await screen.findByRole("rowgroup");
   expect(zoom(rows, 100)).toBe(false);
-  expect(localStorage.getItem("benzi.ui.gridDensity")).toBe("5");
+  expect(localStorage.getItem(samplePrefix + "gridDensity")).toBe("5");
   await click("封面墙");
   await click("排序：加入时间");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "标题" }));
@@ -332,4 +341,42 @@ test("系列页与系列成员页均使用统一 SortMenu 下拉，支持键盘�
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(screen.queryByRole("menu", { name: "作品排序" })).toBeNull();
   expect(document.activeElement).toBe(memberSort);
+});
+
+test("Tag 管理恢复中，侧键和解绑不覆盖原滚动值，用户主动滚动仍可接管", () => {
+  const memory: PageMemory = { values: {}, top: 507 };
+  const area = document.createElement("div");
+  area.className = "tag-settings-page";
+  let top = 0,
+    max = 0;
+  Object.defineProperty(area, "scrollTop", {
+    get: () => top,
+    set: (value: number) => {
+      top = Math.min(max, value);
+    },
+  });
+  document.body.append(area);
+  try {
+    for (const button of [4, 3]) {
+      const unbind = bindScrollMemory(memory, area);
+      fireEvent.pointerDown(area, { button });
+      captureScrollMemory(memory, area);
+      expect(memory.top).toBe(507);
+      unbind();
+      expect(memory.top).toBe(507);
+    }
+    max = 900;
+    bindScrollMemory(memory, area)();
+    expect(top).toBe(507);
+    max = 210;
+    const unbind = bindScrollMemory(memory, area);
+    fireEvent.wheel(area, { deltaY: -90 });
+    area.scrollTop = 120;
+    fireEvent.scroll(area);
+    expect(memory.top).toBe(120);
+    unbind();
+    expect(memory.top).toBe(120);
+  } finally {
+    area.remove();
+  }
 });

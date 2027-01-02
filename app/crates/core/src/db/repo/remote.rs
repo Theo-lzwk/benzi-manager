@@ -144,7 +144,7 @@ pub struct Session {
     pub last_seen_at: i64,
     pub expires_at: i64,
 }
-fn row(r: &Row<'_>) -> rusqlite::Result<Session> {
+pub(crate) fn row(r: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         role: r.get(6)?,
         user_id: r.get(7)?,

@@ -1,7 +1,24 @@
+import { FormalTags, ReadingCandidates, useTagChips } from "./ReadingTagsPanel";
+import { useReadingTags } from "./readingTags";
+import { LibraryRecovery, LibraryMenu } from "./MobileLibraries";
+import {
+  clearDraft,
+  restoredDraft,
+  registerLeave,
+  guardLeave,
+  writable,
+  leaving,
+} from "./media/leave";
 import { BackButton, PageHeader } from "./MobileParts";
 import { usePageValue } from "./navigation";
 import { flushSync } from "react-dom";
-import { useEffect, useState, useRef, useSyncExternalStore } from "react";
+import {
+  useContext,
+  useLayoutEffect,
+  useEffect,
+  useState,
+  useRef,
+} from "react";
 import type { Card, Detail } from "./api";
 import { cleanWorkTitle } from "../components/cleanTitle";
 import {
@@ -14,11 +31,12 @@ import {
 } from "./shared";
 import { MobileRating, useWorkRating } from "./MobileRating";
 import { Glyph, IconButton } from "./Icon";
-import { groupTags, tagLabel } from "./tags";
 import { AuthorView, Batch } from "./LibraryView";
 type Props = {
   navigateAuthor?: (a: Author) => void;
   revision?: number;
+  readerOpen?: boolean;
+  detailEntry?: object | null;
   deleted?: (message?: string) => void;
   id: number;
   card?: Card;
@@ -71,7 +89,15 @@ function Work(props: Props & { author: (a: Author) => void }) {
   return (
     <>
       <Resource
-        missing={props.deleted}
+        recovery={!props.readerOpen && <LibraryRecovery />}
+        missing={
+          props.deleted
+            ? () => {
+                clearDraft(api, "note");
+                props.deleted?.();
+              }
+            : undefined
+        }
         load={(signal) => api.getWorkDetail(props.id, signal)}
         fallback={
           props.card ? (
@@ -108,6 +134,8 @@ function Work(props: Props & { author: (a: Author) => void }) {
           <Details
             back={props.back}
             author={props.author}
+            readerOpen={props.readerOpen}
+            detailEntry={props.detailEntry}
             deleted={props.deleted}
             sync={props.sync}
             work={work}
@@ -125,6 +153,8 @@ function Details({
   author,
   deleted,
   previewing,
+  readerOpen,
+  detailEntry,
   sync,
   tag,
   series,
@@ -135,28 +165,38 @@ function Details({
   deleted?: Props["deleted"];
   sync?: Props["sync"];
   previewing?: boolean;
+  readerOpen?: boolean;
+  detailEntry?: object | null;
   series: Props["series"];
   tag: Props["tag"];
 }) {
   const { api, open, identity, clean } = useMobile();
-  const admin = identity?.role === "admin" && !previewing;
+  const libraryMenu = useContext(LibraryMenu);
+  const admin = writable(api, identity) && !previewing;
+  const [error, report] = useState("");
   const [action, manage] = useState("");
   const [edited, update] = useState<Detail>();
-  const w = edited ?? original;
-  const [pendingTag, waitTag] = useState(false);
-  const supportsRemoval = useSyncExternalStore(
-    api.onCapabilitiesChanged,
-    api.supportsTagRemoval,
+  const reading = useReadingTags(
+    edited ?? original,
+    !previewing && !readerOpen,
+    detailEntry,
   );
+  const w = reading.displayed;
+  const [pendingTag, waitTag] = useState(false);
   const [retryRead, setRetryRead] = useState(false);
   async function decide(t?: Author, action?: "accept" | "ignore" | "remove") {
+    if (!admin || !writable(api, identity)) return;
+    if (reading.supported) {
+      if (t && action) reading.decide(action, t.id);
+      return;
+    }
     waitTag(true);
     report("");
-    let reading = !t;
+    let reloading = !t;
     try {
       if (t && action === "accept") {
         await api.acceptTag(w.workId, t.id);
-        reading = true;
+        reloading = true;
       } else if (t && action === "ignore") {
         await api.ignoreTag(w.workId, t.id);
         update((prev) => ({
@@ -179,61 +219,28 @@ function Details({
       update((prev) => ({ ...(prev ?? original), tags, suggestions }));
       setRetryRead(false);
     } catch {
-      if (reading) setRetryRead(true);
+      if (reloading) setRetryRead(true);
       else report("Tag 更新失败，请重试");
     } finally {
       waitTag(false);
     }
   }
+  const chips = useTagChips(
+    admin,
+    pendingTag || retryRead || (reading.supported && reading.locked),
+    decide,
+  );
   function confirmedTag(t: Author, credit = false) {
-    return (
-      <span className="confirmedTag" key={t.id}>
-        <button
-          className={credit ? "creditLink" : "tagChip"}
-          onClick={() =>
-            credit && t.namespace === "author" ? author(t) : tag(t)
-          }
-        >
-          {tagLabel(t)}
-        </button>
-        {admin && supportsRemoval && (
-          <IconButton
-            icon="关闭"
-            label={"移除 Tag " + tagLabel(t)}
-            disabled={pendingTag || retryRead}
-            onClick={() => void decide(t, "remove")}
-          />
-        )}
-      </span>
+    return chips.confirmed(
+      t,
+      () =>
+        guardLeave(api, () =>
+          credit && t.namespace === "author" ? author(t) : tag(t),
+        ),
+      credit,
     );
   }
-  function pendingSuggestion(t: Author) {
-    return (
-      <span
-        key={"s-" + t.id}
-        className="suggestion"
-        title={t.source === "local" ? "待选 · 本地元数据" : "待选"}
-      >
-        {tagLabel(t)}
-        {admin && (
-          <>
-            <IconButton
-              icon="勾选"
-              label={"采纳 " + tagLabel(t)}
-              disabled={pendingTag || retryRead}
-              onClick={() => void decide(t, "accept")}
-            />
-            <IconButton
-              icon="关闭"
-              label={"忽略 " + tagLabel(t)}
-              disabled={pendingTag || retryRead}
-              onClick={() => void decide(t, "ignore")}
-            />
-          </>
-        )}
-      </span>
-    );
-  }
+  const pendingSuggestion = chips.suggested;
   const [versionId, select] = usePageValue<"version", number | undefined>(
     "version",
     undefined,
@@ -242,55 +249,129 @@ function Details({
     w.editions.find((v) => v.id === versionId) ??
     w.editions.find((v) => v.available) ??
     w.editions[0];
-  const [error, report] = useState("");
   const { rating, saving, saveRating } = useWorkRating(
     api,
     w.workId,
     w.rating,
     report,
   );
-  const [editedNotes, edit] = useState<string>();
-  const notes = editedNotes ?? w.notes ?? "";
-  const [status, show] = useState("");
-  const draft = useRef(w.notes ?? "");
-  const queued = useRef<string | null>(notes);
-  const pending = useRef<Promise<unknown> | null>(null);
-  useEffect(() => {
-    draft.current = queued.current = w.notes ?? "";
-  }, [w.notes]);
-  useEffect(() => {
-    sync?.({ ...w, rating });
-  }, [w, sync, rating]);
-  function save(value: string) {
-    if (value === queued.current) {
-      if (!pending.current) show("已保存");
+  const [recovered] = useState(() => {
+    const note = admin ? restoredDraft(api)?.note : undefined;
+    if (!note || note.workId !== w.workId || note.editionId !== version?.id)
       return;
-    }
-    queued.current = value;
-    show("保存中…");
-    const request = api.setWorkNotes(w.workId, value.trim() ? value : null);
-    pending.current = request;
-    request.then(
-      () => {
-        if (pending.current !== request) return;
-        pending.current = null;
-        if (draft.current === value) show("已保存");
-      },
-      () => {
-        if (pending.current !== request) return;
-        pending.current = null;
-        queued.current = null;
-        show("保存失败，请重试");
-      },
-    );
-  }
-  const progress = version?.progress;
-  const [writing, expand] = useState(false);
-  const note = useRef<HTMLTextAreaElement>(null);
-  const groups = groupTags(
-    w.tags.filter((t) => t.namespace !== "author" && t.namespace !== "circle"),
+    return note;
+  });
+  const [editedNotes, edit] = useState<string | undefined>(recovered?.value);
+  const notes = editedNotes ?? w.notes ?? "";
+  const [status, show] = useState(
+    !recovered
+      ? ""
+      : recovered.value === (w.notes ?? "")
+        ? "已保存"
+        : recovered.attempted
+          ? "保存未确认，请重试"
+          : "已恢复未保存的笔记",
   );
-  const flatTags = groups.flatMap(([, tags]) => tags);
+  const draft = useRef(notes);
+  const attempted = useRef(recovered?.attempted ?? false);
+  const manual = useRef(!!recovered);
+  const saved = useRef(w.notes ?? "");
+  const pending = useRef<{ value: string; request: Promise<boolean> } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!readerOpen && (!reading.supported || reading.snapshot))
+      sync?.({ ...w, rating });
+  }, [w, sync, rating, readerOpen, reading.supported, reading.snapshot]);
+  function save(value: string): Promise<boolean> {
+    if (!admin || !writable(api, identity)) return Promise.resolve(false);
+    if (pending.current?.value === value) return pending.current.request;
+    if (!pending.current && saved.current === value) {
+      show("已保存");
+      return Promise.resolve(true);
+    }
+    attempted.current = true;
+    show("保存中…");
+    const request = api
+      .setWorkNotes(w.workId, value.trim() ? value : null)
+      .then(
+        () => {
+          saved.current = value;
+          if (pending.current?.request !== request) return false;
+          pending.current = null;
+          if (draft.current === value) {
+            manual.current = false;
+            attempted.current = false;
+            show("已保存");
+          }
+          return draft.current === value;
+        },
+        () => {
+          if (pending.current?.request !== request) return false;
+          pending.current = null;
+          show("保存失败，请重试");
+          return false;
+        },
+      );
+    pending.current = { value, request };
+    return request;
+  }
+  useLayoutEffect(() => {
+    if (!admin) return;
+    return registerLeave(api, {
+      kind: "笔记",
+      dirty: () => !!pending.current || draft.current !== saved.current,
+      snapshot: () =>
+        pending.current || draft.current !== saved.current
+          ? {
+              note: {
+                workId: w.workId,
+                editionId: version?.id,
+                value: draft.current,
+                attempted: attempted.current,
+              },
+            }
+          : {},
+      confirm: () => pending.current?.value !== draft.current,
+      save: () => save(draft.current),
+      discard() {
+        manual.current = false;
+        attempted.current = false;
+        draft.current = saved.current;
+        edit(saved.current);
+        show("");
+      },
+    });
+  });
+  const progress = version?.progress;
+  const [writing, expand] = useState(!!recovered);
+  const note = useRef<HTMLTextAreaElement>(null);
+  const openingLibraries = useRef(false);
+  useEffect(() => {
+    if (!writing) return;
+    // Android 触摸按钮时失焦事件的 relatedTarget 可能为空。
+    function pressed(e: PointerEvent) {
+      openingLibraries.current =
+        e.target instanceof Element &&
+        !!e.target.closest("[data-library-trigger]");
+    }
+    function reset() {
+      openingLibraries.current = false;
+    }
+    document.addEventListener("pointerdown", pressed, true);
+    document.addEventListener("pointercancel", reset, true);
+    document.addEventListener("click", reset, true);
+    return () => {
+      reset();
+      document.removeEventListener("pointerdown", pressed, true);
+      document.removeEventListener("pointercancel", reset, true);
+      document.removeEventListener("click", reset, true);
+    };
+  }, [writing]);
+  // 作者和社团保留在上方资料行，正式标签数只统计本区。
+  const otherTags = w.tags.filter(
+    (t) => t.namespace !== "author" && t.namespace !== "circle",
+  );
   const otherSuggestions = (w.suggestions ?? []).filter(
     (t) => t.namespace !== "author" && t.namespace !== "circle",
   );
@@ -309,7 +390,10 @@ function Details({
     <>
       {version?.available && w.kind === "comic" && (
         <div className="coverBlur" aria-hidden>
-          <img alt="" src={api.comicCoverUrl(version.id, version.coverRev)} />
+          <img
+            alt=""
+            src={api.comicCoverUrl(version.id, version.coverRev) || undefined}
+          />
         </div>
       )}
       <PageHeader className="line detailBar" label="返回书架" onClick={back}>
@@ -361,7 +445,9 @@ function Details({
               <img
                 className="poster"
                 alt="封面"
-                src={api.comicCoverUrl(version.id, version.coverRev)}
+                src={
+                  api.comicCoverUrl(version.id, version.coverRev) || undefined
+                }
               />
             )}
             <div>
@@ -371,7 +457,7 @@ function Details({
               <div className="scores">
                 <MobileRating
                   value={rating}
-                  disabled={previewing || identity?.role === "reader" || saving}
+                  disabled={!admin || saving}
                   hideReset
                   onChange={saveRating}
                 />
@@ -379,12 +465,7 @@ function Details({
                   icon="重置"
                   label="清除评分"
                   className="icon ratingReset"
-                  disabled={
-                    previewing ||
-                    identity?.role === "reader" ||
-                    saving ||
-                    rating === null
-                  }
+                  disabled={!admin || saving || rating === null}
                   onClick={() => saveRating(null)}
                 />
               </div>
@@ -469,9 +550,6 @@ function Details({
               </button>
             ))}
           </section>
-          <h3 className="tagsHeading">
-            Tag{!flatTags.length && !otherSuggestions.length && " · 暂无 Tag"}
-          </h3>
           {retryRead && (
             <p role="alert">
               已采纳，Tag 刷新失败
@@ -480,14 +558,15 @@ function Details({
               </button>
             </p>
           )}
-          {(flatTags.length > 0 || otherSuggestions.length > 0) && (
-            <div className="tagFlow">
-              {flatTags.map((t) => confirmedTag(t))}
-              {otherSuggestions.map(pendingSuggestion)}
-            </div>
-          )}
+          <FormalTags
+            tags={otherTags}
+            suggestions={otherSuggestions}
+            confirmed={confirmedTag}
+            suggested={pendingSuggestion}
+          />
+          <ReadingCandidates reading={reading} />
           <button
-            disabled={previewing}
+            disabled={!admin}
             className="thought"
             aria-expanded={writing}
             onClick={() => {
@@ -495,9 +574,9 @@ function Details({
               note.current?.focus();
             }}
           >
-            {notes.trim() || "添加你的想法"}
+            {notes.trim() || (admin ? "添加你的想法" : "暂无笔记")}
           </button>
-          {writing && (
+          {admin && writing && (
             <>
               <textarea
                 ref={note}
@@ -506,16 +585,32 @@ function Details({
                 rows={6}
                 value={notes}
                 onChange={(e) => {
+                  manual.current = false;
+                  attempted.current = false;
                   draft.current = e.target.value;
                   edit(e.target.value);
                   show("未保存");
                 }}
-                onBlur={() => save(notes)}
+                onBlur={(e) => {
+                  if (
+                    document.hidden ||
+                    e.currentTarget.closest("[inert]") ||
+                    manual.current ||
+                    openingLibraries.current ||
+                    leaving(api) ||
+                    libraryMenu?.open ||
+                    (e.relatedTarget instanceof Element &&
+                      e.relatedTarget.closest("[data-library-trigger]"))
+                  )
+                    return;
+                  void save(notes);
+                }}
               />
               <div className="line">
                 <IconButton icon="保存" onClick={() => save(notes)} />
                 <IconButton
-                  icon="清空"
+                  icon="清除"
+                  label="清空"
                   onClick={() => {
                     draft.current = "";
                     edit("");
@@ -534,7 +629,11 @@ function Details({
           <div className="line readingActions">
             {w.series[0] && (
               <button
-                onClick={() => series?.(w.series[0].id, w.series[0].name)}
+                onClick={() =>
+                  guardLeave(api, () =>
+                    series?.(w.series[0].id, w.series[0].name),
+                  )
+                }
               >
                 打开系列
               </button>
@@ -569,7 +668,11 @@ function Preview({
 }) {
   const { api, settings } = useMobile();
   // 旧服务端版本详情没有广告索引，只取预览清单，不启动阅读会话。
-  if (settings.hideAds && version.adPages == null)
+  if (
+    (settings.hideAds && version.adPages == null) ||
+    (api.isMultiLibrary() &&
+      (!version.coverRev || version.adPages?.includes(0) || !version.adPages))
+  )
     return (
       <Resource load={() => api.comicPages(version.id, true)}>
         {(manifest) => (
@@ -577,6 +680,7 @@ function Preview({
             workId={workId}
             version={{
               ...version,
+              coverRev: manifest.rev,
               adPages: manifest.adPages,
               pageCount: manifest.pageCount,
             }}
@@ -611,7 +715,10 @@ function Thumbnails({
             <img
               loading="lazy"
               alt={"第 " + (i + 1) + " 页"}
-              src={api.comicThumbUrl(version.id, page, version.coverRev, 192)}
+              src={
+                api.comicThumbUrl(version.id, page, version.coverRev, 192) ||
+                undefined
+              }
             />
             <span className="pageBadge">{i + 1}</span>
           </button>

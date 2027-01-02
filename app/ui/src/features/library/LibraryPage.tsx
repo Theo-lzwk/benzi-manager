@@ -60,23 +60,39 @@ import {
   useListColumns,
   useUiPref,
 } from "../../state/uiPrefs";
-import { BatchActions } from "./BatchActions";
+import { BatchActions, useBatchTagInput } from "./BatchActions";
+import { useTagInputGuardWithMenu } from "../tags/useTagInputGuard";
 import {
   ActiveFilters,
   activeConditions,
   FilterBar,
   useLibraryFacets,
 } from "./FilterBar";
-import { useSearchAssist } from "./LibrarySearch";
+import { clearedConditions } from "./ActiveFilters";
 import { LibraryToolbar, type LibraryView } from "./LibraryToolbar";
 import { ListHeader, listColumnTemplate } from "./ListHeader";
 import type { LibraryFilters } from "./useLibraryFilters";
+import { prefKey } from "../../state/preferenceKeys";
+import { isFrozen } from "../../ipc/desktop";
 
 const emptyIds: WorkId[] = [];
 const noSelection = new Set<WorkId>();
 const skipQuery = () => undefined;
 
+function PendingQuery({ previous }: { previous?: number }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 300);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!previous) return slow ? "正在检索…" : null;
+  return slow
+    ? "正在检索… 暂显示上次结果"
+    : previous.toLocaleString("zh-CN") + " 部作品（上次结果）";
+}
+
 export type LibraryPosition = {
+  search?: string;
   view: LibraryView;
   top: number;
   id?: WorkId;
@@ -84,7 +100,6 @@ export type LibraryPosition = {
 };
 
 export function LibraryPage({
-  backToTags,
   autoTag,
   readPosition,
   pendingRatings,
@@ -108,7 +123,6 @@ export function LibraryPage({
   openViewer,
   preview,
 }: {
-  backToTags?: () => void;
   autoTag?: (ids: WorkId[]) => void;
   readPosition?: React.Ref<() => LibraryPosition>;
 
@@ -135,7 +149,7 @@ export function LibraryPage({
   const [view, setView] = useState<LibraryView>(() => {
     if (restorePosition) return restorePosition.view;
     try {
-      return localStorage.getItem("benzi.ui.libraryView") === "list"
+      return localStorage.getItem(prefKey("libraryView")) === "list"
         ? "list"
         : "grid";
     } catch {
@@ -143,10 +157,15 @@ export function LibraryPage({
     }
   });
   const section = useRef<HTMLElement>(null);
+  const batchInput = useBatchTagInput();
+  const { guard } = batchInput;
+  // 搜索建议和条件在点击后就可能消失。只保护由这里开始的手势，接住下层作品上的后续点击。
+  const { guard: searchGuard } = useTagInputGuardWithMenu(
+    ".library-search, .condition-scroll, .clear-conditions, .popular-row",
+    ".work-row",
+  );
   const { query, ready, request } = filters;
-  const { expandAliases } = query;
-  const [search, setSearch] = useState(query.text ?? "");
-  const assist = useSearchAssist(ready ? search : "", refresh);
+  const { search, setSearch, defaultExpand } = filters;
   const [prefFilterOpen, setPrefFilterOpen] = useUiPref("filterBarOpen");
   const filterOpen = !filterBarCollapsed && prefFilterOpen === "true";
   const [hideMissing, setHideMissing] = useUiPref("hideMissing");
@@ -213,11 +232,21 @@ export function LibraryPage({
     }),
     [request, refresh],
   );
+  const schedule = useCallback(
+    (run: () => Promise<void>) => store.scheduleQuery(request, run),
+    [store, request],
+  );
   const result = useResource(
     queryLibrary,
     refresh,
-    ready ? store.scheduleQuery : skipQuery,
+    ready ? schedule : skipQuery,
   );
+  const queryError = result.currentError;
+  const querying =
+    ready &&
+    !queryError &&
+    (result.value?.query !== request || result.value?.refresh !== refresh);
+  const retryQuery = result.reload;
   const incoming = result.value?.data.ids ?? emptyIds;
   const [stable, setStable] = useState({ incoming, ids: incoming });
   if (stable.incoming !== incoming) {
@@ -431,6 +460,7 @@ export function LibraryPage({
       event.defaultPrevented ||
       event.repeat ||
       event.isComposing ||
+      event.keyCode === 229 ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
@@ -441,7 +471,10 @@ export function LibraryPage({
       quick ||
       menu ||
       blankMenu ||
-      document.querySelector("dialog[open], [role=menu]") ||
+      // 刷新可能卸载已聚焦的候选，焦点落到 body 时仍以在场的浮层为准。
+      document.querySelector(
+        "dialog[open], [role=menu], [role=dialog], .tag-suggestions",
+      ) ||
       document.activeElement?.closest(editing) ||
       (event.target instanceof Element && event.target.closest(editing))
     )
@@ -493,9 +526,23 @@ export function LibraryPage({
   useLayoutEffect(() => {
     hovered.current = null;
   }, [ids, query, view, reading]);
+  // 历史位置只用于初始查询；切换视图时保留当前可见首项/选中项位置。
+  const initialTopRequest = useRef(topRequest);
+  const pendingViewAnchor = useRef<number | undefined>(undefined);
+  const pendingPosition = useRef({
+    query,
+    view,
+    waiting: !ready,
+    top: restorePosition?.top,
+    applied: undefined as number | undefined,
+    tries: 0,
+  });
   useImperativeHandle(
     readPosition,
     () => () => {
+      // 在初次查询或定位帧结束之前再次切库时，保留尚未应用的旧锚点。
+      if (restorePosition && pendingPosition.current.top !== undefined)
+        return { ...restorePosition, search };
       const actual =
         section.current?.querySelector(".virtual-scroll")?.scrollTop ?? top;
       // 滚动事件尚未进入下一帧时，以实际像素位置计算锚点所在行。
@@ -503,11 +550,22 @@ export function LibraryPage({
       return {
         view,
         top: actual,
-        id: ids[row * columns],
+        search,
+        id: currentResults ? ids[row * columns] : undefined,
         offset: actual - rowTop(row),
       };
     },
-    [columns, ids, rowTop, top, view, window],
+    [
+      columns,
+      ids,
+      rowTop,
+      top,
+      view,
+      window,
+      search,
+      currentResults,
+      restorePosition,
+    ],
   );
   const previous = useRef({
     value: result.value,
@@ -517,18 +575,13 @@ export function LibraryPage({
     offset: top - rowTop(visibleStart / columns),
   });
 
-  // 历史位置只用于初始查询；切换视图时保留当前可见首项/选中项位置。
-  const initialTopRequest = useRef(topRequest);
-  const pendingViewAnchor = useRef<number | undefined>(undefined);
-  const pendingPosition = useRef({
-    query,
-    view,
-    top: restorePosition?.top,
-    applied: undefined as number | undefined,
-    tries: 0,
-  });
   useLayoutEffect(() => {
     const pending = pendingPosition.current;
+    // 根目录、系列和标签需要异步核验，首次就绪时仍属于同一份现场。
+    if (pending.waiting && ready) {
+      pending.query = query;
+      pending.waiting = false;
+    }
     if (
       query !== pending.query ||
       view !== pending.view ||
@@ -537,7 +590,7 @@ export function LibraryPage({
       pending.top = undefined;
     if (pendingViewAnchor.current !== undefined) return;
     setTop(0);
-  }, [query, view, setTop, topRequest]);
+  }, [query, view, setTop, topRequest, ready]);
   useLayoutEffect(() => {
     const anchor = pendingViewAnchor.current;
     if (anchor === undefined || !ids.length) return;
@@ -548,16 +601,23 @@ export function LibraryPage({
   }, [view, columns, rowTop, ids.length, setTop]);
   useLayoutEffect(() => {
     const pending = pendingPosition.current;
-    if (!currentResults || !pending.top) return;
+    if (
+      !currentResults ||
+      pending.top === undefined ||
+      (!pending.top && restorePosition?.id === undefined)
+    )
+      return;
     const frame = requestAnimationFrame(() => {
-      if (!pending.top) return;
+      if (pending.top === undefined) return;
       const index =
         restorePosition?.id === undefined
           ? -1
           : ids.indexOf(restorePosition.id);
       const target =
         index < 0
-          ? pending.top
+          ? restorePosition?.id === undefined
+            ? pending.top
+            : 0
           : rowTop(Math.floor(index / columns)) +
             (restorePosition?.offset ?? 0);
       const scroller = section.current?.querySelector(".virtual-scroll");
@@ -674,7 +734,7 @@ export function LibraryPage({
       expectedTop.current = undefined;
       return;
     }
-    if (result.error) {
+    if (queryError) {
       cancelReveal?.();
       return;
     }
@@ -708,7 +768,7 @@ export function LibraryPage({
     cardReady,
     cardMissing,
     cancelReveal,
-    result.error,
+    queryError,
   ]);
   function stopPositioning() {
     pendingPosition.current.top = undefined;
@@ -728,7 +788,7 @@ export function LibraryPage({
   }
 
   function changeView(next: LibraryView) {
-    if (next === view) return;
+    if (isFrozen() || next === view) return;
     const anchor =
       active >= visibleStart && active < visibleEnd ? active : visibleStart;
     pendingViewAnchor.current = ids.length ? anchor : undefined;
@@ -737,7 +797,7 @@ export function LibraryPage({
     closeMenu();
     setView(next);
     try {
-      localStorage.setItem("benzi.ui.libraryView", next);
+      localStorage.setItem(prefKey("libraryView"), next);
     } catch {
       // 存储不可用时，仍保留本页的视图选择。
     }
@@ -756,20 +816,17 @@ export function LibraryPage({
     }
   }
 
+  const pendingText = search.trim() ? search : null;
   const applySearch = useEffectEvent((text: string | null) => {
-    update({ text });
+    if (!ready || text !== pendingText || text === query.text) return;
+    resetNavigation();
+    filters.commitSearch();
   });
   useEffect(() => {
-    const text = search.trim() ? search : null;
-    if (!ready || query.text === text) return;
-    const timer = setTimeout(() => applySearch(text), 200);
+    if (!ready || query.text === pendingText) return;
+    const timer = setTimeout(() => applySearch(pendingText), 200);
     return () => clearTimeout(timer);
-  }, [search, query.text, ready]);
-
-  function clearText() {
-    setSearch("");
-    if (query.text !== null) update({ text: null });
-  }
+  }, [pendingText, query.text, ready]);
 
   function setTag(...args: Parameters<LibraryFilters["setTag"]>) {
     resetNavigation();
@@ -816,11 +873,14 @@ export function LibraryPage({
     return () => store.setViewport([]);
   }, [store]);
 
-  return (
+  const page = (
     <section
       ref={section}
+      {...guard}
       data-select-mode={selectMode}
       onClickCapture={(event) => {
+        guard.onClickCapture(event);
+        if (event.isPropagationStopped()) return;
         if (
           held.current &&
           event.target instanceof Node &&
@@ -850,7 +910,10 @@ export function LibraryPage({
           cancelPress();
         trackHover(event);
       }}
-      onPointerUpCapture={cancelPress}
+      onPointerUpCapture={(event) => {
+        guard.onPointerUpCapture(event);
+        cancelPress();
+      }}
       onPointerCancel={cancelPress}
       onContextMenuCapture={(event) => {
         if (
@@ -873,8 +936,14 @@ export function LibraryPage({
         cancelPress();
         hovered.current = null;
       }}
-      onWheelCapture={stopPositioning}
-      onPointerDownCapture={beginPress}
+      onWheelCapture={(event) => {
+        guard.onWheelCapture(event);
+        stopPositioning();
+      }}
+      onPointerDownCapture={(event) => {
+        guard.onPointerDownCapture(event);
+        if (!event.isPropagationStopped()) beginPress(event);
+      }}
       onScrollCapture={(event) => {
         cancelPress();
         if (
@@ -920,17 +989,15 @@ export function LibraryPage({
       }}
     >
       <div className="page-heading">
-        {backToTags && (
-          <button type="button" className="library-link" onClick={backToTags}>
-            ← 返回 Tag 管理
-          </button>
-        )}
         <h2>资料库</h2>
-        {result.value && (
-          <span className="collection-total">
-            {result.value.data.total.toLocaleString("zh-CN")} 部作品
-          </span>
-        )}
+        <span className="collection-total" role="status">
+          {querying ? (
+            <PendingQuery previous={result.value?.data.total} />
+          ) : (
+            result.value &&
+            result.value.data.total.toLocaleString("zh-CN") + " 部作品"
+          )}
+        </span>
       </div>
       {ready && (
         <LibraryToolbar
@@ -942,7 +1009,10 @@ export function LibraryPage({
             else setSelectMode(true);
           }}
           query={query}
-          assist={assist}
+          refresh={refresh}
+          setTag={setTag}
+          defaultExpand={defaultExpand}
+          aliasOverride={filters.snapshot.aliasOverride}
           search={search}
           setSearch={setSearch}
           update={update}
@@ -953,7 +1023,6 @@ export function LibraryPage({
           toggleFilters={toggleFilters}
           setView={changeView}
           onReset={() => {
-            setSearch("");
             update({
               ...defaultLibraryQuery,
               sort: query.sort,
@@ -963,36 +1032,10 @@ export function LibraryPage({
           }}
         />
       )}
-      {ready && expandAliases && !!assist?.related.length && (
-        <div
-          className="muted"
-          style={{ marginBottom: 12, overflowWrap: "anywhere" }}
-        >
-          已包括：{assist.related.join("、")}{" "}
-          <button
-            type="button"
-            className="library-link"
-            onClick={() => {
-              update({ text: search, expandAliases: false });
-            }}
-          >
-            只搜原词
-          </button>
-        </div>
-      )}
-      {ready && (
-        <ActiveFilters
-          actions={collectionActions?.(conditions.length > 0)}
-          conditions={conditions}
-          update={update}
-          open={openFilters}
-        />
-      )}
       {ready && filterOpen && (
         <FilterBar
           id={filterId}
           query={query}
-          tags={tagLabels}
           roots={roots}
           seriesName={seriesName}
           facets={facets}
@@ -1000,7 +1043,15 @@ export function LibraryPage({
           update={update}
           setTag={setTag}
           setSeries={setSeries}
-          clearText={clearText}
+        />
+      )}
+      {ready && (
+        <ActiveFilters
+          actions={collectionActions?.(conditions.length > 0)}
+          conditions={conditions}
+          query={query}
+          update={update}
+          open={openFilters}
         />
       )}
       {ids.length > 0 &&
@@ -1099,6 +1150,7 @@ export function LibraryPage({
           />
         ))}
       <BatchActions
+        input={batchInput}
         autoTag={autoTag}
         workIds={currentResults ? workIds : emptyIds}
         refresh={refresh}
@@ -1137,7 +1189,7 @@ export function LibraryPage({
               run: () =>
                 setHideMissing(hideMissing === "true" ? "false" : "true"),
             },
-            { label: "刷新资料库", run: result.reload },
+            { label: "刷新资料库", run: retryQuery },
             {
               label: grid ? "切换到文字列表" : "切换到封面墙",
               run: () => changeView(grid ? "list" : "grid"),
@@ -1152,18 +1204,11 @@ export function LibraryPage({
             },
             {
               label: "清除全部筛选",
+              icon: "eraser",
               disabledReason: conditions.length
                 ? undefined
                 : "当前没有筛选条件",
-              run: () =>
-                update({
-                  ...defaultLibraryQuery,
-                  text: query.text,
-                  expandAliases,
-                  sort: query.sort,
-                  descending: query.descending,
-                  randomSeed: query.randomSeed,
-                }),
+              run: () => update(clearedConditions),
             },
           ]}
         />
@@ -1185,10 +1230,10 @@ export function LibraryPage({
               <Icon name="plus" /> 添加根目录
             </button>
           </EmptyState>
-        ) : result.error ? (
-          <EmptyState title={errorMessage(result.error)}>
-            {result.error.retryable && (
-              <button type="button" onClick={result.reload}>
+        ) : queryError ? (
+          <EmptyState title={errorMessage(queryError)}>
+            {queryError.retryable && (
+              <button type="button" onClick={retryQuery}>
                 重试
               </button>
             )}
@@ -1197,7 +1242,7 @@ export function LibraryPage({
           <EmptyState
             title={"正在扫描资料库…已发现 " + scanningFound + " 本"}
           />
-        ) : result.value ? (
+        ) : querying ? null : result.value ? (
           <EmptyState title="没有符合条件的作品" />
         ) : (
           <p className="loading" role="status">
@@ -1205,5 +1250,10 @@ export function LibraryPage({
           </p>
         ))}
     </section>
+  );
+  return (
+    <div style={{ display: "contents" }} {...searchGuard}>
+      {page}
+    </div>
   );
 }

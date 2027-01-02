@@ -1,0 +1,203 @@
+.mobileTagPanel,
+.mobileReadingTags,
+.mobileTagPrompt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.mobileReadingTags {
+  border-top: 1px solid var(--line);
+  gap: 6px;
+}
+.mobileTagPrompt {
+  padding: 10px;
+  background: var(--panel);
+  border-radius: 12px;
+}
+.mobileTagLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.mobileTagLine:has(> .tagFlow) {
+  align-items: flex-start;
+}
+.mobileTagLine > small {
+  width: 5em;
+  padding-top: 12px;
+  line-height: 1.45;
+}
+.mobileTagLine > .tagFlow {
+  flex: 1 1 10em;
+}
+.mobileTagLine > small,
+.mobileReadingTags .muted,
+.mobileTagMenu .muted {
+  font-size: 13px;
+}
+.mobileTagToggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  gap: 5px;
+  background: none;
+  border: none;
+  padding: 4px 0;
+  font-weight: 650;
+}
+.mobileTagToggle svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  transform: rotate(-90deg);
+}
+.mobileTagToggle[aria-expanded="true"] svg {
+  transform: none;
+}
+.mobileTagChoice {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 12px;
+}
+.mobileTagChoice button,
+.mobileTagBatch button,
+.mobileTagPrompt button,
+.mobileTagMenuBody button:not(.icon) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.mobileTagChoice button {
+  border: none;
+  border-radius: 11px;
+  padding: 4px 8px;
+  background: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
+}
+.mobileTagReadOnly {
+  align-items: center;
+  min-height: 46px;
+  font-size: 14px;
+  padding: 4px 10px;
+}
+.mobileReadingTags .icon,
+.mobileTagMenu .icon {
+  min-width: 44px;
+  flex: none;
+}
+.mobileTagChoice button:first-child:not(:last-child) {
+  border-radius: 11px 0 0 11px;
+}
+.mobileTagChoice .icon {
+  border-left: 1px solid var(--line);
+  border-radius: 0 11px 11px 0;
+}
+.mobileTagChoice svg,
+.mobileTagBatch svg,
+.mobileTagPrompt svg,
+.mobileTagMenuBody button:not(.icon) svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+.mobileTagChoice[data-selected] {
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+}
+.mobileTagChoice button:first-child svg,
+.mobileTagToggle + .icon,
+.mobileTagActions svg {
+  color: var(--accent-icon);
+}
+.mobileTagChoice button:focus-visible {
+  outline-offset: -2px;
+}
+.mobileTagMenu {
+  box-sizing: border-box;
+  inset: var(--top) var(--right) var(--bottom) var(--left);
+  width: min(340px, calc(100% - 24px - var(--left) - var(--right)));
+  max-height: calc(100dvh - var(--top) - var(--bottom) - 24px);
+  margin: auto;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.mobileTagMenu::backdrop {
+  background: rgb(0 0 0 / 36%);
+}
+.mobileTagMenuBody {
+  padding: 8px 12px 12px;
+}
+.mobileTagMenuBody > .mobileTagLine {
+  flex-wrap: nowrap;
+}
+.mobileTagMenuBody > .mobileTagLine .icon {
+  align-self: flex-start;
+}
+.mobileTagMenuBody strong {
+  flex: 1;
+  padding-block: 8px;
+  min-width: 0;
+}
+.mobileTagMenuBody p {
+  margin: 4px 0;
+  font-size: 14px;
+}
+.mobileTagActions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border-block: 1px solid var(--line);
+  margin-block: 8px;
+  padding-block: 4px;
+}
+.mobileTagMenuBody .mobileTagActions button {
+  border: none;
+  text-align: start;
+  justify-content: flex-start;
+  padding: 6px 4px;
+  gap: 8px;
+}
+.mobileTagActions small {
+  margin-left: auto;
+  font-size: 13px;
+  text-align: end;
+}
+.mobileTagMenuBody > button {
+  margin-top: 8px;
+  width: 100%;
+}
+.mobileTagNotice {
+  position: fixed;
+  z-index: 30;
+  bottom: calc(var(--bottom) + 84px);
+  left: var(--left);
+  right: var(--right);
+  margin: auto;
+  width: max-content;
+  max-width: calc(100% - var(--left) - var(--right) - 32px);
+  padding: 10px 14px;
+  font-size: 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 3px 18px rgb(0 0 0 / 24%);
+  pointer-events: none;
+}

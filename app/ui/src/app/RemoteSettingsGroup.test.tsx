@@ -10,15 +10,78 @@ import {
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { createLibraryMock } from "../mocks/libraryMock";
 import { RemoteSettingsGroup, RemotePanel } from "./RemoteSettingsGroup";
+import { accessGeneration } from "./RemoteAccessChange";
 import {
   commands,
   type RemotePairingDto,
+  type RemotePermissionsDto,
   type RemoteServerStatus,
 } from "../ipc";
 afterEach(() => {
   cleanup();
   clearMocks();
   vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+test("服务已启动仍等待首次授权，授权更新自动换码，过期立即停用复制", async () => {
+  mockIPC(createLibraryMock(1), { shouldMockEvents: true });
+  const status = await commands.remoteStatus();
+  const permissions = await commands.remotePermissionsGet();
+  let ready!: (value: RemotePermissionsDto) => void;
+  const read = vi
+    .spyOn(commands, "remotePermissionsGet")
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        ready = resolve;
+      }),
+    )
+    .mockResolvedValue({ ...permissions, revision: "next" });
+  const pair = vi.spyOn(commands, "remotePairingCreate");
+  render(
+    <RemotePanel
+      generation={accessGeneration()}
+      status={{
+        ...status,
+        running: true,
+        enabled: true,
+        addresses: [
+          {
+            kind: "lan",
+            url: "http://localhost",
+            label: "本地",
+            recommended: true,
+          },
+        ],
+      }}
+    />,
+  );
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(pair).not.toHaveBeenCalled();
+  expect(screen.queryByRole("img")).toBeNull();
+  await act(async () => ready(permissions));
+  const original = await screen.findByRole("img");
+  vi.useFakeTimers();
+  pair.mockResolvedValueOnce({
+    pairUrl: "invalid",
+    expiresAt: Date.now() + 250,
+    ttlSecs: 1,
+    qr: { size: 1, modules: "1" },
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByText("刷新设备"));
+  });
+  expect(original.isConnected).toBe(false);
+  expect(screen.getByRole("img")).toBeTruthy();
+  expect(pair).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.getByText("配对码已过期")).toBeTruthy();
+  expect(screen.getByText<HTMLButtonElement>("复制配对链接").disabled).toBe(
+    true,
+  );
 });
 test("快捷浮层与设置页共享地址偏好，地址变动优先保留类型", async () => {
   mockIPC(createLibraryMock(1), { shouldMockEvents: true });
@@ -27,7 +90,7 @@ test("快捷浮层与设置页共享地址偏好，地址变动优先保留类�
     return (
       <RemotePanel
         quick={quick}
-        update={() => {}}
+        generation={accessGeneration()}
         status={{
           ...status,
           running: true,
@@ -47,14 +110,14 @@ test("快捷浮层与设置页共享地址偏好，地址变动优先保留类�
   }
   try {
     const view = render(panel(true, "https://example.invalid"));
-    fireEvent.change(screen.getByLabelText("配对地址"), {
+    fireEvent.change(await screen.findByLabelText("配对地址"), {
       target: { value: "https://example.invalid" },
     });
     view.unmount();
     render(panel(false, "https://new.invalid"));
-    expect((screen.getByLabelText("配对地址") as HTMLSelectElement).value).toBe(
-      "https://new.invalid",
-    );
+    expect(
+      ((await screen.findByLabelText("配对地址")) as HTMLSelectElement).value,
+    ).toBe("https://new.invalid");
   } finally {
     localStorage.removeItem("remote.pairKind");
     localStorage.removeItem("remote.pairAddress");

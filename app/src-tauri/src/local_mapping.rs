@@ -16,6 +16,9 @@ fn failure(cause: benzi_core::error::DbError) -> IpcError {
     if let benzi_core::error::DbError::Conflict(message) = cause {
         return IpcError::new(benzi_ipc::ErrorCode::Conflict, message).with_detail(message);
     }
+    if matches!(cause, benzi_core::error::DbError::TagCollections(_)) {
+        return crate::error::database(cause);
+    }
     error(cause.code())
 }
 
@@ -49,17 +52,17 @@ impl Service {
         &self,
         args: LocalMappingSave,
     ) -> Result<Vec<LocalMapping>, IpcError> {
-        convert(
-            mapping::save_confirmed(
-                &self.db,
-                &args.library_uid,
-                convert(args.changes)?,
-                benzi_core::local_import::Confirmation {
-                    revision: args.revision,
-                    cancel_batch_ids: args.cancel_batch_ids.unwrap_or_default(),
-                },
-            )
-            .map_err(failure)?,
+        let saved = mapping::save_confirmed(
+            &self.db,
+            &args.library_uid,
+            convert(args.changes)?,
+            benzi_core::local_import::Confirmation {
+                revision: args.revision,
+                cancel_batch_ids: args.cancel_batch_ids.unwrap_or_default(),
+            },
         )
+        .map_err(failure)?;
+        self.events.suggestions_changed(&self.db);
+        convert(saved)
     }
 }

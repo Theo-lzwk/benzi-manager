@@ -575,6 +575,30 @@ fn tag_merge_moves_all_records_with_priority_and_rename_merges_on_collision() {
 }
 
 #[test]
+fn merge_hint_requires_a_separate_formal_tag_in_the_target_namespace() {
+    let f = Fixture::new();
+    let source =
+        f.db.write(|tx| {
+            let source = tags::get_or_create(tx, Ns::Ip, "明日方舟", 1)?;
+            tags::get_or_create(tx, Ns::Author, "arknights", 1)?;
+            Ok(source)
+        })
+        .unwrap();
+    let hint = || {
+        f.db.read(|conn| {
+            let page = tags::usage(conn, Some(Ns::Ip), None, None, 1)?;
+            assert_eq!(page.items[0].tag.id, source);
+            Ok(page.items[0].alias_of.clone())
+        })
+        .unwrap()
+    };
+    assert_eq!(hint(), None);
+    f.db.write(|tx| tags::get_or_create(tx, Ns::Ip, "Arknights", 1))
+        .unwrap();
+    assert_eq!(hint().as_deref(), Some("Arknights"));
+}
+
+#[test]
 fn tag_usage_pages_by_count_with_stable_ties_and_reports_aliases() {
     let f = Fixture::new();
     f.seed(2, "合成标题");
@@ -594,12 +618,11 @@ fn tag_usage_pages_by_count_with_stable_ties_and_reports_aliases() {
         .unwrap();
     f.db.read(|conn| {
         let mut cursor = None;
-        for ((id, works), alias) in ids.into_iter().zip([2, 1, 1, 0]).zip([
-            Some("Blue Archive"),
-            Some("合成小组"),
-            None,
-            Some("AI generated"),
-        ]) {
+        for ((id, works), alias) in
+            ids.into_iter()
+                .zip([2, 1, 1, 0])
+                .zip([Some("Blue Archive"), None, None, None])
+        {
             let page = tags::usage(conn, None, None, cursor, 1)?;
             assert_eq!(page.items.len(), 1);
             let item = &page.items[0];

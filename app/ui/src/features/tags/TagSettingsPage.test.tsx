@@ -1,3 +1,5 @@
+import { trialVersion } from "../../app/displayVersion";
+import { samplePrefix, sampleLibrary } from "../../mocks/desktop";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -37,14 +39,21 @@ function openTagSettings(wrap?: (mock: Mock) => Mock) {
   return invoke;
 }
 function tags() {
-  click(
-    within(screen.getByRole("navigation", { name: "Tag 功能" })),
-    "已有 Tag",
-  );
+  click(screen, "词库与规则");
+  expect(screen.queryByRole("group", { name: "名称管理" })).toBeNull();
+  click(screen, "Tag管理");
 }
 function aliases() {
   click(screen, "词库与规则");
-  click(screen, "别名");
+  click(screen, "更多规则");
+  click(screen, "模糊关键词");
+}
+
+function aliasCells(element: HTMLElement) {
+  return within(element.closest("tr")!)
+    .getAllByRole("cell")
+    .slice(0, 4)
+    .map((cell) => cell.textContent);
 }
 
 function click(
@@ -167,25 +176,46 @@ test.each([true, false])(
   },
 );
 
-test("新增别名保存，冲突显示在原写法输入框下，可编辑和删除", async () => {
+test("增加模糊关键词保存，冲突显示在原写法输入框下，可编辑和删除", async () => {
   const invoke = openTagSettings();
   aliases();
-  click(screen, "新增别名");
-  const dialog = within(screen.getByRole("dialog", { name: "新增别名" }));
-  const pattern = dialog.getByRole("textbox", { name: "原写法" });
+  click(screen, "增加模糊关键词");
+  const dialog = within(screen.getByRole("dialog", { name: "增加模糊关键词" }));
+  fireEvent.click(dialog.getByRole("radio", { name: "手动指定" }));
+  const pattern = dialog.getByRole("textbox", { name: "模糊关键词（原写法）" });
   fireEvent.change(pattern, { target: { value: "示例原作旧称" } });
+  const category = dialog.getByRole("combobox", { name: "目标分类" });
+  expect(within(category).queryByRole("option", { name: /忽略/ })).toBeNull();
+  const target = dialog.getByRole("textbox", { name: "目标标签" });
+  expect(dialog.getByRole("button", { name: "保存" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  fireEvent.submit(pattern.closest("form")!);
+  expect(invoke.mock.calls.some(([cmd]) => cmd === "tag_aliases_upsert")).toBe(
+    false,
+  );
+  fireEvent.change(category, { target: { value: "ip" } });
+  fireEvent.change(target, { target: { value: "  " } });
+  expect(dialog.getByRole("button", { name: "保存" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  fireEvent.change(target, { target: { value: "示例原作" } });
+  fireEvent.click(dialog.getByRole("radio", { name: "忽略此写法" }));
+  expect(dialog.queryByRole("combobox")).toBeNull();
+  fireEvent.click(dialog.getByRole("radio", { name: "手动指定" }));
+  expect(dialog.getByLabelText("目标分类")).toHaveProperty("value", "ip");
+  expect(dialog.getByLabelText("目标标签")).toHaveProperty("value", "示例原作");
   click(dialog, "保存");
   const conflict = await dialog.findByRole("alert");
-  expect(conflict.textContent).toBe("这个写法已经有别名了");
-  expect(pattern.getAttribute("aria-describedby")).toBe(conflict.id);
+  expect(conflict.textContent).toContain("已经是「示例原作 · IP」的模糊关键词");
+  expect(pattern.getAttribute("aria-describedby")).toBe(
+    conflict.parentElement?.id,
+  );
   fireEvent.change(pattern, { target: { value: "合成旧写法" } });
-  fireEvent.change(dialog.getByRole("combobox", { name: "命名空间" }), {
-    target: { value: "ip" },
-  });
-  fireEvent.change(dialog.getByRole("textbox", { name: "目标 Tag 名" }), {
-    target: { value: "示例原作" },
-  });
   click(dialog, "保存");
+  await screen.findByText("已排队重新识别 Tag");
   expect(invoke).toHaveBeenCalledWith("tag_aliases_upsert", {
     args: {
       id: null,
@@ -194,32 +224,50 @@ test("新增别名保存，冲突显示在原写法输入框下，可编辑和�
       name: "示例原作",
     },
   });
-  await screen.findByText("已排队重新识别 Tag");
   fireEvent.click(
-    await screen.findByRole("button", { name: "编辑别名 合成旧写法" }),
+    await screen.findByRole("button", { name: "修改模糊关键词 合成旧写法" }),
   );
-  const edit = within(screen.getByRole("dialog", { name: "编辑别名" }));
-  fireEvent.change(edit.getByRole("combobox", { name: "命名空间" }), {
-    target: { value: "" },
-  });
-  click(edit, "保存");
+  const edit = within(screen.getByRole("dialog", { name: "修改模糊关键词" }));
+  fireEvent.click(edit.getByRole("radio", { name: "忽略此写法" }));
+  click(edit, "保存忽略规则");
   await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "编辑别名" })).toBeNull(),
+    expect(screen.queryByRole("dialog", { name: "修改模糊关键词" })).toBeNull(),
   );
-  const remove = await screen.findByRole("button", {
-    name: "删除别名 合成旧写法",
+  expect(invoke).toHaveBeenCalledWith("tag_aliases_upsert", {
+    args: {
+      id: expect.any(Number),
+      pattern: "合成旧写法",
+      namespace: null,
+      name: null,
+    },
   });
-  expect(remove.closest("tr")?.textContent).toContain("忽略");
+  const remove = await screen.findByRole("button", {
+    name: "删除模糊关键词 合成旧写法",
+  });
+  await waitFor(() =>
+    expect(remove.closest("tr")?.textContent).toContain("忽略"),
+  );
+  click(screen, "修改模糊关键词 合成忽略标记");
+  const ignored = within(
+    screen.getByRole("dialog", { name: "修改模糊关键词" }),
+  );
+  expect(ignored.getByLabelText("忽略此写法")).toHaveProperty("checked", true);
+  fireEvent.click(ignored.getByLabelText("已有标签"));
+  expect(ignored.getByRole("button", { name: "保存" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  click(ignored, "取消");
   fireEvent.click(remove);
-  click(within(screen.getByRole("dialog", { name: "删除别名" })), "删除");
+  click(within(screen.getByRole("dialog", { name: "删除模糊关键词" })), "删除");
   await waitFor(() =>
     expect(
-      screen.queryByRole("button", { name: "删除别名 合成旧写法" }),
+      screen.queryByRole("button", { name: "删除模糊关键词 合成旧写法" }),
     ).toBeNull(),
   );
 });
 
-test("显示别名合并建议，合并确认后调用命令并刷新列表", async () => {
+test("显示模糊关键词合并建议，合并确认后调用命令并刷新列表", async () => {
   const invoke = openTagSettings();
   tags();
   const row = (await screen.findByText("可以合并到 示例原作")).closest("tr")!;
@@ -260,23 +308,30 @@ test("显示别名合并建议，合并确认后调用命令并刷新列表", as
 
 test("已有标签按命名空间和搜索词筛选，按后端游标继续加载", async () => {
   const invoke = openTagSettings((mock) => (name, payload) => {
-    if (name === "tags_usage") {
+    if (name === "tags_candidates") {
       const { args } = payload as { args: TagsUsageArgs };
       if (args.namespace === "ip" && args.query === "示例") {
         return {
           items: [
             {
-              tag: {
-                id: args.cursor === null ? 20 : 21,
-                namespace: "ip",
-                name: args.cursor === null ? "合成首页" : "合成次页",
-                workCount: 1,
+              matchedAliases: [],
+              matchedRawTags: [],
+              matchedTranslations: [],
+              rawTags: [],
+              selection: { token: "synthetic-" + String(args.cursor) },
+              usage: {
+                tag: {
+                  id: args.cursor === null ? 20 : 21,
+                  namespace: "ip",
+                  name: args.cursor === null ? "合成首页" : "合成次页",
+                  workCount: 1,
+                },
+                works: 1,
+                aliasOf: null,
+                aliases: [],
+                ipNames: null,
+                otherNames: [],
               },
-              works: 1,
-              aliasOf: null,
-              aliases: [],
-              ipNames: null,
-              otherNames: [],
             },
           ],
           next: args.cursor === null ? 7 : null,
@@ -297,7 +352,7 @@ test("已有标签按命名空间和搜索词筛选，按后端游标继续加�
   click(screen, "加载更多");
   await screen.findByText("合成次页");
   expect(screen.getByText("合成首页")).toBeTruthy();
-  expect(invoke).toHaveBeenCalledWith("tags_usage", {
+  expect(invoke).toHaveBeenCalledWith("tags_candidates", {
     args: { namespace: "ip", query: "示例", cursor: 7, limit: 50 },
   });
 });
@@ -308,7 +363,7 @@ test("合并建议缺少目标命名空间时先选择目标", async () => {
       name === "tag_aliases_list" ? [] : mock(name, payload),
   );
   aliases();
-  await screen.findByText("还没有别名");
+  await screen.findByText("还没有模糊关键词");
   tags();
   fireEvent.click(
     await screen.findByRole("button", { name: "合并 示例原作旧称" }),
@@ -325,7 +380,7 @@ test("合并建议缺少目标命名空间时先选择目标", async () => {
   );
 });
 
-test("改成同命名空间已有标签名时先确认，普通改名后刷新旧名别名", async () => {
+test("改成同命名空间已有标签名时先确认，普通改名后刷新旧名模糊关键词", async () => {
   const invoke = openTagSettings();
   const updated = vi.fn();
   window.addEventListener("benzi:tag-changed", updated, {
@@ -333,7 +388,7 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   });
   tags();
   fireEvent.click(
-    await screen.findByRole("button", { name: "名字 示例原作旧称" }),
+    await screen.findByRole("button", { name: "改名 示例原作旧称" }),
   );
   const editor = () =>
     within(screen.getByRole("dialog", { name: /^名字 — IP：/ }));
@@ -353,7 +408,7 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   expect(updated).not.toHaveBeenCalled();
   enterName("合成新原作");
   click(editor(), "保存");
-  await screen.findByRole("button", { name: "名字 合成新原作" });
+  await screen.findByRole("button", { name: "改名 合成新原作" });
   expect(updated.mock.calls[0][0].detail).toMatchObject({
     from: { id: 1001, name: "示例原作旧称" },
     to: { id: 1001, name: "合成新原作" },
@@ -367,15 +422,20 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
   });
   aliases();
   const alias = await screen.findByRole("button", {
-    name: "编辑别名 示例原作旧称",
+    name: "修改模糊关键词 示例原作旧称",
   });
   await waitFor(() =>
-    expect(alias.closest("tr")?.textContent).toContain("IP合成新原作"),
+    expect(aliasCells(alias)).toEqual([
+      "IP",
+      "示例原作旧称",
+      "→",
+      "合成新原作",
+    ]),
   );
 
   tags();
   fireEvent.click(
-    await screen.findByRole("button", { name: "名字 合成新原作" }),
+    await screen.findByRole("button", { name: "改名 合成新原作" }),
   );
   enterName("示例原作");
   click(editor(), "保存");
@@ -408,16 +468,16 @@ test("改成同命名空间已有标签名时先确认，普通改名后刷新�
 test("名字对话框合并中日官方名，支持添加、冲突、删除、切换显示名与名字筛选", async () => {
   const invoke = openTagSettings((mock) => async (name, payload) => {
     const result = await mock(name, payload);
-    if (name === "tags_usage") {
-      const page = result as import("../../ipc").TagUsagePage;
-      for (const item of page.items)
+    if (name === "tags_candidates") {
+      const page = result as import("../../ipc").TagCandidatePage;
+      for (const { usage: item } of page.items)
         if (item.tag.id === 1002)
           item.ipNames = { en: "Genshin Impact", zh: "原神", ja: "原神" };
     }
     return result;
   });
   tags();
-  const open = await screen.findByRole("button", { name: "名字 示例原作" });
+  const open = await screen.findByRole("button", { name: "改名 示例原作" });
   expect(open.closest("tr")?.textContent).toContain("示例原作旧称");
   fireEvent.click(open);
   const modal = screen.getByRole("dialog", { name: "名字 — IP：示例原作" });
@@ -427,10 +487,10 @@ test("名字对话框合并中日官方名，支持添加、冲突、删除、�
   const dialog = within(modal);
   expect(dialog.getByText("中 / 日")).toBeTruthy();
   expect(dialog.getAllByText("原神")).toHaveLength(1);
-  const input = dialog.getByRole("textbox", { name: "新名字或缩写" });
+  const input = dialog.getByRole("textbox", { name: "模糊关键词" });
   const add = (value: string) => {
     fireEvent.change(input, { target: { value } });
-    click(dialog, "添加");
+    click(dialog, "增加模糊关键词");
   };
   add("示例原作旧称");
   expect((await dialog.findByRole("alert")).textContent).toContain("已经是");
@@ -446,7 +506,7 @@ test("名字对话框合并中日官方名，支持添加、冲突、删除、�
   });
   add("粥");
   click(within((await dialog.findByText("粥")).parentElement!), "设为显示名");
-  await screen.findByRole("button", { name: "名字 粥" });
+  await screen.findByRole("button", { name: "改名 粥" });
   expect(invoke).toHaveBeenCalledWith("tags_change", {
     args: expect.objectContaining({
       tagId: 1002,
@@ -458,15 +518,15 @@ test("名字对话框合并中日官方名，支持添加、冲突、删除、�
     target: { value: "示例原作" },
   });
   await screen.findByText("粥");
-  expect(invoke).toHaveBeenCalledWith("tags_usage", {
+  expect(invoke).toHaveBeenCalledWith("tags_candidates", {
     args: { namespace: null, query: "示例原作", cursor: null, limit: 50 },
   });
   expect(screen.queryByText("示例作者")).toBeNull();
 });
 
-test("已有标签作品数链接切回资料库并仅筛选该标签", async () => {
+test("已有标签作品数链接保留资料库搜索和格式条件并追加该标签", async () => {
   localStorage.setItem(
-    "benzi.ui.libraryQuery",
+    samplePrefix + "libraryQuery",
     JSON.stringify({ text: "先前搜索", formats: ["zip"] }),
   );
   const invoke = openTagSettings();
@@ -478,14 +538,14 @@ test("已有标签作品数链接切回资料库并仅筛选该标签", async ()
   ).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "搜索作品" })).toHaveProperty(
     "value",
-    "",
+    "先前搜索",
   );
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("library_query", {
       args: expect.objectContaining({
         includeTags: [1],
-        formats: [],
-        text: null,
+        formats: ["zip"],
+        text: "先前搜索",
       }),
     }),
   );
@@ -499,8 +559,10 @@ test("保留旧设置入口，词库恢复已屏蔽原词前确认", async () =>
   });
   fireEvent.click(await screen.findByRole("button", { name: "打开 Tag 设置" }));
   click(screen, "词库与规则");
-  await screen.findByRole("table", { name: "名称对照表" });
-  fireEvent.click(await screen.findByRole("button", { name: "新增对照" }));
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
+  await screen.findByRole("table", { name: "次级 Tag 表" });
+  fireEvent.click(await screen.findByRole("button", { name: "增加次级 Tag" }));
   fireEvent.change(screen.getByLabelText("原词"), { target: { value: "sky" } });
   fireEvent.change(screen.getByLabelText("请选择分类"), {
     target: { value: "content" },
@@ -508,19 +570,21 @@ test("保留旧设置入口，词库恢复已屏蔽原词前确认", async () =>
   fireEvent.change(screen.getByLabelText("Tag 名称"), {
     target: { value: "天空" },
   });
-  click(screen, "记住对照");
-  click(screen, "确认记住对照");
+  click(screen, "保存次级 Tag");
+  click(screen, "确认保存次级 Tag");
   await screen.findByText("天空");
   click(screen, "屏蔽 sky");
   click(screen, "确认屏蔽");
   await screen.findByRole("button", { name: "取消屏蔽 sky" });
-  click(screen, "已屏蔽");
-  await screen.findByText("天空");
+  click(screen, "原词屏蔽");
+  expect(await screen.findByText("天空")).toBeTruthy();
   click(screen, "取消屏蔽 sky");
   expect(screen.getByText(/按屏蔽前的规则处理/)).toBeTruthy();
   click(screen, "确认取消屏蔽");
-  await screen.findByText("没有符合条件的原名称。");
-  click(screen, "名称对照表");
+  await screen.findByText("暂无屏蔽记录。");
+  click(screen, "Tag管理");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   await screen.findByText("天空");
   click(screen, "恢复默认 sky");
   click(screen, "确认恢复默认");
@@ -529,7 +593,7 @@ test("保留旧设置入口，词库恢复已屏蔽原词前确认", async () =>
     args: {
       revision: 2,
       cancelBatchIds: [],
-      libraryUid: "synthetic",
+      libraryUid: sampleLibrary.libraryUid,
       changes: [
         { rawTag: "sky", action: "clear", namespace: null, name: null },
       ],
@@ -634,11 +698,13 @@ test("跨页收集非本地建议，只提交确认前的去重 ID，不含弹�
   );
 });
 
-test("对照表双名搜索、分类状态与排序，行内候选和自定义保留原词前缀", async () => {
+test("次级 Tag 表双名搜索、分类状态与排序，行内候选和自定义保留原词前缀", async () => {
   const invoke = openTagSettings();
   click(screen, "词库与规则");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   const table = within(
-    await screen.findByRole("table", { name: "名称对照表" }),
+    await screen.findByRole("table", { name: "次级 Tag 表" }),
   );
   expect(table.getAllByRole("columnheader").map((c) => c.textContent)).toEqual([
     "关联作品",
@@ -670,15 +736,15 @@ test("对照表双名搜索、分类状态与排序，行内候选和自定义�
   fireEvent.change(screen.getByLabelText("筛选分类"), {
     target: { value: "" },
   });
-  click(table, "编辑 other:spring");
+  click(table, "修改次级 Tag other:spring");
   click(table, "内容 · 泉水");
   expect(table.getByLabelText("显示名称")).toHaveProperty("value", "泉水");
   fireEvent.keyDown(table.getByLabelText("显示名称"), { key: "Escape" });
   expect(table.queryByLabelText("显示名称")).toBeNull();
   expect(document.activeElement).toBe(
-    table.getByRole("button", { name: "编辑 other:spring" }),
+    table.getByRole("button", { name: "修改次级 Tag other:spring" }),
   );
-  click(table, "编辑 other:spring");
+  click(table, "修改次级 Tag other:spring");
   fireEvent.change(table.getByLabelText("显示名称"), {
     target: { value: "合成新词" },
   });
@@ -686,11 +752,11 @@ test("对照表双名搜索、分类状态与排序，行内候选和自定义�
   expect(invoke.mock.calls.some(([cmd]) => cmd === "local_mapping_save")).toBe(
     false,
   );
-  click(screen, "确认记住对照");
+  click(screen, "确认保存次级 Tag");
   await waitFor(() => expect(table.queryByText("other:spring")).toBeNull());
   expect(invoke).toHaveBeenCalledWith("local_mapping_save", {
     args: {
-      libraryUid: "synthetic",
+      libraryUid: sampleLibrary.libraryUid,
       changes: [
         {
           rawTag: "other:spring",
@@ -713,10 +779,12 @@ test("对照表双名搜索、分类状态与排序，行内候选和自定义�
 test("共用标签默认统一改名，也能只指定单个原名称的对应", async () => {
   const invoke = openTagSettings();
   click(screen, "词库与规则");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   const table = within(
-    await screen.findByRole("table", { name: "名称对照表" }),
+    await screen.findByRole("table", { name: "次级 Tag 表" }),
   );
-  click(table, "编辑 artist:spring");
+  click(table, "修改次级 Tag artist:spring");
   expect(table.getByText(/将更新 3 部作品，2 个原名称/)).toBeTruthy();
   fireEvent.change(table.getByLabelText("显示名称"), {
     target: { value: "合成作者" },
@@ -726,13 +794,13 @@ test("共用标签默认统一改名，也能只指定单个原名称的对应",
   expect(
     invoke.mock.calls.filter(([cmd]) => cmd === "tags_change"),
   ).toHaveLength(2);
-  click(table, "编辑 artist:haru");
+  click(table, "修改次级 Tag artist:haru");
   click(table, "单独指定对应");
   fireEvent.change(table.getByLabelText("显示名称"), {
     target: { value: "自定义" },
   });
   click(table, "保存");
-  click(screen, "确认记住对照");
+  click(screen, "确认保存次级 Tag");
   await table.findByText("自定义");
   expect(table.getByText("artist:spring").closest("tr")?.textContent).toContain(
     "合成作者",
@@ -772,10 +840,12 @@ test("改名预检展示不确定关联、历史和未完成批次，过期令�
     };
   });
   click(screen, "词库与规则");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   const table = within(
-    await screen.findByRole("table", { name: "名称对照表" }),
+    await screen.findByRole("table", { name: "次级 Tag 表" }),
   );
-  click(table, "编辑 artist:spring");
+  click(table, "修改次级 Tag artist:spring");
   fireEvent.change(table.getByLabelText("显示名称"), {
     target: { value: "合成新作者" },
   });
@@ -813,8 +883,10 @@ test("屏蔽前确认未完成任务，绑定当前词表修订并阻止从新�
     return result;
   });
   click(screen, "词库与规则");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   const table = within(
-    await screen.findByRole("table", { name: "名称对照表" }),
+    await screen.findByRole("table", { name: "次级 Tag 表" }),
   );
   click(table, "屏蔽 artist:spring");
   const dialog = within(
@@ -827,7 +899,7 @@ test("屏蔽前确认未完成任务，绑定当前词表修订并阻止从新�
   expect(invoke).toHaveBeenCalledWith("local_mapping_save", {
     args: expect.objectContaining({ revision: 0, cancelBatchIds: [9] }),
   });
-  click(screen, "新增对照");
+  click(screen, "增加次级 Tag");
   fireEvent.change(screen.getByLabelText("原词"), {
     target: { value: "artist:spring" },
   });
@@ -838,7 +910,7 @@ test("屏蔽前确认未完成任务，绑定当前词表修订并阻止从新�
     target: { value: "新名" },
   });
   expect(screen.getByRole("alert").textContent).toContain("请先取消屏蔽");
-  expect(screen.getByRole("button", { name: "记住对照" })).toHaveProperty(
+  expect(screen.getByRole("button", { name: "保存次级 Tag" })).toHaveProperty(
     "disabled",
     true,
   );
@@ -847,8 +919,10 @@ test("屏蔽前确认未完成任务，绑定当前词表修订并阻止从新�
 test("同库单词屏蔽不再提醒，不跳过批量恢复，取消不写入", async () => {
   const invoke = openTagSettings();
   click(screen, "词库与规则");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   const table = within(
-    await screen.findByRole("table", { name: "名称对照表" }),
+    await screen.findByRole("table", { name: "次级 Tag 表" }),
   );
   click(table, "屏蔽 artist:spring");
   fireEvent.click(screen.getByLabelText("当前资料库同类操作不再提醒"));
@@ -856,9 +930,9 @@ test("同库单词屏蔽不再提醒，不跳过批量恢复，取消不写入",
   await table.findByRole("button", { name: "取消屏蔽 artist:spring" });
   click(table, "屏蔽 artist:haru");
   await table.findByRole("button", { name: "取消屏蔽 artist:haru" });
-  click(screen, "已屏蔽");
+  click(screen, "原词屏蔽");
   fireEvent.click(
-    await screen.findByRole("button", { name: "恢复筛选结果（2）" }),
+    await screen.findByRole("button", { name: "恢复筛选出的原词（2）" }),
   );
   const dialog = within(screen.getByRole("dialog", { name: "取消屏蔽" }));
   expect(dialog.queryByRole("checkbox")).toBeNull();
@@ -866,9 +940,9 @@ test("同库单词屏蔽不再提醒，不跳过批量恢复，取消不写入",
   expect(
     invoke.mock.calls.filter(([cmd]) => cmd === "local_mapping_save"),
   ).toHaveLength(2);
-  click(screen, "恢复筛选结果（2）");
+  click(screen, "恢复筛选出的原词（2）");
   click(screen, "确认取消屏蔽");
-  await screen.findByText("没有符合条件的原名称。");
+  await screen.findByText("暂无屏蔽记录。");
   expect(
     invoke.mock.calls.filter(([cmd]) => cmd === "local_mapping_save"),
   ).toHaveLength(3);
@@ -906,13 +980,15 @@ test("独立在线对照入口在离线且没有数据时提供空态，不主�
 test("新增原词按来源和词分别去空格查重，不能用空格覆盖屏蔽或普通对照", async () => {
   const invoke = openTagSettings();
   click(screen, "词库与规则");
-  await screen.findByRole("table", { name: "名称对照表" });
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
+  await screen.findByRole("table", { name: "次级 Tag 表" });
   click(screen, "屏蔽 artist:spring");
   click(screen, "确认屏蔽");
   await screen.findByRole("button", { name: "取消屏蔽 artist:spring" });
-  click(screen, "新增对照");
+  click(screen, "增加次级 Tag");
   const raw = screen.getByLabelText("原词");
-  const save = screen.getByRole("button", { name: "记住对照" });
+  const save = screen.getByRole("button", { name: "保存次级 Tag" });
   fireEvent.change(screen.getByLabelText("请选择分类"), {
     target: { value: "author" },
   });
@@ -946,8 +1022,10 @@ test("仅在线手工对照注明来源，只有本地映射允许恢复默认",
     };
   });
   click(screen, "词库与规则");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   const table = within(
-    await screen.findByRole("table", { name: "名称对照表" }),
+    await screen.findByRole("table", { name: "次级 Tag 表" }),
   );
   expect(table.getByText("artist:spring").closest("tr")?.textContent).toContain(
     "在线对照",
@@ -963,7 +1041,7 @@ test("仅在线手工对照注明来源，只有本地映射允许恢复默认",
   ).toBeTruthy();
 });
 
-test("已有 Tag 和别名使用分列表格，图文操作保留可访问名", async () => {
+test("已有 Tag 和模糊关键词使用分列表格，图文操作保留可访问名", async () => {
   openTagSettings();
   tags();
   const check = async (name: string, label: string, icon: string) => {
@@ -972,39 +1050,79 @@ test("已有 Tag 和别名使用分列表格，图文操作保留可访问名", 
       button.closest(".tag-list-panel .tag-table > tbody > tr"),
     ).toBeTruthy();
     expect(button.textContent).toBe(label);
+    if (!label)
+      expect(button.title).toBe(
+        icon === "edit" && name.startsWith("改名")
+          ? "修改标签名称"
+          : name.split(" ")[0],
+      );
     expect(
       button
         .querySelector('svg[aria-hidden="true"]')
         ?.getAttribute("data-icon"),
     ).toBe(icon);
   };
-  await check("名字 示例原作旧称", "名字", "edit");
+  await check("改名 示例原作旧称", "", "edit");
   const headers = (name: string) =>
     within(screen.getByRole("table", { name }))
       .getAllByRole("columnheader")
       .map((cell) => cell.textContent);
   expect(headers("已有 Tag")).toEqual(["关联作品", "分类", "显示名称", "操作"]);
   const source = screen
-    .getByRole("button", { name: "名字 示例原作旧称" })
+    .getByRole("button", { name: "改名 示例原作旧称" })
     .closest("tr")!;
   expect(within(source).getByText("0 部").tagName).not.toBe("BUTTON");
   expect(within(source).getByText("示例原作旧称").tagName).toBe("STRONG");
   await check("合并到… 示例原作旧称", "合并到…", "arrow");
   await check("合并 示例原作旧称", "合并", "checkSharp");
   aliases();
-  await check("编辑别名 示例原作旧称", "编辑", "edit");
-  expect(headers("别名")).toEqual(["别名", "", "分类", "显示名称", "操作"]);
-  const alias = screen.getByText("示例原作旧称").closest("tr")!;
-  expect(
-    within(alias)
-      .getAllByRole("cell")
-      .slice(0, 4)
-      .map((cell) => cell.textContent),
-  ).toEqual(["示例原作旧称", "→", "IP", "示例原作"]);
-  await check("删除别名 示例原作旧称", "删除", "trash");
+  await check("修改模糊关键词 示例原作旧称", "", "edit");
+  expect(headers("模糊关键词")).toEqual([
+    "分类",
+    "模糊关键词",
+    "→",
+    "显示名称",
+    "操作",
+  ]);
+  expect(aliasCells(screen.getByText("示例原作旧称"))).toEqual([
+    "IP",
+    "示例原作旧称",
+    "→",
+    "示例原作",
+  ]);
+  expect(aliasCells(screen.getByText("合成忽略标记"))).toEqual([
+    "—",
+    "合成忽略标记",
+    "→",
+    "忽略",
+  ]);
+  await check("删除模糊关键词 示例原作旧称", "", "trash");
 });
 
-test("对照表按目标作品总数排序和跳转，返回恢复查找、分类、状态、排序、分页和滚动", async () => {
+test("输入未防抖就离开资料库，从 Tag 管理点关联作品仍保留原查询", async () => {
+  const invoke = openTagSettings();
+  tags();
+  await screen.findByText("示例作者");
+  click(screen, "资料库");
+  const search = await screen.findByRole("combobox", { name: "搜索作品" });
+  const text = "title:合成 -tag:示例";
+  fireEvent.change(search, { target: { value: text } });
+  click(screen, "Tag 管理");
+  await screen.findByText("示例作者");
+  click(screen, "Tag 管理");
+  const row = (await screen.findByText("示例作者")).closest("tr")!;
+  click(within(row), "3 部");
+  expect(
+    await screen.findByRole("combobox", { name: "搜索作品" }),
+  ).toHaveProperty("value", text);
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("library_query", {
+      args: expect.objectContaining({ text, includeTags: [1] }),
+    }),
+  );
+});
+
+test("次级 Tag 表按目标作品总数排序和跳转，返回恢复查找、分类、状态、排序、分页和滚动", async () => {
   const invoke = openTagSettings((mock) => async (name, payload) => {
     if (name !== "local_vocabulary") return mock(name, payload);
     const data = (await mock(name, payload)) as LocalVocabulary;
@@ -1029,11 +1147,13 @@ test("对照表按目标作品总数排序和跳转，返回恢复查找、分�
     };
   });
   expect(document.querySelector(".brand .version")?.textContent).toBe(
-    "v" + __APP_VERSION__,
+    "v" + (trialVersion || __APP_VERSION__),
   );
   click(screen, "词库与规则");
+  click(screen, "更多规则");
+  click(screen, "次级 Tag");
   const table = within(
-    await screen.findByRole("table", { name: "名称对照表" }),
+    await screen.findByRole("table", { name: "次级 Tag 表" }),
   );
   expect(table.getAllByRole("row")[1].textContent).toContain("3 部");
   click(screen, "加载更多");
@@ -1065,7 +1185,8 @@ test("对照表按目标作品总数排序和跳转，返回恢复查找、分�
       args: expect.objectContaining({ includeTags: [1], text: null }),
     }),
   );
-  click(screen, "← 返回 Tag 管理");
+  expect(screen.queryByRole("button", { name: /返回 Tag 管理/ })).toBeNull();
+  click(screen, "Tag 管理");
   const restored = await screen.findByText("artist:alias-58");
   expect(screen.getByLabelText("查找原名称或显示名称")).toHaveProperty(
     "value",
@@ -1079,4 +1200,183 @@ test("对照表按目标作品总数排序和跳转，返回恢复查找、分�
       .getAttribute("aria-sort"),
   ).toBe("ascending");
   expect(restored.closest(".tag-settings-page")?.scrollTop).toBe(320);
+});
+test("设置直达本库阅读管理，可转至本地导入、名称对照和阅读屏蔽，无隐式写入", async () => {
+  const invoke = openTagSettings();
+  click(screen, "设置");
+  const heading = await screen.findByRole("heading", { name: "Tag 管理" });
+  const toggle = within(heading).getByRole("button");
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  click(screen, "管理阅读标签");
+  await screen.findByLabelText("本库阅读设置");
+  click(screen, "前往自动打 Tag");
+  await screen.findByRole("button", { name: "自动打 Tag 规则" });
+  click(screen, "阅读中标签");
+  await screen.findByLabelText("本库阅读设置");
+  click(screen, "管理次级 Tag");
+  await screen.findByRole("table", { name: "次级 Tag 表" });
+  click(screen, "原词屏蔽");
+  expect(screen.queryByRole("button", { name: /^按(标签|原词)$/ })).toBeNull();
+  await screen.findByLabelText("本库屏蔽名单");
+  expect(
+    invoke.mock.calls.filter(([name]) =>
+      [
+        "local_import_save",
+        "reading_tags_configure",
+        "reading_tags_submit",
+      ].includes(name),
+    ),
+  ).toHaveLength(0);
+});
+
+test("阅读中标签跨区跳转可后退和前进，保留两边现场，优先处理弹层，普通页签不增加历史", async () => {
+  const invoke = openTagSettings();
+  const side = (button: number) => fireEvent.mouseDown(window, { button });
+  click(screen, "阅读中标签");
+  fireEvent.click(await screen.findByLabelText("常用优先"));
+  fireEvent.change(screen.getByLabelText("查找本库标签"), {
+    target: { value: "草稿" },
+  });
+  const area = screen
+    .getByLabelText("本库阅读设置")
+    .closest(".tag-settings-page")!;
+  area.scrollTop = 360;
+  fireEvent.scroll(area);
+  click(screen, "屏蔽管理");
+  expect(screen.queryByRole("button", { name: /^按(标签|原词)$/ })).toBeNull();
+  await screen.findByText("暂无屏蔽记录。");
+  fireEvent.change(screen.getByLabelText("查找屏蔽记录"), {
+    target: { value: "预留" },
+  });
+  side(3);
+  expect(await screen.findByLabelText("常用优先")).toHaveProperty(
+    "checked",
+    true,
+  );
+  expect(screen.getByLabelText("查找本库标签")).toHaveProperty("value", "草稿");
+  expect(
+    screen.getByLabelText("本库阅读设置").closest(".tag-settings-page")
+      ?.scrollTop,
+  ).toBe(360);
+  click(screen, "保存阅读设置");
+  side(4);
+  expect(screen.getByRole("dialog", { name: "确认本库阅读设置" })).toBeTruthy();
+  side(3);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText("常用优先")).toHaveProperty("checked", true);
+  side(4);
+  await screen.findByLabelText("查找屏蔽记录");
+  expect(screen.getByLabelText("查找屏蔽记录")).toHaveProperty("value", "预留");
+  click(screen, "阅读中标签");
+  expect(await screen.findByLabelText("常用优先")).toHaveProperty(
+    "checked",
+    true,
+  );
+  click(screen, "管理次级 Tag");
+  await screen.findByRole("table", { name: "次级 Tag 表" });
+  expect(
+    screen.getByRole("button", { name: "Tag管理", pressed: true }),
+  ).toBeTruthy();
+  click(screen, "模糊关键词");
+  click(screen, "增加模糊关键词");
+  side(3);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "增加模糊关键词" })).toBeTruthy();
+  side(3);
+  await screen.findByLabelText("本库阅读设置");
+  side(3);
+  expect(screen.queryByRole("navigation", { name: "Tag 功能" })).toBeNull();
+  expect(
+    invoke.mock.calls.filter(([cmd]) =>
+      [
+        "reading_tags_configure",
+        "local_mapping_save",
+        "tag_aliases_upsert",
+      ].includes(cmd),
+    ),
+  ).toHaveLength(0);
+});
+
+test("阅读设置草稿不套用到已变化的修订或新开的 Tag 管理页", async () => {
+  let revision = "r1";
+  openTagSettings((mock) => async (name, payload) => {
+    const data = await mock(name, payload);
+    return name === "reading_tags_management"
+      ? { ...(data as object), revision }
+      : data;
+  });
+  click(screen, "阅读中标签");
+  fireEvent.click(await screen.findByLabelText("手动"));
+  click(screen, "屏蔽管理");
+  expect(screen.queryByRole("button", { name: /^按(标签|原词)$/ })).toBeNull();
+  await screen.findByText("暂无屏蔽记录。");
+  revision = "r2";
+  fireEvent.mouseDown(window, { button: 3 });
+  expect(await screen.findByLabelText("学习")).toHaveProperty("checked", true);
+  expect(screen.getByText(/未套用旧草稿/)).toBeTruthy();
+  expect(screen.getByText(/草稿 · 手动/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "保存阅读设置" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  click(screen, "沿用草稿中可用的设置");
+  expect(screen.getByLabelText("手动")).toHaveProperty("checked", true);
+  click(screen, "主页");
+  click(screen, "Tag 管理");
+  click(screen, "阅读中标签");
+  expect(await screen.findByLabelText("学习")).toHaveProperty("checked", true);
+});
+
+test("跨区前进可继续单独指定原词，取消和修订变化均不回填旧稿", async () => {
+  let revision = 1;
+  const invoke = openTagSettings((mock) => async (cmd, args) => {
+    const result = await mock(cmd, args);
+    return cmd === "local_vocabulary"
+      ? { ...(result as LocalVocabulary), revision }
+      : result;
+  });
+  click(screen, "阅读中标签");
+  fireEvent.click(await screen.findByRole("button", { name: "管理次级 Tag" }));
+  const open = async () => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "修改次级 Tag artist:spring" }),
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText("显示名称"));
+    click(screen, "单独指定对应");
+    fireEvent.change(screen.getByLabelText("显示名称"), {
+      target: { value: "新对照草稿" },
+    });
+  };
+  const roundtrip = async () => {
+    fireEvent.mouseDown(window, { button: 3 });
+    await screen.findByLabelText("本库阅读设置");
+    fireEvent.mouseDown(window, { button: 4 });
+    await screen.findByRole("table", { name: "次级 Tag 表" });
+  };
+  await open();
+  screen.getByLabelText("查找原名称或显示名称").focus();
+  await roundtrip();
+  expect(document.activeElement).not.toBe(screen.getByLabelText("显示名称"));
+  expect(
+    screen.getByRole("button", { name: "单独指定对应", pressed: true }),
+  ).toBeTruthy();
+  expect(screen.getByLabelText("显示名称")).toHaveProperty(
+    "value",
+    "新对照草稿",
+  );
+  fireEvent.keyDown(screen.getByLabelText("显示名称"), { key: "Escape" });
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "修改次级 Tag artist:spring" }),
+  );
+  await roundtrip();
+  expect(screen.queryByLabelText("显示名称")).toBeNull();
+  await open();
+  revision++;
+  await roundtrip();
+  expect(screen.queryByLabelText("显示名称")).toBeNull();
+  expect(
+    invoke.mock.calls.some(
+      ([cmd]) => cmd === "local_mapping_save" || cmd === "tags_change",
+    ),
+  ).toBe(false);
 });

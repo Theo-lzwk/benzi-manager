@@ -1,3 +1,4 @@
+import { addMany } from "../detail/tagAddition";
 import { Icon } from "../../components/Icon";
 import { Modal } from "../../components/Feedback";
 import { SettingsSwitch } from "../../components/SettingsCards";
@@ -10,25 +11,58 @@ import { CountedOption } from "../../components/WorkCount";
 import { commands, type WorkId } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import { useResource } from "../../state/useResource";
+import { useTagInputGuardWithMenu } from "../tags/useTagInputGuard";
 import { TagEditor } from "../detail/TagEditor";
 import { tagNames } from "../detail/tagNames";
 
-export function BatchActions({
-  autoTag,
-  workIds,
-  refresh,
-  clear,
-}: {
+type BatchProps = {
   autoTag?: (ids: WorkId[]) => void;
   workIds: WorkId[];
   refresh: number;
   clear: () => void;
-}) {
+};
+
+export function useBatchTagInput() {
+  return useTagInputGuardWithMenu(".batch-actions .tag-editor", ".work-row");
+}
+
+type BatchInput = ReturnType<typeof useBatchTagInput>;
+
+export function BatchActions({
+  input,
+  ...props
+}: BatchProps & { input?: BatchInput }) {
+  return input ? (
+    <Actions {...props} input={input} />
+  ) : (
+    <LocalActions {...props} />
+  );
+}
+
+// 单独挂载时批量栏本身接收事件。资料库有稳定共同祖先，只在那里接收一次。
+function LocalActions(props: BatchProps) {
+  const input = useBatchTagInput();
+  return <Actions {...props} input={input} local />;
+}
+
+function Actions({
+  autoTag,
+  workIds,
+  refresh,
+  clear,
+  input,
+  local,
+}: BatchProps & { input: BatchInput; local?: boolean }) {
   const { report, notify } = useFeedback();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const { guard, invalidatePending, consumeOutsideClick } = input;
   const count = workIds.length + " 本";
-  async function run(save: () => Promise<unknown>, message: string) {
+  async function run(
+    save: () => Promise<unknown>,
+    message: string,
+    onFailure = report,
+  ) {
     if (running.current) return false;
     running.current = true;
     setBusy(true);
@@ -37,7 +71,7 @@ export function BatchActions({
       notify(message);
       return true;
     } catch (error) {
-      report(error);
+      onFailure(error);
       return false;
     } finally {
       running.current = false;
@@ -53,6 +87,7 @@ export function BatchActions({
 
   return (
     <div
+      {...(local && guard)}
       className="batch-actions"
       role="group"
       aria-label="批量操作"
@@ -98,6 +133,8 @@ export function BatchActions({
       )}
       <ToolbarPopover
         label="批量加 Tag"
+        fitViewport
+        consumeEditorClick={consumeOutsideClick}
         trigger={
           <>
             <Icon name="tag" />加 Tag
@@ -107,14 +144,16 @@ export function BatchActions({
         {(close) => (
           <TagEditor
             disabled={busy}
-            add={async (namespace, name) => {
-              const success = await run(
-                () => commands.worksAddTag({ workIds, namespace, name }),
-                "已给 " + count + "加上「" + name + "」",
-              );
-              if (success) close();
-              return success;
-            }}
+            invalidatePress={invalidatePending}
+            target={JSON.stringify(workIds)}
+            onAdded={close}
+            add={(choice, onFailure) =>
+              run(
+                () => addMany(workIds, choice),
+                "已给 " + count + "加上「" + choice.tag.name + "」",
+                onFailure,
+              )
+            }
           />
         )}
       </ToolbarPopover>
@@ -374,6 +413,7 @@ function BatchRating({
           应用评分
         </button>
         <button type="button" disabled={busy} onClick={() => save(null)}>
+          <Icon name="eraser" />
           清除评分
         </button>
       </div>

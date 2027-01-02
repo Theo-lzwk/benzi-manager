@@ -13,6 +13,7 @@ import { LibraryStore } from "../../state/libraryStore";
 import { App } from "../../App";
 import { EVENTS, type DuplicateGroup } from "../../ipc";
 import { emitMockEvent } from "../../ipc/mockEvents";
+import { samplePrefix } from "../../mocks/desktop";
 import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
 let lifetime: AbortController;
 async function mount(count = 6, fail?: string) {
@@ -344,7 +345,7 @@ test("取消不删除，确认后自动返回，跳过确认可在设置中恢�
   );
   expect(screen.queryByRole("button", { name: "返回" })).toBeNull();
   expect(screen.getByText("完全相同（0）")).toBeTruthy();
-  expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).toBe(
+  expect(localStorage.getItem(samplePrefix + "duplicates.confirmDelete")).toBe(
     "false",
   );
   expect(invoke).toHaveBeenCalledWith("edition_trash", {
@@ -358,7 +359,7 @@ test("取消不删除，确认后自动返回，跳过确认可在设置中恢�
   fireEvent.click(
     await screen.findByRole("switch", { name: "删除重复作品前确认" }),
   );
-  expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).toBe(
+  expect(localStorage.getItem(samplePrefix + "duplicates.confirmDelete")).toBe(
     "true",
   );
 });
@@ -369,9 +370,9 @@ test("删除失败不改列表或偏好", async () => {
   fireEvent.click(screen.getByText("移到回收站"));
   await screen.findByText("文件被占用");
   expect(screen.getAllByRole("button", { name: "删除" })).toHaveLength(2);
-  expect(localStorage.getItem("benzi.ui.duplicates.confirmDelete")).not.toBe(
-    "false",
-  );
+  expect(
+    localStorage.getItem(samplePrefix + "duplicates.confirmDelete"),
+  ).not.toBe("false");
 });
 
 test("三个版本回收一个后继续对比剩下两列", async () => {

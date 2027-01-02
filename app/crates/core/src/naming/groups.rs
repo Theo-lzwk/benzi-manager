@@ -95,13 +95,47 @@ impl Groups {
     pub(crate) fn load(conn: &Connection) -> Result<Self, DbError> {
         Self::with_aliases(conn, &tag_aliases::list(conn)?)
     }
-    pub(crate) fn with_aliases(conn: &Connection, aliases: &[TagAlias]) -> Result<Self, DbError> {
+    fn from_aliases(aliases: &[TagAlias]) -> Self {
         let mut data = BUILTIN.clone();
         for alias in aliases {
             if let Some((ns, name)) = &alias.target {
                 data.link(*ns, name, &alias.pattern);
             }
         }
+        data
+    }
+    // 单作只在遇到原作或普通词时才查询原作分类。ip_key 会忽略标点，
+    // 现有 name_norm 索引不足以区分，不能只查完全相同的字符串。
+    pub(crate) fn for_reading(
+        conn: &Connection,
+        aliases: &[TagAlias],
+        words: &[&str],
+    ) -> Result<Self, DbError> {
+        if words.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut data = Self::from_aliases(aliases);
+        let wanted = words
+            .iter()
+            .map(|name| data.insert(Ns::Ip, name))
+            .collect::<std::collections::HashSet<_>>();
+        let mut stmt = conn.prepare_cached("SELECT id,name FROM tags WHERE namespace='ip'")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if let Some(&id) = data
+                .index
+                .get(&key(Ns::Ip, &name))
+                .filter(|id| wanted.contains(id))
+            {
+                data.groups[id].tags.push((row.get(0)?, name));
+            }
+        }
+        Ok(data)
+    }
+
+    pub(crate) fn with_aliases(conn: &Connection, aliases: &[TagAlias]) -> Result<Self, DbError> {
+        let mut data = Self::from_aliases(aliases);
         // 非原作单独成组时原词匹配已经覆盖，只查有别名的身份键。
         let keys: Vec<_> = data.index.keys().filter(|(ns, _)| *ns != Ns::Ip).collect();
         let mut stmt = conn.prepare_cached(

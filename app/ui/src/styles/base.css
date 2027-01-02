@@ -1,7 +1,6 @@
 :root {
   font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   font-synthesis: none;
-  --surface: color-mix(in srgb, var(--panel) 86%, var(--bg));
   --raised: color-mix(in srgb, var(--panel) 94%, var(--text));
   --accent-ink: var(--accent-icon);
   --good: #a5c998;
@@ -18,6 +17,26 @@ body {
   margin: 0;
   color: var(--text);
   background: var(--ambient);
+}
+
+/* 独立于 React 根节点，旧文档卸载与新文档等待期间均只显示同一张无数据底页。 */
+#desktop-opening {
+  display: none;
+}
+:root[data-opening] #desktop-opening {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  color: var(--text-dim);
+  font-size: 14px;
+}
+:root[data-opening] body > :not(#desktop-opening),
+:root[data-opening] body :is(dialog[open], :popover-open, :fullscreen),
+:root[data-opening] ::backdrop {
+  opacity: 0 !important;
+  pointer-events: none;
 }
 
 [data-native-backdrop="true"][data-surface="acrylic"],
@@ -70,6 +89,15 @@ select {
   border-radius: var(--radius);
   background: var(--panel);
 }
+/* 保持系统下拉的选中和悬停交给宿主，只指定普通选项的前景和底色。 */
+select option:enabled {
+  color: var(--text);
+  background: var(--panel);
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-dim);
+}
 button {
   display: inline-flex;
   align-items: center;
@@ -92,6 +120,7 @@ select {
   min-width: 0;
 }
 button:focus-visible,
+input[type="radio"]:focus-visible,
 [tabindex]:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -132,7 +161,7 @@ button.icon-button {
 .status-missing,
 .status-unreadable,
 .text-danger {
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .status-offline {
   color: var(--text-dim);
@@ -238,7 +267,12 @@ input[type="radio"] {
   border-radius: 50%;
 }
 input[type="radio"]:checked {
-  background: radial-gradient(circle, var(--accent) 4px, transparent 4.5px);
+  /* 使用主题派生色与不透明内圈，避免设置行和选项悬停底色叠加。 */
+  background: radial-gradient(
+    circle,
+    var(--accent-icon) 4px,
+    var(--panel) 4.5px
+  );
   border-color: var(--accent-ink);
 }
 
@@ -281,7 +315,7 @@ button.icon-action:hover:enabled:where(:not([aria-pressed="true"])) {
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 button.icon-action.danger {
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 
 :where(.library-toolbar, .suggestions-toolbar, .page-heading, .sort-tools)
@@ -311,5 +345,35 @@ button.icon-action.danger {
 
 :root[data-sharp-corners="true"] input[type="radio"]:checked {
   box-shadow: inset 0 0 0 3px var(--panel);
-  background: var(--accent);
+  background: var(--accent-icon);
+}
+
+/* 强制配色会移除渐变和内阴影。仅开关和单选标记自行使用系统色绘制。 */
+@media (forced-colors: active) {
+  .settings-switch[aria-checked] .settings-switch-track {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px currentColor;
+  }
+  .settings-switch:hover:enabled .settings-switch-track {
+    filter: none;
+  }
+  .settings-switch:disabled .settings-switch-track {
+    color: GrayText;
+  }
+  .settings-switch[aria-checked] .settings-switch-track::before {
+    background: currentColor;
+    box-shadow: none;
+  }
+  input[type="radio"]:checked {
+    forced-color-adjust: none;
+    --accent-icon: CanvasText;
+    --panel: Canvas;
+    --focus-ring: CanvasText;
+    border-color: var(--accent-icon);
+  }
+  input[type="radio"]:checked:disabled {
+    --accent-icon: GrayText;
+  }
 }

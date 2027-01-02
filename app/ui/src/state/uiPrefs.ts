@@ -1,6 +1,17 @@
 import { accents } from "../theme/accent";
 import { useMemo, useSyncExternalStore } from "react";
 import type { LibraryQuery, TagDto } from "../ipc";
+import { desktop, isFrozen, whenActive } from "../ipc/desktop";
+import {
+  hasDefault,
+  isLibraryName,
+  libraryNames,
+  libraryPrefix,
+  prefKey,
+  ruleKeys,
+  uiPrefix as prefix,
+  type InheritedName,
+} from "./preferenceKeys";
 
 export const uiPrefValues = {
   "app.autoCheckUpdate": ["true", "false"],
@@ -34,8 +45,6 @@ export const uiPrefValues = {
   "reader.pinned": ["false", "true"],
 } as const;
 
-const prefix = "benzi.ui.";
-const oldDirectionKey = "benzi.viewer.direction";
 const settingsExpandedKey = prefix + "settings.expanded";
 const sidebarKey = prefix + "sidebar.groups";
 const unsavedGroups = new Map<string, string>();
@@ -54,12 +63,13 @@ function settingsGroups(value: string | null): Record<string, boolean> {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
       return parsed as Record<string, boolean>;
   } catch {
-    // 损坏的记录按默认展开处理。
+    // 损坏的记录使用各组默认值。
   }
   return {};
 }
 
 function writeGroups(key: string, groups: Record<string, boolean>) {
+  if (isFrozen()) return;
   const next = JSON.stringify(groups);
   try {
     localStorage.setItem(key, next);
@@ -78,18 +88,21 @@ export function expandSettingsGroups(ids: string[]) {
 }
 
 export function useSidebarGroup(id: string) {
-  return useGroup(sidebarKey, id);
+  return useGroup(sidebarKey, id, id !== "folders");
 }
 export function useSettingsGroup(id: string) {
   return useGroup(settingsExpandedKey, id);
 }
-function useGroup(key: string, id: string) {
+function useGroup(key: string, id: string, defaultOpen = true) {
+  function expanded(groups: Record<string, boolean>) {
+    return typeof groups[id] === "boolean" ? groups[id] : defaultOpen;
+  }
   const raw = useSyncExternalStore(subscribe, () => readGroups(key));
   return [
-    settingsGroups(raw)[id] !== false,
+    expanded(settingsGroups(raw)),
     () => {
       const current = settingsGroups(readGroups(key));
-      writeGroups(key, { ...current, [id]: current[id] === false });
+      writeGroups(key, { ...current, [id]: !expanded(current) });
     },
   ] as const;
 }
@@ -104,12 +117,11 @@ export const defaultListColumns = [
   "status",
 ] as const;
 export type ListColumn = (typeof defaultListColumns)[number];
-const listColumnsKey = prefix + "listColumns";
 let unsavedColumns: string | undefined;
 
 function readListColumnsRaw() {
   try {
-    return unsavedColumns ?? localStorage.getItem(listColumnsKey);
+    return unsavedColumns ?? localStorage.getItem(prefKey("listColumns"));
   } catch {
     return unsavedColumns ?? null;
   }
@@ -139,9 +151,10 @@ export function useListColumns() {
 }
 
 function writeListColumns(columns: readonly ListColumn[]) {
+  if (isFrozen()) return;
   const serialized = JSON.stringify(columns);
   try {
-    localStorage.setItem(listColumnsKey, serialized);
+    localStorage.setItem(prefKey("listColumns"), serialized);
     unsavedColumns = undefined;
   } catch {
     unsavedColumns = serialized;
@@ -199,7 +212,7 @@ function rating(value: unknown, version: unknown) {
 export function readLibraryQuery(): LibraryQuery {
   try {
     const raw: unknown = JSON.parse(
-      unsavedQuery ?? localStorage.getItem("benzi.ui.libraryQuery") ?? "null",
+      unsavedQuery ?? localStorage.getItem(prefKey("libraryQuery")) ?? "null",
     );
     if (!raw || typeof raw !== "object") return defaultLibraryQuery;
     const value = raw as Partial<
@@ -265,7 +278,7 @@ export function readLibraryTagLabels(): TagDto[] {
   try {
     const raw: unknown = JSON.parse(
       unsavedTags ??
-        localStorage.getItem("benzi.ui.libraryTagLabels") ??
+        localStorage.getItem(prefKey("libraryTagLabels")) ??
         "null",
     );
     if (!Array.isArray(raw)) return [];
@@ -297,19 +310,110 @@ export function readLibraryTagLabels(): TagDto[] {
 }
 
 export function writeLibraryQuery(query: LibraryQuery, tags: TagDto[]) {
+  // 搜索防抖可能跨过切换准备。取消时仍需保存本库的最后一次筛选。
+  if (isFrozen()) {
+    whenActive(() => writeLibraryQuery(query, tags));
+    return;
+  }
   const saved: Partial<LibraryQuery> = { ...query };
   delete saved.expandAliases;
   delete saved.randomSeed;
   const serialized = JSON.stringify({ ...saved, ratingVersion: 2 });
   const labels = JSON.stringify(tags);
   try {
-    localStorage.setItem("benzi.ui.libraryQuery", serialized);
-    localStorage.setItem("benzi.ui.libraryTagLabels", labels);
+    localStorage.setItem(prefKey("libraryQuery"), serialized);
+    localStorage.setItem(prefKey("libraryTagLabels"), labels);
     unsavedQuery = unsavedTags = undefined;
   } catch {
     unsavedQuery = serialized;
     unsavedTags = labels;
   }
+}
+
+// 仅单标签删除使用。普通偏好读取会吞错，写入也可能只更新内存，均不能用来证明已落盘。
+// 以已恢复的当前现场核对两项原文。暂存失败只回退本次改动，明确拒绝也不能覆盖新现场。
+export class TagFilterRestoreError extends Error {}
+export function stageTagRemoval(
+  query: LibraryQuery,
+  tags: TagDto[],
+  target: TagDto,
+) {
+  const { id } = target;
+  if (isFrozen() || unsavedQuery !== undefined || unsavedTags !== undefined)
+    throw new Error("本库筛选尚未保存");
+  const keys = [prefKey("libraryQuery"), prefKey("libraryTagLabels")];
+  const read = () => {
+    if (isFrozen() || keys[0] !== prefKey("libraryQuery"))
+      throw new Error("窗口已失效");
+    return keys.map((key) => localStorage.getItem(key));
+  };
+  const original = read();
+  const saved: Partial<LibraryQuery> = { ...query };
+  delete saved.expandAliases;
+  delete saved.randomSeed;
+  const selected = new Set([...query.includeTags, ...query.excludeTags]);
+  const labels = tags.filter((tag) => selected.has(tag.id));
+  if (
+    new Set(labels.map((tag) => tag.id)).size !== selected.size ||
+    labels.length !== selected.size ||
+    labels.some(
+      (tag) =>
+        tag.id === id &&
+        (tag.name !== target.name || tag.namespace !== target.namespace),
+    )
+  )
+    throw new Error("筛选标签待核实");
+  const encode = (values: Partial<LibraryQuery>) =>
+    JSON.stringify({ ...values, ratingVersion: 2 });
+  const same = (first: (string | null)[], second: (string | null)[]) =>
+    first.every((value, i) => value === second[i]);
+  if (
+    !same(original, [encode(saved), JSON.stringify(labels)]) &&
+    !(
+      query === defaultLibraryQuery && original.every((value) => value === null)
+    )
+  )
+    throw new Error("本库筛选已变化");
+  if (!same(read(), original)) throw new Error("无法核实本库筛选");
+  if (!selected.has(id)) return () => {};
+  const staged = [
+    encode({
+      ...saved,
+      includeTags: query.includeTags.filter((v) => v !== id),
+      excludeTags: query.excludeTags.filter((v) => v !== id),
+    }),
+    JSON.stringify(labels.filter((tag) => tag.id !== id)),
+  ];
+  function restore(expected: (string | null)[]) {
+    if (isFrozen() || !same(read(), expected))
+      throw new Error("无法核实暂存筛选");
+    let failed = false;
+    for (const [index, key] of keys.entries()) {
+      if (expected[index] === original[index]) continue;
+      try {
+        localStorage.setItem(key, original[index]!);
+      } catch {
+        failed = true;
+      }
+    }
+    if (!same(read(), original) || failed) throw new Error("原筛选未完全恢复");
+  }
+  const written = [...original];
+  try {
+    for (const [index, key] of keys.entries()) {
+      localStorage.setItem(key, staged[index]);
+      written[index] = staged[index];
+    }
+    if (!same(read(), staged)) throw new Error("暂存验证失败");
+  } catch (error) {
+    try {
+      restore(written);
+    } catch {
+      throw new TagFilterRestoreError("原筛选可能未完全恢复，请核对本库筛选。");
+    }
+    throw error;
+  }
+  return () => restore(staged);
 }
 
 export type PrefName = keyof typeof uiPrefValues;
@@ -324,8 +428,9 @@ const listeners = new Set<() => void>();
 const unsaved = new Map<PrefName, string>();
 
 export function copyDirectory(dir?: string) {
-  const key = prefix + "reader.copyDir";
+  if (isFrozen()) return;
   try {
+    const key = prefKey("reader.copyDir");
     if (dir !== undefined) localStorage.setItem(key, dir);
     return localStorage.getItem(key) ?? undefined;
   } catch {
@@ -355,7 +460,7 @@ function readSeconds() {
 export function usePreloadSeconds() {
   const seconds = useSyncExternalStore(subscribe, readSeconds);
   function save(value: number) {
-    if (!validSeconds(value)) return;
+    if (isFrozen() || !validSeconds(value)) return;
     try {
       localStorage.setItem(preloadKey, String(value));
       unsavedSeconds = undefined;
@@ -368,18 +473,21 @@ export function usePreloadSeconds() {
 }
 
 export function resetUiPrefs() {
+  if (isFrozen()) return;
   try {
-    for (let index = localStorage.length - 1; index >= 0; index--) {
-      const key = localStorage.key(index);
-      if (key?.startsWith(prefix)) localStorage.removeItem(key);
-    }
+    const context = desktop().context;
+    if (context)
+      localStorage.removeItem(
+        libraryPrefix() + "scene." + context.dataGeneration,
+      );
+    for (const key of [...libraryNames.map(prefKey), ...ruleKeys()])
+      localStorage.removeItem(key);
   } catch {
     // 存储不可用时仍清空会话内的偏好值。
   }
-  unsaved.clear();
-  unsavedSeconds = undefined;
+  for (const name of unsaved.keys())
+    if (isLibraryName(name)) unsaved.delete(name);
   unsavedQuery = unsavedTags = unsavedColumns = undefined;
-  unsavedGroups.clear();
   listeners.forEach((listener) => listener());
 }
 
@@ -395,26 +503,28 @@ function isPrefValue<K extends PrefName>(
   return (uiPrefValues[name] as readonly (string | null)[]).includes(value);
 }
 
+// 登记主题可在本窗口被修改，启动快照保持不可变。
+let registeredTheme: string | null | undefined;
+export function setRegisteredTheme(theme: string | null) {
+  registeredTheme = theme;
+  listeners.forEach((listener) => listener());
+}
+
 export function readUiPref<K extends PrefName>(name: K): PrefValue<K> {
   const fallback = uiPrefValues[name][0];
   try {
-    const saved = localStorage.getItem(prefix + name);
-    const value = unsaved.get(name) ?? saved;
-    if (name === "reader.direction") {
-      const legacy = localStorage.getItem(oldDirectionKey);
-      if (legacy !== null) {
-        const direction = value ?? legacy;
-        try {
-          if (saved === null && isPrefValue(name, direction))
-            localStorage.setItem(prefix + name, direction);
-          localStorage.removeItem(oldDirectionKey);
-        } catch {
-          // 迁移失败时保留旧值，后续读取时可以再试。
-        }
-        return isPrefValue(name, direction) ? direction : fallback;
-      }
+    const value = unsaved.get(name) ?? localStorage.getItem(prefKey(name));
+    if (isPrefValue(name, value)) return value;
+    if (name === "theme") {
+      const theme =
+        registeredTheme === undefined ? desktop().theme : registeredTheme;
+      if (isPrefValue(name, theme)) return theme;
     }
-    return isPrefValue(name, value) ? value : fallback;
+    if (hasDefault(name)) {
+      const shared = localStorage.getItem(prefix + "default." + name);
+      if (isPrefValue(name, shared)) return shared;
+    }
+    return fallback;
   } catch {
     const value = unsaved.get(name) ?? null;
     return isPrefValue(name, value) ? value : fallback;
@@ -422,13 +532,31 @@ export function readUiPref<K extends PrefName>(name: K): PrefValue<K> {
 }
 
 export function writeUiPref<K extends PrefName>(name: K, value: PrefValue<K>) {
+  if (isFrozen()) return;
   try {
-    localStorage.setItem(prefix + name, value);
+    localStorage.setItem(prefKey(name), value);
     unsaved.delete(name);
   } catch {
     // 存储不可用时，同一页面里的控件仍共享偏好。
     unsaved.set(name, value);
   }
+  listeners.forEach((listener) => listener());
+}
+
+// 管理入口可显式修改全局默认值或取消某个本库覆盖。普通控件只修改当前库。
+export function writeUiDefault<K extends InheritedName>(
+  name: K,
+  value: PrefValue<K>,
+) {
+  if (isFrozen()) return;
+  localStorage.setItem(prefix + "default." + name, value);
+  listeners.forEach((listener) => listener());
+}
+
+export function clearUiOverride(name: InheritedName) {
+  if (isFrozen()) return;
+  localStorage.removeItem(prefKey(name));
+  unsaved.delete(name);
   listeners.forEach((listener) => listener());
 }
 

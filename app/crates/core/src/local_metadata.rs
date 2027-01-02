@@ -3,6 +3,7 @@
 pub mod mapping;
 mod parse;
 mod read;
+pub(crate) use read::{root_available, FileStamp};
 
 use crate::{
     db::repo::{editions::EditionFormat, normalize, suggestions, tags::TagNamespace as Ns, WorkId},
@@ -98,13 +99,32 @@ pub struct Preview {
     pub tags: Vec<Diff>,
 }
 
-struct Version {
-    id: i64,
-    root_id: i64,
-    serial: u32,
-    source: EditionSource,
-    pages: i64,
-    active: bool,
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct Version {
+    pub(crate) id: i64,
+    pub(crate) root_id: i64,
+    pub(crate) serial: u32,
+    pub(crate) source: EditionSource,
+    pub(crate) pages: i64,
+    pub(crate) active: bool,
+}
+
+impl Version {
+    pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            root_id: row.get(1)?,
+            serial: row.get(2)?,
+            source: EditionSource {
+                volume_id: row.get(3)?,
+                root_rel_path: row.get(4)?,
+                edition_rel_path: row.get(5)?,
+                format: row.get(6)?,
+            },
+            pages: row.get(7)?,
+            active: row.get(8)?,
+        })
+    }
 }
 
 fn snapshot(conn: &Connection, work: WorkId) -> Result<(Vec<Version>, String), DbError> {
@@ -129,19 +149,7 @@ fn snapshot(conn: &Connection, work: WorkId) -> Result<(Vec<Version>, String), D
                 _ => return Err(DbError::InvalidArgument("版本字段无效")),
             }
         }
-        versions.push(Version {
-            id: row.get(0)?,
-            root_id: row.get(1)?,
-            serial: row.get(2)?,
-            source: EditionSource {
-                volume_id: row.get(3)?,
-                root_rel_path: row.get(4)?,
-                edition_rel_path: row.get(5)?,
-                format: row.get(6)?,
-            },
-            pages: row.get(7)?,
-            active: row.get(8)?,
-        });
+        versions.push(Version::from_row(row)?);
     }
     Ok((versions, format!("{:032x}", hash.finish_128())))
 }
@@ -185,7 +193,20 @@ pub(crate) fn inspect_selected(
     rules: &Rules,
     root: Option<i64>,
     contains: impl Fn(&str) -> bool,
+    mount_for: impl FnMut(u32) -> Option<PathBuf>,
+) -> Result<Inspection, DbError> {
+    inspect_files(conn, work, rules, root, contains, mount_for, None)
+}
+
+// 读取原文件的即时状态仅用于阅读面板，旧批次的附带文件修订保持不变。
+pub(crate) fn inspect_files(
+    conn: &Connection,
+    work: WorkId,
+    rules: &Rules,
+    root: Option<i64>,
+    contains: impl Fn(&str) -> bool,
     mut mount_for: impl FnMut(u32) -> Option<PathBuf>,
+    mut originals: Option<&mut BTreeMap<i64, String>>,
 ) -> Result<Inspection, DbError> {
     let (versions, identity) = snapshot(conn, work)?;
     let mut editions = Vec::new();
@@ -196,55 +217,33 @@ pub(crate) fn inspect_selected(
     };
     let cross_root = versions.iter().any(|v| v.active && excluded(v));
     for version in versions.iter().filter(|v| !excluded(v)) {
-        let mut evidence = Evidence {
-            edition_id: version.id,
-            revision: String::new(),
-            source: String::new(),
-            gallery_id: None,
-            status: "ok".into(),
-            reason: String::new(),
-            raw_tags: Vec::new(),
-        };
-        let result = if !version.active {
-            Err(Issue::Skipped("inactive"))
-        } else if !rules.archives && version.source.format != EditionFormat::Folder {
-            Err(Issue::Skipped("archives_disabled"))
-        } else {
-            let mount = mounts
-                .entry(version.serial)
-                .or_insert_with(|| mount_for(version.serial));
-            read::check(version, mount.clone(), &mut evidence)
-        };
+        let mut evidence = inspect_version(
+            version,
+            rules,
+            || {
+                mounts
+                    .entry(version.serial)
+                    .or_insert_with(|| mount_for(version.serial))
+                    .clone()
+            },
+            originals.as_deref_mut(),
+            None,
+        );
         total += evidence.raw_tags.len();
         if total > 4096 {
             evidence.raw_tags.clear();
             evidence.status = "conflict".into();
             evidence.reason = "work_limit".into();
-        } else if let Err(issue) = result {
-            let (status, reason) = match issue {
-                Issue::Failed(reason) => ("failed", reason),
-                Issue::Skipped(reason) => ("skipped", reason),
-                Issue::Conflict(reason) => ("conflict", reason),
-            };
-            evidence.status = status.into();
-            evidence.reason = reason.into();
         }
         editions.push(evidence);
     }
-    let mut first = None;
-    let mut ids = BTreeSet::new();
-    let mut conflict = cross_root;
-    for evidence in &editions {
-        conflict |= evidence.status == "conflict";
-        if evidence.status != "ok" {
-            continue;
-        }
-        ids.extend(evidence.gallery_id);
-        conflict |= first
-            .replace(&evidence.raw_tags)
-            .is_some_and(|old| old != &evidence.raw_tags);
-    }
-    if ids.len() > 1 || conflict {
+    if cross_root
+        || conflict(
+            editions
+                .iter()
+                .map(|e| (e.status.as_str(), e.gallery_id, e.raw_tags.as_slice())),
+        )
+    {
         mark_conflict(
             &mut editions,
             if cross_root {
@@ -261,6 +260,65 @@ pub(crate) fn inspect_selected(
         work_id: work.0,
         editions,
     })
+}
+
+// 索引与预览共用受限读取、文件归属和多版本冲突判断。检索调用者在读事务之外执行文件 I/O。
+pub(crate) fn inspect_version(
+    version: &Version,
+    rules: &Rules,
+    mount: impl FnOnce() -> Option<PathBuf>,
+    originals: Option<&mut BTreeMap<i64, String>>,
+    observed: Option<&mut FileStamp>,
+) -> Evidence {
+    let mut evidence = Evidence {
+        edition_id: version.id,
+        revision: String::new(),
+        source: String::new(),
+        gallery_id: None,
+        status: "ok".into(),
+        reason: String::new(),
+        raw_tags: Vec::new(),
+    };
+    let result = if !version.active {
+        Err(Issue::Skipped("inactive"))
+    } else if !rules.archives && version.source.format != EditionFormat::Folder {
+        Err(Issue::Skipped("archives_disabled"))
+    } else {
+        read::check(version, mount(), &mut evidence, originals, observed)
+    };
+    if let Err(issue) = result {
+        let (status, reason) = match issue {
+            Issue::Failed(reason) => ("failed", reason),
+            Issue::Skipped(reason) => ("skipped", reason),
+            Issue::Conflict(reason) => ("conflict", reason),
+        };
+        evidence.status = status.into();
+        evidence.reason = reason.into();
+    }
+    evidence
+}
+
+pub(crate) fn conflict<'a, T: PartialEq + 'a>(
+    editions: impl IntoIterator<Item = (&'a str, Option<i64>, &'a [T])>,
+) -> bool {
+    let mut first = None;
+    let mut gallery = None;
+    let mut total = 0;
+    for (status, id, words) in editions {
+        total += words.len();
+        if total > 4096 || status == "conflict" {
+            return true;
+        }
+        if status != "ok" {
+            continue;
+        }
+        if id.is_some_and(|id| gallery.replace(id).is_some_and(|old| old != id))
+            || first.replace(words).is_some_and(|old| old != words)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn mark_conflict(editions: &mut [Evidence], reason: &str) {
@@ -298,6 +356,7 @@ pub fn preview(
         rules,
         dict,
         &mapping::HistoryIndex::load(conn)?,
+        false,
     )
 }
 
@@ -307,6 +366,7 @@ pub(crate) fn preview_with_history(
     rules: &Rules,
     dict: &Dictionary,
     history: &mapping::HistoryIndex,
+    scan: bool,
 ) -> Result<Preview, DbError> {
     let work = WorkId(inspection.work_id);
     if inspection.schema_version != 1 || snapshot(conn, work)?.1 != inspection.identity {
@@ -386,7 +446,21 @@ pub(crate) fn preview_with_history(
             });
         }
     }
-    preserve_previous_keys(conn, work, &mut tags)?;
+    preserve_previous_keys(conn, work, &mut tags, scan)?;
+    let previous = previous_keys(conn, work)?;
+    for d in &mut tags {
+        if matches!(d.action.as_str(), "existing" | "blocked") {
+            continue;
+        }
+        let raw = mapping::key(&d.raw_tag);
+        let mut keys = previous.get(&raw).cloned().unwrap_or_default();
+        keys.push(raw);
+        keys.push((d.namespace.clone(), d.key.clone()));
+        if crate::reading_tags::policy::protected(conn, work.0, &keys, None)? {
+            d.action = "blocked".into();
+            d.reason = "blocked".into();
+        }
+    }
     Ok(Preview {
         work_id: work.0,
         editions,
@@ -400,6 +474,7 @@ fn preserve_previous_keys(
     conn: &Connection,
     work: WorkId,
     tags: &mut [Diff],
+    scan: bool,
 ) -> Result<(), DbError> {
     if !tags
         .iter()
@@ -407,33 +482,8 @@ fn preserve_previous_keys(
     {
         return Ok(());
     }
-    let mut prior = BTreeMap::new();
-    let mut history = conn.prepare_cached(
-        "SELECT raw,ns,norm,active FROM local_evidence WHERE work=?1 ORDER BY batch",
-    )?;
-    let mut rows = history.query([work])?;
-    while let Some(row) = rows.next()? {
-        let raw = mapping::key(&row.get::<_, String>(0)?);
-        let mut ns: String = row.get(1)?;
-        let mut norm: String = row.get(2)?;
-        if ns.is_empty() {
-            // 同义词保留实际目标，单纯观察的未知词没有旧关联。
-            let (_, target): (String, Option<mapping::Key>) =
-                serde_json::from_str(&norm).map_err(|_| DbError::MigrationHistory)?;
-            let Some(label) = target else {
-                continue;
-            };
-            (ns, norm) = label;
-        }
-        prior.insert(
-            raw,
-            (
-                Ns::parse(&ns).ok_or(DbError::MigrationHistory)?,
-                norm,
-                row.get::<_, i64>(3)?,
-            ),
-        );
-    }
+    let prior = load_prior(conn, work)?;
+    let has_archive = prior.values().flatten().any(|old| old.archived);
     if prior.is_empty() {
         return Ok(());
     }
@@ -452,27 +502,139 @@ fn preserve_previous_keys(
             (name, row.get::<_, String>(2)?),
         );
     }
+    // 拆分后证据跟随版本，作品标签可能只留在另一侧。仅主动导入可按本库
+    // 明确指定的原词对照重新建立关联，普通扫描和译名变化仍需复核。
+    let overrides = if scan || !has_archive {
+        BTreeMap::new()
+    } else {
+        let terms = tags.iter().map(|d| d.raw_tag.clone()).collect::<Vec<_>>();
+        mapping::load(conn, Some(&terms))?
+    };
     for d in tags
         .iter_mut()
         .filter(|t| matches!(t.action.as_str(), "auto" | "pending"))
     {
-        let Some((ns, key, active)) = prior.get(&mapping::key(&d.raw_tag)) else {
+        let raw = mapping::key(&d.raw_tag);
+        let Some(keys) = prior.get(&raw) else {
             continue;
         };
-        if ns.as_str() == d.namespace && key == &d.key {
+        let current = keys.iter().rfind(|old| !old.archived);
+        let previous = current
+            .or_else(|| keys.last())
+            .ok_or(DbError::MigrationHistory)?;
+        // 撤销批次不撤销人工结果。改名由迁移和改名事务逐作核实，不拿全库旧名推断。
+        let mut held = keys
+            .iter()
+            .map(|old| &old.key)
+            .filter(|key| states.contains_key(*key));
+        let found = held.next();
+        // 旧版本可能只留下同作的变更编号。编号存在而原名已失配时，
+        // 不凭可能复用的 ID 补造来源关系，也不允许自动再加一份。
+        if found.is_some_and(|key| held.any(|other| other != key))
+            || (found.is_none() && keys.iter().any(|old| old.live_change))
+        {
+            d.action = "conflict".into();
+            d.reason = "mapping_changed".into();
             continue;
         }
-        if let Some((name, action)) = states.get(&(ns.as_str(), key.clone())) {
+        if found.is_none()
+            && current.is_none()
+            && overrides
+                .get(&raw)
+                .is_some_and(|r| r.action == mapping::Action::Map)
+        {
+            continue;
+        }
+        let target = found.unwrap_or(&previous.key);
+        if target.0 == d.namespace && target.1 == d.key {
+            continue;
+        }
+        if let Some((name, action)) = states.get(target) {
             d.name.clone_from(name);
-            d.key.clone_from(key);
-            d.namespace = ns.as_str().into();
+            d.key.clone_from(&target.1);
+            d.namespace = target.0.into();
             d.action.clone_from(action);
             d.reason = "previous_mapping".into();
-        } else if *active != -1 {
+        } else if previous.active != -1 {
             // 撤销后允许显式重新导入。普通扫描另按原词及文件修订阻止重放。
             d.action = "conflict".into();
             d.reason = "mapping_changed".into();
         }
     }
     Ok(())
+}
+
+struct Previous {
+    key: (&'static str, String),
+    active: i64,
+    archived: bool,
+    live_change: bool,
+}
+
+type Prior = BTreeMap<mapping::Key, Vec<Previous>>;
+fn load_prior(conn: &Connection, work: WorkId) -> Result<Prior, DbError> {
+    let mut prior = BTreeMap::new();
+    let mut history = conn.prepare_cached(
+        "SELECT e.raw,e.ns,e.norm,e.active,h.batch IS NOT NULL,t.target_ns,t.target_norm,
+           CASE x.kind WHEN 'auto' THEN
+             EXISTS(SELECT 1 FROM work_tags WHERE work_id=e.work AND tag_id=x.target)
+             OR EXISTS(SELECT 1 FROM tag_vetoes WHERE work_id=e.work AND tag_id=x.target)
+           WHEN 'pending' THEN EXISTS(
+             SELECT 1 FROM tag_suggestions WHERE work_id=e.work AND id=x.target)
+           ELSE 0 END
+         FROM local_evidence e LEFT JOIN local_history h ON h.batch=e.batch
+         LEFT JOIN local_history_targets t ON t.batch=e.batch AND t.work=e.work
+           AND t.edition=e.edition AND t.ns=e.ns AND t.norm=e.norm
+         LEFT JOIN local_changes x ON t.batch IS NULL AND x.batch=e.batch
+           AND x.work=e.work AND x.ns=e.ns AND x.norm=e.norm
+         WHERE e.work=?1 ORDER BY e.batch",
+    )?;
+    let mut rows = history.query([work])?;
+    while let Some(row) = rows.next()? {
+        let raw = mapping::key(&row.get::<_, String>(0)?);
+        let mut ns: String = row.get(1)?;
+        let mut norm: String = row.get(2)?;
+        if ns.is_empty() {
+            // 同义词保留实际目标，单纯观察的未知词没有旧关联。
+            let (_, target): (String, Option<mapping::Key>) =
+                serde_json::from_str(&norm).map_err(|_| DbError::MigrationHistory)?;
+            let Some(label) = target else {
+                continue;
+            };
+            (ns, norm) = label;
+        }
+        let original = Ns::parse(&ns).ok_or(DbError::MigrationHistory)?;
+        // 已按作品和版本核实的目标优先。之后别作可以再次使用同分类旧名。
+        let target = row.get::<_, Option<Ns>>(5)?;
+        let old = Previous {
+            key: match target {
+                Some(ns) => (ns.as_str(), row.get(6)?),
+                None => (original.as_str(), norm),
+            },
+            active: row.get(3)?,
+            archived: row.get(4)?,
+            live_change: row.get(7)?,
+        };
+        prior.entry(raw).or_insert_with(Vec::new).push(old);
+    }
+    Ok(prior)
+}
+
+/// 包括已归档和改名后的原词目标，供阅读检查逐条复核否决。
+pub(crate) fn previous_keys(
+    conn: &Connection,
+    work: WorkId,
+) -> Result<BTreeMap<mapping::Key, Vec<mapping::Key>>, DbError> {
+    Ok(load_prior(conn, work)?
+        .into_iter()
+        .map(|(raw, entries)| {
+            (
+                raw,
+                entries
+                    .into_iter()
+                    .map(|old| (old.key.0.into(), old.key.1))
+                    .collect(),
+            )
+        })
+        .collect())
 }

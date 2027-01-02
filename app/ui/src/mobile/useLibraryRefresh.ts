@@ -106,7 +106,11 @@ export function useLibraryRefresh({
     subscribeCapabilities,
     () => api.supportsLibraryRefresh?.() === true,
   );
-  const canScan = allowScan && identity?.role === "admin" && canServerScan;
+  const canScan =
+    allowScan &&
+    api.canWrite?.() !== false &&
+    identity?.role === "admin" &&
+    canServerScan;
 
   const isHidden = !!hidden;
   const [scope, setScope] = useState(() => ({
@@ -216,6 +220,7 @@ export function useLibraryRefresh({
     (attemptId: number, startEpoch: number, signal: AbortSignal) => {
       const rt = runtimeRef.current;
       return (
+        api.isCurrent?.() !== false &&
         rt.mounted &&
         !rt.hidden &&
         attemptId === rt.attempt &&
@@ -223,7 +228,7 @@ export function useLibraryRefresh({
         !signal.aborted
       );
     },
-    [],
+    [api],
   );
 
   const clearOnUnauthorized = useCallback((epoch: number) => {

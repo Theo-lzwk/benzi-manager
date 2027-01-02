@@ -107,6 +107,9 @@ pub enum DbError {
     NotFound,
     #[error("关联记录冲突：{0}")]
     Conflict(&'static str),
+    // 名称仅供桌面提示，不写入错误日志。
+    #[error("智能合集仍在使用来源标签，不能合并")]
+    TagCollections(Vec<String>),
     #[error("无法生成数据库标识")]
     Random(#[source] getrandom::Error),
 }
@@ -132,7 +135,7 @@ impl DbError {
             }
             Self::InvalidArgument(_) => ErrorCode::InvalidArgument,
             Self::NotFound => ErrorCode::NotFound,
-            Self::Conflict(_) => ErrorCode::Conflict,
+            Self::Conflict(_) | Self::TagCollections(_) => ErrorCode::Conflict,
             _ => ErrorCode::Database,
         }
     }

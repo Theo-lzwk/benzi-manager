@@ -41,6 +41,18 @@ pub struct LibraryRefreshStatus {
 
 /// 由宿主提供挂载点、共享缓存和通知通道。
 pub trait ServerBackend: Send + Sync + 'static {
+    /// 本库已加载的离线词表。须在借用单连接冷库之前取得。
+    fn reading_dictionary(&self) -> Arc<benzi_core::online::Dictionary> {
+        Arc::default()
+    }
+    /// 只读内存中的服务存活状态。写线程回调不可重复获取租约或连接。
+    fn reading_active(&self) -> bool {
+        true
+    }
+    /// 冷库读取结束时复核文件和登记状态，拒绝在读取期间发生变化的来源。
+    fn validate_read(&self) -> bool {
+        true
+    }
     /// 通过宿主检查官方发布清单，失败时不向客户端暴露内部错误。
     fn check_update(&self) -> Option<serde_json::Value> {
         None
@@ -78,5 +90,37 @@ pub trait ServerBackend: Send + Sync + 'static {
     /// 查询指定扫描任务的聚合状态。
     fn library_refresh_status(&self, _job_ids: &[i64]) -> Result<LibraryRefreshStatus, ErrorCode> {
         Err(ErrorCode::Internal)
+    }
+}
+
+/// 授权库的展示信息，不带根目录或数据文件位置。
+pub struct LibrarySummary {
+    pub name: String,
+    pub icon: String,
+    pub work_count: u64,
+    pub unavailable: bool,
+}
+
+/// 多库监听宿主。名称和实例均须核验当前登记、数据代次与可用性。
+pub trait ServerHost: Send + Sync + 'static {
+    /// 宿主提供阅读标签所需的按库词表、挂载快照及通知。
+    fn supports_reading_tags(&self) -> bool {
+        false
+    }
+    /// 整个监听期间保持同一全局权限库。
+    fn access(&self) -> Arc<benzi_core::remote_access::RemoteAccess>;
+    /// 在权限锁内读取可安全展示的登记摘要。
+    fn summary(&self, uid: &str, generation: u64) -> Option<LibrarySummary>;
+    /// 在权限锁内取得固定目标的业务实例，不能跟随桌面选择。
+    /// read_only 为真时不得激活写服务或执行初始化维护，失败不得降级到写服务。
+    fn resolve(
+        &self,
+        uid: &str,
+        generation: u64,
+        read_only: bool,
+    ) -> Option<Arc<dyn ServerBackend>>;
+    /// 宿主级能力，各库仍须单独核验。
+    fn supports_library_refresh(&self) -> bool {
+        true
     }
 }

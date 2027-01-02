@@ -224,3 +224,96 @@ pub fn move_to(tx: &Transaction<'_>, id: i64, target: u32, now: i64) -> Result<(
     )?;
     Ok(())
 }
+
+// 删除标签的判断不能走 decode，它会滤掉已删除、已失效的编号。
+// 同时核对原始快照的键；即使没有生效的筛选，tagNames 也会触发合集 UPDATE。
+pub(super) fn require_unused_tag(conn: &Connection, tag: TagId) -> Result<(), DbError> {
+    if !tag_references(conn, tag)?.is_empty() {
+        return Err(DbError::Conflict("智能合集的筛选或历史快照仍引用这个标签"));
+    }
+    Ok(())
+}
+
+pub(super) fn tag_references(conn: &Connection, tag: TagId) -> Result<Vec<String>, DbError> {
+    use std::collections::BTreeSet;
+    const UNKNOWN: DbError = DbError::Conflict("无法核实智能合集的筛选或标签快照，请先检查合集");
+    let mut names = Vec::new();
+    let mut stmt =
+        conn.prepare_cached("SELECT query,name FROM smart_collections ORDER BY position,id")?;
+    let mut rows = stmt.query([])?;
+    'collections: while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        let query: Value = serde_json::from_str(&raw).map_err(|_| UNKNOWN)?;
+        let fields = query.as_object().ok_or(UNKNOWN)?;
+        if conn
+            .prepare_cached("SELECT 1 FROM json_tree(?) GROUP BY parent,key HAVING count(*)>1")?
+            .exists([&raw])?
+            || query["version"] != 2
+            || !fields.iter().all(|(key, val)| match key.as_str() {
+                "version" | "ratingMin" | "ratingMax" | "includeTags" | "excludeTags"
+                | "tagNames" | "deletedTags" => true,
+                "rootId" | "seriesId" => val.is_null() || val.is_i64(),
+                "text" => val.is_null() || val.is_string(),
+                "unrated" | "expandAliases" | "descending" => val.is_boolean(),
+                "randomSeed" => val.is_null() || val.is_u64(),
+                "status" => matches!(val.as_str(), Some("all" | "ok" | "missing")),
+                "sort" => matches!(
+                    val.as_str(),
+                    Some("added" | "title" | "rating" | "last_read" | "page_count" | "random")
+                ),
+                "formats" => val.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|item| matches!(item.as_str(), Some("folder" | "zip" | "cbz")))
+                }),
+                _ => false,
+            })
+        {
+            return Err(UNKNOWN);
+        }
+        validate_ratings(&query).map_err(|_| UNKNOWN)?;
+        let mut refs = BTreeSet::new();
+        for key in TAG_FIELDS {
+            if let Some(ids) = fields.get(key) {
+                for value in ids.as_array().ok_or(UNKNOWN)? {
+                    let id = value.as_i64().filter(|n| *n > 0).ok_or(UNKNOWN)?;
+                    if id == tag.0 {
+                        names.push(row.get(1)?);
+                        continue 'collections;
+                    }
+                    refs.insert(id);
+                }
+            }
+        }
+        for key in ["tagNames", "deletedTags"] {
+            if let Some(snapshot) = fields.get(key) {
+                for (label, value) in snapshot.as_object().ok_or(UNKNOWN)? {
+                    let id = label.parse::<i64>().map_err(|_| UNKNOWN)?;
+                    if id == tag.0 {
+                        names.push(row.get(1)?);
+                        continue 'collections;
+                    }
+                    if id.to_string() != *label
+                        || !refs.contains(&id)
+                        || (key == "tagNames" && !value.is_string())
+                        || (key == "deletedTags" && value != 1)
+                    {
+                        return Err(UNKNOWN);
+                    }
+                }
+            }
+        }
+        for id in refs {
+            let key = id.to_string();
+            if !query["tagNames"][&key].is_string()
+                || (query["deletedTags"][&key] != 1
+                    && !conn
+                        .prepare_cached("SELECT 1 FROM tags WHERE id=?")?
+                        .exists([id])?)
+            {
+                return Err(UNKNOWN);
+            }
+        }
+    }
+    Ok(names)
+}

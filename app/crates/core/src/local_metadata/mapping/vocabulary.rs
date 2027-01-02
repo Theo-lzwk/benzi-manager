@@ -118,6 +118,7 @@ fn load_history(c: &Connection, entries: &mut BTreeMap<Key, Entry>) -> Result<()
       FROM local_evidence e JOIN local_batches b ON b.id=e.batch
       LEFT JOIN editions d ON d.id=e.edition LEFT JOIN roots r ON r.id=d.root_id
       WHERE b.uid=(SELECT uid FROM local_options WHERE singleton=1) AND e.active=1
+        AND NOT EXISTS(SELECT 1 FROM local_history h WHERE h.batch=e.batch)
       ORDER BY e.batch,e.work,e.edition,e.ns,e.norm")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -149,16 +150,30 @@ fn load_history(c: &Connection, entries: &mut BTreeMap<Key, Entry>) -> Result<()
 // 每次检查或执行只读一次历史。只索引可验证的既有身份；使用时再核对证据和关系。
 // 同一原词可有多条历史，不能按出现顺序或频率猜测目标。
 #[derive(Default)]
-pub(crate) struct HistoryIndex(BTreeMap<Key, BTreeMap<TagId, Vec<History>>>);
+pub(crate) struct HistoryIndex {
+    entries: BTreeMap<Key, BTreeMap<TagId, Vec<History>>>,
+    reading: Option<BTreeSet<Key>>,
+}
+
+#[path = "reading_history.rs"]
+mod reading_history;
 
 impl HistoryIndex {
+    pub(crate) fn scoped(&self) -> bool {
+        self.reading.is_some()
+    }
+
     pub(crate) fn load(c: &Connection) -> Result<Self, DbError> {
         let mut entries = BTreeMap::new();
         load_history(c, &mut entries)?;
+        let mut stmt = c.prepare_cached("SELECT id, namespace, name FROM tags")?;
+        let rows = stmt.query([])?;
+        Self::build(entries, rows)
+    }
+
+    fn build(entries: BTreeMap<Key, Entry>, mut rows: rusqlite::Rows<'_>) -> Result<Self, DbError> {
         let mut index = Self::default();
         let mut tags = BTreeMap::<Key, Vec<TagId>>::new();
-        let mut stmt = c.prepare_cached("SELECT id, namespace, name FROM tags")?;
-        let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             tags.entry(label(row.get(1)?, &row.get::<_, String>(2)?))
                 .or_default()
@@ -173,7 +188,7 @@ impl HistoryIndex {
                 if let Some(ids) = tags.get(&(h.ns.clone(), h.norm.clone())) {
                     for &id in ids {
                         index
-                            .0
+                            .entries
                             .entry(k.clone())
                             .or_default()
                             .entry(id)
@@ -187,7 +202,14 @@ impl HistoryIndex {
     }
 
     pub(crate) fn targets(&self, c: &Connection, k: &Key) -> Result<Vec<TagId>, DbError> {
-        let Some(candidates) = self.0.get(k) else {
+        if let Some(terms) = &self.reading {
+            return if terms.contains(k) {
+                reading_history::lookup(c, k)
+            } else {
+                Ok(vec![])
+            };
+        }
+        let Some(candidates) = self.entries.get(k) else {
             return Ok(Vec::new());
         };
         let mut ids = Vec::new();
@@ -199,6 +221,7 @@ impl HistoryIndex {
              WHERE e.batch=?1 AND e.work=?2 AND e.edition=?3 AND e.ns=?4 AND e.norm=?5
               AND e.active=1 AND e.parser=1 AND e.revision<>'' AND d.status='ok' AND d.work_id=e.work AND r.enabled=1
               AND b.state NOT IN ('undone','partial_undo') AND e.raw=?7
+              AND NOT EXISTS(SELECT 1 FROM local_history h WHERE h.batch=e.batch)
               AND NOT EXISTS(SELECT 1 FROM work_online_refs f WHERE f.work_id=e.work
                AND f.provider='eh' AND e.gallery IS NOT NULL AND f.external_id<>CAST(e.gallery AS TEXT))
               AND (EXISTS(SELECT 1 FROM work_tags WHERE work_id=e.work AND tag_id=t.id)
@@ -246,15 +269,56 @@ fn catalog(
     dict: &Dictionary,
     search: bool,
 ) -> Result<Vocabulary, DbError> {
+    catalog_with(c, uid, dict, search, None)
+}
+
+impl Vocabulary {
+    // 删除不能套用 search_names 的可靠性和可检索性过滤。屏蔽词仍可有目标，
+    // 歧义词还可能保留多个真实候选。离开当前管理列表的旧原词也要按本库规则判定。
+    pub(crate) fn references_tag(
+        c: &Connection,
+        dict: &Dictionary,
+        id: TagId,
+        extra: &BTreeSet<String>,
+    ) -> Result<bool, DbError> {
+        let uid: String =
+            c.query_row("SELECT uid FROM local_options WHERE singleton=1", [], |r| {
+                r.get(0)
+            })?;
+        let catalog = catalog_with(c, &uid, dict, false, Some(extra))?;
+        Ok(catalog.rows.iter().any(|row| {
+            row.target
+                .iter()
+                .chain(&row.candidates)
+                .any(|tag| tag.id == id)
+        }))
+    }
+}
+
+fn catalog_with(
+    c: &Connection,
+    uid: &str,
+    dict: &Dictionary,
+    search: bool,
+    extra: Option<&BTreeSet<String>>,
+) -> Result<Vocabulary, DbError> {
     checked(c, uid)?;
     let aliases = tag_aliases::Aliases::load(c)?;
     let classifier = Classifier::load(c, dict)?;
-    let entries = index(c, &classifier)?;
+    let mut entries = index(c, &classifier)?;
+    if let Some(extra) = extra {
+        for raw in extra {
+            entries.entry(key(raw)).or_insert_with(|| Entry {
+                raw: raw.clone(),
+                ..Entry::default()
+            });
+        }
+    }
     let terms = entries.values().map(|e| e.raw.clone()).collect::<Vec<_>>();
     let resolver = Resolver::load(c, &classifier, &aliases, &terms)?;
     let mut by_id = BTreeMap::new();
     let mut by_label = BTreeMap::<Key, Vec<TagId>>::new();
-    let mut stmt=c.prepare_cached(if search {
+    let mut stmt=c.prepare_cached(if search || extra.is_some() {
         "SELECT id,namespace,name,0 FROM tags ORDER BY id"
     } else {
         "SELECT id,namespace,name,(SELECT count(*) FROM work_tags WHERE tag_id=t.id) FROM tags t ORDER BY id"
@@ -418,7 +482,9 @@ pub(crate) fn search_names(
         r.get(0)
     })?;
     if !c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM local_evidence UNION ALL SELECT 1 FROM online_tags
+        "SELECT EXISTS(SELECT 1 FROM local_evidence e
+         WHERE NOT EXISTS(SELECT 1 FROM local_history h WHERE h.batch=e.batch)
+         UNION ALL SELECT 1 FROM online_tags
         UNION ALL SELECT 1 FROM settings WHERE key GLOB 'local.mapping.*')",
         [],
         |r| r.get::<_, bool>(0),
@@ -462,6 +528,14 @@ fn repairable(
     from: &Tag,
     to: &Tag,
 ) -> Result<Option<Repair>, DbError> {
+    let keys = [
+        (h.ns.clone(), h.norm.clone()),
+        label(from.namespace, &from.name),
+        label(to.namespace, &to.name),
+    ];
+    if crate::reading_tags::policy::protected(c, h.work, &keys, Some(to.id.0))? {
+        return Ok(None);
+    }
     let row = c
         .prepare_cached(
             "SELECT x.kind,x.target FROM local_changes x
@@ -471,7 +545,9 @@ fn repairable(
         ((namespace=?7 AND name_norm=?8) OR (namespace=?9 AND name_norm=?10)))
       AND ((x.kind='pending' AND EXISTS (SELECT 1 FROM tag_suggestions s WHERE s.id=x.target AND
         s.work_id=x.work AND s.state='pending' AND s.origin='local' AND s.updated_at=x.stamp))
-        OR (x.kind='auto' AND x.target NOT IN (?5,?6) AND EXISTS(SELECT 1 FROM work_tags w WHERE w.work_id=x.work AND
+        OR (x.kind='auto' AND x.target NOT IN (?5,?6)
+        AND NOT EXISTS(SELECT 1 FROM reading_choices WHERE work_id=x.work AND tag_id=x.target)
+        AND EXISTS(SELECT 1 FROM work_tags w WHERE w.work_id=x.work AND
         w.tag_id=x.target AND w.source='rule' AND w.created_at=x.stamp)))",
         )?
         .query_row(
@@ -489,10 +565,10 @@ fn repairable(
             ],
             |r| {
                 Ok(Repair {
-                    batch:h.batch,
-                    work:h.work,
-                    ns:h.ns.clone(),
-                    norm:h.norm.clone(),
+                    batch: h.batch,
+                    work: h.work,
+                    ns: h.ns.clone(),
+                    norm: h.norm.clone(),
                     kind: r.get(0)?,
                     target: r.get(1)?,
                 })
@@ -663,6 +739,7 @@ fn prepare(
         &plan,
         catalog.revision,
         tag_aliases::revision(c)?,
+        crate::reading_tags::policy::revision(c)?,
         fingerprint,
         &repairs,
         evidence,
@@ -674,6 +751,22 @@ fn prepare(
 
 // 同批同版本的规范键只能占用一次。其他原词沿用同义词证据，不将旧键遗留为独立目标。
 fn migrate_evidence(tx: &Transaction<'_>, h: &History, new: &Key) -> Result<(), DbError> {
+    // 同一事务内 rename_in 已把本次改名涉及的本作目标更新为 new。
+    // 如果另一个同名标签复用了旧键，不能把已有手改证据转给它。
+    let (old_ns, old_key) = h.stored_label();
+    if tx
+        .prepare_cached(
+            "SELECT 1 FROM local_history_targets WHERE batch=?1 AND work=?2
+         AND edition=?3 AND ns=?4 AND norm=?5 AND (target_ns<>?6 OR target_norm<>?7)",
+        )?
+        .exists(params![
+            h.batch, h.work, h.edition, old_ns, old_key, new.0, new.1
+        ])?
+    {
+        return Err(DbError::Conflict(
+            "本作原词已对应另一个手改标签，请核对后再修改",
+        ));
+    }
     if h.ns == new.0 && h.norm == new.1 {
         return Ok(());
     }
@@ -686,7 +779,6 @@ fn migrate_evidence(tx: &Transaction<'_>, h: &History, new: &Key) -> Result<(), 
             r.get(0)
         })?;
     let observed = h.observed || duplicate;
-    let (old_ns, old_key) = h.stored_label();
     let (new_ns, new_key) = if observed {
         (String::new(), serde_json::json!([h.raw, new]).to_string())
     } else {
@@ -818,4 +910,26 @@ pub fn change(
         });
     }
     db.write(move |tx| apply(tx, args, &dict))
+}
+
+impl Rule {
+    // 安全删除须逐条检查持久记录，不能使用去重、覆盖过的展示结果。
+    pub(crate) fn check_stored(storage: &str, value: &str) -> Result<Self, DbError> {
+        let rule: Rule = serde_json::from_str(value).map_err(|_| BAD)?;
+        let (source, word) = key(&rule.raw_tag);
+        if storage_key(&source, &word) != storage
+            || rule.action == Action::Clear
+            || serde_json::to_value(&rule).map_err(|_| BAD)?
+                != serde_json::from_str::<serde_json::Value>(value).map_err(|_| BAD)?
+        {
+            return Err(BAD);
+        }
+        // 屏蔽保留原先的人工对应，解除时仍然需要这个目标。
+        let mut target = rule.clone();
+        if target.action == Action::Block && target.name.is_some() {
+            target.action = Action::Map;
+        }
+        validate(target)?;
+        Ok(rule)
+    }
 }

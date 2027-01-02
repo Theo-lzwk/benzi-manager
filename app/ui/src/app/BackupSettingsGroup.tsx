@@ -5,14 +5,14 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from "../components/SettingsCards";
-import { ConfirmDialog } from "../components/Feedback";
+import { Modal } from "../components/Feedback";
+import { commands, pickFolder, toIpcError, type BackupSettings } from "../ipc";
+import { TransferPanel } from "../features/libraries/TransferPanel";
 import {
-  commands,
-  pickFolder,
-  toIpcError,
-  type BackupSettings,
-  type BackupPreview,
-} from "../ipc";
+  previewTransfer,
+  type Plan,
+} from "../features/libraries/transfer/transaction";
+import { trackWrite } from "../state/pendingWrites";
 import { pickBackup } from "../ipc/dialog";
 import { useResource } from "../state/useResource";
 import { exportPreferences } from "./backupPreferences";
@@ -20,7 +20,8 @@ import { exportPreferences } from "./backupPreferences";
 export function BackupSettingsGroup() {
   const resource = useResource(commands.backupSettings);
   const settings = resource.value;
-  const [preview, setPreview] = useState<BackupPreview>();
+  const [preview, setPreview] = useState<Plan>();
+  const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<string>();
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
@@ -34,9 +35,11 @@ export function BackupSettingsGroup() {
     } catch (e) {
       const error = toIpcError(e);
       setFailure(
-        error.code === "path_not_allowed"
+        error.code === "path_not_allowed" && !error.detail && label === ""
           ? "备份位置不能在资料库根目录内"
-          : error.detail || error.message,
+          : e instanceof Error
+            ? e.message
+            : error.detail || error.message,
       );
     } finally {
       setPending(undefined);
@@ -44,7 +47,9 @@ export function BackupSettingsGroup() {
   }
   async function save(change: Partial<BackupSettings>) {
     if (!settings) return;
-    const result = await commands.backupConfigure({ ...settings, ...change });
+    const result = await trackWrite(
+      commands.backupConfigure({ ...settings, ...change }),
+    );
     resource.update(() => result);
   }
   function update(change: Partial<BackupSettings>) {
@@ -57,6 +62,11 @@ export function BackupSettingsGroup() {
       icon="folder"
       description="备份资料库数据和界面偏好，或从备份恢复"
     >
+      {resource.error && (
+        <button type="button" onClick={resource.reload}>
+          重新读取备份设置
+        </button>
+      )}
       {settings && (
         <>
           <SettingsRow title="备份位置" description={settings.directory}>
@@ -133,14 +143,15 @@ export function BackupSettingsGroup() {
           </SettingsRow>
           <SettingsRow
             title="备份与恢复"
-            description="备份不含作品文件、在线词表、日志和缓存"
+            description="立即备份会导出本库的可迁移备份包，不含作品文件、在线词表、日志和缓存。要另存为新库，请打开资料库管理中的「拆分与恢复」。"
           >
             <button
               disabled={disabled}
               onClick={() =>
                 void run("正在备份…", async () => {
-                  const result =
-                    await commands.backupCreate(exportPreferences());
+                  const result = await trackWrite(
+                    commands.backupCreate(exportPreferences()),
+                  );
                   setMessage(
                     "备份完成 · " +
                       result.path +
@@ -157,7 +168,15 @@ export function BackupSettingsGroup() {
               onClick={() =>
                 void run("正在校验备份…", async () => {
                   const path = await pickBackup();
-                  if (path) setPreview(await commands.backupPreview({ path }));
+                  if (path)
+                    setPreview(
+                      await previewTransfer({
+                        mode: "restore",
+                        path,
+                        name: null,
+                        roots: [],
+                      }),
+                    );
                 })
               }
             >
@@ -175,23 +194,31 @@ export function BackupSettingsGroup() {
       {message && <p role="status">{message}</p>}
       {failure && <p role="alert">{failure}</p>}
       {preview && (
-        <ConfirmDialog
+        <Modal
           title="从备份恢复"
-          message={`备份时间 ${preview.createdAt} · 版本 ${preview.version} · ${preview.works} 部作品。恢复后程序会重启。恢复前会先把当前数据备份一次。`}
-          action="确认恢复"
-          onCancel={() => setPreview(undefined)}
-          onConfirm={() => {
-            setPreview(undefined);
-            void run("正在备份当前数据并准备重启…", () =>
-              commands
-                .backupRestore({
-                  token: preview.token,
-                  preferences: exportPreferences(),
-                })
-                .then(() => {}),
-            );
+          className="transfer-dialog"
+          onClose={() => {
+            if (!busy) setPreview(undefined);
           }}
-        />
+        >
+          <h2>从备份恢复</h2>
+          <TransferPanel
+            currentName={preview.source.current}
+            initialPlan={preview}
+            onBusyChange={setBusy}
+            onCancel={() => setPreview(undefined)}
+            onBackupSettings={() => setPreview(undefined)}
+          />
+          <div className="dialog-actions">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setPreview(undefined)}
+            >
+              关闭
+            </button>
+          </div>
+        </Modal>
       )}
     </SettingsGroup>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../components/Icon";
 import { RemotePanel, useRemoteStatus } from "./RemoteSettingsGroup";
@@ -12,11 +12,13 @@ export function RemoteQuickPopover({
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     window.dispatchEvent(new CustomEvent("remote-quick", { detail: true }));
     panel.current?.focus();
+    // 原生对话框位于快捷窗上方，点击、遮罩和 Esc 都交给当前对话框处理。
     function outside(e: PointerEvent) {
+      if (document.querySelector("dialog[open]")) return;
       if (
         e.target instanceof Node &&
         !panel.current?.contains(e.target) &&
@@ -25,7 +27,7 @@ export function RemoteQuickPopover({
         setOpen(false);
     }
     function escape(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
@@ -40,6 +42,19 @@ export function RemoteQuickPopover({
       document.removeEventListener("keydown", escape, true);
     };
   }, [open]);
+  const settingsLink = (
+    <button
+      type="button"
+      className="remote-link"
+      onClick={() => {
+        setOpen(false);
+        openSettings();
+      }}
+    >
+      <Icon name="settings" />
+      打开完整设置
+    </button>
+  );
   return (
     <>
       <button
@@ -73,26 +88,14 @@ export function RemoteQuickPopover({
             className="remote-quick"
             ref={panel}
           >
-            {resource.value ? (
-              <RemotePanel
-                quick
-                status={resource.value}
-                update={resource.publish}
-              />
-            ) : resource.error ? (
-              <button onClick={resource.reload}>重新读取跨端设置</button>
-            ) : (
-              <span>正在读取…</span>
-            )}
-            <button
-              className="remote-link"
-              onClick={() => {
-                setOpen(false);
-                openSettings();
-              }}
-            >
-              打开完整设置
-            </button>
+            <RemotePanel
+              quick
+              settingsLink={settingsLink}
+              status={resource.value}
+              generation={resource.generation}
+              retry={resource.error ? resource.reload : undefined}
+            />
+            {!resource.value && settingsLink}
           </div>,
           document.body,
         )}

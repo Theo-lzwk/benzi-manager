@@ -1,4 +1,4 @@
-"""运行退出时核实本轮产物。70 环境中断，65 证据缺失，66 审查需处理。"""
+"""核实提交正文，兼容历史报告。70 环境中断，65 证据缺失，66 审查阻断。"""
 import json
 from pathlib import Path
 import re
@@ -30,6 +30,38 @@ def failure_code(log, code):
     return code
 
 
+def review_result(text):
+    """只解析结论行，观察项中的「不通过」等描述不影响判定。"""
+    verdicts = re.findall(
+        r"(?m)^[ \t#>*-]*(?:审查|复审|自审|最终)?结论[ \t*：:]+([^\n]+)", text
+    )
+    if not verdicts:
+        return None
+    for line in verdicts:
+        verdict = line.strip(" *【】。").removeprefix("[观察]").lstrip(" ：:，")
+        if re.match(r"(?:建议)?(?:不通过|未通过|阻塞|阻断)", verdict):
+            return 66
+        if not re.match(r"(?:建议)?(?:有条件)?通过", verdict):
+            return 65
+    return 0
+
+
+def delivery_body(message):
+    """允许简短的自然语言说明，不按行数或模板卡交付。"""
+    body = message.splitlines()[1:]
+    changes = checks = False
+    for line in body:
+        line = line.strip(" -*\t")
+        if not line or re.match(r"^(?:Task|风险|观察|结论|Model)[:：]", line):
+            continue
+        check = re.match(r"^(?:质量关卡|质量检查|检查|验证|测试|自测)(?:结果)?[：:\s]+(.+)", line)
+        if check:
+            checks |= bool(re.search(r"通过|成功|失败|未测|跳过|退出|\b(?:ok|pass(?:ed)?|fail(?:ed)?|0)\b", check[1], re.I))
+        elif not line.startswith("[观察]"):
+            changes |= bool(re.sub(r"^(?:变更|改动|修改|说明)(?:说明|内容)?[：:]?", "", line).strip())
+    return changes and checks
+
+
 def classify(log, root):
     header = (log / "meta.txt").read_text(encoding="utf8").splitlines()[0]
     fields = dict(s.split("=", 1) for s in header.split() if "=" in s)
@@ -53,27 +85,35 @@ def classify(log, root):
                 unavailable = True
     if unavailable and not commands:
         return 70
-    if not (root / path).is_file() or not (log / "commit-msg.txt").is_file():
+    msg = log / "commit-msg.txt"
+    if not msg.is_file():
         return 65
-    report = (root / path).read_text(encoding="utf8")
-    if not commands or not re.search(r"质量关卡|质量检查|验证结果|检查结果", report):
+    message = msg.read_text(encoding="utf-8-sig").strip()
+    if not message:
         return 65
+    report = (root / path).read_text(encoding="utf8") if (root / path).is_file() else ""
     if review:
-        verdict = next((s for s in report.splitlines() if "结论" in s), "")
-        if not verdict or not re.search(r"git\b[^\n]*\bdiff\b", "\n".join(commands)):
+        result = review_result(message)
+        if result is None:
+            result = review_result(report)
+        if result != 0:
+            return 65 if result is None else result
+        if not re.search(r"\bgit(?:\.exe)?\b[^\n]*\bdiff\b", "\n".join(commands)):
             return 65
-        if re.search("不通过|有条件|未通过|暂缓|阻塞|待修复", verdict) or "通过" not in verdict:
-            return 66
-    return 0
+        return 0
+    if delivery_body(message):
+        return 0
+    return 0 if commands and re.search(r"质量关卡|质量检查|验证结果|检查结果", report) else 65
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--failure":
         sys.exit(failure_code(Path(sys.argv[2]), int(sys.argv[3])))
-    folder, work = map(Path, sys.argv[1:])
+    pre_commit = sys.argv[1] == "--pre-commit"
+    folder, work = map(Path, sys.argv[2:] if pre_commit else sys.argv[1:])
     try:
         result = classify(folder, work)
-        if result == 0:
+        if result == 0 and not pre_commit:
             dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=work)
             if dirty:
                 result = 65

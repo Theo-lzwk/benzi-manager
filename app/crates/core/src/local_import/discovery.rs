@@ -101,8 +101,9 @@ impl Selection {
         o: &Options,
         dict: &Dictionary,
         history: &local_metadata::mapping::HistoryIndex,
+        scan: bool,
     ) -> Result<Preview> {
-        let mut p = local_metadata::preview_with_history(c, input, &o.rules, dict, history)?;
+        let mut p = local_metadata::preview_with_history(c, input, &o.rules, dict, history, scan)?;
         // 在去重、别名和上限判定后变更动作，避免排除后其他同义词补位。
         for d in &mut p.tags {
             if self.excluded_raw_tags.contains(&d.raw_tag) {
@@ -281,7 +282,7 @@ impl Snapshot {
         let history = local_metadata::mapping::HistoryIndex::load(c)?;
         let render = |input: &Inspection| {
             checkpoint(cancelled)?;
-            self.selection.diff(c, input, o, dict, &history)
+            self.selection.diff(c, input, o, dict, &history, false)
         };
         let works = self.sample.iter().map(render).collect::<Result<Vec<_>>>()?;
         let issues = self.issues.iter().map(render).collect::<Result<Vec<_>>>()?;

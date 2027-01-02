@@ -12,7 +12,12 @@ import { afterEach, expect, test, vi } from "vitest";
 import { writeUiPref } from "../../state/uiPrefs";
 import { App } from "../../App";
 import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
-import { commands, type HistoryPage, type WorkDetail } from "../../ipc";
+import {
+  commands,
+  type HistoryPage,
+  type WorkDetail,
+  type DesktopLibraries,
+} from "../../ipc";
 
 afterEach(() => {
   cleanup();
@@ -70,6 +75,47 @@ function mount(
   render(<App preview={previewCover} />);
   return invoke;
 }
+test.each(["manga", "ebook"] as const)(
+  "主页按库类型显示快捷入口与推荐占位（%s）",
+  async (preset) => {
+    const mock = createLibraryMock(8);
+    const invoke = vi.fn(
+      (name: string, payload?: Parameters<typeof mock>[1]) => {
+        const result = mock(name, payload);
+        if (name === "libraries_list") {
+          const list = result as DesktopLibraries;
+          list.libraries[0].appearance.preset = preset;
+          return list;
+        }
+        return result;
+      },
+    );
+    mockIPC(invoke, { shouldMockEvents: true });
+    render(<App preview={previewCover} />);
+    const home = within(screen.getByRole("region", { name: "主页" }));
+    await home.findByRole("button", { name: title });
+    if (preset === "manga") {
+      await home.findByRole("heading", { name: "推荐队列" });
+      expect(
+        home.queryByRole("navigation", { name: "本库快捷入口" }),
+      ).toBeNull();
+      for (const name of ["继续阅读", "系列", "最近添加"])
+        expect(home.queryByRole("button", { name })).toBeNull();
+      expect(
+        invoke.mock.calls.some(([name]) => name.includes("recommend")),
+      ).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "系列" }));
+      await screen.findByRole("heading", { name: "系列" });
+    } else {
+      for (const name of ["继续阅读", "作者", "分类", "最近添加"])
+        expect(home.getByRole("button", { name })).toHaveProperty(
+          "disabled",
+          false,
+        );
+      expect(home.queryByRole("heading", { name: "推荐队列" })).toBeNull();
+    }
+  },
+);
 test("启动在主页，最近看过去重后倒序且限两行，查看全部后侧键返回", async () => {
   mount();
   expect(

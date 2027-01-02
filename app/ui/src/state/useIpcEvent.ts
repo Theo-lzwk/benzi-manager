@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent } from "react";
-import { onEvent, type EventPayloads } from "../ipc";
+import { EVENT_SCOPES, onEvent, type EventPayloads } from "../ipc";
+import { whenActive } from "../ipc/desktop";
 import { useFeedback } from "./feedback";
 
 export function useIpcEvent<K extends keyof EventPayloads>(
@@ -30,7 +31,11 @@ export function useIpcEvent<K extends keyof EventPayloads>(
         };
         if (active) {
           unsubscribe = release;
-          subscribed(() => active);
+          if (EVENT_SCOPES[name] === "library")
+            whenActive(() => {
+              if (active) subscribed(() => active);
+            });
+          else subscribed(() => active);
         } else void release();
       },
       (error: unknown) => {

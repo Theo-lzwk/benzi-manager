@@ -25,6 +25,10 @@
   font-weight: 700;
 }
 
+.online-row button[aria-pressed="true"]:has([data-icon="star"]) {
+  color: var(--accent-icon);
+  background: var(--selected-bg);
+}
 .mapping-search {
   gap: 8px 12px;
 }

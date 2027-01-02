@@ -5,8 +5,13 @@ use super::{
     tag_aliases::{self, Aliases},
     text_enum, SeriesId, TagId, WorkId,
 };
+use crate::reading_tags::policy;
 use crate::{error::DbError, jobs::now_ms, query::search_fold};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+pub mod deletion;
+pub mod selection;
+pub(in crate::db) mod targets;
 
 text_enum! {
     /// S002 定义的标签命名空间。
@@ -134,15 +139,21 @@ pub struct WorkTag {
 /// 在写事务中添加标签关联。自动来源遵守否决且不会覆盖更高优先级来源。
 /// 手动添加解除否决。若实际写入关联则返回 true。
 pub fn add(tx: &Transaction<'_>, tag: WorkTag) -> Result<bool, DbError> {
+    add_in(tx, tag, false)
+}
+
+// 阅读面板在动作事务里逐个核对并消费原建议编号，旧手动入口则按目标清理。
+fn add_in(tx: &Transaction<'_>, tag: WorkTag, clear_pending: bool) -> Result<bool, DbError> {
     if !(0.0..=1.0).contains(&tag.confidence) {
         return Err(DbError::InvalidArgument("标签置信度须为 0 至 1"));
     }
     if tag.source == TagSource::Manual {
-        tx.prepare_cached("DELETE FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2")?
-            .execute(params![tag.work_id, tag.tag_id])?;
+        policy::restore(tx, tag.work_id.0, tag.tag_id.0, clear_pending)?;
+    } else if policy::protect_target(tx, tag.work_id.0, tag.tag_id.0)? {
+        return Ok(false);
     }
-    Ok(tx
-        .prepare_cached(concat!(
+    let changed =
+        tx.prepare_cached(concat!(
             "INSERT INTO work_tags(work_id,tag_id,source,confidence,confirmed,created_at)
          SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS
             (SELECT 1 FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2)
@@ -159,8 +170,19 @@ pub fn add(tx: &Transaction<'_>, tag: WorkTag) -> Result<bool, DbError> {
             tag.confirmed,
             tag.created_at,
             tag.source.priority()
-        ])?
-        != 0)
+        ])? != 0;
+    if changed && tag.source == TagSource::Manual {
+        policy::choose(
+            tx,
+            tag.work_id.0,
+            tag.tag_id.0,
+            &[],
+            false,
+            true,
+            tag.created_at,
+        )?;
+    }
+    Ok(changed)
 }
 
 /// 添加一条已确认的手动标签关联并解除否决。
@@ -170,7 +192,7 @@ pub fn add_manual(
     tag_id: TagId,
     now: i64,
 ) -> Result<(), DbError> {
-    add(
+    add_in(
         tx,
         WorkTag {
             work_id,
@@ -180,18 +202,20 @@ pub fn add_manual(
             confirmed: true,
             created_at: now,
         },
+        true,
     )?;
     Ok(())
 }
 
-/// 在写事务中手动删除标签关联，对被移除的自动来源记录否决。
+/// 在写事务中手动删除标签关联，对实际移除的关联记录否决，包括仅手动来源。
 pub fn remove(tx: &Transaction<'_>, work: WorkId, tag: TagId, now: i64) -> Result<bool, DbError> {
-    tx.prepare_cached(
-        "INSERT INTO tag_vetoes(work_id,tag_id,created_at)
-         SELECT work_id,tag_id,?3 FROM work_tags WHERE work_id=?1 AND tag_id=?2 AND source<>'manual'
-         ON CONFLICT(work_id,tag_id) DO NOTHING",
-    )?
-    .execute(params![work, tag, now])?;
+    if !tx
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM work_tags WHERE work_id=?1 AND tag_id=?2)")?
+        .query_row(params![work, tag], |r| r.get::<_, bool>(0))?
+    {
+        return Ok(false);
+    }
+    policy::remove(tx, work.0, tag.0, now)?;
     Ok(tx
         .prepare_cached("DELETE FROM work_tags WHERE work_id=?1 AND tag_id=?2")?
         .execute(params![work, tag])?
@@ -205,7 +229,7 @@ pub fn delete_source(
     source: TagSource,
 ) -> Result<usize, DbError> {
     Ok(tx.execute(
-        "DELETE FROM work_tags WHERE work_id=?1 AND source=?2",
+        "DELETE FROM work_tags WHERE work_id=?1 AND source=?2 AND NOT EXISTS(SELECT 1 FROM reading_choices r WHERE r.work_id=work_tags.work_id AND r.tag_id=work_tags.tag_id)",
         params![work, source],
     )?)
 }
@@ -266,29 +290,61 @@ pub fn usage(
     cursor: Option<i64>,
     limit: u32,
 ) -> Result<UsagePage, DbError> {
+    let view = conn.unchecked_transaction()?;
+    usage_in(
+        &view,
+        namespace,
+        query,
+        cursor,
+        limit,
+        std::iter::empty(),
+        None,
+    )
+}
+
+fn usage_in(
+    view: &Connection,
+    namespace: Option<TagNamespace>,
+    query: Option<&str>,
+    cursor: Option<i64>,
+    limit: u32,
+    extra: impl Iterator<Item = i64>,
+    exact_name: Option<&str>,
+) -> Result<UsagePage, DbError> {
     let offset = cursor.unwrap_or(0);
     if limit == 0 || offset < 0 {
         return Err(DbError::InvalidArgument("标签分页参数无效"));
     }
     let limit = limit.min(200) as usize;
     let query = query.map(search_fold);
-    let view = conn.unchecked_transaction()?;
-    let entries = tag_aliases::list(&view)?;
+    let entries = tag_aliases::list(view)?;
     let aliases = Aliases::from_list(&entries);
-    let groups = crate::naming::groups::Groups::with_aliases(&view, &entries)?;
+    let groups = crate::naming::groups::Groups::with_aliases(view, &entries)?;
+    // 同一页只规范化每个别名目标一次，保留原列表顺序和同名不同分类。
+    let mut by_target = std::collections::HashMap::new();
+    for entry in entries {
+        if let Some((ns, name)) = &entry.target {
+            by_target
+                .entry((*ns, normalize(name).trim().to_owned()))
+                .or_insert_with(Vec::new)
+                .push(entry);
+        }
+    }
     let hits: Vec<_> = groups
         .groups
         .iter()
         .filter(|g| query.as_ref().is_some_and(|q| g.matches(q, true)))
         .flat_map(|g| g.tags.iter().map(|(id, _)| id.0))
+        .chain(extra)
         .collect();
     let mut stmt = view.prepare_cached(
         "SELECT t.id,t.namespace,t.name,
                  (SELECT count(*) FROM work_tags WHERE tag_id=t.id) AS works
          FROM tags t
          WHERE (?1 IS NULL OR t.namespace=?1)
-           AND (?2 IS NULL OR instr(coalesce(t.search_key,t.name_norm),?2)>0 OR t.id IN (SELECT value FROM json_each(?5)))
-         ORDER BY CASE WHEN ?2 IS NULL OR instr(coalesce(t.search_key,t.name_norm),?2)>0 THEN 0 ELSE 1 END,
+           AND (?2 IS NULL OR t.name_norm=?6 OR instr(coalesce(t.search_key,t.name_norm),?2)>0 OR t.id IN (SELECT value FROM json_each(?5)))
+         ORDER BY CASE WHEN t.name_norm=?6 THEN -1
+                   WHEN ?2 IS NULL OR instr(coalesce(t.search_key,t.name_norm),?2)>0 THEN 0 ELSE 1 END,
                   works DESC,t.id LIMIT ?3 OFFSET ?4",
     )?;
     let rows = stmt.query_map(
@@ -297,10 +353,14 @@ pub fn usage(
             query,
             limit + 1,
             offset,
-            serde_json::json!(hits).to_string()
+            serde_json::json!(hits).to_string(),
+            exact_name
         ],
         tag_from_row,
     )?;
+    // 词表和模糊关键词也会指向尚未建档的名字。只推荐本库中另一个正式标签。
+    let mut target = view
+        .prepare_cached("SELECT name FROM tags WHERE namespace=?1 AND name_norm=?2 AND id<>?3")?;
     let mut items = Vec::new();
     let mut next = None;
     for tag in rows {
@@ -309,10 +369,12 @@ pub fn usage(
             next = offset.checked_add(limit as i64);
             break;
         }
-        let alias_of = aliases
-            .resolve_tag(tag.namespace, &tag.name)
-            .filter(|(ns, name)| *ns != tag.namespace || *name != tag.name)
-            .map(|(_, name)| name.to_owned());
+        let alias_of = match aliases.resolve_tag(tag.namespace, &tag.name) {
+            Some((ns, name)) => target
+                .query_row(params![ns, normalize(name).trim(), tag.id], |r| r.get(0))
+                .optional()?,
+            None => None,
+        };
         let group = groups.get(tag.namespace, &tag.name);
         let ip_names = group.and_then(|g| g.official.clone());
         let other_names = group
@@ -321,15 +383,10 @@ pub fn usage(
             .filter(|(name, _)| *name != tag.name)
             .map(|(name, _)| name.clone())
             .collect();
-        let aliases = entries
-            .iter()
-            .filter(|a| {
-                a.target.as_ref().is_some_and(|(ns, name)| {
-                    *ns == tag.namespace && normalize(name).trim() == normalize(&tag.name).trim()
-                })
-            })
+        let aliases = by_target
+            .get(&(tag.namespace, normalize(&tag.name).trim().to_owned()))
             .cloned()
-            .collect();
+            .unwrap_or_default();
         items.push(TagUsage {
             tag,
             alias_of,
@@ -341,8 +398,34 @@ pub fn usage(
     Ok(UsagePage { items, next })
 }
 
+// 做决定时可能还没有此标签。改名或合并前绑定旧规范名，别名随后被撤销也保持有效。
+fn bind_decisions(c: &Connection, tag: &Tag) -> Result<(), DbError> {
+    if c.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? < 24 {
+        return Ok(());
+    }
+    let key = super::suggestions::comparison_key(tag.namespace, &tag.name);
+    c.execute(
+        "UPDATE reading_blocks SET tag_id=?1 WHERE tag_id IS NULL AND id IN
+        (SELECT block_id FROM reading_block_keys WHERE namespace=?2 AND key=?3)",
+        params![tag.id, tag.namespace, key],
+    )?;
+    c.execute(
+        "UPDATE reading_denials SET tag_id=?1
+        WHERE tag_id IS NULL AND namespace=?2 AND key=?3",
+        params![tag.id, tag.namespace, key],
+    )?;
+    Ok(())
+}
+
 // 双方任一作品已有相反的人工决定时，拒绝整笔合并，避免删除旧关联或复活否决。
 pub(crate) fn check_destination(c: &Connection, from: &Tag, to: &Tag) -> Result<(), DbError> {
+    // 仅合并会删除来源 ID。预检和最终写事务共用此检查，防止确认期间新增引用。
+    if from.id != to.id {
+        let names = super::collections::tag_references(c, from.id)?;
+        if !names.is_empty() {
+            return Err(DbError::TagCollections(names));
+        }
+    }
     let blocked: bool = c.query_row(
         "SELECT EXISTS(
            SELECT 1 FROM work_tags w JOIN tag_vetoes v ON v.work_id=w.work_id
@@ -364,7 +447,23 @@ pub(crate) fn check_destination(c: &Connection, from: &Tag, to: &Tag) -> Result<
         ],
         |r| r.get(0),
     )?;
-    if blocked {
+    // 旧库迁移验证也复用本函数，24 之前尚无原词否决。
+    let denied = c.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? >= 24
+        && c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_tags w JOIN reading_denials d ON d.work_id=w.work_id
+             WHERE (w.tag_id=?1 AND d.namespace=?3 AND d.key=?4)
+                OR (?1<>?2 AND w.tag_id=?2 AND d.namespace=?5 AND d.key=?6))",
+            params![
+                from.id,
+                to.id,
+                to.namespace,
+                super::suggestions::comparison_key(to.namespace, &to.name),
+                from.namespace,
+                super::suggestions::comparison_key(from.namespace, &from.name)
+            ],
+            |r| r.get::<_, bool>(0),
+        )?;
+    if blocked || denied {
         return Err(DbError::Conflict(
             "部分关联作品曾拒绝或移除这个标签。已保留原标签，请换一个名称或先核对这些作品。",
         ));
@@ -381,6 +480,8 @@ pub fn merge(tx: &Transaction<'_>, from: TagId, to: TagId) -> Result<Vec<WorkId>
     let to_tag = get(tx, to)?;
     check_destination(tx, &from_tag, &to_tag)?;
     let works = affected_works(tx, &from_tag)?;
+    targets::bind(tx, &from_tag, &to_tag, &works)?;
+    bind_decisions(tx, &from_tag)?;
     tx.execute(
         concat!(
             "INSERT INTO work_tags(work_id,tag_id,source,confidence,confirmed,created_at)
@@ -404,6 +505,9 @@ pub fn merge(tx: &Transaction<'_>, from: TagId, to: TagId) -> Result<Vec<WorkId>
     move_suggestions(tx, &from_tag, to_tag.namespace, &to_tag.name)?;
     tag_aliases::remember_old_name(tx, &from_tag, to_tag.namespace, &to_tag.name, now_ms())?;
     local_name(tx, &from_tag, &to_tag)?;
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? >= 24 {
+        policy::merge(tx, from.0, to.0)?;
+    }
     tx.execute("DELETE FROM tags WHERE id=?1", [from])?;
     Ok(works)
 }
@@ -521,17 +625,16 @@ pub(crate) fn rename_in(
         let works = merge(tx, id, target)?;
         return Ok((get(tx, target)?, works));
     }
-    check_destination(
-        tx,
-        &from,
-        &Tag {
-            id,
-            namespace,
-            name: name.into(),
-            work_count: 0,
-        },
-    )?;
+    let to = Tag {
+        id,
+        namespace,
+        name: name.into(),
+        work_count: 0,
+    };
+    check_destination(tx, &from, &to)?;
     let works = affected_works(tx, &from)?;
+    targets::bind(tx, &from, &to, &works)?;
+    bind_decisions(tx, &from)?;
     move_suggestions(tx, &from, namespace, name)?;
     tx.execute(
         "UPDATE tags SET name=?2,name_norm=?3,search_key=?4,namespace=?5 WHERE id=?1",

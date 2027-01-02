@@ -126,6 +126,7 @@ pub(crate) struct Cache {
     dictionary: Arc<Dictionary>,
     version: i64,
     names: Arc<Vec<Name>>,
+    desktop_epoch: Option<(i64, Arc<()>)>,
 }
 
 thread_local! {
@@ -145,6 +146,7 @@ pub(crate) fn with_cache<R>(
             dictionary,
             version: -1,
             names: Arc::default(),
+            desktop_epoch: None,
         });
     let previous = ACTIVE.replace(Some((std::ptr::from_ref(c) as usize, cache_entry)));
     struct Restore<'a>(&'a mut Option<Cache>, Option<(usize, Cache)>);
@@ -155,6 +157,28 @@ pub(crate) fn with_cache<R>(
     }
     let _guard = Restore(cache, previous);
     f(c)
+}
+
+// data_version 不是跨连接的修订号。按本次读事务所在连接签发短期标记，
+// 写入或词典切换后旧标记不再可用。连接池不持有桌面索引和任何作品笔记。
+pub(super) fn desktop_epoch(c: &Connection) -> Result<(Arc<()>, Arc<Dictionary>), DbError> {
+    ACTIVE.with_borrow_mut(|current| {
+        let Some((_, cache)) = current
+            .as_mut()
+            .filter(|(id, _)| *id == std::ptr::from_ref(c) as usize)
+        else {
+            return Err(DbError::Closed);
+        };
+        let version = c.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))?;
+        let (last, epoch) = cache
+            .desktop_epoch
+            .get_or_insert_with(|| (version, Arc::new(())));
+        if *last != version {
+            *last = version;
+            *epoch = Arc::new(());
+        }
+        Ok((epoch.clone(), cache.dictionary.clone()))
+    })
 }
 
 pub(super) fn load(c: &Connection, groups: &Groups) -> Result<Arc<Vec<Name>>, DbError> {

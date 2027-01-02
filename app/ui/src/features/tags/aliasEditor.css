@@ -1,0 +1,86 @@
+dialog.alias-editor {
+  width: min(520px, 94vw);
+}
+.alias-editor .alias-choice {
+  gap: 8px 18px;
+}
+.alias-editor .alias-choice input {
+  accent-color: var(--accent);
+}
+.alias-editor .text-danger {
+  color: color-mix(in srgb, var(--warn) 75%, var(--text));
+}
+.alias-editor .dialog-actions {
+  margin-top: 0;
+}
+.alias-editor .tag-settings-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.alias-editor .alias-manual {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.alias-editor .alias-pattern {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 8px;
+}
+.alias-pattern label {
+  grid-column: 1 / -1;
+}
+.alias-target,
+.alias-hint {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.alias-target {
+  padding: 8px 12px;
+  background: var(--surface);
+  border-radius: var(--radius);
+}
+.alias-target svg {
+  color: var(--accent-icon);
+  flex-shrink: 0;
+}
+.alias-target strong,
+.alias-hint p {
+  flex: 1;
+  min-width: 0;
+}
+.alias-hint {
+  flex-wrap: wrap;
+}
+.alias-target span {
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.alias-target strong {
+  max-height: 8em;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.alias-hint p + p {
+  flex: 1 0 100%;
+}
+.alias-target button,
+.alias-pattern button,
+.alias-hint button {
+  font-size: max(14px, 0.94em);
+  padding-inline: 10px;
+}
+.alias-hint button {
+  min-height: 28px;
+}
+.tag-settings-page .existing-tags th:last-child {
+  width: 354px;
+}
+@container (max-width: 640px) {
+  .tag-settings-page .existing-tags th:last-child {
+    width: 197px;
+  }
+}
+@container (max-width: 530px) {
+  .tag-settings-page .existing-tags th:last-child {
+    width: 116px;
+  }
+}

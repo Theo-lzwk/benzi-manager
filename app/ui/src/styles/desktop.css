@@ -7,6 +7,21 @@
   height: auto;
   overflow: visible;
 }
+.home-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 12px;
+}
+.home-shortcuts button {
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface);
+  border-radius: var(--radius-lg);
+  padding: 6px 14px;
+}
+.home-shortcuts button:hover:enabled {
+  background: color-mix(in srgb, var(--accent) 15%, var(--glass-surface));
+}
 .home-page .recent-grid > div {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
@@ -372,6 +387,20 @@ dialog.devices-dialog {
   border-radius: var(--radius);
   background: var(--surface);
 }
+.device-actions {
+  display: grid;
+  flex-shrink: 0;
+  gap: 6px;
+}
+.device-card .close-remember {
+  margin: 0;
+  min-width: 0;
+}
+.device-card .close-remember input,
+.device-card > select,
+.device-card > .muted {
+  flex-shrink: 0;
+}
 .device-card-main {
   min-width: 0;
   display: grid;
@@ -663,14 +692,14 @@ dialog.devices-dialog {
 .library-page .empty-state .primary {
   --glyph: var(--glyph-library);
 }
-.library-page .collection-actions button {
+.library-page .collection-actions .save-collection {
   --glyph: var(--glyph-save);
 }
-.library-page .collection-actions button[title] {
-  --glyph: var(--glyph-refresh);
+.library-page .collection-actions .update-collection {
+  --glyph: var(--glyph-edit);
 }
-.library-page .filter-chips > button {
-  --glyph: var(--glyph-reset);
+.library-page .active-filters > .clear-conditions {
+  --glyph: var(--glyph-eraser);
 }
 .library-page .filter-tags > button,
 .library-page .popular-tags > button {
@@ -687,7 +716,7 @@ dialog.devices-dialog {
   .home-page .primary,
   .library-page .empty-state .primary,
   .library-page .collection-actions button,
-  .library-page .filter-chips > button,
+  .library-page .active-filters > .clear-conditions,
   .library-page .filter-tags > button,
   .library-page .popular-tags > button,
   .library-page .filter-groups fieldset:first-child > button,
@@ -703,4 +732,20 @@ dialog.devices-dialog {
   background: currentColor;
   transform: scale(0.72);
   margin-inline: -3px 1px;
+}
+.library-page .filter-chips.active-filters > button.clear-conditions::before,
+.library-page .filter-chips.active-filters .collection-actions button::before {
+  margin: 0;
+}
+
+@media (forced-colors: active) {
+  /* 仅让图标的 currentColor 使用系统前景，避免剪裁图形被重绘成画布色。 */
+  .library-page .active-filters > .clear-conditions::before,
+  .library-page .active-filters .collection-actions button::before {
+    forced-color-adjust: none;
+    color: ButtonText;
+  }
+  .library-page .active-filters .collection-actions button:disabled::before {
+    color: GrayText;
+  }
 }

@@ -13,9 +13,9 @@ import {
 import {
   type Detail,
   type Card,
-  type Identity,
+  type Session,
+  type LibraryOption,
   ApiError,
-  createApi,
 } from "./api";
 import {
   scanQr,
@@ -47,8 +47,8 @@ import { usePosture } from "./posture";
 import {
   isShelf,
   Navigation,
+  readingStart,
   Route,
-  scope,
   type Page,
   type SegmentIndex,
   type SegmentState,
@@ -61,9 +61,25 @@ import {
   syncScrolledAttr,
   useScrollAnchor,
 } from "./scrollAnchor";
+import { ReadingTagsServer } from "./readingTags";
 import { WorkDetailView } from "./WorkDetailView";
 
 import { Glyph, IconButton } from "./Icon";
+import {
+  LibraryMenu,
+  LibraryRecovery,
+  MobileLibraries,
+} from "./MobileLibraries";
+import {
+  MobileLibrarySession,
+  type BoundLibrary,
+} from "./MobileLibrarySession";
+import {
+  guardLeave,
+  cancelLeave,
+  clearDraft,
+  LeaveDialog,
+} from "./media/leave";
 const tabs = ["书架", "收藏", "历史", "我的"] as const;
 const pageTitles = ["书架", "收藏", "阅读历史", "我的"] as const;
 const BAR_HIDE_MAX = 48;
@@ -525,17 +541,21 @@ function useTheme(theme: Settings["theme"], surface: Settings["surface"]) {
   return dark ? "dark" : "light";
 }
 function MobileRoute({
+  serverId,
   nav,
   page,
   children,
 }: {
+  serverId: string;
   nav: Navigation;
   page: Page;
   children: ReactNode;
 }) {
   return (
     <Route.Provider value={{ nav, page }}>
-      <MediaPlayerProvider>{children}</MediaPlayerProvider>
+      <ReadingTagsServer.Provider value={serverId}>
+        <MediaPlayerProvider>{children}</MediaPlayerProvider>
+      </ReadingTagsServer.Provider>
     </Route.Provider>
   );
 }
@@ -560,7 +580,9 @@ export default function App() {
       keyboard();
     };
   }, []);
-  const [nav] = useState(() => new Navigation());
+  const [empty] = useState(() => new Navigation());
+  const [bound, setBound] = useState<BoundLibrary>();
+  const nav = bound?.nav ?? empty;
   const pages = useSyncExternalStore(nav.subscribe, nav.stack);
   const page = pages.at(-1)!;
   const {
@@ -573,7 +595,7 @@ export default function App() {
     segment = 0,
   } = page;
   const previous = pages.at(-2);
-  const [generation, renew] = useState(0);
+
   useScrollAnchor(nav, page);
   function setPanel(panel: boolean) {
     nav.update(
@@ -583,15 +605,39 @@ export default function App() {
     );
   }
   function open({ workId, editionId, page }: Target) {
-    nav.update({ reader: { workId, editionId, page } });
+    guardLeave(api, () =>
+      nav.update({
+        reader: {
+          workId,
+          editionId,
+          page,
+          takeStart: readingStart(Date.now()),
+        },
+      }),
+    );
   }
+  // 仅主动打开的导航项可发起首次自动采纳。重挂、恢复和阅读返回共用原页。
+  const [detailEntries] = useState(() => new WeakSet<Page>());
   function setDetail(id: number) {
-    nav.push({ tab, detail: id });
+    const entry = { tab, detail: id };
+    detailEntries.add(entry);
+    nav.push(entry);
   }
   const [backLayers] = useState(() => new Map<BackLayer, Set<() => void>>());
   const [serverVersion, setVersion] = useState("");
   const [name, setName] = useState("本子管理器");
-  const [identity, remember] = useState<Identity>({});
+  const { selection, current } = bound ?? {};
+  const identity = bound
+    ? {
+        role: current?.role ?? bound.server.role ?? "admin",
+        userId: bound.server.userId ?? 1,
+      }
+    : {};
+  const [menu, setMenu] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [libraryError, setLibraryError] = useState("");
+  const [generation, renew] = useState(0);
   const [online, network] = useState(navigator.onLine);
   useEffect(() => {
     function sync() {
@@ -605,7 +651,6 @@ export default function App() {
     };
   }, []);
   const [logged, setLogged] = useState<boolean>();
-  const authRevision = useRef(0);
   const pairing = useRef(false);
   const pairRequest = useRef<Promise<unknown> | undefined>(undefined);
   const loggingOut = useRef(false);
@@ -626,30 +671,64 @@ export default function App() {
   const seconds = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
   const [busy, setBusy] = useState(false);
   const [reachable, setReachable] = useState(true);
+  const [session] = useState(() => {
+    // 会话与其异步回调共用同一生命周期，渲染期间不读取授权状态。
+    let revision = 0;
+    let suspended = false;
+    let last: BoundLibrary | undefined;
+    const client = new MobileLibrarySession(
+      (next) => {
+        if (!next || last?.api !== next.api) {
+          setPreview(undefined);
+          setMenu(false);
+          setSwitching(false);
+          report("");
+          renew((n) => n + 1);
+        }
+        last = next;
+        if (next) setName(next.server.serverName);
+        else setChecking(false);
+        setBound(next);
+      },
+      () => {
+        revision++;
+        setLogged(false);
+        report("");
+      },
+      setReachable,
+      setLibraryError,
+      () => {
+        if (!suspended) setChecking(false);
+        setLibraryError("");
+      },
+    );
+    return {
+      client,
+      advance: () => ++revision,
+      active: (attempt: number) => attempt === revision,
+      isSuspended: () => suspended,
+      suspend: (value: boolean) => {
+        suspended = value;
+      },
+    };
+  });
+  const { client } = session;
+  const { auth } = client;
+  const api = bound?.api ?? auth;
+  const activeApi = useRef(api);
+  useLayoutEffect(() => {
+    activeApi.current = api;
+  }, [api]);
   const authenticate = useCallback(
-    (server: Identity & { serverId: string; serverName: string }) => {
-      authRevision.current++;
-      setPreview(undefined);
-      setName(server.serverName);
-      remember({
-        role: server.role === undefined ? "admin" : server.role,
-        userId: server.userId ?? 1,
-      });
-      nav.start(scope(server));
-      renew((n) => n + 1);
+    async (server: Session) => {
+      session.advance();
       setLogged(true);
       report("");
+      setLibraryError("");
+      await client.authenticate(server);
     },
-    [nav],
+    [client, session, setLogged, report, setLibraryError],
   );
-  function reset() {
-    setPreview(undefined);
-    remember({});
-    nav.start();
-    report("");
-    setLogged(false);
-  }
-  const [api] = useState(() => createApi(reset, setReachable));
   function fail(e: unknown) {
     setLogged(false);
     if (e instanceof ApiError && e.status === 429) {
@@ -678,8 +757,8 @@ export default function App() {
         if (!active) return;
         const identity = token ? deviceIdentity() : undefined;
         const server = await (token && identity
-          ? api.pair(token, identity.deviceName, identity.deviceId)
-          : api.me());
+          ? auth.pair(token, identity.deviceName, identity.deviceId)
+          : auth.me());
         if (!active) return;
         if (token) {
           history.replaceState(null, "", location.pathname + location.hash);
@@ -687,7 +766,7 @@ export default function App() {
         }
         if ("appVersion" in server && typeof server.appVersion === "string")
           setVersion(server.appVersion);
-        authenticate(server);
+        await authenticate(server);
       } catch (e) {
         if (!active) return;
         if (!token && e instanceof ApiError && e.status === 401)
@@ -698,7 +777,7 @@ export default function App() {
           retry = !token && (!(e instanceof ApiError) || e.status >= 500);
           fail(e);
         }
-        api
+        auth
           .health()
           .then((s) => {
             if (active) {
@@ -715,7 +794,7 @@ export default function App() {
       window.removeEventListener("online", reconnect);
       active = false;
     };
-  }, [api, authenticate]);
+  }, [auth, authenticate]);
   useEffect(() => {
     let active = true;
     const unsubscribe = subscribeQrResult(async (raw) => {
@@ -739,86 +818,96 @@ export default function App() {
         report("二维码不是有效的配对链接");
         return;
       }
+      if (
+        loggedRef.current &&
+        !(await new Promise<boolean>((done) =>
+          client.confirmExit(activeApi.current, done),
+        ))
+      )
+        return;
+      if (!active) return;
       if (url.origin !== location.origin) {
+        client.clear();
         location.assign(url.href);
         return;
       }
       const pairToken = url.searchParams.get("pair")!.trim();
       if (pairing.current || loggingOut.current || loginPending.current) return;
       pairing.current = true;
-      const attempt = ++authRevision.current;
+      const attempt = session.advance();
       setBusy(true);
       report("");
       try {
         await waitNativeReady();
-        if (!active || loggingOut.current || attempt !== authRevision.current)
-          return;
+        if (!active || loggingOut.current || !session.active(attempt)) return;
         const id = deviceIdentity();
-        const request = api.pair(pairToken, id.deviceName, id.deviceId);
+        client.clear();
+        const request = auth.pair(pairToken, id.deviceName, id.deviceId);
         pairRequest.current = request;
         const server = await request;
-        if (!active || loggingOut.current || attempt !== authRevision.current)
-          return;
+        if (!active || loggingOut.current || !session.active(attempt)) return;
         savePairing(
           location.origin,
           url.searchParams.get("name") || server.serverName,
         );
-        authenticate(server);
+        await authenticate(server);
       } catch (e) {
-        if (!active || loggingOut.current || attempt !== authRevision.current)
-          return;
-        if (loggedRef.current)
+        if (!active || loggingOut.current || !session.active(attempt)) return;
+        if (loggedRef.current) {
           report(e instanceof Error ? e.message : "扫码连接失败");
-        else fail(e);
+          void client.verify(true);
+        } else fail(e);
       } finally {
         pairing.current = false;
         pairRequest.current = undefined;
-        if (active && !loggingOut.current) setBusy(false);
+        if (!loggingOut.current) setBusy(false);
       }
     });
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [api, authenticate]);
+  }, [auth, authenticate, client, session]);
   useEffect(() => {
     if (!logged) return;
-    let active = true;
     function verify() {
       if (
-        document.visibilityState !== "visible" ||
-        !navigator.onLine ||
-        pairing.current
+        document.visibilityState === "visible" &&
+        navigator.onLine &&
+        !pairing.current &&
+        !loggingOut.current &&
+        !loginPending.current
       )
-        return;
-      const revision = authRevision.current;
-      const session = nav.session();
-      void api
-        .me()
-        .then((server) => {
-          if (
-            active &&
-            revision === authRevision.current &&
-            session === nav.session() &&
-            !pairing.current &&
-            !nav.matches(scope(server))
-          )
-            authenticate(server);
-        })
-        .catch(() => {
-          /* 401 由 API 统一处理，网络错误保留当前位置 */
-        });
+        void client.verify();
     }
-    const id = window.setInterval(verify, 60000);
-    document.addEventListener("visibilitychange", verify);
+    function suspend() {
+      if (!selection) return;
+      session.suspend(true);
+      setMenu(false);
+      setChecking(true);
+    }
+    function resume() {
+      if (document.visibilityState !== "visible") return suspend();
+      if (session.isSuspended() && !pairing.current && !loggingOut.current) {
+        session.suspend(false);
+        void client.verify(true);
+      } else verify();
+    }
+    const timer = window.setInterval(verify, selection ? 5000 : 60000);
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("focus", verify);
     window.addEventListener("online", verify);
     return () => {
-      active = false;
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", verify);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("focus", verify);
       window.removeEventListener("online", verify);
     };
-  }, [api, logged, nav, authenticate, generation]);
+  }, [logged, client, selection, session]);
   useEffect(() => {
     if (!lockedUntil) return;
     const tick = () => {
@@ -847,6 +936,16 @@ export default function App() {
     refresh((v) => v + 1);
   }
   function back() {
+    if (cancelLeave(api)) return true;
+    if (switching || checking) return true;
+    if (client.hasPendingChanges()) {
+      client.confirmExit(api, () => {});
+      return true;
+    }
+    if (menu) {
+      setMenu(false);
+      return true;
+    }
     if (!logged && !panel) return false;
     const top = (name: BackLayer) =>
       Array.from(backLayers.get(name) ?? []).at(-1);
@@ -856,18 +955,32 @@ export default function App() {
         ? top("settings")
         : (top("drawer") ?? top("work") ?? top("library"));
     if (layer) layer();
-    else if (reader) exitReader();
+    else if (reader) guardLeave(api, exitReader);
     else if (panel) setPanel(false);
-    else return nav.pop();
+    else if (pages.length > 1) guardLeave(api, nav.pop);
+    else return false;
     return true;
   }
   useLayoutEffect(() => {
     function pressed(event: Event) {
       if (back()) event.preventDefault();
     }
+    // 浏览器历史只存一个无业务内容的返回落点，始终按当前会话处理。
+    const nested =
+      menu || reader || panel || pages.length > 1 || client.hasPendingChanges();
+    function arm() {
+      if (!history.state?.mobileBack)
+        history.pushState({ mobileBack: true }, "");
+    }
+    if (nested) arm();
+    function pop() {
+      if (back()) arm();
+    }
+    window.addEventListener("popstate", pop);
     window.__BenziHandleBack = back;
     window.addEventListener("benzi:backPressed", pressed);
     return () => {
+      window.removeEventListener("popstate", pop);
       delete window.__BenziHandleBack;
       window.removeEventListener("benzi:backPressed", pressed);
     };
@@ -879,20 +992,26 @@ export default function App() {
       series: { seriesId, name: label, workCount: 0 },
     });
   }
-  async function logout() {
+  function guardExit(action: () => void) {
+    client.confirmExit(api, (ok) => {
+      if (ok) action();
+    });
+  }
+  function logout() {
+    guardExit(() => void signOut());
+  }
+  async function signOut() {
     if (loggingOut.current) return;
     loggingOut.current = true;
-    authRevision.current++;
-    nav.logout();
+    session.advance();
+    client.clear();
     setLogged(false);
     setBusy(true);
     try {
       // 先等待已发出的配对请求，避免它在注销后重新签发 Cookie。
       await pairRequest.current?.catch(() => {});
-      await api.logout();
-      reset();
+      await auth.logout();
     } catch (e) {
-      reset();
       report(e instanceof Error ? e.message : "退出登录失败");
     } finally {
       loggingOut.current = false;
@@ -918,6 +1037,25 @@ export default function App() {
     }
     if (n !== tab || detail || author || series || page.filter)
       nav.push({ tab: n });
+  }
+  function choose(item: LibraryOption) {
+    if (!bound || switching || item.unavailable) return;
+    if (item.libraryUid === current?.libraryUid) {
+      setMenu(false);
+      return;
+    }
+    const run = () => {
+      setMenu(false);
+      setLibraryError("");
+      setSwitching(true);
+      void client.choose(item, bound).finally(() => setSwitching(false));
+    };
+    guardExit(run);
+  }
+  function retry() {
+    session.suspend(false);
+    setLibraryError("");
+    void client.verify(true);
   }
   function changeSegment(next: number) {
     if (next !== 0 && next !== 1 && next !== 2) return;
@@ -982,6 +1120,8 @@ export default function App() {
     }
     nav.update(patch);
   }
+  const landing =
+    logged && (!bound || (selection && (!current || current.unavailable)));
   return (
     <div className="mobile" data-theme={theme} data-surface={settings.surface}>
       <Context.Provider
@@ -996,268 +1136,374 @@ export default function App() {
           backLayers,
         }}
       >
-        <MobileRoute key={generation} nav={nav} page={page}>
-          <div inert={panel || !!reader} style={{ height: "100%" }}>
-            <MobileShell
-              insideSeries={tab === 1 && !!series}
-              segment={
-                tab === 1 && !series && detail === undefined && !author
-                  ? segment
-                  : undefined
+        <LibraryMenu.Provider
+          value={{
+            current,
+            open: menu,
+            logout,
+            show: () => {
+              setMenu(true);
+              setLibraryError("");
+              void client.verify();
+            },
+            switchServer: (run) => {
+              function leave() {
+                client.clear();
+                setLogged(false);
+                run();
               }
-              theme={settings.theme}
-              cycle={() =>
-                update({
-                  theme: (
-                    {
-                      system: "light",
-                      light: "dark",
-                      dark: "system",
-                    } as const
-                  )[settings.theme],
-                })
+              if (logged) guardExit(leave);
+              else leave();
+            },
+          }}
+        >
+          {landing ? (
+            checking ? null : (
+              <MobileLibraries
+                selection={selection}
+                choose={choose}
+                retry={retry}
+                logout={logout}
+                pending={switching || (!bound && !libraryError)}
+                error={libraryError}
+              />
+            )
+          ) : (
+            <MobileRoute
+              key={generation}
+              nav={nav}
+              page={page}
+              serverId={
+                checking || switching ? "" : (bound?.server.serverId ?? "")
               }
-              detail={!!(detail || author)}
-              homeShelf={isShelf(page) && page === pages[0]}
-              pageKey={
-                author
-                  ? `author:${author.id}:${pages.length}`
-                  : detail !== undefined
-                    ? `detail:${detail}:${pages.length}`
-                    : undefined
-              }
-              shelves={(logged ? nav.liveShelves() : []).map(
-                ([shelf, key]) => ({
-                  key: "shelf:" + key,
-                  hidden: shelf !== page,
-                  content: (
-                    <Route.Provider value={{ nav, page: shelf }}>
-                      <LibraryView
-                        initial={shelf.filter ?? {}}
-                        clear={back}
-                        hidden={shelf !== page}
-                        detail={(id, card, sync) => {
-                          setPreview({ card, sync });
-                          setDetail(id);
-                        }}
-                      />
-                    </Route.Provider>
-                  ),
-                }),
-              )}
-              status={status}
-              tab={tab}
-              select={(n) => {
-                if ((logged && (online || n === 3)) || n === 4) select(n);
-              }}
             >
-              {logged === undefined ? (
-                <p>正在连接…</p>
-              ) : !logged ? (
-                <form
-                  className="login options"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (
-                      busy ||
-                      pairing.current ||
-                      loggingOut.current ||
-                      loginPending.current ||
-                      Date.now() < lockedUntil
-                    )
-                      return;
-                    const address = String(
-                      new FormData(e.currentTarget).get("address"),
-                    ).trim();
-                    if (address) {
-                      try {
-                        const url = new URL(address);
+              <div
+                className="mobileContent"
+                inert={switching || checking}
+                style={{ visibility: checking ? "hidden" : undefined }}
+              >
+                <div inert={panel || !!reader} style={{ height: "100%" }}>
+                  <MobileShell
+                    insideSeries={tab === 1 && !!series}
+                    segment={
+                      tab === 1 && !series && detail === undefined && !author
+                        ? segment
+                        : undefined
+                    }
+                    theme={settings.theme}
+                    cycle={() =>
+                      update({
+                        theme: (
+                          {
+                            system: "light",
+                            light: "dark",
+                            dark: "system",
+                          } as const
+                        )[settings.theme],
+                      })
+                    }
+                    detail={!!(detail || author)}
+                    homeShelf={isShelf(page) && page === pages[0]}
+                    pageKey={
+                      author
+                        ? `author:${author.id}:${pages.length}`
+                        : detail !== undefined
+                          ? `detail:${detail}:${pages.length}`
+                          : undefined
+                    }
+                    shelves={(logged ? nav.liveShelves() : []).map(
+                      ([shelf, key]) => ({
+                        key: "shelf:" + key,
+                        hidden: shelf !== page,
+                        content: (
+                          <Route.Provider value={{ nav, page: shelf }}>
+                            <LibraryView
+                              initial={shelf.filter ?? {}}
+                              clear={back}
+                              hidden={shelf !== page}
+                              detail={(id, card, sync) => {
+                                setPreview({ card, sync });
+                                setDetail(id);
+                              }}
+                            />
+                          </Route.Provider>
+                        ),
+                      }),
+                    )}
+                    status={status}
+                    tab={tab}
+                    select={(n) => {
+                      if ((logged && (online || n === 3)) || n === 4)
+                        guardLeave(api, () => select(n));
+                    }}
+                  >
+                    {logged === undefined ? (
+                      <p>正在连接…</p>
+                    ) : !logged ? (
+                      <form
+                        className="login options"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (
+                            busy ||
+                            pairing.current ||
+                            loggingOut.current ||
+                            loginPending.current ||
+                            Date.now() < lockedUntil
+                          )
+                            return;
+                          const address = String(
+                            new FormData(e.currentTarget).get("address"),
+                          ).trim();
+                          if (address) {
+                            try {
+                              const url = new URL(address);
+                              if (
+                                !["http:", "https:"].includes(url.protocol) ||
+                                url.username ||
+                                url.password
+                              )
+                                throw Error();
+                              if (url.origin !== location.origin) {
+                                location.assign(url.origin + "/mobile/");
+                                return;
+                              }
+                            } catch {
+                              report("请输入有效的 HTTP 或 HTTPS 地址");
+                              return;
+                            }
+                          }
+                          const password = String(
+                            new FormData(e.currentTarget).get("password"),
+                          );
+                          if (!online) return;
+                          if (!password) {
+                            report("请输入密码或 PIN");
+                            return;
+                          }
+                          loginPending.current = true;
+                          setBusy(true);
+                          report("");
+                          try {
+                            const identity = deviceIdentity();
+                            const server = await auth.login(
+                              password,
+                              identity.deviceName,
+                              identity.deviceId,
+                            );
+                            await authenticate(server);
+                          } catch (err) {
+                            fail(err);
+                          } finally {
+                            loginPending.current = false;
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <h2>{name}</h2>
+                        {!online && (
+                          <p role="alert">网络已断开，请检查连接或切换服务器</p>
+                        )}
+                        {isNativeAndroid() && (
+                          <button type="button" onClick={scanQr}>
+                            <Glyph icon="扫码" /> 扫码连接
+                          </button>
+                        )}
+                        <label>
+                          服务器地址
+                          <input
+                            type="url"
+                            name="address"
+                            defaultValue={location.origin}
+                          />
+                        </label>
+                        <label>
+                          密码或 PIN
+                          <input
+                            name="password"
+                            type="password"
+                            autoComplete="current-password"
+                          />
+                        </label>
+                        {seconds ? (
+                          <p role="alert">{seconds} 秒后可重试</p>
+                        ) : (
+                          error && <p role="alert">{error}</p>
+                        )}
+                        <button
+                          className="primary"
+                          disabled={busy || seconds > 0}
+                        >
+                          登录
+                        </button>
+                        <small>
+                          更换地址后将先打开目标服务器，请在那里登录。
+                        </small>
+                        <SwitchServer />
+                      </form>
+                    ) : (
+                      <>
+                        {error && <p role="alert">{error}</p>}
+                        {author ? (
+                          <AuthorView
+                            key={pages.length}
+                            {...author}
+                            back={back}
+                            detail={setDetail}
+                          />
+                        ) : detail !== undefined ? (
+                          <WorkDetailView
+                            readerOpen={!!reader}
+                            detailEntry={detailEntries.has(page) ? page : null}
+                            key={pages.length}
+                            navigateAuthor={({ id, name }) =>
+                              nav.push({ tab, author: { id, name } })
+                            }
+                            revision={revision}
+                            id={detail}
+                            deleted={(message) => {
+                              setPreview(undefined);
+                              // 详情也会因作品已失效（404/410）退回，此时没有批量删除通知。
+                              if (nav.liveShelves().length)
+                                nav.invalidateShelves();
+                              nav.pop();
+                              if (message) report(message);
+                            }}
+                            {...(tab === 0 &&
+                            preview?.card.workId === detail &&
+                            previous &&
+                            isShelf(previous)
+                              ? preview
+                              : {})}
+                            back={back}
+                            series={chooseSeries}
+                            tag={(t) => {
+                              nav.push({
+                                tab: 0,
+                                filter: {
+                                  includeTags: [t.id],
+                                  label: tagLabel(t),
+                                },
+                              });
+                            }}
+                          />
+                        ) : tab === 0 ? null : tab === 1 ? (
+                          <CollectionsView
+                            key={pages.length}
+                            back={back}
+                            segment={segment}
+                            change={changeSegment}
+                            selected={series}
+                            select={(s) => {
+                              if (!s) nav.pop();
+                              else if (series) nav.update({ series: s });
+                              else nav.push({ tab: 1, segment: 1, series: s });
+                            }}
+                            detail={setDetail}
+                            choose={(c) => {
+                              nav.push({
+                                tab: 0,
+                                filter: { collectionId: c.id, label: c.name },
+                              });
+                            }}
+                          />
+                        ) : tab === 2 ? (
+                          <HistoryView key={revision} detail={setDetail} />
+                        ) : (
+                          <MineView
+                            name={name}
+                            status={status}
+                            history={() => select(2)}
+                            settings={() => select(4)}
+                            logout={logout}
+                          />
+                        )}
+                      </>
+                    )}
+                  </MobileShell>
+                </div>
+                {panel && (
+                  <MobileSettingsView
+                    name={name}
+                    serverVersion={serverVersion}
+                    close={() => setPanel(false)}
+                    logout={logged ? logout : undefined}
+                  />
+                )}
+
+                {reader && (
+                  <div className="viewer">
+                    <BackButton label="退出查看" onClick={back} />
+                    <Resource
+                      recovery={<LibraryRecovery />}
+                      missing={() => {
+                        clearDraft(api, "progress");
+                        exitReader();
+                      }}
+                      load={async (signal) => {
+                        const openedAt = reader.takeStart?.();
+                        const work = await api.getWorkDetail(
+                          reader.workId,
+                          signal,
+                        );
                         if (
-                          !["http:", "https:"].includes(url.protocol) ||
-                          url.username ||
-                          url.password
+                          reader.editionId &&
+                          !work.editions.some(
+                            (v) => v.id === reader.editionId && v.available,
+                          )
                         )
-                          throw Error();
-                        if (url.origin !== location.origin) {
-                          location.assign(url.origin + "/mobile/");
-                          return;
-                        }
-                      } catch {
-                        report("请输入有效的 HTTP 或 HTTPS 地址");
-                        return;
-                      }
-                    }
-                    const password = String(
-                      new FormData(e.currentTarget).get("password"),
-                    );
-                    if (!online) return;
-                    if (!password) {
-                      report("请输入密码或 PIN");
-                      return;
-                    }
-                    loginPending.current = true;
-                    setBusy(true);
-                    report("");
-                    try {
-                      const identity = deviceIdentity();
-                      const server = await api.login(
-                        password,
-                        identity.deviceName,
-                        identity.deviceId,
-                      );
-                      authenticate(server);
-                    } catch (err) {
-                      fail(err);
-                    } finally {
-                      loginPending.current = false;
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  <h2>{name}</h2>
-                  {!online && (
-                    <p role="alert">网络已断开，请检查连接或切换服务器</p>
-                  )}
-                  {isNativeAndroid() && (
-                    <button type="button" onClick={scanQr}>
-                      <Glyph icon="扫码" /> 扫码连接
-                    </button>
-                  )}
-                  <label>
-                    服务器地址
-                    <input
-                      type="url"
-                      name="address"
-                      defaultValue={location.origin}
-                    />
-                  </label>
-                  <label>
-                    密码或 PIN
-                    <input
-                      name="password"
-                      type="password"
-                      autoComplete="current-password"
-                    />
-                  </label>
-                  {seconds ? (
-                    <p role="alert">{seconds} 秒后可重试</p>
-                  ) : (
-                    error && <p role="alert">{error}</p>
-                  )}
-                  <button className="primary" disabled={busy || seconds > 0}>
-                    登录
-                  </button>
-                  <small>更换地址后将先打开目标服务器，请在那里登录。</small>
-                  <SwitchServer />
-                </form>
-              ) : (
-                <>
-                  {error && <p role="alert">{error}</p>}
-                  {author ? (
-                    <AuthorView
-                      key={pages.length}
-                      {...author}
-                      back={back}
-                      detail={setDetail}
-                    />
-                  ) : detail !== undefined ? (
-                    <WorkDetailView
-                      key={pages.length}
-                      navigateAuthor={({ id, name }) =>
-                        nav.push({ tab, author: { id, name } })
-                      }
-                      revision={revision}
-                      id={detail}
-                      deleted={(message) => {
-                        setPreview(undefined);
-                        // 详情也会因作品已失效（404/410）退回，此时没有批量删除通知。
-                        if (nav.liveShelves().length) nav.invalidateShelves();
-                        nav.pop();
-                        if (message) report(message);
+                          throw new ApiError(404, "missing", "版本已不可用", 0);
+                        return { work, takeStart: readingStart(openedAt) };
                       }}
-                      {...(tab === 0 &&
-                      preview?.card.workId === detail &&
-                      previous &&
-                      isShelf(previous)
-                        ? preview
-                        : {})}
-                      back={back}
-                      series={chooseSeries}
-                      tag={(t) => {
-                        nav.push({
-                          tab: 0,
-                          filter: { includeTags: [t.id], label: tagLabel(t) },
-                        });
-                      }}
-                    />
-                  ) : tab === 0 ? null : tab === 1 ? (
-                    <CollectionsView
-                      key={pages.length}
-                      back={back}
-                      segment={segment}
-                      change={changeSegment}
-                      selected={series}
-                      select={(s) => {
-                        if (!s) nav.pop();
-                        else if (series) nav.update({ series: s });
-                        else nav.push({ tab: 1, segment: 1, series: s });
-                      }}
-                      detail={setDetail}
-                      choose={(c) => {
-                        nav.push({
-                          tab: 0,
-                          filter: { collectionId: c.id, label: c.name },
-                        });
-                      }}
-                    />
-                  ) : tab === 2 ? (
-                    <HistoryView key={revision} detail={setDetail} />
-                  ) : (
-                    <MineView
-                      name={name}
-                      status={status}
-                      history={() => select(2)}
-                      settings={() => select(4)}
-                      logout={logout}
-                    />
-                  )}
-                </>
-              )}
-            </MobileShell>
-          </div>
-          {panel && (
-            <MobileSettingsView
-              name={name}
-              serverVersion={serverVersion}
-              close={() => setPanel(false)}
-              logout={logged ? logout : undefined}
+                    >
+                      {({ work, takeStart }) => (
+                        <MediaViewerRouter
+                          work={work}
+                          target={{ ...reader, takeStart }}
+                          exit={back}
+                        />
+                      )}
+                    </Resource>
+                  </div>
+                )}
+              </div>
+            </MobileRoute>
+          )}
+          {menu && selection && !landing && (
+            <MobileLibraries
+              selection={selection}
+              choose={choose}
+              close={() => setMenu(false)}
+              retry={retry}
+              logout={logout}
+              pending={switching}
+              error={libraryError}
             />
           )}
-
-          {reader && (
-            <div className="viewer">
-              <BackButton label="退出查看" onClick={back} />
-              <Resource
-                missing={exitReader}
-                load={async (signal) => {
-                  const work = await api.getWorkDetail(reader.workId, signal);
-                  if (
-                    reader.editionId &&
-                    !work.editions.some(
-                      (v) => v.id === reader.editionId && v.available,
-                    )
-                  )
-                    throw new ApiError(404, "missing", "版本已不可用", 0);
-                  return work;
-                }}
-              >
-                {(work) => (
-                  <MediaViewerRouter work={work} target={reader} exit={back} />
-                )}
-              </Resource>
+          {checking && (
+            <div className="libraryReview">
+              <p>正在确认资料库访问权限…</p>
+              <button onClick={retry}>重试</button>
+              <button onClick={logout}>退出登录</button>
             </div>
           )}
-        </MobileRoute>
+          {!landing && switching && (
+            <div className="libraryReview" role="status">
+              正在切换资料库…
+            </div>
+          )}
+          {!landing && libraryError && !menu && (
+            <button
+              className="libraryWarning"
+              role="alert"
+              onClick={() => setLibraryError("")}
+            >
+              {libraryError}
+            </button>
+          )}
+          {/* 离线选库与登录页共用根客户端，失效时也要关闭原会话的确认框。 */}
+          <LeaveDialog key={"leave-" + generation} />
+        </LibraryMenu.Provider>
       </Context.Provider>
     </div>
   );

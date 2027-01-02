@@ -63,9 +63,47 @@ class DispatchTest(unittest.TestCase):
         report = self.root / "review/reviews/T-P3-028-r1-自审.md"
         report.parent.mkdir(parents=True)
         (self.root / "commit-msg.txt").write_text("review: test")
-        for verdict, code in [("建议通过", 0), ("建议不通过", 66), ("有条件通过", 66)]:
+        for verdict, code in [("建议通过", 0), ("建议不通过", 66), ("有条件通过", 0)]:
             report.write_text("结论：" + verdict + "\n质量关卡", encoding="utf8")
             self.assertEqual(check(self.root, self.root), code)
+
+    def test_commit_body_without_report(self):
+        check = tool("dispatch-result")["classify"]
+        (self.root / "meta.txt").write_text("task=T-P3-028 round=1 kind=impl\n")
+        self.events.write_text("")
+        message = self.root / "commit-msg.txt"
+        subject = "fix: 调整筛选\n\nTask: T-P3-028-r1\n"
+        change = "变更：保留筛选条件\n"
+        result = "检查：pnpm test 通过\n"
+        for body, code in [(change + result + "风险：无", 0), (result, 65), (change, 65),
+                           (change + "检查：pnpm test", 65), ("变更：\n" + result, 65)]:
+            with self.subTest(body=body):
+                message.write_text(subject + body, encoding="utf8")
+                self.assertEqual(check(self.root, self.root), code)
+
+    def test_review_without_report(self):
+        check = tool("dispatch-result")["classify"]
+        self.events.write_text(json.dumps({"type": "item.completed", "item": {
+            "type": "command_execution", "command": "git diff base..HEAD", "exit_code": 0}}))
+        for verdict, code in [("通过", 0), ("[观察] 通过", 0), ("通过 [观察] 非阻塞", 0), ("不通过", 66),
+                              ("阻塞", 66), ("未通过", 66), ("待确认", 65)]:
+            with self.subTest(verdict=verdict):
+                (self.root / "commit-msg.txt").write_text(
+                    f"review: 复核\n\n结论：{verdict}\n[观察] 缩小预算后不通过", encoding="utf8")
+                self.assertEqual(check(self.root, self.root), code)
+
+    def test_queue_defaults_and_explicit_review(self):
+        run = tool("codex-queue")["run_one"]
+        def head(work, command, *rest):
+            return {"branch": "task/T-P3-028", "status": ""}.get(command, "abc")
+
+        with patch.dict(run.__globals__, head=head, ROOT=self.root), patch("subprocess.run") as child:
+            child.return_value.returncode = 0
+            for kind, model, effort in [("impl", "gpt-6.2-sol", "medium"), ("review", "gpt-6.3-astra", "high")]:
+                self.assertEqual(run(f"T-P3-028:ui:1:{kind}", "abc", "bash", self.root), 0)
+                args = child.call_args.args[0]
+                self.assertNotIn("-s", args)
+                self.assertEqual(args[-6:], ["-k", kind, "-m", model, "-e", effort])
 
     @unittest.skipUnless(os.name == "nt", "使用 Windows Git Bash 入口")
     def test_environment_recovery(self):
@@ -85,7 +123,7 @@ if [[ -n "${CODEX_BIN:-}" ]]; then
   exit 0
 fi
 mkdir "log folder"
-echo "task=T-P3-028 round=2 kind=review model=gpt-6.2-sol effort=high scope=ui" > "log folder/meta.txt"
+echo "task=T-P3-028 round=2 kind=review model=gpt-6.3-astra effort=high scope=ui" > "log folder/meta.txt"
 echo "workdir=$PWD" >> "log folder/meta.txt"
 echo "result=70" >> "log folder/meta.txt"
 touch "log folder/events.jsonl"
@@ -97,7 +135,7 @@ exit 70
                        cwd=self.root, timeout=20, check=True)
         resumed = (self.root / "resumed").read_text()
         self.assertIn("-k review -S ui", resumed)
-        self.assertIn("-m gpt-6.2-sol -e high -r 2", resumed)
+        self.assertIn("-m gpt-6.3-astra -e high -r 2", resumed)
 
     def test_reopen_quota_checkpoint(self):
         run = tool("codex-queue")["run_one"]

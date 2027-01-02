@@ -1,76 +1,42 @@
-# 验证工具入口 · Windows PowerShell 5.1 与 PowerShell 7
+# 验证入口 · Windows PowerShell
 
-所有命令从仓库根目录执行。先查看 [测试矩阵](TEST_MATRIX.md) 决定验证范围。只用合成数据、临时目录和已授权环境。环境检查、原生 APK 启动、联网 WebView、真机分别记录。禁止仅凭 PATH、浏览器截图或旧报告判定设备状态。
+按[测试矩阵](TEST_MATRIX.md)选范围，按[场景](SCENARIOS.md)记录证据。同提交每项权威测试一次，复审、终审共用。失败留首错，未命中或缺条件记未测。
 
-## 验证分流
+## 离线确定性测试
 
-| 目的 | 从仓库根执行或查阅 |
-| --- | --- |
-| 快速检查模拟器工具 | `powershell.exe -NoProfile -File review/tools/android-check.ps1 -Json` |
-| 跨宿主回归，默认不启动设备 | `powershell.exe -NoProfile -File review/tools/test-android-check.ps1 -Both` |
-| 手势回归 | `pnpm -C app/ui test --maxWorkers=2 usePinchScale.test.ts usePullToRefresh.test.ts useSegmentSwipe.test.ts` |
-| 双端构建 | `pnpm -C app/ui build` 成功后再执行 `pnpm -C app/ui build:mobile` |
-| 交互与视觉 | [场景清单](SCENARIOS.md)，公共 WebView 命令待 [T-P3-034](tasks/T-P3-034-WebView验证固化.md) 实现 |
-| 最终发布 | [S001 §6](specs/S001-工程规范.md)，需用户授权。工具自测不会自动发版 |
-
-## Android 一键入口
+在独立 PowerShell 进程、仓库根目录开始。仅使用小型临时数据、模拟网络和隔离账号。覆盖迁移、权限、备份、IPC / HTTP 契约、扫描损坏包和 UI 逻辑。禁止个人数据库、真实内容与对外请求。下列命令逐项检查退出码，失败先定位。
 
 ```powershell
-powershell.exe -NoProfile -File ./review/tools/android-check.ps1
-# 使用试用单指定的本地 APK。下例对应 0.4.3-r1/r2，以后按当前候选替换
-powershell.exe -NoProfile -File ./review/tools/android-check.ps1 -Avd Medium_Phone_API_37.0 -TrialApk "./data/releases/v0.4.2-r6-preview/本子管理器试用.apk"
+$env:BENZI_LIBRARY = $null
+$env:BENZI_API_PROXY = $null
+$env:BENZI_DATA_DIR = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
+Set-Location app
+pnpm.cmd -C ui lint
+pnpm.cmd -C ui typecheck
+pnpm.cmd -C ui test
+pnpm.cmd -C ui build
+pnpm.cmd -C ui build:mobile
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked -- --skip library_is_usb_without_seek_penalty --skip data_volume_and_drive_polling --skip jobs_stress_ten_thousand --skip sources::tests::budget_checks:: --skip budget::exact_boundary_and_overflow
+cargo build -p benzi-manager
 ```
 
-- 第一条仅检查，列出 SDK、工具是否存在、AVD、系统镜像和加速。逐项看结果，缺少构建工具不代表不能启动。路径改变可传 `-Sdk '实际 SDK 根目录'`。多个 AVD 时显式指定 `-Avd`。默认启动等待 210 秒，慢机可传 `-TimeoutSeconds 360`。
-- 第二条仅对可信任的本地试用包使用。脚本按已有 AVD 的分辨率和系统镜像创建全新临时实例，不复制原设备用户数据。选择空闲端口，核实 AVD 身份后定向安装，确认 ServerListActivity 在前台，然后关闭临时模拟器并清理。预留约 10 GB 临时盘空间及 4 GB 可用内存。试用包与正式包不互换，禁止连接不明设备、卸载用户应用、清空原 AVD 或全局重启 ADB。
-- 失败分开报告 SDK 未定位、工具缺失、镜像不匹配、加速失败、开机超时、安装失败、页面未进入前台、清理失败。日志句柄可能延迟释放。只允许清理本次实例的目录，发生路径或身份异常立即停止。
-- Windows 的 aapt 可能无法解析中文路径，脚本将 APK 临时复制成 ASCII 文件名并输出 SHA256、包名和版本。只接受 com.benzi.manager.trial。不要把签名材料、配对码或真实设备号写入报告。
+- 与 [Windows CI](../.github/workflows/ci.yml) 同步。移动资源须在 Rust 编译前生成。直接运行 Vite 构建不查类型，Tauri 打包钩子统一查一次。结束后核对路径，仅清理本次新建的临时目录。
+- 默认跳过设备探测、万任务压力、微字节预算探针与已有 ignored 项。禁止批量启用 ignored。保留 scanner 等临时目录测试，写入、损坏、删除和恢复只用一次性夹具。
 
-### 跨宿主回归
+## 真实库只读验收
 
-在 Windows 使用独立子进程运行，可用 pwsh 替换 powershell.exe。只有一端时去掉 -Both，记录另一端未测。指定 -Both 必须能访问两个宿主，不要硬编码 Codex 运行时路径。
+仅用于多作品冒烟和发版性能参考。另开进程，核实 BENZI_LIBRARY 指向 `J:\benzi`、根在线且无重定向，BENZI_DATA_DIR 为库外全新目录。条件不明立即停止，不回退个人库、样本或模拟成绩。禁用索引副本、改包、删页、回收站和上传。只记录匿名统计。
 
-```powershell
-$apk = './data/releases/v0.4.2-r6-preview/本子管理器试用.apk'
-powershell.exe -NoProfile -File review/tools/test-android-check.ps1 -Both -TrialApk $apk
-```
+冒烟核对扫描、检索和阅读结果。发版用 Release 正常配置，按 [S001 §11](specs/S001-工程规范.md) 记录实测分布。人为缩预算和理论并发只观察，不退修。
 
-依次验证无效 SDK、模板探测、缺失 APK 和可选的隔离启动。原生入口的 -Json 输出 [v1 摘要](SCENARIOS.md)，失败返回非零，排障时去掉 -Json。发现成功后另看 acceleration、aapt 等布尔值。原生 PASS 仅证明 S00，WebView 另计。
+## Android 与视觉检查
 
-维护脚本时兼容 5.1。配置写入用 .NET UTF8Encoding(false)，读取显式 UTF8。不要提前截断模拟器版本输出。区分 ADB stdout、stderr 和退出码，处理 CR CR LF。只允许身份核实后的定向安装和退出，保留超时与锁文件清理重试。
+回到仓库根目录。先执行 `powershell.exe -NoProfile -File review/tools/android-check.ps1`。缺 PATH 不能断言未安装。核对 SDK、AVD、镜像、加速与 aapt。跨宿主用 `powershell.exe -NoProfile -File review/tools/test-android-check.ps1 -Both`。
 
-## 本机已核实的定位线索
-
-本机示例可变，不是资料库或程序默认路径。SDK 查找顺序为显式参数、ANDROID_HOME、ANDROID_SDK_ROOT、android/local.properties 的 sdk.dir、用户目录默认位置、本机备用位置。脚本仅在子进程设置变量，不修改系统 PATH。
-
-| 用途 | 入口 |
-| --- | --- |
-| Android Studio | `F:\Application\Andriod Studio\bin\studio64.exe`，目录实际拼写为 Andriod。变化时查 `$env:LOCALAPPDATA\Google\AndroidStudio*\.home` |
-| SDK | `F:\Application\Android\sdk`，默认路径缺失时检查此处 |
-| 模拟器 / ADB | SDK 下 `emulator\emulator.exe`、`platform-tools\adb.exe` |
-| AVD 与镜像 | `$HOME\.android\avd\Medium_Phone_API_37.0.ini` 指向 Medium_Phone.avd，启动使用 -list-avds 的名字。镜像为 android-37.0 / google_apis_playstore / x86_64，WHPX |
-| 构建与签名核查 | SDK 下 platforms/android-35/android.jar、build-tools/35.0.0/aapt.exe、apksigner.bat。使用 apksigner verify 核验指定产物，不读取私钥 |
-| Java 与 Gradle | 仓库主工作区 data/cache/android-build 下 jdk17/bin/java.exe 和 gradle-8.14.2/bin/gradle.bat。PATH 可能优先 Java 8。缓存未入库，新 worktree 应指定主工作区缓存或独立配置同版本 |
-| 原生入口 | android/app/build.gradle.kts、android/app/src/main/AndroidManifest.xml、android/app/src/main/java/com/benzi/manager/，启动 ServerListActivity，阅读承载 WebViewActivity |
-| 版本来源 | app/src-tauri/tauri.conf.json，可被 Gradle appVersion 覆盖。用实际 APK 清单和桌面提交分别核实 |
-
-## 按需进行原生构建
-
-在独立 PowerShell 进程中执行，按本机路径调整。只修改前端且原生接口兼容时可复用试用壳。Gradle 缓存缺失时明确记录缺少的依赖，禁止静默改版本。
-
-```powershell
-$env:ANDROID_HOME = 'F:\Application\Android\sdk'
-$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-$cache = (Resolve-Path './data/cache/android-build').Path
-$env:JAVA_HOME = "$cache/jdk17"
-$gradle = "$cache/gradle-8.14.2/bin/gradle.bat"
-& $gradle --offline -p android testDebugUnitTest
-if ($LASTEXITCODE) { throw '原生单测失败' }
-# 仅需要重建隔离试用壳时执行
-& $gradle --offline -p android -PbenziTrial=true assembleDebug
-if ($LASTEXITCODE) { throw '试用构建失败' }
-powershell.exe -NoProfile -File ./review/tools/android-check.ps1 -TrialApk ./android/app/build/outputs/apk/debug/app-debug.apk
-```
+- 只对可信的 com.benzi.manager.trial 使用 -TrialApk。核实包名、哈希与目标设备，使用临时实例，不碰个人设备数据，不全局重启 ADB。失败区分工具、启动、安装、页面与清理。原生启动只证明 S00，WebView 和真机分别验证。T-P3-034 仅用户指派时执行。
+- 需要原生构建时在独立进程配置 Android SDK、JDK 17 与 Gradle 8.14.2，运行 `gradle --offline -p android testDebugUnitTest`，试用壳另用 `gradle --offline -p android -PbenziTrial=true assembleDebug`。缓存缺失不得静默换版本。
 
 ## 联动与真机检查
 

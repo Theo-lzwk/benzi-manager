@@ -142,7 +142,7 @@ export function viewerMenus(
           checked: rating === score,
           run: () => void rate(score),
         })),
-        { label: "清除评分", run: () => void rate(null) },
+        { label: "清除评分", icon: "eraser", run: () => void rate(null) },
       ],
     },
     { label: adLabel, shortcut: "A", run: () => void toggleAd() },

@@ -165,6 +165,14 @@ dialog.viewer:not(.detail-drawer) > .modal-content {
   pointer-events: none;
   opacity: 0;
 }
+.viewer
+  .viewer-toolbar[data-hidden="true"]:has(
+    [data-library-trigger][aria-expanded="true"]
+  ) {
+  pointer-events: auto;
+  opacity: 1;
+  translate: none;
+}
 .viewer-toolbar,
 .viewer-progress,
 .viewer-group,

@@ -6,12 +6,13 @@ type TagChipProps = { label: string } & (
       | {
           kind: "work";
           onEdit?: () => void;
+          workCount?: number;
           tagId: number;
           automatic: boolean;
           highlighted: boolean;
           busy: boolean;
         }
-      | { kind: "filter" | "search"; title: string }
+      | { kind: "filter" | "search"; title: string; actionLabel?: string }
     ))
   | {
       variant: "pending";
@@ -72,7 +73,11 @@ export function TagChip(props: TagChipProps) {
       </li>
     );
   }
+  const actionLabel = props.kind === "filter" ? props.actionLabel : undefined;
   const work = props.kind === "work" ? props : undefined;
+  const editLabel =
+    `修改本库标签「${label}」` +
+    (work?.workCount === undefined ? "" : `，影响 ${work.workCount} 部作品`);
   const Wrapper = work ? "li" : "span";
   return (
     <Wrapper
@@ -91,8 +96,8 @@ export function TagChip(props: TagChipProps) {
       <button
         type="button"
         className={work ? "tag-filter-link" : undefined}
-        title={props.kind === "work" ? label : props.title}
-        aria-label={work ? "筛选 Tag " + label : undefined}
+        title={props.kind === "work" ? label : (actionLabel ?? props.title)}
+        aria-label={work ? "筛选 Tag " + label : actionLabel}
         disabled={work && work.tagId < 1}
         onClick={props.onActivate}
       >
@@ -100,12 +105,18 @@ export function TagChip(props: TagChipProps) {
       </button>
       {work?.onEdit && (
         <button
-          aria-label={"编辑 Tag " + label}
-          title="编辑 Tag 与原词对照"
+          type="button"
+          aria-label={editLabel}
+          title={editLabel}
           onClick={work.onEdit}
+          onKeyDown={(event) => {
+            // 弹窗关闭后焦点回到这里，不能用尚未松开的确认键重新打开。
+            if (event.repeat && (event.key === "Enter" || event.key === " "))
+              event.preventDefault();
+          }}
           disabled={work.busy || work.tagId < 1}
         >
-          ✎
+          <Icon name="edit" width={14} height={14} />
         </button>
       )}
       <button

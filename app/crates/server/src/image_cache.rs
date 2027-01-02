@@ -14,6 +14,7 @@ use benzi_core::{
 };
 use bytes::Bytes;
 use http::{header, HeaderMap, StatusCode};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 
@@ -68,7 +69,7 @@ fn names(loc: &EditionLocation) -> Result<Vec<String>, ApiError> {
     }
     .map_err(|_| ApiError::Missing)
 }
-fn sync(app: &App, c: &editions::CardFields, data: Value) -> Reply {
+fn sync(app: &Business<'_>, c: &editions::CardFields, data: Value) -> Reply {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Input {
@@ -106,12 +107,13 @@ fn sync(app: &App, c: &editions::CardFields, data: Value) -> Reply {
     Ok(output(v))
 }
 pub(super) fn comic(
-    app: &App,
+    app: &Business<'_>,
     id: EditionId,
     rest: &[&str],
     params: Params,
     data: Value,
     h: &HeaderMap,
+    can_record_open: bool,
 ) -> Reply {
     let db = app.backend.db();
     let (c, source, settings) = db.read(|conn| {
@@ -146,17 +148,18 @@ pub(super) fn comic(
         if count == 0 {
             return Err(ApiError::Missing);
         }
-        let preview = params
-            .get("preview")
-            .is_some_and(|v| v == "1" || v == "true");
-        let adding = rest == ["favorites"];
-        let value = db.write(move |tx| {
-            if query::edition_source(tx, id)?.as_ref() != Some(&source)
-                || editions::get(tx, id)?.is_none_or(|e| e.work_id != work || e.file != c.file)
+        let indexed_count = c.file.page_count;
+        let verify = move |conn: &Connection| {
+            if query::edition_source(conn, id)?.as_ref() != Some(&source)
+                || editions::get(conn, id)?.is_none_or(|e| e.work_id != work || e.file != c.file)
             {
                 return Err(DbError::NotFound);
             }
-            if adding {
+            Ok(())
+        };
+        if rest == ["favorites"] {
+            let value = db.write(move |tx| {
+                verify(tx)?;
                 let i = data["page"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
@@ -165,27 +168,25 @@ pub(super) fn comic(
                 let name = &names[i as usize];
                 favorites::insert(tx, work, Some(id), name, i, now())?;
                 let f = favorites::by_name(tx, work, name)?;
-                return Ok(json!({
-                "id": f.id,
-                "workId": work.0,
-                "editionId": f.edition.map(|e|e.0),
-                "pageIndex": f.page,
-                "pageName": dto::filename(&f.name),
-                "createdAt": f.created
-                }));
-            }
-            if c.file.page_count != i64::from(count) {
-                tx.execute("UPDATE editions SET page_count=?1 WHERE id=?2", (count, id))?;
-            }
-            if !preview {
-                history::open(tx, id, count, now())?;
-            }
-            let mut p = editions::get_progress(tx, id)?;
+                Ok(json!({
+                    "id": f.id,
+                    "workId": work.0,
+                    "editionId": f.edition.map(|e|e.0),
+                    "pageIndex": f.page,
+                    "pageName": dto::filename(&f.name),
+                    "createdAt": f.created
+                }))
+            })?;
+            app.backend.notify_favorites_changed();
+            return Ok(output(value));
+        }
+        let list = move |conn: &Connection| -> Result<Value, DbError> {
+            let mut p = editions::get_progress(conn, id)?;
             if let Some(p) = &mut p {
                 p.page_count = i64::from(count);
                 p.page = p.page.clamp(0, p.page_count - 1)
             }
-            let favorites = favorites::for_edition(tx, id)?
+            let favorites = favorites::for_edition(conn, id)?
                 .into_iter()
                 .filter_map(|f| {
                     let index = names.iter().position(|n| n == &f.name)?;
@@ -193,24 +194,41 @@ pub(super) fn comic(
                 })
                 .collect::<Vec<_>>();
             Ok(json!({
-            "workId": work.0,
-            "editionId": id.0,
-            "kind": "comic",
-            "title": c.title,
-            "pageCount": count,
-            "rev": rev,
-            "currentPage": p.map_or(0,|p|p.page),
-            "progressUpdatedAt": p.map(|p|p.updated_at),
-            "mediaProgress": dto::media(p, "comic"),
-            "adPages": ads::pages(tx,id)?,
-            "favoritePages": favorites
+                "workId": work.0,
+                "editionId": id.0,
+                "kind": "comic",
+                "title": c.title,
+                "pageCount": count,
+                "rev": rev,
+                "currentPage": p.map_or(0,|p|p.page),
+                "progressUpdatedAt": p.map(|p|p.updated_at),
+                "mediaProgress": dto::media(p, "comic"),
+                "adPages": ads::pages(conn,id)?,
+                "favoritePages": favorites
             }))
-        })?;
-        if adding {
-            app.backend.notify_favorites_changed()
-        } else if !preview {
-            app.backend.notify_work_updated(work)
-        }
+        };
+        let preview = params
+            .get("preview")
+            .is_some_and(|v| v == "1" || v == "true");
+        let value = if can_record_open && !preview {
+            let value = db.write(move |tx| {
+                verify(tx)?;
+                if indexed_count != i64::from(count) {
+                    tx.execute("UPDATE editions SET page_count=?1 WHERE id=?2", (count, id))?;
+                }
+                history::open(tx, id, count, now())?;
+                list(tx)
+            })?;
+            app.backend.notify_work_updated(work);
+            value
+        } else {
+            // 访客、HEAD 和预览只在只读快照中回显实际页数，不校准索引或建立阅读历史。
+            db.read(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                verify(&tx)?;
+                list(&tx)
+            })?
+        };
         return Ok(output(value));
     }
     let (index, mode) = match rest {
@@ -236,12 +254,11 @@ pub(super) fn comic(
     } else {
         rev
     };
-    let key = format!("\"{}-{rev}-{index}-{mode}\"", id.0);
-    let cache = if params.get("v") == Some(&rev) {
-        "private, max-age=31536000, immutable"
-    } else {
-        "no-store"
-    };
+    if app.version_required && params.get("v") != Some(&rev) {
+        return Err(ApiError::Stale);
+    }
+    let key = format!("\"{}-{}-{rev}-{index}-{mode}\"", app.cache_scope, id.0);
+    let cache = "no-store";
     let headers = [(header::CACHE_CONTROL, cache), (header::ETAG, &key)];
     if h.get(header::IF_NONE_MATCH)
         .and_then(|s| s.to_str().ok())
@@ -283,7 +300,12 @@ pub(super) fn comic(
                 .map_err(|_| ApiError::Missing)?;
             webp(Bytes::from_owner(b))
         } else {
-            let cached = app.images.lock().map_err(|_| ApiError::Internal)?.get(&key);
+            let cached = app
+                .shared
+                .images
+                .lock()
+                .map_err(|_| ApiError::Internal)?
+                .get(&key);
             if let Some(img) = cached {
                 img
             } else {
@@ -312,7 +334,8 @@ pub(super) fn comic(
                             .into(),
                     )
                 };
-                app.images
+                app.shared
+                    .images
                     .lock()
                     .map_err(|_| ApiError::Internal)?
                     .add(key.clone(), img.clone());

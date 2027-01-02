@@ -327,6 +327,7 @@ mod tests {
             s.enabled = true;
         }
         NetGuard {
+            binding: ("synthetic", 1),
             http: fake,
             settings: &|| Ok((true, config.clone())),
             limits: &Limits::new(),

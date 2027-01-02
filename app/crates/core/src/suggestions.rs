@@ -198,6 +198,7 @@ fn generate_for_job(
             let mut ip = suggestions::ip_names(tx)?;
             let settings = settings::get(tx)?;
             let mut options = suggestions::Generation {
+                protection: crate::reading_tags::policy::PendingProtection::library(tx, &aliases)?,
                 ip_names: &mut ip,
                 aliases: &aliases,
                 auto_accept: &settings.suggest_auto_accept,

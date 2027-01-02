@@ -187,6 +187,27 @@ pub fn add_tag(
     Ok((tags::get(tx, tag_id)?, ids))
 }
 
+/// 已有标签单项、批量共用。同一事务核对原候选和全部去重作品，不允许部分成功或补建。
+pub fn add_existing_tag(
+    tx: &Transaction<'_>,
+    selected: &WorkSelection,
+    choice: &tags::selection::Choice,
+    dict: &crate::online::Dictionary,
+    now: i64,
+) -> Result<(tags::Tag, Vec<WorkId>), DbError> {
+    let target = choice.verify(tx, dict)?;
+    let ids = selected.existing(tx)?;
+    let expected: usize =
+        tx.query_row("SELECT json_array_length(?1)", [&selected.0], |r| r.get(0))?;
+    if ids.len() != expected {
+        return Err(DbError::Conflict("选择中有作品已不存在，请重新选择作品"));
+    }
+    for &id in &ids {
+        tags::add_manual(tx, id, target.id, now)?;
+    }
+    Ok((tags::get(tx, target.id)?, ids))
+}
+
 /// 批量移除标签，复用单本的否决规则并返回删掉了关联的作品 ID。
 pub fn remove_tag(
     tx: &Transaction<'_>,

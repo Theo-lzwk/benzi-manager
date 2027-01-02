@@ -1,42 +1,24 @@
-# AGENTS.md — 本子管理器
+# 本子管理器 · 工程入口
 
-Codex 与 Gemini 共用本入口。用户指定本轮角色和执行方式。下文程序员约束同样适用于其他模型的开发角色，总工程师遵循 S001 职责边界。
+开场只读本文件、[S001](review/specs/S001-工程规范.md) 相关节、[当前交接](review/HANDOFF.md)与本次任务目标、路径和验收。核对分支、授权和累计返修，暂停项不自动恢复。现行行为以源码为准，默认不读归档。按需查 [S007](review/specs/S007-协作与成本控制.md)。
 
-1. 先读 [S001 工程规范](review/specs/S001-工程规范.md) 的 §1、§3 全部红线、§6、§7 和当前职责相关章节。总工首次接手通读现行规范。无需重复加载历史修订表或未使用的调度器细节。
-2. 读当前任务的共同边界、分配编号、允许路径、验收要求和指定规格。按 [协作与成本控制](review/specs/S007-协作与成本控制.md) 留出返修、复审和交接余量。
-3. 修改前查 [公共能力索引](review/COMPONENTS.md) 相关项，确认真实调用方。按 [测试矩阵](review/TEST_MATRIX.md) 选择检查并记录未测范围。
-4. Android 验证先在仓库根运行 `powershell.exe -NoProfile -File review/tools/android-check.ps1`。详见 [工具、模拟器与真机验证](review/VALIDATION.md)。缺少 PATH 条目不能直接断言工具未安装。
+## 六条铁闸（细则见 S001 §6）
 
-## 铁律
-- 资料库（环境变量 BENZI_LIBRARY）只读。绝不写入、改名、删除其中的任何东西，也不在其中生成文件。
-- Codex 程序员不读写 本子管理器/（Obsidian）。**总工程师例外**：总工程师可读写 `本子管理器/反馈/`（投放 Markdown 试用确认与反馈单、查阅用户反馈）以及只读查阅 `本子管理器/` 下的设计文档。任何角色均不提交 `本子管理器/`、`data/`、`review/samples/`。
-- 不把 review/samples/ 或资料库里的真实文件名写进代码、测试断言、提交信息或交付说明。
-- Codex 程序员不修改 review/specs/ 和 review/tasks/（有疑问写进交付说明）；只改任务书允许修改的路径；不修改 review/tools/；只在本地提交，不推送、不合并 main、不打标签。
-- 路径从环境变量 BENZI_LIBRARY / BENZI_DATA_DIR 读取，不写死。
+1. 底层新增超过 1000 行前，用大白话向用户解释为何不用 SQLite 或现成方案。已批目标与方案内的局部调整由总工决定，须请示的四类变更见 S001 §1.1。
+2. 竖切交付，连续只改后端最多 3 轮，下一轮必须有可见界面进展。
+3. 同任务累计返修满 2 轮立即停工，报告已耗额度、已改行数、可用进度，等用户决定。
+4. 仅四类真实问题可判不通过或阻塞。① 丢数据或误写资料库。② 越权或泄露隐私。③ 崩溃或真实死锁。④ 正常操作可稳定复现的功能错误或未完成任务目标。仅缩小预算、插桩卡线程构造的理论并发或轻微超性能参考值，标 `[观察]` 并通过，不退修。
+5. 普通任务、文档、文案、样式免独立复审。`-s` 默认关闭。仅数据库迁移、删除文件、跨端权限、多库隔离等高危任务显式用 `-s gpt-6.3-astra/high` 或 `-k review`。授权内局部小修直接记录，交总工一次核准，不再开复审。
+6. 同一提交每项权威测试只跑一次。复审查差异和已有证据，不重跑全量。仅怀疑真实阻断缺陷时定点运行 1 个最小复现用例。
 
-## 总工程师试用交付与磁盘治理约定（S001 D1.20）
-- Release 试用构建必须带 `--features custom-protocol`（`cargo build --release -p benzi-manager --features custom-protocol`），直接覆盖 `app/target/release/benzi-manager.exe`，不新建子目录。
-- 涉及桌面端页面改版的任务书须核实目标源码是否在 `app/ui/src/features/**`，严禁漏放行目录导致绕道打补丁；桌面端与移动端 UI 改版交付前均须完成实机/截屏视觉自检。
-- 试用确认与反馈单统一使用 Markdown（`.md`）格式，直接放到 `本子管理器/反馈/`。
-- 磁盘治理红线：保留 `data/library.db*`、`data/thumbs.db*`、`data/backups/`、`app/target/release`、共享缓存（`pnpm-store`/`crates-mirror`）及最近 10 次 `data/codex-runs/` 供开发排错；禁止遗留 `cargo-home/<TASK>`、`cargo-review-*-target` 或 `data/` 下一次性测试沙箱；阶段合线/发版前巡检 `app/target/debug` 超 `15 GB` 即清理。
+## 边界与检查
 
-## 常用命令（在 app/ 目录执行；按 S001 D1.15 按改动范围执行，发版前在 main 跑全量）
-- 纯前端改动（未改 Rust 时跳过 cargo）：
-  pnpm -C ui lint && pnpm -C ui typecheck && pnpm -C ui test <相关测试文件>
-- 后端改动（只跑受影响 crate 与相关测试，未改前端时跳过 pnpm）：
-  cargo fmt --all -- --check
-  cargo clippy -p <crate> --all-targets -- -D warnings
-  cargo test -q -p <crate> <相关过滤词>
-- 发版 / Release 前全量回归（总工程师在 main 运行）：
-  cargo fmt --all -- --check
-  cargo clippy --workspace --all-targets -- -D warnings
-  cargo test -q --workspace
-  pnpm -C ui lint && pnpm -C ui typecheck && pnpm -C ui test && pnpm -C ui build
-
-## 交付
-写 review/reviews/<任务编号>-r<N>-交付.md（模板见 S001 第 9 节），提交到 task/<任务编号> 分支（不推送）。
-
-
-## 新会话与验证
-
-从 [交接摘要](review/HANDOFF.md) 核对实际分支、范围和授权，按 [场景协议](review/SCENARIOS.md) 定向选测。仅用户指派时执行 [T-P3-034 WebView 固化任务](review/tasks/T-P3-034-WebView验证固化.md)。Windows 默认 powershell.exe，PowerShell 7 可换用 pwsh。不要把原生启动当作 WebView 通过。
+- 永久禁止 AI 作者、提交者、共同作者、标签署名及生成或调度尾注。提交前核对本库维护者身份，模型与调度信息只留运行日志。新克隆按 S001 §7 安装署名检查，旧历史不得合回。
+- 优先朴素现成方案。SQLite 能解决就不手写复杂内存状态机。只防现实风险，不为假想场景加锁、加表或加抽象层。防御代码比核心逻辑更臃肿时立即停下简化。
+- 按需查 [模块](review/MODULES.md)、[公共能力](review/COMPONENTS.md) 和实际调用方。程序员只改任务允许路径，不改 review/specs、tasks、tools，不读写 Obsidian。仅总工可读设计文档、在 本子管理器/反馈/ 读写 Markdown。
+- 依 [矩阵](review/TEST_MATRIX.md)、[场景](review/SCENARIOS.md) 和 [验证入口](review/VALIDATION.md) 选测。离线单测允许小巧临时数据。真实库仅限多作品冒烟和发版性能参考，BENZI_LIBRARY 指向 J:\benzi，只读，BENZI_DATA_DIR 用库外全新目录。禁止个人数据、真实文件名、上传和写源。
+- 总工交付试用前，参照「v0.4.5-r2-试用确认单」备好并实测启动入口、隔离样书库和所需状态。真实库仅按上条只读使用。每项写清预期结果、操作步骤、可能失败和可勾选的实际确认结果，区分已测环境和未测项。
+- 用完电脑立即关闭本次打开的试用程序、浏览器标签页和临时服务，核实托盘、进程和端口已退出或释放后告知用户。保留用户原有窗口和明确要求保留的内容。
+- Android 先在根目录运行 `powershell.exe -NoProfile -File review/tools/android-check.ps1`。原生启动不能证明 WebView 通过。仅用户指派时执行 T-P3-034。视觉修改须实机或截屏自检。
+- 在 task/<编号> 本地提交，常规交付写入 `commit-msg.txt`，随代码提交。标题后空一行，正文 5～10 行，含 `Task:`、变更、检查命令及结果、风险或观察项。重大版本或高危多轮任务确需留档时共用一份轻量记录，不逐轮另建报告。非代码或纯文档提交占比过高（如超过 30%）时及时减负，合并记录、减少重复派单。禁提交 data/、review/samples/、本子管理器/ 和构建产物。未经授权不合 main、不推送、不打标签。
+- 合入或放弃后 24 小时内删除任务 worktree，同时最多 3 个。保护个人数据、共享缓存和 Release，清理与试用规则见 S001 附录 D。

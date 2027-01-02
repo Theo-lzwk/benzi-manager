@@ -3,8 +3,58 @@ import { afterEach, expect, test, vi } from "vitest";
 import { type CardsArgs, type WorkCard } from "../ipc";
 import { createLibraryMock } from "../mocks/libraryMock";
 import { LibraryStore } from "./libraryStore";
+import { sampleDesktop } from "../mocks/desktop";
 
 afterEach(clearMocks);
+
+test("退出原文档清空卡片与在途读取，排队查询和视口不再发出", async () => {
+  vi.resetModules();
+  const { bindDesktop, freezeDesktop, retireDesktop } =
+    await import("../ipc/desktop");
+  bindDesktop(sampleDesktop);
+  const { LibraryStore: BoundStore } = await import("./libraryStore");
+  const handler = createLibraryMock(2);
+  let blocked = false;
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const invoke = vi.fn(
+    async (name: string, args?: Parameters<typeof handler>[1]) => {
+      if (blocked) await gate;
+      // 视口响应只模拟请求完成，不启动额外的模拟封面生成定时器。
+      if (name === "covers_set_viewport") return null;
+      return handler(name, args);
+    },
+  );
+  mockIPC(invoke);
+  const report = vi.fn();
+  const store = new BoundStore(report);
+  const stop = store.watchSelection();
+  store.ensure([1]);
+  await vi.waitFor(() => expect(store.getCard(1)).toBeDefined());
+  blocked = true;
+  store.ensure([2]);
+  store.setViewport([1]);
+  store.setViewport([2]);
+  const queued = vi.fn(async () => {});
+  const { defaultLibraryQuery } = await import("./uiPrefs");
+  freezeDesktop();
+  store.scheduleQuery(defaultLibraryQuery, queued);
+  retireDesktop();
+  stop();
+  finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(store.getCard(1)).toBeUndefined();
+  expect(store.getCard(2)).toBeUndefined();
+  expect(queued).not.toHaveBeenCalled();
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "library_cards",
+    "library_cards",
+    "covers_set_viewport",
+  ]);
+  expect(report).not.toHaveBeenCalled();
+});
 
 test("滚动重叠且卡片批次未返回时只请求新增 id，每批最多 200", async () => {
   const handler = createLibraryMock(400);

@@ -22,6 +22,8 @@ pub mod pages;
 pub mod plugins;
 pub mod protocol;
 pub mod query;
+pub mod reading_tags;
+pub mod remote_access;
 pub mod scan;
 pub mod suggestions;
 pub mod thumbs;

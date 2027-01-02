@@ -1,4 +1,6 @@
+import { LibraryDefaults } from "../features/libraries/LibraryDefaults";
 import { displayVersion } from "./displayVersion";
+
 import { accentLabels } from "../theme/accent";
 import { UpdateSection } from "./UpdateSection";
 import { buildPerfSummary, resetPerfStats } from "../state/perfDiag";
@@ -178,7 +180,7 @@ export function SettingsPage({
 }: {
   info?: AppInfo;
   updates?: React.ReactNode;
-  onOpenTags?: () => void;
+  onOpenTags?: (tab?: "阅读中标签") => void;
   onReset: () => void;
 }) {
   const settings = useResource(readSettings);
@@ -297,6 +299,7 @@ export function SettingsPage({
           title="常规"
           description="主题、外观材质和窗口关闭行为"
         >
+          <LibraryDefaults />
           <PrefControl
             name="theme"
             label="主题"
@@ -556,14 +559,22 @@ export function SettingsPage({
             id="tags"
             icon="tag"
             title="Tag 管理"
-            description="本地元数据、自动打 Tag 与批次撤销"
+            description="本地元数据、阅读中标签与批次撤销"
           >
             <SettingsRow
               title="本地元数据"
               description="从作品附带文件提取 Tag，可先抽样查看差异"
             >
-              <button type="button" onClick={onOpenTags}>
+              <button type="button" onClick={() => onOpenTags()}>
                 打开 Tag 设置
+              </button>
+            </SettingsRow>
+            <SettingsRow
+              title="阅读中标签"
+              description="管理本库的阅读模式、自动采纳授权、常用和屏蔽"
+            >
+              <button type="button" onClick={() => onOpenTags("阅读中标签")}>
+                管理阅读标签
               </button>
             </SettingsRow>
           </SettingsGroup>
@@ -652,7 +663,7 @@ export function SettingsPage({
       {confirm && (
         <ConfirmDialog
           title="恢复界面偏好默认值"
-          message="主题、资料库显示、筛选和阅读器等界面偏好将恢复默认值。"
+          message="将重置本库的显示、筛选和阅读偏好，清除本库的主题覆盖并关闭本库注音。删除和标签操作将重新要求确认。全局设置和其他资料库保持不变。"
           action="恢复默认值"
           onCancel={() => setConfirm(false)}
           onConfirm={async () => {

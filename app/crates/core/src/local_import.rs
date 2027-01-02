@@ -89,6 +89,10 @@ impl Options {
         Ok(())
     }
 }
+pub(crate) fn reading_rules(c: &Connection) -> Result<Option<Rules>> {
+    let options = options(c)?;
+    Ok(options.enabled.then_some(options.rules))
+}
 fn options(c: &Connection) -> Result<Options> {
     let (uid, enabled, on_scan, confirmed, raw, revision) = c.query_row("SELECT uid,enabled,on_scan,auto_confirmed,rules,revision FROM local_options WHERE singleton=1", [], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<String>>(4)?, r.get(5)?))
@@ -219,7 +223,7 @@ pub fn save_confirmed(
 }
 
 impl Counts {
-    fn add(&mut self, x: &Self) {
+    pub(crate) fn add(&mut self, x: &Self) {
         self.checked += x.checked;
         self.valid += x.valid;
         self.existing += x.existing;
@@ -329,7 +333,8 @@ pub fn control(db: &LibraryDb, uid: &str, batch_id: i64, action: &str) -> Result
         let o = options(tx)?;
         o.checked(&uid)?;
         let state: String = tx
-            .query_row("SELECT state FROM local_batches WHERE uid=?1 AND id=?2 AND revision=?3", params![uid, batch_id, o.revision], |r| r.get(0))
+            .query_row("SELECT state FROM local_batches WHERE uid=?1 AND id=?2 AND revision=?3
+              AND NOT EXISTS(SELECT 1 FROM local_history h WHERE h.batch=?2)", params![uid, batch_id, o.revision], |r| r.get(0))
             .optional()?
             .ok_or(INVALID)?;
         let next = match (action.as_str(), state.as_str()) {

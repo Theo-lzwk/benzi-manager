@@ -1,10 +1,11 @@
+import { LibraryMenu } from "./MobileLibraries";
 import { accentLabels } from "../theme/accent";
 import appIcon from "../assets/app-icon.png";
 import { version as webVersion } from "../../package.json";
 import { PageHeader } from "./MobileParts";
 import { SearchField } from "./shared";
 import { usePageValue } from "./navigation";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useContext } from "react";
 import {
   qualities,
   layouts,
@@ -182,8 +183,14 @@ export function ReaderOptions({
   );
 }
 export function SwitchServer() {
+  const menu = useContext(LibraryMenu);
   return isNativeAndroid() ? (
-    <button type="button" onClick={openServerManager}>
+    <button
+      type="button"
+      onClick={() =>
+        menu ? menu.switchServer(openServerManager) : openServerManager()
+      }
+    >
       切换服务器
     </button>
   ) : null;

@@ -1,6 +1,6 @@
 import { Cover } from "./MobileParts";
 import { useColumns } from "./useColumns";
-import { useState, type ReactNode } from "react";
+import { useState, useRef, type ReactNode } from "react";
 import { usePageValue } from "./navigation";
 import { Resource, useMobile, Title } from "./shared";
 import { IconButton } from "./Icon";
@@ -98,6 +98,26 @@ export function FavoritesView() {
   const { columns, cycleColumns, style, pinchRef } = useColumns("favorites");
   const [offset, go] = usePageValue<"offset", number>("offset", 0);
   const limit = 20;
+  // 首屏是广告时，封面版本不等于内页版本。仅在加载失败时按版本补取一次只读清单。
+  const attempted = useRef(new Set<number>());
+  const [revisions, setRevisions] = useState(new Map<number, string>());
+  async function recover(editionId: number | null) {
+    if (
+      !api.isMultiLibrary() ||
+      !api.isCurrent() ||
+      editionId == null ||
+      attempted.current.has(editionId)
+    )
+      return;
+    attempted.current.add(editionId);
+    try {
+      const { rev } = await api.comicPages(editionId, true);
+      if (api.isCurrent())
+        setRevisions((prev) => new Map(prev).set(editionId, rev));
+    } catch {
+      // 保留书签入口，版本不可用时由阅读器给出反馈。
+    }
+  }
   return (
     <div className="favoritesPinchArea" ref={pinchRef}>
       <Resource
@@ -180,12 +200,13 @@ export function FavoritesView() {
                             }}
                           >
                             <Cover
+                              onError={() => void recover(f.editionId)}
                               src={
                                 f.available && f.editionId != null
                                   ? api.comicThumbUrl(
                                       f.editionId,
                                       f.pageIndex,
-                                      f.coverRev,
+                                      revisions.get(f.editionId) ?? f.coverRev,
                                       256,
                                     )
                                   : undefined

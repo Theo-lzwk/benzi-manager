@@ -5,6 +5,7 @@ import { commands, EVENTS, type CloseAction } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { closeActionLabels, readUiPref, writeUiPref } from "../state/uiPrefs";
 import { useIpcEvent } from "../state/useIpcEvent";
+import { beginExit, departing, saveNotesOnExit } from "../state/departure";
 
 export function WindowClose({
   viewer,
@@ -21,19 +22,29 @@ export function WindowClose({
     if (busy.current) return;
     busy.current = true;
     setOpen(false);
+    let release: (() => void) | undefined;
     try {
       if (action === "exit") {
+        release = beginExit();
         const save = viewer.current?.saveProgress();
+        if (!(await saveNotesOnExit())) {
+          await commands.appWindowClose({ action: "cancel" });
+          return;
+        }
         if (save) {
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            await Promise.race([
-              save.catch(report),
+            const saved = await Promise.race([
+              save,
               new Promise<void>((resolve) => {
                 finishSavingEarly.current = resolve;
                 timer = setTimeout(resolve, 1000);
               }),
             ]);
+            if (saved === false) {
+              await commands.appWindowClose({ action: "cancel" });
+              return;
+            }
           } finally {
             finishSavingEarly.current = null;
             clearTimeout(timer);
@@ -43,7 +54,10 @@ export function WindowClose({
       await commands.appWindowClose({ action });
     } catch (error) {
       report(error);
+      if (action === "exit")
+        await commands.appWindowClose({ action: "cancel" }).catch(report);
     } finally {
+      release?.();
       busy.current = false;
     }
   }
@@ -54,6 +68,10 @@ export function WindowClose({
       return;
     }
     if (busy.current || open) return;
+    if (departing()) {
+      void commands.appWindowClose({ action: "cancel" }).catch(report);
+      return;
+    }
     const action = readUiPref("closeAction");
     if (action === "ask") {
       setRemember(false);

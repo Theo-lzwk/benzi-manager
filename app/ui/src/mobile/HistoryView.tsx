@@ -1,3 +1,4 @@
+import { writable } from "./media/leave";
 import { usePageValue } from "./navigation";
 import { IconButton } from "./Icon";
 import { cleanWorkTitle } from "../components/cleanTitle";
@@ -22,6 +23,7 @@ export function HistoryView({
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
   async function remove(id: number) {
+    if (!writable(api, identity)) return;
     setBusy(true);
     report("");
     try {
@@ -153,7 +155,7 @@ export function HistoryView({
                                 detail?.(entry.workId);
                               }}
                             />
-                            {identity?.role === "admin" && id != null && (
+                            {writable(api, identity) && id != null && (
                               <IconButton
                                 icon="清空"
                                 className="icon danger"

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { formatLabels } from "../../components/displays";
 import { ToolbarPopover } from "../../components/ToolbarPopover";
 import { CountedOption } from "../../components/WorkCount";
@@ -10,16 +10,9 @@ import {
   type TagDto,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
-import { TagCombobox } from "../detail/TagCombobox";
-import { splitTagInput } from "../detail/tagNames";
 import { RatingFilter } from "./RatingFilter";
 import type { LibraryFilters } from "./useLibraryFilters";
-import {
-  ActiveSearchCondition,
-  labelFor,
-  statuses,
-  type Update,
-} from "./ActiveFilters";
+import { labelFor, statuses, type Update } from "./ActiveFilters";
 import { FacetPicker } from "./FacetPicker";
 export { ActiveFilters, activeConditions } from "./ActiveFilters";
 const formats = ["folder", "zip", "cbz"] as const;
@@ -105,7 +98,6 @@ export function useLibraryFacets(
 export function FilterBar({
   id,
   query,
-  tags,
   roots,
   seriesName,
   facets,
@@ -113,11 +105,9 @@ export function FilterBar({
   update,
   setTag,
   setSeries,
-  clearText,
 }: {
   id: string;
   query: LibraryQuery;
-  tags: TagDto[];
   roots?: RootDto[];
   seriesName?: string;
   facets?: LibraryFacets;
@@ -125,12 +115,7 @@ export function FilterBar({
   update: Update;
   setTag: LibraryFilters["setTag"];
   setSeries: LibraryFilters["setSeries"];
-  clearText: () => void;
 }) {
-  const [text, setText] = useState("");
-  const { namespace, prefix } = splitTagInput(text);
-  const labelId = useId();
-  const knownTags = new Map(tags.map((tag) => [tag.id, tag]));
   const seriesCounts =
     facets?.series.map(({ seriesId, name, count }) => ({
       id: seriesId,
@@ -168,16 +153,10 @@ export function FilterBar({
   ];
   function pickTag(tag: TagDto) {
     setTag(tag, "include");
-    setText("");
   }
 
   return (
     <section className="filter-bar" id={id} aria-label="筛选条件">
-      <ActiveSearchCondition
-        query={query}
-        clearText={clearText}
-        update={update}
-      />
       <div className="filter-groups">
         <fieldset>
           <legend>评分</legend>
@@ -302,94 +281,46 @@ export function FilterBar({
           />
         </div>
       </div>
-      <div className="filter-tags" role="group" aria-labelledby={labelId}>
-        <span id={labelId}>Tag</span>
-        <TagCombobox
-          label="筛选 Tag"
-          placeholder="查找 Tag，例如 author:名字"
-          value={text}
-          onChange={setText}
-          lookup={prefix || namespace ? { prefix, namespace } : null}
-          onPick={pickTag}
-          countFor={(tag) =>
-            facets?.tags.find((item) => item.tag.id === tag.id)?.count
-          }
-        />
-        {(["include", "exclude"] as const).flatMap((mode) =>
-          (mode === "include" ? query.includeTags : query.excludeTags).map(
-            (tagId) => {
-              const tag = knownTags.get(tagId);
-              const label = labelFor(tag, tagId);
-              return (
-                <button
-                  type="button"
-                  key={tagId}
-                  aria-label={
-                    label + (mode === "include" ? "，改为排除" : "，改为包含")
-                  }
-                  onClick={() => {
-                    if (tag)
-                      setTag(tag, mode === "include" ? "exclude" : "include");
-                    else if (mode === "include")
-                      update({
-                        includeTags: query.includeTags.filter(
-                          (id) => id !== tagId,
-                        ),
-                        excludeTags: [...query.excludeTags, tagId],
-                      });
-                    else
-                      update({
-                        excludeTags: query.excludeTags.filter(
-                          (id) => id !== tagId,
-                        ),
-                        includeTags: [...query.includeTags, tagId],
-                      });
-                  }}
-                >
-                  {mode === "include" ? "包含 " : "排除 "}
-                  {label}
-                </button>
-              );
-            },
-          ),
+      <div className="popular-row" role="group" aria-label="常用 Tag">
+        {popular.length > 0 ? (
+          <div className="popular-tags">
+            {popular.map(({ tag, count }) => (
+              <button
+                type="button"
+                key={tag.id}
+                title={labelFor(tag, tag.id)}
+                onClick={() => pickTag(tag)}
+              >
+                <CountedOption label={tag.name} count={count} truncate />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="muted">{facets ? "暂无常用 Tag" : "常用 Tag"}</span>
+        )}
+        {lessPopular.length > 0 && (
+          <ToolbarPopover label="更多常用 Tag" trigger="更多" fitViewport>
+            {(close) => (
+              <div className="facet-picker-options">
+                {lessPopular.map(({ tag, count }, index) => (
+                  <button
+                    type="button"
+                    key={tag.id}
+                    data-popover-focus={index === 0 ? true : undefined}
+                    title={labelFor(tag, tag.id)}
+                    onClick={() => {
+                      pickTag(tag);
+                      close();
+                    }}
+                  >
+                    <CountedOption label={tag.name} count={count} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </ToolbarPopover>
         )}
       </div>
-      {popular.length > 0 && (
-        <div className="popular-tags" role="group" aria-label="常用 Tag">
-          {popular.map(({ tag, count }) => (
-            <button
-              type="button"
-              key={tag.id}
-              title={labelFor(tag, tag.id)}
-              onClick={() => pickTag(tag)}
-            >
-              <CountedOption label={tag.name} count={count} />
-            </button>
-          ))}
-          {lessPopular.length > 0 && (
-            <ToolbarPopover label="更多常用 Tag" trigger="更多">
-              {(close) => (
-                <div className="facet-picker-options">
-                  {lessPopular.map(({ tag, count }, index) => (
-                    <button
-                      type="button"
-                      key={tag.id}
-                      data-popover-focus={index === 0 ? true : undefined}
-                      title={labelFor(tag, tag.id)}
-                      onClick={() => {
-                        pickTag(tag);
-                        close();
-                      }}
-                    >
-                      <CountedOption label={tag.name} count={count} />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </ToolbarPopover>
-          )}
-        </div>
-      )}
     </section>
   );
 }

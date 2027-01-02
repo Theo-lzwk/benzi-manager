@@ -22,6 +22,7 @@ pub struct QrMatrix {
     pub modules: String,
 }
 pub(crate) struct PendingPair {
+    pub revision: Option<String>,
     pub reader: bool,
     pub token: String,
     base: String,
@@ -97,9 +98,23 @@ pub(crate) fn create(
     {
         return Err(ServerError::Invalid);
     }
+    // 发码、复用和兑换都按全局授权→配对槽取锁，二维码不携带授权信息。
+    let guard = match &state.source {
+        Source::Hosted(_, access) => Some(access.gate().map_err(|_| ServerError::Internal)?),
+        Source::Single(_) => None,
+    };
+    if state.closing.load(Ordering::Acquire) {
+        return Err(ServerError::Invalid);
+    }
+    let revision = guard
+        .as_ref()
+        .map(|g| g.revision())
+        .transpose()
+        .map_err(|_| ServerError::Internal)?;
     let mut slot = state.pair.lock().map_err(|_| ServerError::Internal)?;
     if let Some(pending) = slot.as_ref().filter(|p| {
         !force_refresh
+            && revision == p.revision
             && reader == p.reader
             && p.base == base
             && p.pairing.expires_at > now() + 15_000
@@ -127,6 +142,7 @@ pub(crate) fn create(
         expires_at,
     };
     *slot = Some(PendingPair {
+        revision,
         reader,
         token,
         base: base.into(),

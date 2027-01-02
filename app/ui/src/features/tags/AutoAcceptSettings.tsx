@@ -63,7 +63,8 @@ export function AutoAcceptSettings({ refresh }: { refresh: () => void }) {
       settings.update(() => applied);
       if (enabled && applied.suggestAutoAccept.includes(namespace)) {
         const ids = await existingIds(namespace);
-        if (!ids) notify("已有建议较多或列表已变化，请到「待确认」页处理。");
+        if (!ids)
+          notify("已有建议较多或列表已变化，请到「Tag 管理 → 待确认」处理。");
         else if (ids.length) setConfirm({ namespace, ids });
       }
     } catch (error) {

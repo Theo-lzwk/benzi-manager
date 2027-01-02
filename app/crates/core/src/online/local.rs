@@ -3,7 +3,7 @@ use super::*;
 use crate::local_metadata::mapping::{self, Action, Key, Rule};
 
 // 只在本次预览合并同义候选和否决。实际 Diff、历史与撤销仍使用最终 Tag 的持久键。
-pub(super) fn preview_key(ns: Ns, name: &str) -> String {
+pub(crate) fn preview_key(ns: Ns, name: &str) -> String {
     if ns == Ns::Language {
         return suggestions::comparison_key(ns, naming::local_language(name).unwrap_or(name));
     }
@@ -19,6 +19,141 @@ const CATEGORIES: [Ns; 7] = [
     Ns::Content,
     Ns::Attribute,
 ];
+fn builtin(groups: &Groups, ns: Ns, raw: &str) -> Option<String> {
+    match ns {
+        Ns::Ip => groups
+            .get(ns, raw)?
+            .official
+            .as_ref()
+            .map(|v| v.zh.clone())
+            .filter(|s| !s.is_empty()),
+        Ns::Content => naming::dictionary::canonical_content(raw).map(str::to_owned),
+        Ns::Language => naming::local_language(raw).map(str::to_owned),
+        _ => naming::canonical_tag(ns, raw).map(str::to_owned),
+    }
+}
+
+// 阅读预览只需要解析当前原词可能触及的目标。旧在线分类和批处理仍使用完整 Classifier。
+impl<'a> Classifier<'a> {
+    pub(super) fn for_reading(
+        c: &Connection,
+        dict: &'a Dictionary,
+        terms: &[String],
+        rows: &[tag_aliases::TagAlias],
+        aliases: &tag_aliases::Aliases,
+    ) -> Result<Self, DbError> {
+        let ip = terms
+            .iter()
+            .filter_map(|tag| {
+                let (s, w) = tag.split_once(':').unwrap_or(("", tag));
+                (s.is_empty() || namespace(normalize(s).trim(), w) == Some(Ns::Ip))
+                    .then_some(w.trim())
+            })
+            .collect::<Vec<_>>();
+        let groups = Groups::for_reading(c, rows, &ip)?;
+        let mut keys = std::collections::BTreeSet::new();
+        let mut add = |n: Ns, name: &str| {
+            keys.insert((n.as_str(), normalize(name).trim().to_owned()));
+            if let Some(Some((ns, target))) = aliases.get(name, n == Ns::Ip) {
+                keys.insert((ns.as_str(), normalize(target).trim().to_owned()));
+            }
+        };
+        let mut upstream = std::collections::BTreeSet::new();
+        let patterns = rows
+            .iter()
+            .map(|a| (normalize(&a.pattern).trim().to_owned(), a.pattern.as_str()))
+            .collect::<HashMap<_, _>>();
+        for tag in terms {
+            let (s, w) = mapping::key(tag);
+            let raw = tag.split_once(':').map_or(tag.as_str(), |(_, v)| v).trim();
+            let category = namespace(&s, &w);
+            if s == "parody" && w == "original" {
+                add(Ns::Attribute, "原创");
+            }
+            if category.is_some() {
+                for spelling in [raw, &w].into_iter().chain(patterns.get(&w).copied()) {
+                    upstream.insert((s.clone(), spelling.to_owned()));
+                }
+            }
+            for n in CATEGORIES
+                .into_iter()
+                .filter(|&n| s.is_empty() || category == Some(n))
+            {
+                add(n, raw);
+                if let Some(name) = builtin(&groups, n, raw) {
+                    add(n, &name);
+                    for variant in naming::synonyms(n, &name) {
+                        add(n, variant);
+                    }
+                }
+            }
+            if let Some(entries) = dict.local_names.get(&w) {
+                for (prefix, n, zh) in entries {
+                    if s.is_empty() || *prefix == s {
+                        add(*n, zh);
+                    }
+                }
+            }
+        }
+        for rule in mapping::load(c, Some(terms))?.into_values() {
+            if let (Some(n), Some(name)) = (rule.namespace, rule.name) {
+                add(n, &name);
+            }
+        }
+        // CROSS JOIN 固定以小范围的候选键驱动唯一索引，不依赖数据库统计信息。
+        let mut stmt = c.prepare_cached(
+            "SELECT t.namespace,t.name_norm,t.id FROM json_each(?1) j CROSS JOIN tags t
+           WHERE t.namespace=j.value->>0 AND t.name_norm=j.value->>1",
+        )?;
+        let existing = stmt
+            .query_map([serde_json::json!(keys).to_string()], |r| {
+                Ok(((r.get(0)?, r.get(1)?), r.get(2)?))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        let mut entries = BTreeMap::new();
+        let mut stmt = c.prepare_cached(
+            "SELECT o.namespace,o.raw,p.pref,a.namespace,a.name,a.pattern_norm
+             FROM json_each(?1) j CROSS JOIN online_tags o
+             LEFT JOIN online_tag_prefs p USING(namespace,raw)
+             LEFT JOIN tag_aliases a ON a.id=o.alias_id
+             WHERE o.namespace=j.value->>0 AND o.raw=j.value->>1",
+        )?;
+        let mut rows = stmt.query([serde_json::json!(upstream).to_string()])?;
+        while let Some(r) = rows.next()? {
+            let raw: String = r.get(1)?;
+            let manual = match (
+                r.get(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ) {
+                (Some(n), Some(name), Some(pattern)) if pattern == normalize(&raw).trim() => {
+                    existing
+                        .get(&(n, normalize(&name).trim().to_owned()))
+                        .copied()
+                }
+                _ => None,
+            };
+            entries.insert(
+                (r.get(0)?, raw),
+                Entry {
+                    pref: r.get(2)?,
+                    manual,
+                    ..Entry::default()
+                },
+            );
+        }
+        // 此实例只交给 Resolver；屏蔽由 mapping::load 合并旧孤立偏好。
+        Ok(Self {
+            groups,
+            existing,
+            dict,
+            entries,
+            skipped: Default::default(),
+            use_zh: true,
+        })
+    }
+}
+
 type Review = (Option<Ns>, String, &'static str);
 type Resolution = Result<Target, Review>;
 
@@ -125,19 +260,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn builtin(&self, ns: Ns, raw: &str) -> Option<String> {
-        match ns {
-            Ns::Ip => self
-                .classifier
-                .groups
-                .get(ns, raw)?
-                .official
-                .as_ref()
-                .map(|v| v.zh.clone())
-                .filter(|s| !s.is_empty()),
-            Ns::Content => naming::dictionary::canonical_content(raw).map(str::to_owned),
-            Ns::Language => naming::local_language(raw).map(str::to_owned),
-            _ => naming::canonical_tag(ns, raw).map(str::to_owned),
-        }
+        builtin(&self.classifier.groups, ns, raw)
     }
 
     pub(crate) fn resolve(

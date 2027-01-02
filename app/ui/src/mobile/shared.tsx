@@ -108,9 +108,11 @@ export function Resource<T>({
   fallback,
   loading,
   missing,
+  recovery,
   children,
 }: {
   missing?: () => void;
+  recovery?: ReactNode;
   fallback?: ReactNode;
   loading?: ReactNode;
   load: (signal: AbortSignal) => Promise<T>;
@@ -159,6 +161,7 @@ export function Resource<T>({
             重试
           </button>
         </p>
+        {recovery}
       </>
     );
   return children(result.data);
@@ -200,7 +203,11 @@ export function Title({ text: raw }: { text: string }) {
   const { api, settings, clean } = useMobile();
   const text = clean ? cleanWorkTitle(raw) : raw;
   const ref = useRef<HTMLSpanElement>(null);
-  const [result, set] = useState<{ text: string; parts: Segment[] }>();
+  const [result, set] = useState<{
+    api: Api;
+    text: string;
+    parts: Segment[];
+  }>();
   const characters = Array.from(text);
   const head = characters.slice(0, 512).join("");
   const tail = characters.slice(512).join("");
@@ -209,7 +216,7 @@ export function Title({ text: raw }: { text: string }) {
     let live = true;
     const run = () =>
       lookup(api, head).then((parts) => {
-        if (live) set({ text, parts });
+        if (live && api.isCurrent()) set({ api, text, parts });
       });
     let observer: IntersectionObserver | undefined;
     if (typeof IntersectionObserver === "undefined") void run();
@@ -229,7 +236,10 @@ export function Title({ text: raw }: { text: string }) {
   }, [api, settings.gloss, text, head]);
   return (
     <span ref={ref} data-full-title={settings.fullTitle || undefined}>
-      {settings.gloss && result?.text === text && result.parts.length ? (
+      {settings.gloss &&
+      result?.api === api &&
+      result.text === text &&
+      result.parts.length ? (
         <>
           {result.parts.map((p, i) =>
             p.gloss ? (
@@ -314,7 +324,7 @@ export function SearchField({
       />
       {value && (
         <IconButton
-          icon="关闭"
+          icon="清除"
           label={"清空" + label}
           onClick={() => {
             change("");
@@ -325,7 +335,7 @@ export function SearchField({
     </div>
   );
 }
-function swallowMobileNextClick(triggerEvent: Event) {
+export function swallowMobileNextClick(triggerEvent: Event) {
   let cleaned = false;
   let upTimer: number | undefined;
   const pointerType =

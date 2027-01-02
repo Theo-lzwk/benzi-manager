@@ -6,6 +6,12 @@ import {
   type PerfTimer,
 } from "../state/perfDiag";
 import { EVENTS, onEvent, type LibraryChanged, type WorkId } from "../ipc";
+import {
+  boundLibrary,
+  documentClosed,
+  isFrozen,
+  whenActive,
+} from "../ipc/desktop";
 
 function isTauri() {
   return "isTauri" in window && window.isTauri === true;
@@ -68,12 +74,20 @@ export function invalidateThumbs(change: LibraryChanged) {
 }
 
 let cacheEnabled = true;
-// 缓存跨页面保留，监听也跟随窗口生命周期。
-if (isTauri()) {
-  void onEvent(EVENTS.libraryChanged, invalidateThumbs).catch(() => {
+function resetThumbs() {
+  invalidateThumbs({ reset: true, updated: [], added: [], removed: [] });
+}
+documentClosed.addEventListener("abort", resetThumbs);
+
+// 只有宿主核实选库、恢复完偏好之后才能监听业务事件。
+export async function startThumbCache() {
+  if (!isTauri()) return;
+  try {
+    await onEvent(EVENTS.libraryChanged, invalidateThumbs);
+  } catch {
     cacheEnabled = false;
-    invalidateThumbs({ reset: true, updated: [], added: [], removed: [] });
-  });
+    resetThumbs();
+  }
 }
 
 async function read({ src }: Thumb, signal: AbortSignal) {
@@ -115,6 +129,7 @@ async function read({ src }: Thumb, signal: AbortSignal) {
 
 const concurrency = 4;
 let paused = false;
+let waitingForThaw = false;
 
 function interrupt(entry: Pending) {
   countPerf("cancels");
@@ -146,6 +161,16 @@ export function setThumbLoadingPaused(value: boolean) {
 }
 
 function pump() {
+  if (isFrozen()) {
+    if (!waitingForThaw && !documentClosed.aborted) {
+      waitingForThaw = true;
+      whenActive(() => {
+        waitingForThaw = false;
+        pump();
+      });
+    }
+    return;
+  }
   const jobs = [...pending.entries()];
   let slots = concurrency - jobs.filter(([, job]) => job.controller).length;
   for (const [key, job] of jobs.sort(
@@ -184,7 +209,20 @@ export function acquireThumb(
   priority: "visible" | "preload" | "reader" = "visible",
 ) {
   const { src, size, workId } = thumb;
-  const key = JSON.stringify([workId, src, size]);
+  if (documentClosed.aborted)
+    return {
+      result: Promise.reject<string>(new DOMException("已取消", "AbortError")),
+      release() {},
+    };
+  const { libraryUid, dataGeneration, selectionEpoch } = boundLibrary();
+  const key = JSON.stringify([
+    libraryUid,
+    dataGeneration,
+    selectionEpoch,
+    workId,
+    src,
+    size,
+  ]);
   const hit = ready.get(key);
   if (hit) {
     countPerf("cacheHits");

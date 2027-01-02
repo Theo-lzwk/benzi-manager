@@ -6,9 +6,6 @@ use benzi_core::{
     plugins,
 };
 use benzi_ipc::{OfflinePackArgs, OfflinePackDto, OfflinePackImportArgs};
-use std::sync::Mutex;
-
-static CHANGE: Mutex<()> = Mutex::new(());
 
 fn failure(e: PackError) -> IpcError {
     match e {
@@ -75,7 +72,10 @@ impl Service {
         &self,
         args: OfflinePackImportArgs,
     ) -> Result<OfflinePackDto, IpcError> {
-        let _guard = CHANGE.try_lock().map_err(|_| error(ErrorCode::Busy))?;
+        let _guard = self
+            .offline_pack_change
+            .try_lock()
+            .map_err(|_| error(ErrorCode::Busy))?;
         check(&self.data_dir, &args.pack_id)?;
         let source = Path::new(&args.path);
         let m = fs::symlink_metadata(source).map_err(io)?;
@@ -95,9 +95,51 @@ impl Service {
         &self,
         args: OfflinePackArgs,
     ) -> Result<OfflinePackDto, IpcError> {
-        let _guard = CHANGE.try_lock().map_err(|_| error(ErrorCode::Busy))?;
+        let _guard = self
+            .offline_pack_change
+            .try_lock()
+            .map_err(|_| error(ErrorCode::Busy))?;
         check(&self.data_dir, &args.pack_id)?;
         packs::uninstall(&self.data_dir, &args.pack_id).map_err(failure)?;
         dto(packs::Status::default())
     }
+}
+
+#[test]
+fn imports_and_uninstalls_are_exclusive_only_within_the_selected_library() {
+    let temp = tempfile::tempdir().unwrap();
+    let (host, b) = crate::state::selection_tests::pair(temp.path());
+    let a = host.service().unwrap();
+    let source = temp.path().join("synthetic.json");
+    let bytes = br#"[{"gid":42,"title":"Synthetic","tags":[]}]"#;
+    fs::write(&source, bytes).unwrap();
+    let import = || OfflinePackImportArgs {
+        pack_id: OFFLINE_EH_ID.to_owned(),
+        path: source.to_string_lossy().into_owned(),
+    };
+    let remove = || OfflinePackArgs {
+        pack_id: OFFLINE_EH_ID.to_owned(),
+    };
+    let guard = a.offline_pack_change.lock().unwrap();
+    assert_eq!(
+        a.offline_packs_import(import()).unwrap_err().code,
+        benzi_ipc::ErrorCode::Busy
+    );
+    assert_eq!(
+        a.offline_packs_uninstall(remove()).unwrap_err().code,
+        benzi_ipc::ErrorCode::Busy
+    );
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| b.offline_packs_import(import()));
+        assert!(other.join().unwrap().unwrap().installed);
+    });
+    assert!(!a.offline_packs_list().unwrap()[0].installed);
+    assert!(b.offline_packs_list().unwrap()[0].installed);
+    drop(guard);
+    a.offline_packs_import(import()).unwrap();
+    b.offline_packs_uninstall(remove()).unwrap();
+    assert!(a.offline_packs_list().unwrap()[0].installed);
+    assert!(!b.offline_packs_list().unwrap()[0].installed);
+    assert_eq!(fs::read(source).unwrap(), bytes);
+    host.shutdown();
 }

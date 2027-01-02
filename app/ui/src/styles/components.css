@@ -111,6 +111,9 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.library-link:hover:enabled {
+  color: var(--accent-text);
+}
 [data-theme="dark"] .tag.tag-readonly {
   padding: 2px 7px;
   min-height: 0;
@@ -210,7 +213,7 @@ dialog::backdrop {
   gap: var(--space-4);
   padding-inline-start: 7px;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--surface);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -238,7 +241,7 @@ dialog::backdrop {
   outline-offset: 1px;
 }
 .tag button:not(.tag-filter-link):hover {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: transparent;
 }
 .suggestion-tags {
@@ -350,7 +353,7 @@ dialog:not(.detail-drawer) .modal-content {
 }
 button.danger {
   border-color: var(--warn);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .context-menu {
   position: fixed;
@@ -395,12 +398,45 @@ button.danger {
 .context-menu button[aria-expanded="true"],
 .context-menu button:hover,
 .context-menu button:focus-visible {
-  background: var(--bg);
+  background: var(--raised);
 }
 .context-menu button[aria-disabled="true"],
 .context-menu button span {
   color: var(--text-dim);
   opacity: 1;
+}
+.context-menu-guarded {
+  margin: 0;
+  inset: auto;
+  color: var(--text);
+  max-width: min(350px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.context-menu-guarded button {
+  height: auto;
+  min-height: 32px;
+  text-align: start;
+  padding: 6px 10px;
+  gap: 8px;
+  line-break: anywhere;
+}
+.context-menu-guarded button:focus-visible {
+  outline-offset: -2px;
+}
+.context-menu-guarded .menu-scope {
+  flex: none;
+  max-width: 62%;
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
+  text-align: end;
+  font-size: 12px;
+}
+.context-menu-guarded small {
+  padding: 4px 10px;
+  color: var(--text-dim);
 }
 .toasts {
   position: fixed;
@@ -409,6 +445,13 @@ button.danger {
   display: grid;
   gap: var(--space-8);
   width: min(340px, calc(100% - 32px));
+  pointer-events: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
 }
 .toast {
   display: grid;
@@ -417,18 +460,24 @@ button.danger {
   gap: 6px 8px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-inline-start: 3px solid var(--accent);
-  padding: 7px 9px;
+  padding: 5px 6px 5px 12px;
+  border-radius: var(--radius-lg);
+  pointer-events: auto;
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
 .toast:has([role="alert"]) {
-  border-inline-start-color: var(--warn);
+  border-inline-start: 3px solid var(--warn);
 }
-.toast .icon-button {
-  min-height: 27px;
-  width: 27px;
+.toast:has([role="status"]) {
+  justify-self: end;
+  max-width: 100%;
+}
+.toast .icon-action {
+  min-width: 28px;
+  min-height: 28px;
+  color: var(--text-dim);
 }
 .toast details {
   grid-column: 1 / -1;
@@ -442,10 +491,6 @@ button.danger {
   white-space: pre-wrap;
   max-height: 150px;
   overflow: auto;
-}
-
-.toast {
-  border-radius: var(--radius-lg);
 }
 
 dialog:where(:not(.viewer)),

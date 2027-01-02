@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { commands } from "../../ipc";
+import { samplePrefix } from "../../mocks/desktop";
 import { HiddenAds } from "./Ads";
 import { FeedbackContext } from "../../state/feedback";
 
@@ -65,9 +66,11 @@ test.each([true, false])(
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith("已删除 2 张广告页，原文件在回收站"),
     );
-    expect(localStorage.getItem("benzi.ui.ads.confirmDelete")).toBe("false");
+    expect(localStorage.getItem(samplePrefix + "ads.confirmDelete")).toBe(
+      "false",
+    );
     expect(
-      localStorage.getItem("benzi.ui.duplicates.confirmDelete"),
+      localStorage.getItem(samplePrefix + "duplicates.confirmDelete"),
     ).toBeNull();
   },
 );
@@ -78,7 +81,7 @@ test("无标记不显示按钮", async () => {
   expect(remove).not.toHaveBeenCalled();
 });
 test("关闭询问仍核对操作快照", async () => {
-  localStorage.setItem("benzi.ui.ads.confirmDelete", "false");
+  localStorage.setItem(samplePrefix + "ads.confirmDelete", "false");
   const { remove, plan } = setup(true);
   fireEvent.click(await screen.findByText("删除广告页"));
   await waitFor(() => expect(remove).toHaveBeenCalledWith(plan));

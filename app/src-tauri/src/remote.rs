@@ -1,7 +1,11 @@
 //! 桌面宿主只负责生命周期、配置和变更通知。
+mod cold;
+mod host;
+mod permissions;
 use crate::{
     error::{database, error},
     events::Event,
+    registry::{self, Layout, Record},
     state::{now_ms, Service},
 };
 use benzi_core::{
@@ -21,24 +25,39 @@ use benzi_server::{
     network::{self, Kind},
     Config, LibraryRefreshState, LibraryRefreshStatus, RemoteServerHandle, ServerBackend,
 };
+pub(crate) use host::Remote;
 use rusqlite::{params, OptionalExtension};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, MutexGuard,
     },
 };
 
-struct TauriServerBackend(Arc<Service>, Arc<AtomicBool>, Option<tauri::AppHandle>);
+struct TauriServerBackend(
+    Arc<Service>,
+    Arc<AtomicBool>,
+    Option<std::sync::Weak<tauri::AppHandle>>,
+);
 impl ServerBackend for TauriServerBackend {
+    fn reading_active(&self) -> bool {
+        self.1.load(Ordering::Acquire) && !self.0.is_stopping()
+    }
+
+    fn reading_dictionary(&self) -> Arc<benzi_core::online::Dictionary> {
+        self.0
+            .vocabulary
+            .attach_search(&self.0.catalog.data, &self.0.db)
+    }
+
     fn check_update(&self) -> Option<serde_json::Value> {
-        if !self.1.load(Ordering::Acquire) {
+        if !self.1.load(Ordering::Acquire) || self.0.is_stopping() {
             return None;
         }
         // 停服会持有 manager 锁等待请求结束，请求不能再获取该锁。
-        let app = self.2.as_ref()?;
-        tauri::async_runtime::block_on(crate::updater::remote_check(app)).ok()
+        let app = self.2.as_ref()?.upgrade()?;
+        tauri::async_runtime::block_on(crate::updater::remote_check(&app, &self.0.db)).ok()
     }
     fn db(&self) -> Arc<LibraryDb> {
         self.0.db.clone()
@@ -336,7 +355,7 @@ fn collect_root_availability(service: &Service) -> Result<RootAvailability, Erro
 }
 #[derive(Default)]
 pub(crate) struct RemoteServerManager {
-    app: Option<tauri::AppHandle>,
+    app: Option<std::sync::Weak<tauri::AppHandle>>,
     handle: Option<RemoteServerHandle>,
     active: Option<Arc<AtomicBool>>,
     last_error: Option<String>,
@@ -345,26 +364,30 @@ pub(crate) struct RemoteServerManager {
     pin: Option<String>,
 }
 impl RemoteServerManager {
+    pub(crate) fn running(&self) -> bool {
+        self.handle.is_some()
+    }
+
     fn stop_handle(&mut self) {
         if let Some(flag) = self.active.take() {
             flag.store(false, Ordering::Release);
         }
-        self.handle.take();
+        if let Some(h) = self.handle.take() {
+            h.begin_shutdown();
+            drop(h);
+        }
     }
-    fn launch(&mut self, service: &Arc<Service>, cfg: Config) {
+    fn launch(&mut self, host: &host::Host, cfg: Config) {
         self.last_error = None;
-        if self.closed || !self.ready || !cfg.enabled {
+        if self.closed || !self.ready || !cfg.enabled || host.stopping() {
             return;
         }
         let flag = Arc::new(AtomicBool::new(true));
-        match RemoteServerHandle::start(
-            cfg,
-            Arc::new(TauriServerBackend(
-                service.clone(),
-                flag.clone(),
-                self.app.clone(),
-            )),
-        ) {
+        match RemoteServerHandle::start_host(cfg, host.listener(flag.clone(), self.app.clone())) {
+            Ok(h) if host.stopping() => {
+                flag.store(false, Ordering::Release);
+                drop(h);
+            }
             Ok(h) => {
                 self.active = Some(flag);
                 self.handle = Some(h);
@@ -392,7 +415,7 @@ impl RemoteServerManager {
             })
             .collect();
         Ok(RemoteServerStatus {
-            running: self.handle.is_some(),
+            running: self.running(),
             enabled: cfg.enabled,
             bind_mode: if cfg.bind_mode == "lan" {
                 RemoteBindMode::Lan
@@ -452,12 +475,86 @@ fn set_password(cfg: &mut Config, p: &str, reader: bool) -> Result<(), IpcError>
     }
     Ok(())
 }
+pub(crate) const REVOKING: &str = "revoking-remote.json";
+
+/// 仅原共享库存在旧授权。确认前无写入；落盘后即使异常退出也不得重新启用旧会话。
+#[derive(serde::Serialize, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Revocation {
+    library_uid: String,
+    data_generation: u64,
+}
+
+impl From<&Record> for Revocation {
+    fn from(record: &Record) -> Self {
+        Self {
+            library_uid: record.library_uid.clone(),
+            data_generation: record.data_generation,
+        }
+    }
+}
+
+pub(crate) fn revoking(data: &Path, record: &Record) -> Result<bool, IpcError> {
+    if record.layout != Layout::Legacy {
+        return Ok(false);
+    }
+    match registry::load::<Revocation>(&data.join(REVOKING))? {
+        None => Ok(false),
+        Some(saved) if saved == Revocation::from(record) => Ok(true),
+        Some(_) => Err(registry::recovery("待撤销共享的资料库身份或数据代次不符")),
+    }
+}
+
+pub(crate) fn begin_revocation(data: &Path, record: &Record) -> Result<(), IpcError> {
+    if record.layout == Layout::Legacy && !revoking(data, record)? {
+        registry::write(&data.join(REVOKING), &Revocation::from(record))?;
+    }
+    Ok(())
+}
+
+/// 停服后登录事务也会检查 closing，撤销在同一写队列中排在已受理的登录之后。
+/// 只清登录材料和开关，保留端口、展示名等配置。异常时保留标记供重启续做。
+pub(crate) fn revoke_access(data: &Path, record: &Record, db: &LibraryDb) -> Result<(), IpcError> {
+    let pending = revoking(data, record)?;
+    if record.layout == Layout::Legacy && !pending {
+        return Err(error(ErrorCode::Conflict));
+    }
+    db.write_checkpointed(|tx| {
+        remote::revoke(tx, None)?;
+        tx.execute(
+            "DELETE FROM settings WHERE key IN ('remote.enabled','remote.guest_enabled',
+            'remote.password_hash','remote.pin_protected','remote.guest_password_hash','remote.guest_pin_protected')",
+            [],
+        )?;
+        Ok(())
+    })
+    .map_err(database)?;
+    if pending {
+        // 检查点已完整回填，再核实标记未被替换，才结束重启续做。
+        if !revoking(data, record)? {
+            return Err(error(ErrorCode::Conflict));
+        }
+        std::fs::remove_file(data.join(REVOKING)).map_err(crate::error::io)?;
+    }
+    Ok(())
+}
+
 impl Service {
+    fn check_remote(&self) -> Result<(), IpcError> {
+        if self.is_stopping() {
+            return Err(error(ErrorCode::Cancelled));
+        }
+        self.catalog.guard()?.running(&self.record)?;
+        self.remote.host()?;
+        Ok(())
+    }
+
     pub(crate) fn remote_pin_reveal(
         &self,
         args: wire::RemotePinRevealArgs,
     ) -> Result<wire::RemotePinResult, IpcError> {
-        let cfg = self.db.read(remote::get).map_err(database)?;
+        self.check_remote()?;
+        let cfg = self.remote.gate()?.config().map_err(database)?;
         let blob = match args.role {
             wire::RemoteRole::Admin => cfg.pin_protected,
             wire::RemoteRole::Reader if cfg.guest_enabled => cfg.guest_pin_protected,
@@ -470,50 +567,21 @@ impl Service {
         })
     }
     fn manager(&self) -> Result<MutexGuard<'_, RemoteServerManager>, IpcError> {
-        self.remote.lock().map_err(|_| error(ErrorCode::Internal))
-    }
-    pub(crate) fn attach_updater(&self, app: tauri::AppHandle) {
-        if let Ok(mut m) = self.manager() {
-            m.app = Some(app);
+        self.check_remote()?;
+        let manager = self
+            .remote
+            .manager
+            .lock()
+            .map_err(|_| error(ErrorCode::Internal))?;
+        if manager.closed || self.is_stopping() {
+            return Err(error(ErrorCode::Cancelled));
         }
-    }
-    pub(crate) fn start_remote(self: &Arc<Self>) {
-        if let Ok(mut m) = self.manager() {
-            if m.closed {
-                return;
-            }
-            m.ready = true;
-            let Ok(mut cfg) = self.db.read(remote::get) else {
-                m.last_error = Some("无法读取跨端设置".into());
-                return;
-            };
-            if cfg.enabled && cfg.password_hash.is_none() {
-                let Ok(pin) = password(&mut cfg, None) else {
-                    return;
-                };
-                let saved = cfg.clone();
-                if self
-                    .db
-                    .write(move |tx| remote::set(tx, saved, now_ms()))
-                    .is_err()
-                {
-                    return;
-                }
-                m.pin = pin;
-            }
-            m.launch(self, cfg)
-        }
-    }
-    pub(crate) fn stop_remote(&self) {
-        if let Ok(mut m) = self.manager() {
-            m.closed = true;
-            m.app = None;
-            m.stop_handle();
-        }
+        Ok(manager)
     }
     pub(crate) fn remote_status(&self) -> Result<RemoteServerStatus, IpcError> {
-        self.manager()?
-            .status(self, self.db.read(remote::get).map_err(database)?)
+        let manager = self.manager()?;
+        let cfg = self.remote.gate()?.config().map_err(database)?;
+        manager.status(self, cfg)
     }
     pub(crate) fn remote_settings_set(
         self: &Arc<Self>,
@@ -523,7 +591,7 @@ impl Service {
         if m.closed {
             return Err(error(ErrorCode::Internal));
         }
-        let old = self.db.read(remote::get).map_err(database)?;
+        let old = self.remote.gate()?.config().map_err(database)?;
         let mut cfg = Config {
             enabled: a.enabled,
             bind_mode: match a.bind_mode {
@@ -569,7 +637,7 @@ impl Service {
         if m.closed {
             return Err(error(ErrorCode::Internal));
         }
-        let old = self.db.read(remote::get).map_err(database)?;
+        let old = self.remote.gate()?.config().map_err(database)?;
         let mut cfg = old.clone();
         let pin = benzi_server::generate_pin().map_err(|_| error(ErrorCode::Internal))?;
         let reader = args.role == Some(wire::RemoteRole::Reader);
@@ -590,19 +658,17 @@ impl Service {
         changed: bool,
     ) -> Result<RemoteSettingsResult, IpcError> {
         // 先发取消信号并等旧口令请求结束，再原子写入新口令和注销会话。
+        if m.closed || self.is_stopping() {
+            return Err(error(ErrorCode::Cancelled));
+        }
         m.stop_handle();
-        let saved = cfg.clone();
-        if let Err(e) = self.db.write(move |tx| {
-            if !saved.guest_enabled {
-                tx.execute("DELETE FROM remote_sessions WHERE role='reader'", [])?;
-            }
-            remote::set(tx, saved, now_ms())?;
-            if revoke {
-                remote::revoke(tx, None)?;
-            }
-            Ok(())
-        }) {
-            m.launch(self, old);
+        let host = self.remote.host()?;
+        let saved = self
+            .remote
+            .gate()?
+            .save_config(cfg.clone(), now_ms(), revoke);
+        if let Err(e) = saved {
+            m.launch(host, old);
             return Err(database(e));
         }
         if changed {
@@ -611,7 +677,7 @@ impl Service {
         if generated_pin.is_some() {
             m.pin = generated_pin;
         }
-        m.launch(self, cfg.clone());
+        m.launch(host, cfg.clone());
         Ok(RemoteSettingsResult {
             status: m.status(self, cfg)?,
             generated_pin: m.pin.take(),
@@ -643,12 +709,15 @@ impl Service {
         })
     }
     pub(crate) fn remote_sessions_list(&self) -> Result<Vec<wire::RemoteSessionDto>, IpcError> {
+        self.check_remote()?;
         let now = now_ms();
         Ok(self
-            .db
-            .read(move |c| remote::list(c, now))
+            .remote
+            .gate()?
+            .list(now)
             .map_err(database)?
             .into_iter()
+            .map(|entry| entry.session)
             .map(|s| wire::RemoteSessionDto {
                 id: s.id,
                 role: if s.role == "reader" {
@@ -671,9 +740,16 @@ impl Service {
         &self,
         a: wire::RemoteRevokeArgs,
     ) -> Result<u32, IpcError> {
-        self.db
-            .write(move |tx| remote::revoke(tx, a.session_id))
-            .map_err(database)
+        self.check_remote()?;
+        let guard = self.remote.gate()?;
+        let count = guard
+            .list(now_ms())
+            .map_err(database)?
+            .iter()
+            .filter(|s| a.session_id.is_none_or(|id| id == s.session.id))
+            .count();
+        guard.revoke(a.session_id).map_err(database)?;
+        Ok(count as u32)
     }
 }
 #[test]

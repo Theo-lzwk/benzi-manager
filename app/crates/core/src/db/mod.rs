@@ -2,6 +2,10 @@
 
 pub mod backup;
 pub mod migrate;
+pub mod partition;
+mod read_only;
+pub mod registration;
+pub(crate) mod remote_store;
 pub mod repo;
 mod search;
 
@@ -11,7 +15,10 @@ use rusqlite::{config::DbConfig, Connection, OpenFlags, Transaction};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex, RwLock,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -26,14 +33,17 @@ type WriteTask = Box<dyn FnOnce(&mut Connection) + Send>;
 struct Database {
     writes: Option<mpsc::Sender<WriteTask>>,
     writer: Option<JoinHandle<()>>,
+    files: Option<Arc<LiveFiles>>,
     dictionary: RwLock<Arc<Dictionary>>,
     readers: Mutex<mpsc::Receiver<Reader>>,
-    return_reader: mpsc::Sender<Reader>,
+    return_reader: Option<mpsc::Sender<Reader>>,
 }
 
 struct Reader {
     conn: Connection,
     mappings: Option<mapped::Cache>,
+    // Rust 按字段声明顺序析构，先关闭连接，最后释放宿主的源文件和运行时占位。
+    _source: Option<Box<dyn Send + Sync>>,
 }
 
 struct ReadLease<'a> {
@@ -60,8 +70,6 @@ impl Drop for ReadLease<'_> {
 impl Database {
     fn prepare(data_dir: &Path, kind: Kind) -> Result<Connection, DbError> {
         let mut connection = open_sqlite(&data_dir.join(kind.file_name()), OpenFlags::default())?;
-        // 先禁用关闭时的隐式回写，只有重新核验通过的连接才可执行关闭检查点。
-        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         if let Err(error) = Self::initialize(&mut connection, data_dir, kind) {
             // 版本或结构不兼容时，仍应正常清理 SQLite 新建的空伴随文件再隔离。
             allow_close_checkpoint(&connection)?;
@@ -92,15 +100,7 @@ impl Database {
         migrate::apply(connection, data_dir, kind, kind.migrations())?;
         if kind == Kind::Library {
             // 打开主库与恢复备份均核实身份。已初始化的库不得重新分配 UID。
-            let valid: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM local_options WHERE singleton=1
-                 AND uid=(SELECT lower(replace(value,'-','')) FROM meta WHERE key='db_uuid'))",
-                [],
-                |r| r.get(0),
-            )?;
-            if !valid {
-                return Err(DbError::MigrationHistory);
-            }
+            registration::identity(connection)?;
         }
         if kind == Kind::Thumbs {
             // quick_check 只校验 SQLite 结构，缺少业务表或列的缓存也需要重建。
@@ -122,10 +122,12 @@ impl Database {
                 .send(Reader {
                     conn: reader,
                     mappings: None,
+                    _source: None,
                 })
                 .map_err(|_| DbError::Closed)?;
         }
 
+        let files = Arc::new(LiveFiles::open(path)?);
         let (writes, requests) = mpsc::channel::<WriteTask>();
         let writer = thread::Builder::new().name(name.into()).spawn(move || {
             let mut writer = writer;
@@ -140,9 +142,10 @@ impl Database {
         Ok(Self {
             writes: Some(writes),
             writer: Some(writer),
+            files: Some(files),
             readers: Mutex::new(readers),
             dictionary: Default::default(),
-            return_reader,
+            return_reader: Some(return_reader),
         })
     }
 
@@ -174,10 +177,10 @@ impl Database {
         {
             return Err(DbError::ReentrantWrite);
         }
+        let files = self.files.clone().ok_or(DbError::Closed)?;
         let (result, receiver) = mpsc::channel();
         let request = Box::new(move |connection: &mut Connection| {
-            // 排队期间也可能新增硬链接，在写线程真正领取请求时复核。
-            let _ = result.send(check_connection_files(connection).and_then(|()| f(connection)));
+            let _ = result.send(files.before_write().and_then(|()| f(connection)));
         });
         self.writes
             .as_ref()
@@ -188,6 +191,7 @@ impl Database {
     }
 
     fn read<R>(&self, f: impl FnOnce(&Connection) -> Result<R, DbError>) -> Result<R, DbError> {
+        let destination = self.return_reader.as_ref().ok_or(DbError::NotFound)?;
         let connection = self
             .readers
             .lock()
@@ -196,11 +200,12 @@ impl Database {
             .map_err(|_| DbError::Closed)?;
         let mut lease = ReadLease {
             connection: Some(connection),
-            destination: &self.return_reader,
+            destination,
         };
         let reader = lease.connection.as_mut().ok_or(DbError::Closed)?;
-        // SELECT 也可能更新共享内存中的 WAL 读取标记。
-        check_connection_files(&reader.conn)?;
+        if let Some(files) = &self.files {
+            files.before_read()?;
+        }
         if !reader.conn.is_autocommit() {
             // 上一次归还时回滚失败，不能把旧快照交给新的读者。
             reader.conn.execute_batch("ROLLBACK")?;
@@ -219,6 +224,7 @@ impl Drop for Database {
             }
         }
         // 关闭发送端后，迭代器会消费完队列再退出。
+        drop(self.files.take());
         drop(self.writes.take());
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
@@ -232,9 +238,8 @@ fn open_sqlite(path: &Path, flags: OpenFlags) -> Result<Connection, DbError> {
     let connection = Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")?;
     #[cfg(not(windows))]
     let connection = Connection::open_with_flags(path, flags)?;
-    if flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    }
+    // 包括快照与备份的临时写连接。只有重新核验通过的连接才可执行关闭检查点。
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     Ok(connection)
 }
 
@@ -259,11 +264,16 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
 const DATABASE_SUFFIXES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
 
 fn check_connection_files(connection: &Connection) -> Result<(), DbError> {
-    match connection.path() {
+    let result = match connection.path() {
         Some("") => Ok(()), // 内存或临时数据库
         Some(path) => verify_database_files(Path::new(path), true),
         None => Err(DbError::InvalidArgument("无法确认数据库文件路径")),
+    };
+    if result.is_err() {
+        // 迁移和登记快照均可能接到外部打开、已有 WAL 的连接。
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     }
+    result
 }
 
 fn database_path(database: &Path, suffix: &str) -> PathBuf {
@@ -292,24 +302,102 @@ fn verify_database_files(database: &Path, require_main: bool) -> Result<(), DbEr
             Err(error) => return Err(error.into()),
         };
         if !metadata.is_file() || !single_link(&path, &metadata)? {
-            return Err(DbError::InvalidArgument(
-                "数据库及其附属文件须为无其他硬链接的普通文件",
-            ));
+            return Err(UNSAFE_FILE);
         }
     }
     Ok(())
 }
 
+const UNSAFE_FILE: DbError =
+    DbError::InvalidArgument("数据库及其附属文件须为无其他硬链接的普通文件");
+
+// 开库时 SQLite 已进入 WAL 模式，写连接持有这三个文件直至关库。
+// Windows 复用元数据句柄，避免每次读写重新遍历路径和打开文件。
+struct LiveFiles {
+    #[cfg(windows)]
+    // 顺序为共享内存、WAL、主文件。
+    handles: [fs::File; 3],
+    #[cfg(windows)]
+    journal: PathBuf,
+    #[cfg(not(windows))]
+    path: PathBuf,
+    blocked: AtomicBool,
+}
+
+impl LiveFiles {
+    fn open(path: &Path) -> Result<Self, DbError> {
+        Ok(Self {
+            #[cfg(windows)]
+            handles: [
+                metadata_handle(&database_path(path, "-shm"))?,
+                metadata_handle(&database_path(path, "-wal"))?,
+                metadata_handle(path)?,
+            ],
+            #[cfg(windows)]
+            journal: database_path(path, "-journal"),
+            #[cfg(not(windows))]
+            path: path.to_owned(),
+            blocked: AtomicBool::new(false),
+        })
+    }
+
+    fn before_read(&self) -> Result<(), DbError> {
+        // 读者只可能更新共享内存。写端发现异常后，在解除链接前也拒绝读取。
+        if self.blocked.load(Ordering::Acquire) {
+            return self.before_write();
+        }
+        #[cfg(windows)]
+        if !handle_single_link(&self.handles[0])? {
+            return Err(UNSAFE_FILE);
+        }
+        Ok(())
+    }
+
+    fn before_write(&self) -> Result<(), DbError> {
+        let result = self.check_links();
+        self.blocked.store(result.is_err(), Ordering::Release);
+        result
+    }
+
+    #[cfg(windows)]
+    fn check_links(&self) -> Result<(), DbError> {
+        for file in &self.handles {
+            if !handle_single_link(file)? {
+                return Err(UNSAFE_FILE);
+            }
+        }
+        // WAL 模式通常没有回滚日志，仅在它出现时复核。
+        if self.journal.try_exists()? && !handle_single_link(&metadata_handle(&self.journal)?)? {
+            return Err(UNSAFE_FILE);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn check_links(&self) -> Result<(), DbError> {
+        verify_database_files(&self.path, true)
+    }
+}
+
 #[cfg(windows)]
 fn single_link(path: &Path, _: &fs::Metadata) -> std::io::Result<bool> {
+    handle_single_link(&metadata_handle(path)?)
+}
+
+#[cfg(windows)]
+fn metadata_handle(path: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x0400;
     // 只查询元数据，保留默认的读、写、删除共享，不能干扰 SQLite 已持有的锁。
-    let file = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+        .open(path)
+}
+
+#[cfg(windows)]
+fn handle_single_link(file: &fs::File) -> std::io::Result<bool> {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x0400;
     let info = winapi_util::file::information(file)?;
     Ok(info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 && info.number_of_links() == 1)
 }
@@ -418,6 +506,41 @@ macro_rules! database_access {
 pub struct LibraryDb(Database, PathBuf);
 
 impl LibraryDb {
+    /// 用于撤权等必须先保证落盘、再移除外部续做标记的幂等写入。
+    /// 闭包失败仍回滚。提交后若旧读快照妨碍完整检查点，返回 Busy，调用方须保留标记重试。
+    /// 这时事务可能已提交，重试即使没删到任何行也必须重新核实同步点。
+    pub fn write_checkpointed(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<(), DbError> + Send + 'static,
+    ) -> Result<(), DbError> {
+        self.0.run_on_writer(move |connection| {
+            check_connection_files(connection)?;
+            let level: i64 = connection.pragma_query_value(None, "synchronous", |r| r.get(0))?;
+            if level < 1 {
+                return Err(DbError::InvalidArgument("主库未启用写入同步"));
+            }
+            Database::transaction(connection, f)?;
+            check_connection_files(connection)?;
+            // WAL + NORMAL 的完整检查点会同步 WAL 和数据库。PASSIVE 不等待读者，
+            // 但只看 busy 位不足以判定完成，必须比较日志和已回填的帧数。
+            let (busy, frames, copied): (i64, i64, i64) =
+                connection.query_row("PRAGMA main.wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            if busy != 0 || copied != frames {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    Some("主库检查点尚未完成".into()),
+                )
+                .into());
+            }
+            if frames < 0 {
+                return Err(DbError::InvalidArgument("主库未启用 WAL"));
+            }
+            Ok(())
+        })
+    }
+
     /// 在写连接领取请求后、开启事务前检查是否继续。
     pub(crate) fn write_if<R: Send + 'static>(
         &self,

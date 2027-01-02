@@ -1,15 +1,133 @@
-.collection-list {
-  grid-template-columns: minmax(0, 1fr);
+/* 让输入框和面板共用无边框的定位层，避免缩放后用 CSS 像素抵消已取整的边框。 */
+.library-page .library-search {
+  position: relative;
+  flex: 1 1 200px;
+  min-width: min(160px, 100%);
 }
-.collection-list button > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.library-page .search-box .tag-input {
+  position: static;
 }
+.library-page .search-box:has(.tag-suggestions) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-color: var(--border);
+  background: var(--panel);
+  box-shadow: none;
+}
+/* 分隔线两端由外沿盖住，避免两种边框接头处混色。 */
+.library-page .search-box:has(.tag-suggestions)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 1px solid var(--focus-ring);
+  border-bottom: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.library-page .search-box .tag-suggestions {
+  inset-inline: 0;
+  width: auto;
+  min-width: 0;
+  max-height: min(285px, 48dvh);
+  padding: var(--space-4);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  border-color: var(--focus-ring);
+  border-top: 0;
+  color: var(--text);
+  background: var(--panel);
+  /* 由长列表滚回空建议时，圆角背景不要再与单像素外沿混色。 */
+  background-clip: padding-box;
+  box-shadow: var(--glass-shadow);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.library-page .search-suggestion {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding-block: 2px;
+}
+.library-page .search-suggestion [role="option"] {
+  flex: 1 1 112px;
+  min-width: 0;
+}
+.library-page .search-suggestion .counted-option-label {
+  overflow-wrap: anywhere;
+}
+.library-page .search-suggestion button {
+  min-height: var(--control-height-sm);
+  padding-inline: var(--space-6);
+  font-size: 12px;
+  box-shadow: none;
+}
+.library-page .search-suggestion button:first-of-type {
+  color: var(--accent-text);
+}
+.library-page .search-box [role="option"] {
+  border-radius: var(--radius-sm);
+  padding: 5px var(--space-8);
+}
+.library-page .search-box [role="option"][aria-selected="true"] {
+  background: var(--selected-bg);
+  color: var(--accent-text);
+}
+.library-page .search-hint {
+  padding: var(--space-4);
+  line-height: 1.4;
+}
+.library-page .search-modes {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+.library-page .search-modes:not(:last-child) {
+  margin-bottom: var(--space-4);
+}
+.library-page .search-modes .search-help {
+  margin-inline-start: auto;
+  padding-inline: 2px;
+  color: var(--text-dim);
+}
+.library-page .search-modes > span {
+  flex-basis: 100%;
+}
+.library-page .search-modes .lookup-hint {
+  flex: 1 1 120px;
+}
+.library-page .search-modes button {
+  min-height: 30px;
+  padding-inline: 2px;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.library-page .search-modes button[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  font-weight: 600;
+}
+.library-page .search-modes button[aria-pressed="true"]:hover {
+  background: var(--selected-bg-hover);
+}
+.library-page .search-original {
+  flex: none;
+  margin-right: var(--space-8);
+  font-size: 12px;
+  color: var(--accent-text);
+}
+
 .collection-actions {
   display: flex;
   gap: var(--space-6);
   margin-inline-start: auto;
+  flex: none;
 }
 .collection-total {
   color: var(--text-dim);
@@ -25,6 +143,9 @@
 :where(.library-page) .library-toolbar {
   margin-bottom: 18px;
 }
+:where(.library-page) .library-toolbar:has(+ .active-filters) {
+  margin-bottom: var(--space-4);
+}
 :where(.library-page) .filter-count {
   margin-inline-start: 5px;
   font-family: var(--font-mono);
@@ -36,7 +157,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 9px;
-  margin: -8px 0 12px;
+  margin: -8px 0 var(--space-4);
   padding: 10px 12px;
   border: 1px solid var(--glass-border);
   background: var(--glass-surface);
@@ -45,15 +166,10 @@
     var(--glass-shadow);
 }
 :where(.library-page) .filter-groups,
-:where(.library-page) .filter-chips,
-:where(.library-page) .filter-tags,
-:where(.library-page) .popular-tags {
+:where(.library-page) .filter-chips {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-}
-:where(.library-page) .filter-tags {
-  gap: 8px 10px;
 }
 :where(.library-page) .filter-groups {
   align-items: end;
@@ -82,8 +198,7 @@
   white-space: nowrap;
 }
 :where(.library-page) .filter-groups legend,
-:where(.library-page) .facet-field,
-:where(.library-page) .filter-tags > span {
+:where(.library-page) .facet-field {
   font-size: 12px;
   color: var(--text-dim);
 }
@@ -98,30 +213,118 @@
   min-height: 0;
   accent-color: var(--accent);
 }
-:where(.library-page) .filter-chips,
-:where(.library-page) .popular-tags {
+:where(.library-page) .filter-chips {
   gap: var(--space-8);
 }
+/* 计数刷新、无常用词和滚动条出现时都保持一行。更多菜单在滚动区之外。 */
+:where(.library-page) .popular-row,
+:where(.library-page) .popular-tags {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 40px;
+  gap: var(--space-8);
+}
+:where(.library-page) .popular-row {
+  font-size: 12px;
+}
+:where(.library-page) .popular-tags {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  padding-inline: 3px;
+}
+:where(.library-page) .popular-tags > button {
+  flex: none;
+  max-width: min(224px, 100%);
+}
+:where(.library-page) .popular-row .counted-option {
+  min-width: 0;
+}
+:where(.library-page) .popular-row .facet-picker-options {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 :where(.library-page) .filter-chips button,
-:where(.library-page) .filter-tags > button,
-:where(.library-page) .popular-tags button {
+:where(.library-page) :is(.popular-tags, .popular-row) button {
   min-height: var(--control-height-sm);
   padding-inline: 8px;
   font-size: 12px;
   border-radius: var(--radius-sm);
 }
-:where(.library-page) .filter-chips button,
-:where(.library-page) .filter-tags > button {
+:where(.library-page) .filter-chips button {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 :where(.library-page) .active-filters {
-  margin-bottom: 16px;
-  max-height: 25%;
-  overflow-y: auto;
+  flex: none;
+  flex-wrap: nowrap;
+  margin-bottom: var(--space-4);
   font-size: 12px;
+  white-space: nowrap;
+}
+/* 条件从两行收为一行时，固定操作原处仍在条件条内，避免连击落到作品上。 */
+:where(.library-page) .active-filters > .clear-conditions,
+:where(.library-page) .active-filters > .collection-actions {
+  align-self: flex-start;
+}
+:where(.library-page) .active-filters .clear-conditions + .collection-actions {
+  margin-inline-start: var(--space-4);
+}
+:where(.library-page) .active-filters > button.clear-conditions,
+:where(.library-page) .active-filters .collection-actions button {
+  flex: none;
+  width: var(--control-height-sm);
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  outline-offset: 0;
+}
+:where(.library-page) .active-filters > button.clear-conditions:hover:enabled,
+:where(.library-page) .collection-actions button:hover:enabled {
+  color: var(--accent-icon);
+}
+/* 两组共享同一换行区，第三行起纵向按整行滚动，清空和合集操作留在区外。 */
+:where(.library-page) .condition-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--control-height-sm);
+  max-height: calc(2 * var(--control-height-sm) + var(--space-4));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-8);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: thin;
+}
+:where(.library-page) .active-filters .filter-chips {
+  display: contents;
+}
+:where(.library-page) .condition-scroll .filter-chips > * {
+  min-height: var(--control-height-sm);
+  scroll-snap-align: start;
+}
+:where(.library-page) .condition-label {
+  line-height: var(--control-height-sm);
+}
+:where(.library-page) .condition-scroll:focus-visible,
+:where(.library-page) .condition-scroll button:focus-visible {
+  outline-offset: -2px;
+}
+:where(.library-page) .active-filters .filter-chip {
+  flex: none;
+  max-width: min(23em, 100%);
+}
+/* 给同一行开头的“正在筛选”四字和间距留位。 */
+:where(.library-page) .condition-label + .filter-chip {
+  max-width: min(23em, 100% - 4em - var(--space-8));
 }
 :where(.library-page) .filter-chip {
   display: flex;
@@ -180,9 +383,6 @@
 :where(.library-page) .filter-chips button:not(:last-child),
 :where(.library-page) .filter-groups button[aria-pressed="true"] {
   border-color: var(--accent-ink);
-}
-:where(.library-page) .filter-tags .tag-input {
-  flex: 0 1 270px;
 }
 .facet-picker-trigger {
   max-width: 135px;
@@ -251,9 +451,20 @@
   top: auto;
   bottom: calc(100% + 6px);
 }
-:where(.library-page) .batch-actions .tag-suggestions {
-  top: auto;
-  bottom: 100%;
+.batch-actions .toolbar-popover-panel:has(.tag-editor) {
+  width: min(360px, 70vw);
+  /* 批量栏固定向上展开。定位时只有一行，候选与分类核对随后才出现。 */
+  max-height: clamp(120px, 100dvh - 240px, 440px) !important;
+}
+/* 通用菜单将按钮背景设为透明。新建确认保留主按钮的前景和底色。 */
+.batch-actions .tag-editor .new-tag-review button.primary {
+  background: var(--accent);
+}
+.batch-actions .tag-editor .new-tag-review button.primary:hover:enabled {
+  background: var(--accent-hover);
+}
+.batch-actions .tag-editor .new-tag-review button.primary:active:enabled {
+  background: var(--accent-active);
 }
 :where(.library-page) .batch-rating-buttons {
   display: flex;
@@ -362,6 +573,7 @@
 }
 .display-options legend {
   padding: 0;
+  margin-bottom: var(--space-4);
 }
 .display-options fieldset > label {
   display: grid;
@@ -384,6 +596,9 @@
   flex: 1;
   border-radius: var(--radius);
   padding: 4px;
+}
+.density-options label[data-density="auto"] {
+  padding-inline: var(--space-8);
 }
 .density-options label:hover {
   background: var(--raised);
@@ -732,6 +947,9 @@
 }
 :where(.library-page) .work-head [aria-sort] button {
   color: var(--accent-icon);
+}
+:where(.library-page) .work-head [aria-sort] button:hover:enabled {
+  color: var(--accent-text);
 }
 
 .cover-tile,

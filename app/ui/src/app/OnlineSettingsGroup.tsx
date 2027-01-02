@@ -6,6 +6,7 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from "../components/SettingsCards";
+import { Icon } from "../components/Icon";
 import { commands, type OnlineSettings } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { useResource } from "../state/useResource";
@@ -29,31 +30,40 @@ export function Vocabulary({ disabled }: { disabled: boolean }) {
   }
   return (
     <SettingsRow
-      title="Tag 词表"
+      title="中文 Tag 词表"
       description="Tag 词表来自 EhTagTranslation 项目（CC BY-NC-SA 3.0）"
     >
-      <span role="status">
-        {info?.failed ? "下载失败 " : ""}
-        {info?.version
-          ? "版本 " +
-            info.version +
-            " · " +
-            new Date(info.downloadedAt ?? 0).toLocaleString()
-          : info?.failed
-            ? ""
-            : info
-              ? "未下载"
-              : status.error
-                ? "读取失败"
-                : "读取中…"}
-      </span>
-      <button
-        type="button"
-        disabled={disabled || busy || !info}
-        onClick={() => void download()}
-      >
-        {busy ? "下载中…" : info?.version ? "更新" : "下载"}
-      </button>
+      <div className="vocabulary-status">
+        <span role="status">
+          {info?.failed ? "下载失败 " : ""}
+          {info?.version
+            ? "版本 " +
+              info.version +
+              " · " +
+              new Date(info.downloadedAt ?? 0).toLocaleString()
+            : info?.failed
+              ? ""
+              : info
+                ? "未下载"
+                : status.error
+                  ? "读取失败"
+                  : "读取中…"}
+        </span>
+        <button
+          type="button"
+          disabled={disabled || busy || !info}
+          onClick={() => void download()}
+        >
+          <Icon name={info?.version ? "refresh" : "arrowDown"} />
+          {busy ? "下载中…" : info?.version ? "更新" : "下载"}
+        </button>
+        {status.error && (
+          <button type="button" onClick={status.reload}>
+            <Icon name="refresh" />
+            重试读取词表
+          </button>
+        )}
+      </div>
     </SettingsRow>
   );
 }

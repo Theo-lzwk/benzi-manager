@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../components/Feedback";
-import { RuleConfirm } from "./RuleConfirm";
+import { RuleConfirm, rulePreference } from "./RuleConfirm";
 import type { PreviewView } from "./PreviewSession";
 import type {
   LocalImportDiscovery,
@@ -10,7 +10,7 @@ import type {
   LocalMapping,
   TagNamespace,
 } from "../../ipc";
-import { normalizeTag, tagNames } from "../detail/tagNames";
+import { displayTagName, normalizeTag, tagNames } from "../detail/tagNames";
 import {
   actionNames,
   Counts,
@@ -21,6 +21,8 @@ import { Category, categoryOf, MappingEditor, rule } from "./LocalMappings";
 import { categories } from "./ImportRules";
 import { Checking } from "./ImportScope";
 import { Icon } from "../../components/Icon";
+
+const categoryAction = "修改分类";
 
 type Entry = LocalImportDiff & {
   variants: LocalImportDiff[];
@@ -162,6 +164,16 @@ export function SampleResults({
   const editable = selected.filter((tag) => !tag.actions.has("blocked"));
   const ambiguous = editable.some((tag) => tag.variants.length > 1);
   const blockable = editable.filter((tag) => !tag.actions.has("alias_ignored"));
+  function direct(kind: LocalMapping["action"], count = 1, action?: string) {
+    return rulePreference(
+      selection.libraryUid,
+      kind,
+      cancellableBatchIds,
+      count,
+      action,
+    ).skip;
+  }
+  const rowDirect = { block: direct("block"), clear: direct("clear") };
   function reset() {
     setLimit(80);
     list.current?.scrollTo?.(0, 0);
@@ -275,7 +287,8 @@ export function SampleResults({
             </div>
             <div className="tag-settings-buttons">
               <strong>
-                本次包含 {selected.length} / {visible.length} 词
+                <Icon name="multiSelect" /> 本次包含 {selected.length} /{" "}
+                {visible.length} 词
               </strong>
               <button
                 disabled={busy || selected.length === visible.length}
@@ -291,18 +304,39 @@ export function SampleResults({
               </button>
               <button
                 className="import-block"
+                data-tag-direct-write={
+                  direct("block", blockable.length) || undefined
+                }
                 disabled={busy || !blockable.length}
                 onClick={() =>
                   setPending(blockable.map((t) => rule(t.rawTag, "block")))
                 }
               >
-                <Icon name="eyeOff" />
+                <Icon name="block" />
                 批量屏蔽
               </button>
               <select
                 aria-label="批量改分类"
                 value=""
                 disabled={busy || !editable.length || ambiguous}
+                onKeyDown={(event) => {
+                  // 原生下拉每次选择后回到占位项。长按方向键或按首字查找
+                  // 可能再次触发 change，在单词免确认时直接写入。
+                  const { key, nativeEvent } = event;
+                  if (
+                    event.repeat &&
+                    !nativeEvent.isComposing &&
+                    nativeEvent.keyCode !== 229 &&
+                    (key.startsWith("Arrow") ||
+                      ["Home", "End", "PageUp", "PageDown"].includes(key) ||
+                      (key.length === 1 &&
+                        !event.ctrlKey &&
+                        !event.metaKey &&
+                        !event.altKey)) &&
+                    direct("map", editable.length, categoryAction)
+                  )
+                    event.preventDefault();
+                }}
                 onChange={(e) => {
                   if (ambiguous) return;
                   const target = categoryOf(e.currentTarget.value);
@@ -328,7 +362,7 @@ export function SampleResults({
             <p className="tag-settings-hint">
               批量操作限筛选结果，跳过已屏蔽词。取消勾选仅本次排除，编辑与屏蔽会记住。
               {ambiguous &&
-                "选中词含多个对照，请逐词编辑或取消勾选后批量改分类。"}
+                "选中词有多个次级 Tag 目标，请逐词修改或取消勾选后批量改分类。"}
             </p>
           </div>
           <div className="import-grid import-grid-head">
@@ -365,7 +399,9 @@ export function SampleResults({
                   onChange={(e) => toggle([t], e.currentTarget.checked)}
                 />
                 <div className="import-name">
-                  <strong>{t.name || t.rawTag}</strong>
+                  <strong>
+                    {t.name ? displayTagName(t.namespace, t.name) : t.rawTag}
+                  </strong>
                   {t.name && t.name !== t.rawTag && <small>{t.rawTag}</small>}
                   {t.variants.slice(1).map((v, i) => {
                     const category = categoryOf(v.namespace);
@@ -373,8 +409,10 @@ export function SampleResults({
                       <small key={i}>
                         {v.reason === "previous_mapping" ? "沿用" : "另有"} ·{" "}
                         {category ? tagNames[category] : "待指定"} ·{" "}
-                        {v.name || v.rawTag}（
-                        {actionNames[v.action] ?? v.action}）
+                        {v.name
+                          ? displayTagName(v.namespace, v.name)
+                          : v.rawTag}
+                        （{actionNames[v.action] ?? v.action}）
                       </small>
                     );
                   })}
@@ -383,8 +421,8 @@ export function SampleResults({
                   {!blocked && (
                     <button
                       disabled={busy}
-                      title="编辑"
-                      aria-label={"编辑 " + t.rawTag}
+                      title="修改次级 Tag"
+                      aria-label={"修改次级 Tag " + t.rawTag}
                       onClick={() =>
                         setEditing({
                           rawTag: t.rawTag,
@@ -395,12 +433,15 @@ export function SampleResults({
                       }
                     >
                       <Icon name="edit" />
-                      编辑
+                      修改次级 Tag
                     </button>
                   )}
                   {!t.actions.has("alias_ignored") && (
                     <button
                       disabled={busy}
+                      data-tag-direct-write={
+                        rowDirect[blocked ? "clear" : "block"] || undefined
+                      }
                       title={blocked ? "取消屏蔽" : "屏蔽"}
                       className={blocked ? "import-restore" : "import-block"}
                       aria-label={(blocked ? "取消屏蔽 " : "屏蔽 ") + t.rawTag}
@@ -410,7 +451,7 @@ export function SampleResults({
                         ])
                       }
                     >
-                      <Icon name={blocked ? "eye" : "eyeOff"} />
+                      <Icon name={blocked ? "eye" : "block"} />
                       {blocked ? "恢复" : "屏蔽"}
                     </button>
                   )}
@@ -485,6 +526,7 @@ export function SampleResults({
       </footer>
       {editing && (
         <MappingEditor
+          direct={direct("map")}
           entry={editing}
           busy={busy}
           close={() => setEditing(undefined)}
@@ -498,7 +540,7 @@ export function SampleResults({
           busy={busy}
           cancellableBatchIds={cancellableBatchIds}
           action={
-            pending[0].action === "map" && !editing ? "修改分类" : undefined
+            pending[0].action === "map" && !editing ? categoryAction : undefined
           }
           onCancel={() => setPending(undefined)}
           onConfirm={(ids) => save(pending, ids)}

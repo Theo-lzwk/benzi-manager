@@ -13,7 +13,24 @@ function skipped(key: string) {
 
 const actions = { block: "屏蔽", clear: "取消屏蔽", map: "记住对照" };
 
+// 按钮连击保护与提交共用同一条偏好。仅核实没有未完成批次的单条操作可选。
+export function rulePreference(
+  libraryUid: string,
+  kind: LocalMapping["action"],
+  batches?: number[],
+  count = 1,
+  action = actions[kind],
+) {
+  const key = "benzi.ui.ruleConfirm." + libraryUid + "." + kind + "." + action;
+  const optional =
+    count === 1 &&
+    batches?.length === 0 &&
+    (kind !== "clear" || action === actions.clear);
+  return { key, optional, skip: optional && skipped(key) };
+}
+
 export function RuleConfirm({
+  force = false,
   libraryUid,
   changes,
   cancellableBatchIds,
@@ -23,6 +40,7 @@ export function RuleConfirm({
   onCancel,
   onConfirm,
 }: {
+  force?: boolean;
   libraryUid: string;
   changes: LocalMapping[];
   cancellableBatchIds?: number[];
@@ -35,15 +53,19 @@ export function RuleConfirm({
   const [remember, setRemember] = useState(false);
   const once = useRef(false);
   const first = changes[0];
-  const key =
-    "benzi.ui.ruleConfirm." + libraryUid + "." + first.action + "." + action;
-  // 只有已核实无作业的单词常规操作可跳过。批量、移除自定义规则和取消任务均须确认。
-  const optional =
-    changes.length === 1 &&
-    cancellableBatchIds?.length === 0 &&
-    (first.action !== "clear" || action === actions.clear);
-  const [previous] = useState(() => (skipped(key) ? key : undefined));
-  const skip = optional && previous === key;
+  const {
+    key,
+    optional,
+    skip: remembered,
+  } = rulePreference(
+    libraryUid,
+    first.action,
+    cancellableBatchIds,
+    changes.length,
+    action,
+  );
+  const [previous] = useState(() => (remembered ? key : undefined));
+  const skip = !force && optional && previous === key;
   useEffect(() => {
     if (skip && !busy && !once.current) {
       once.current = true;
@@ -57,16 +79,18 @@ export function RuleConfirm({
       : changes.length + " 个原词";
   const effect =
     first.action === "block"
-      ? "后续导入跳过，已知来源与在线共享。已有 Tag 和对照保留，可在「词库与规则 → 已屏蔽」恢复。"
+      ? "后续导入跳过，已知来源与在线共享。已有 Tag 和次级 Tag 规则保留，可在「词库与规则 → 屏蔽管理」恢复。"
       : first.action === "clear" && action === actions.clear
-        ? "以后按屏蔽前的规则处理。可在「词库与规则 → 名称对照表」再次屏蔽。"
+        ? "只取消原词屏蔽，以后按屏蔽前的规则处理。不影响按标签设置的屏蔽。可在「词库与规则 → Tag管理 → 更多规则 → 次级 Tag」再次屏蔽。"
         : first.action === "clear"
-          ? "移除自定义对照，后续按默认规则处理。已有 Tag 保留，可在「词库与规则 → 名称对照表」重新指定。"
-          : "影响后续导入，已导入的 Tag 和单部否决保留。可在「词库与规则 → 名称对照表」修改。";
+          ? "移除自定义次级 Tag 规则，后续按默认规则处理。已有 Tag 保留，可在「词库与规则 → Tag管理 → 更多规则 → 次级 Tag」重新指定。"
+          : "影响后续导入，已导入的 Tag 和单部否决保留。可在「词库与规则 → Tag管理 → 更多规则 → 次级 Tag」修改。";
+  // 确认框使用新名称，偏好键仍由原操作生成。
+  const label = action === actions.map ? "保存次级 Tag" : action;
   return (
     <ConfirmDialog
-      title={first.action === "block" ? "屏蔽原词" : action}
-      action={"确认" + action}
+      title={first.action === "block" ? "屏蔽原词" : label}
+      action={"确认" + label}
       actionClass={
         cancellableBatchIds?.length || first.action === "block"
           ? "danger"
@@ -90,7 +114,7 @@ export function RuleConfirm({
               ），无法继续或重试。已导入的部分可撤销。
             </strong>
           )}
-          {optional && (
+          {!force && optional && (
             <label className="close-remember">
               <input
                 type="checkbox"

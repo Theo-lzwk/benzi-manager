@@ -1,3 +1,4 @@
+import { writable } from "./media/leave";
 import { Cover, PageHeader } from "./MobileParts";
 import { useRef, useEffect, useState, type CSSProperties } from "react";
 import {
@@ -365,7 +366,7 @@ export function CollectionsView({
     else select();
   }
   const rename = (s: Series) =>
-    identity?.role === "admin" && (
+    writable(api, identity) && (
       <IconButton
         icon="重命名系列"
         onClick={() => {
@@ -387,7 +388,7 @@ export function CollectionsView({
       onSubmit={async (e) => {
         e.preventDefault();
         const name = editing.name.trim();
-        if (!name || busy) return;
+        if (!name || busy || !writable(api, identity)) return;
         setBusy(true);
         try {
           const result = await api.renameSeries(editing.seriesId, name);
@@ -421,7 +422,7 @@ export function CollectionsView({
     </form>
   );
   async function apply(editionId: number | null = null) {
-    if (!selected || busy) return;
+    if (!selected || busy || !writable(api, identity)) return;
     setBusy(true);
     try {
       if (action === "delete") {
@@ -451,7 +452,7 @@ export function CollectionsView({
             <>
               <h2>{selected.name}</h2>
               {!action && rename(selected)}
-              {!action && identity?.role === "admin" && (
+              {!action && writable(api, identity) && (
                 <IconButton
                   icon="更换封面"
                   disabled={busy}
@@ -475,7 +476,7 @@ export function CollectionsView({
                     </MenuRow>
                   }
                 >
-                  {identity?.role === "admin" && (
+                  {writable(api, identity) && (
                     <MenuRow
                       icon="删除系列"
                       className="danger"

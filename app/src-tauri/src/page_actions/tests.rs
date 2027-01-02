@@ -35,7 +35,8 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     let mut files = vec![];
     for item in fs::read_dir(dir).unwrap() {
         let item = item.unwrap();
-        let meta = item.metadata().unwrap();
+        // Windows 的枚举记录可能保留创建子文件前的目录时间，直接按路径读取最新属性。
+        let meta = fs::metadata(item.path()).unwrap();
         files.push((item.path(), meta.len(), meta.modified().unwrap()));
         if meta.is_dir() {
             files.extend(snapshot(&item.path()))
@@ -157,4 +158,187 @@ fn zip_copy_info_and_reveal() {
     let result = info(page);
     assert_eq!(result.name, "dir/a.png");
     assert!(result.modified_at.is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn managed_page_copy_protects_all_owners_during_detach_and_backup() {
+    use crate::{registry::Preset, state::AppState};
+    use benzi_core::{
+        config::{AppInfo, InstallMode},
+        volumes::PlatformVolumeProbe,
+    };
+    use benzi_ipc::{AddRootArgs, EditionId, ErrorCode as Code, UiPreferences};
+    use std::{
+        sync::{Arc, Barrier},
+        time::Instant,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let data = dir.join("data");
+    let default_root = dir.join("configured");
+    let current = dir.join("current");
+    let other = dir.join("other");
+    let target = dir.join("output");
+    let alias = dir.join("alias");
+    let book = current.join("book");
+    for path in [&default_root, &other, &book, &target] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(book.join("page.png"), b"synthetic").unwrap();
+    assert!(std::process::Command::new("cmd.exe")
+        .current_dir(dir)
+        .args(["/d", "/c", "mklink", "/j", "alias", "other"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let start = || {
+        AppState::open_for_window(
+            AppInfo {
+                install_mode: InstallMode::Portable,
+                version: "test",
+                data_dir: data.clone(),
+                library: Some(default_root.clone()),
+                library_readable: true,
+            },
+            |_| {},
+            Arc::new(PlatformVolumeProbe),
+            Instant::now(),
+            |_| {},
+            |_, _| {},
+        )
+    };
+    let state = start();
+    let catalog = state.catalog.as_ref().unwrap();
+    let create = |name: &str| {
+        catalog
+            .create(
+                catalog.revision().unwrap(),
+                name.into(),
+                Preset::Manga,
+                "book".into(),
+                None,
+            )
+            .unwrap()
+    };
+    let other_uid = create("A");
+    let uid = create("B");
+    drop(state);
+    let add = |path: &Path| AddRootArgs {
+        path: paths::display_path(path),
+    };
+    let state = start();
+    state.service().unwrap().roots_add(add(&other)).unwrap();
+    drop(state);
+    let index = data.join("registry.json");
+    let mut selection: serde_json::Value =
+        serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    selection["lastUid"] = uid.clone().into();
+    fs::write(index, serde_json::to_vec(&selection).unwrap()).unwrap();
+    let state = start();
+    assert!(state.info.library.is_none());
+    let service = state.service().unwrap();
+    assert_eq!(service.record.library_uid, uid);
+    let root = service.roots_add(add(&current)).unwrap();
+    service.db.write(move |tx| {
+        tx.execute("INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'test','test',0,0)",[])?;
+        tx.execute("INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,page_count,added_at,updated_at,seen_scan_id)
+            VALUES(1,1,?1,'book','book','folder',0,0,1,0,0,0)",[root.id.0])?;
+        Ok(())
+    }).unwrap();
+    let protected = || [&default_root, &current, &other].map(|p| snapshot(p));
+    let before = protected();
+    let args = |path: &Path| PageCopyArgs {
+        edition_id: EditionId(1),
+        page: 0,
+        dir: paths::display_path(path),
+    };
+    let copy = |path: &Path| service.pages_copy_to(args(path));
+    for path in [&current, &book, &other, &alias, &default_root] {
+        assert_eq!(copy(path).unwrap_err().code, Code::TargetInLibrary);
+    }
+    let barrier = Barrier::new(4);
+    let revision = service.catalog.revision().unwrap();
+    std::thread::scope(|scope| {
+        let blocked = scope.spawn(|| {
+            barrier.wait();
+            copy(&alias)
+        });
+        let allowed = scope.spawn(|| {
+            barrier.wait();
+            copy(&target)
+        });
+        let backup = scope.spawn(|| {
+            barrier.wait();
+            service.backup_create(UiPreferences { entries: vec![] })
+        });
+        barrier.wait();
+        service.catalog.detach(revision, &other_uid, true).unwrap();
+        assert_eq!(
+            blocked.join().unwrap().unwrap_err().code,
+            Code::TargetInLibrary
+        );
+        assert_eq!(
+            fs::read(allowed.join().unwrap().unwrap().path).unwrap(),
+            b"synthetic"
+        );
+        assert!(backup.join().unwrap().unwrap().bytes > 0);
+    });
+    for path in [&other, &alias, &default_root] {
+        assert_eq!(copy(path).unwrap_err().code, Code::TargetInLibrary);
+    }
+    // 父目录本身不是内容根，仍可向它复制单个文件。
+    assert_eq!(fs::read(copy(dir).unwrap().path).unwrap(), b"synthetic");
+    assert_eq!(protected(), before);
+    assert_eq!(fs::read(book.join("page.png")).unwrap(), b"synthetic");
+
+    // 构造不在线的其他库。原库仍可读，但目标归属无法核实时不能写。
+    let offline = create_unmounted_library(&service, &data);
+    let prior = snapshot(&target);
+    assert_eq!(copy(&target).unwrap_err().code, Code::LibraryOffline);
+    assert_eq!(snapshot(&target), prior);
+    service
+        .catalog
+        .detach(service.catalog.revision().unwrap(), &offline, true)
+        .unwrap();
+    assert_eq!(copy(&target).unwrap_err().code, Code::LibraryOffline);
+    assert_eq!(snapshot(&target), prior);
+    assert_eq!(protected(), before);
+}
+
+#[cfg(windows)]
+fn create_unmounted_library(service: &Service, data: &Path) -> String {
+    let uid = service
+        .catalog
+        .create(
+            service.catalog.revision().unwrap(),
+            "offline".into(),
+            crate::registry::Preset::Manga,
+            "book".into(),
+            None,
+        )
+        .unwrap();
+    let dir = data.join("libraries").join(&uid);
+    let db = benzi_core::db::LibraryDb::open(&dir).unwrap();
+    let mounted = service.probe.mounted_volumes().unwrap();
+    let serial = (1u32..)
+        .find(|n| mounted.volumes.iter().all(|v| v.serial != *n))
+        .unwrap();
+    db.write(move |tx|{
+        tx.execute("INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,?1,0)",[serial])?;
+        tx.execute("INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES(1,1,'offline','offline',0)",[])?;
+        Ok(())
+    }).unwrap();
+    paths::write_roots_file(
+        &dir,
+        &[paths::RegisteredRoot {
+            path: data.parent().unwrap().join("offline"),
+            volume_serial: serial,
+            rel_path: "offline".into(),
+        }],
+    )
+    .unwrap();
+    uid
 }

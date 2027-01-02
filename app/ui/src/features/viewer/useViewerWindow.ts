@@ -4,6 +4,8 @@ import { useFeedback } from "../../state/feedback";
 import { useReaderWindow } from "./ReaderWindow";
 import { useUiPref } from "../../state/uiPrefs";
 import { useControls } from "./useControls";
+import { departing, departureFailure } from "../../state/departure";
+import { trackWrite } from "../../state/pendingWrites";
 
 export function useViewerWindow(
   stage: RefObject<HTMLDivElement | null>,
@@ -26,8 +28,11 @@ export function useViewerWindow(
     | "bookmarks"
     | "rating"
     | "detail"
+    | "tags"
     | "context"
   >();
+  const drawerOpen =
+    panel === "detail" || panel === "contextDetail" || panel === "tags";
   const contextOpen =
     panel === "context" ||
     panel === "contextInfo" ||
@@ -71,7 +76,7 @@ export function useViewerWindow(
   }
 
   async function close(afterClose?: () => void, waitForSave = false) {
-    if (closing.current || fullscreenPending.current) return;
+    if (closing.current || fullscreenPending.current || departing()) return;
     closing.current = true;
     if (fullscreen && !(await setWindowFullscreen(false))) {
       closing.current = false;
@@ -82,6 +87,14 @@ export function useViewerWindow(
       closing.current = false;
       return;
     }
+    // 允许立即关闭后重开，但切库不能越过仍在写入的最后一页。
+    if (save && !waitForSave)
+      trackWrite(
+        save.then((ok) => {
+          if (!ok)
+            throw departureFailure("阅读进度未保存，请重新打开作品后重试");
+        }),
+      );
     onClose(save?.then(() => undefined));
     afterClose?.();
   }
@@ -99,14 +112,6 @@ export function useViewerWindow(
     }
   }
   function escape() {
-    // 侧键不会触发原生 Esc，先让抽屉上层的对话框自行处理取消。
-    const nested = detailHost.current?.querySelector(
-      "dialog[open]:not(.detail-drawer)",
-    );
-    if (nested) {
-      nested.dispatchEvent(new Event("cancel", { cancelable: true }));
-      return;
-    }
     if (panel) {
       dismiss();
       return;
@@ -120,7 +125,7 @@ export function useViewerWindow(
     stage.current?.focus({ preventScroll: true });
   }
 
-  const frameless = useReaderWindow(fullscreen, escape, (offset) =>
+  const frameless = useReaderWindow(fullscreen, drawerOpen, escape, (offset) =>
     move(rtl ? (offset === 1 ? -1 : 1) : offset),
   );
   const fullscreenLabel = fullscreen ? "退出全屏" : "全屏";
@@ -143,6 +148,7 @@ export function useViewerWindow(
     fullscreen,
     setWindowFullscreen,
     detailHost,
+    drawerOpen,
     frameless,
     fullscreenLabel,
     pinned,

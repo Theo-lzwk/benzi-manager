@@ -1,6 +1,8 @@
 //! 从 Rust 契约生成统一的 TypeScript 文件。
 
-use crate::{ErrorCode, IpcError, COMMANDS, EVENTS};
+use crate::{
+    ErrorCode, IpcError, IpcScope, COMMANDS, EVENTS, MANUAL_COMMAND_SCOPES, PROTOCOL_SCOPES,
+};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -42,6 +44,21 @@ fn wrapper_name(wire_name: &str) -> String {
     name
 }
 
+fn scope_map(
+    output: &mut String,
+    name: &str,
+    entries: impl Iterator<Item = (&'static str, IpcScope)>,
+) -> Result<(), serde_json::Error> {
+    output.push_str(&format!("export const {name} = Object.freeze({{\n"));
+    for entry in entries {
+        let key = serde_json::to_string(entry.0)?;
+        let scope = serde_json::to_string(&entry.1)?;
+        output.push_str(&format!("  {key}: {scope},\n"));
+    }
+    output.push_str("} as const satisfies Record<string, IpcScope>);\n\n");
+    Ok(())
+}
+
 /// 返回仓库中生成文件的位置，与调用时的当前目录无关。
 pub fn bindings_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/ipc/bindings.ts")
@@ -50,10 +67,11 @@ pub fn bindings_path() -> PathBuf {
 /// 按名称排序生成类型声明，并追加命令包装和事件映射。
 ///
 /// # Errors
-/// 错误码无法序列化为 JSON 时返回错误。
+/// 错误码或归属无法序列化为 JSON 时返回错误。
 pub fn bindings() -> Result<String, serde_json::Error> {
     let mut declarations = Declarations::default();
     declarations.visit::<IpcError>();
+    declarations.visit::<IpcScope>();
     for command in COMMANDS {
         if let Some(args) = &command.args {
             (args.collect)(&mut declarations);
@@ -79,6 +97,26 @@ pub fn bindings() -> Result<String, serde_json::Error> {
     output.push_str(&format!(
         "export const ERROR_CODES: readonly ErrorCode[] = {codes};\n\n"
     ));
+    scope_map(
+        &mut output,
+        "COMMAND_SCOPES",
+        COMMANDS.iter().map(|c| (c.name, c.scope)),
+    )?;
+    scope_map(
+        &mut output,
+        "EVENT_SCOPES",
+        EVENTS.iter().map(|e| (e.name, e.scope)),
+    )?;
+    scope_map(
+        &mut output,
+        "MANUAL_COMMAND_SCOPES",
+        MANUAL_COMMAND_SCOPES.iter().copied(),
+    )?;
+    scope_map(
+        &mut output,
+        "PROTOCOL_SCOPES",
+        PROTOCOL_SCOPES.iter().copied(),
+    )?;
     output.push_str("export const commands = {\n");
     for command in COMMANDS {
         let name = wrapper_name(command.name);

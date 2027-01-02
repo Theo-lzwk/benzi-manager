@@ -105,7 +105,7 @@ impl Service {
             return Err(error(ErrorCode::InvalidArgument).with_detail("指定路径须为目录"));
         }
         paths::listable(&path).map_err(io_error)?;
-        if paths::overlaps(&path, &self.data_dir) {
+        if paths::physical_overlap(&path, &self.catalog.data)? {
             return Err(error(ErrorCode::PathNotAllowed));
         }
 
@@ -113,16 +113,32 @@ impl Service {
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
-        let (mount, rel) = benzi_platform::split_volume_path(&path).map_err(platform)?;
+        let (_, rel) = benzi_platform::split_volume_path(&path).map_err(platform)?;
         let info = self.probe.volume_of(&path).map_err(platform)?;
+        let mut registry = self.catalog.guard()?;
+        let candidate = paths::RegisteredRoot {
+            path: path.clone(),
+            volume_serial: info.serial,
+            rel_path: rel.clone(),
+        };
+        registry.verify_assignment(&self.record, std::slice::from_ref(&candidate))?;
         // 按规范化的实际卷身份判断，即使根目录已暂时离线。
         let mounts = self.probe.mounted_volumes().map_err(platform)?;
-        let mount = mounts
+        let mut matches = mounts
             .volumes
             .into_iter()
-            .find(|v| v.serial == info.serial)
-            .map(|v| v.mount)
-            .unwrap_or(mount);
+            .filter(|v| v.serial == info.serial);
+        let mount = matches
+            .next()
+            .ok_or_else(|| error(ErrorCode::LibraryOffline))?
+            .mount;
+        let registered = benzi_platform::volume_path(&mount, &rel).map_err(platform)?;
+        if matches.next().is_some()
+            || paths::identity(&registered).map_err(io_error)?
+                != paths::identity(&path).map_err(io_error)?
+        {
+            return Err(error(ErrorCode::Conflict).with_detail("无法确认根目录的卷和文件身份"));
+        }
         let locations = self.db.read(|conn| {
             let mut stmt = conn.prepare_cached("SELECT rel_path FROM roots JOIN volumes ON volumes.id=roots.volume_id WHERE serial=?1")?;
             let rows = stmt.query_map([info.serial], |r| r.get::<_, String>(0))?;
@@ -134,7 +150,7 @@ impl Service {
             if paths::within(&known, &path) && paths::within(&path, &known) {
                 return Err(error(ErrorCode::AlreadyExists));
             }
-            if paths::overlaps(&path, &known) {
+            if paths::physical_overlap(&path, &known)? {
                 return Err(error(ErrorCode::PathNotAllowed));
             }
         }
@@ -149,50 +165,46 @@ impl Service {
         let result = load_index_copy_info(&path);
         let blocked = result.is_err();
         let index_copy = result.ok().flatten();
-        let root = self.write_root_change(&mut manifest, move |tx| {
-            let now = now_ms();
-            let volume_id = roots::upsert_volume(
-                tx,
-                &roots::VolumeInfo {
-                    serial,
-                    guid_path: info.guid_path,
-                    label: info.label,
-                    fs_name: info.fs_name,
-                    bus_type: bus_type(info.bus_type),
-                    seek_penalty: info.seek_penalty,
-                    last_mount: Some(stored_mount),
-                    last_seen_at: now,
-                },
-            )?;
-            let id = roots::insert(
-                tx,
-                &roots::NewRoot {
-                    volume_id,
-                    rel_path: rel,
-                    display_name,
-                    enabled: true,
-                    added_at: now,
-                },
-            )?;
-            if let Some(summary) = index_copy {
-                index_copy::hold_registration(tx, id, summary)?;
-            } else if blocked {
-                index_copy::protect(tx, id)?;
-            }
-            repo_jobs::enqueue(
-                tx,
-                &jobs::scan_job(id, volume_id, wire::ScanMode::Full, None),
-                now,
-            )?;
-            roots::get(tx, id)?.ok_or(DbError::NotFound)
-        })?;
+        let root =
+            self.write_root_change(&mut manifest, &mut registry, Some(candidate), move |tx| {
+                let now = now_ms();
+                let volume_id = roots::upsert_volume(
+                    tx,
+                    &roots::VolumeInfo {
+                        serial,
+                        guid_path: info.guid_path,
+                        label: info.label,
+                        fs_name: info.fs_name,
+                        bus_type: bus_type(info.bus_type),
+                        seek_penalty: info.seek_penalty,
+                        last_mount: Some(stored_mount),
+                        last_seen_at: now,
+                    },
+                )?;
+                let id = roots::insert(
+                    tx,
+                    &roots::NewRoot {
+                        volume_id,
+                        rel_path: rel,
+                        display_name,
+                        enabled: true,
+                        added_at: now,
+                    },
+                )?;
+                if let Some(summary) = index_copy {
+                    index_copy::hold_registration(tx, id, summary)?;
+                } else if blocked {
+                    index_copy::protect(tx, id)?;
+                }
+                repo_jobs::enqueue(
+                    tx,
+                    &jobs::scan_job(id, volume_id, wire::ScanMode::Full, None),
+                    now,
+                )?;
+                roots::get(tx, id)?.ok_or(DbError::NotFound)
+            })?;
+        drop(registry);
         log::info!("添加根目录 root={} serial={serial:08x}", root.id.0);
-        manifest.remember(paths::RegisteredRoot {
-            path: path.clone(),
-            volume_serial: serial,
-            rel_path: root.rel_path.clone(),
-        });
-        manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
         self.watch_online(root.id, root.volume_id, path.clone());
         self.refresh_volume_status();
         self.wake();
@@ -251,6 +263,17 @@ impl Service {
         root: RootId,
         after_running_query: impl FnOnce(),
     ) -> Result<(), wire::IpcError> {
+        self.remove_root_with_timeout(root, after_running_query, Duration::from_secs(10))
+    }
+
+    pub(crate) fn remove_root_with_timeout(
+        &self,
+        root: RootId,
+        after_running_query: impl FnOnce(),
+        timeout: Duration,
+    ) -> Result<(), wire::IpcError> {
+        let deadline = Instant::now() + timeout;
+        let _ownership = self.wait_for_copy(deadline).map_err(error)?;
         let mut manifest = self
             .roots_gate
             .lock()
@@ -269,15 +292,17 @@ impl Service {
         after_running_query();
         self.stop_watching(root)?;
         let changes = (|| {
-            if let Ok(scheduler) = self.scheduler() {
+            if !running.is_empty() {
+                let scheduler = self.scheduler()?;
                 for &id in &running {
                     scheduler.cancel_id(id).map_err(job)?;
                 }
                 for id in running {
-                    self.wait_for_job(id)?;
+                    self.wait_for_job(id, deadline)?;
                 }
             }
-            self.write_root_change(&mut manifest, move |tx| {
+            let mut registry = self.catalog.guard()?;
+            self.write_root_change(&mut manifest, &mut registry, None, move |tx| {
                 let works = work_ids(tx, root)?;
                 let affected_roots = roots::roots_sharing_works(tx, root)?;
                 tx.execute(
@@ -320,7 +345,6 @@ impl Service {
         match changes {
             Ok((updated, removed, has_favorites)) => {
                 log::info!("删除根目录 root={} serial={serial:08x}", root.0);
-                manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
                 self.events.changes(vec![], updated, removed);
                 if has_favorites {
                     self.events.send(crate::events::Event::Favorites);
@@ -338,8 +362,7 @@ impl Service {
         }
     }
 
-    fn wait_for_job(&self, id: JobId) -> Result<(), wire::IpcError> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+    fn wait_for_job(&self, id: JobId, deadline: Instant) -> Result<(), wire::IpcError> {
         while self
             .db
             .read(|conn| {
@@ -353,8 +376,8 @@ impl Service {
         {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                log::warn!("取消根目录任务 {} 超时，继续删除", id.0);
-                break;
+                log::warn!("取消根目录任务 {} 超时，保留原登记", id.0);
+                return Err(error(ErrorCode::Busy).with_detail("任务仍在停止中，请稍后重试"));
             }
             thread::sleep(remaining.min(Duration::from_millis(20)));
         }
@@ -364,14 +387,43 @@ impl Service {
     fn write_root_change<R: Send + 'static>(
         &self,
         manifest: &mut paths::RootsManifest,
+        registry: &mut crate::registry::CatalogGuard<'_>,
+        added: Option<paths::RegisteredRoot>,
         change: impl FnOnce(&Transaction<'_>) -> Result<R, DbError> + Send + 'static,
     ) -> Result<R, wire::IpcError> {
+        let published = registry.roots_mut(&self.record)?;
+        let mut known = published.clone();
+        known.extend(added);
+        let probe = self.probe.clone();
+        let record = self.record.clone();
         manifest.invalidate(&self.data_dir)?;
-        let result = self.db.write(change).map_err(database);
-        if result.is_err() {
-            manifest.sync(&self.db, &self.data_dir, self.probe.as_ref());
+        let result = self
+            .db
+            .write(move |tx| {
+                crate::libraries::verify_binding(tx, &record)
+                    .map_err(|_| DbError::InvalidArgument("资料库身份或代次已变化"))?;
+                let value = change(tx)?;
+                // 在提交前取得本次事务的准确根集合。无法对应已核验的路径就回滚，
+                // 不能等提交后再依赖一次可能失败的查询或清单写入。
+                let entries = paths::registered_roots(tx, probe.as_ref(), &known)
+                    .map_err(|_| DbError::InvalidArgument("无法确认变更后的根归属"))?;
+                if entries.iter().any(|entry| !known.contains(entry)) {
+                    return Err(DbError::InvalidArgument("出现未核验的根目录"));
+                }
+                Ok((value, entries))
+            })
+            .map_err(database);
+        match result {
+            Ok((value, entries)) => {
+                published.clone_from(&entries);
+                manifest.committed(entries, &self.data_dir);
+                Ok(value)
+            }
+            Err(e) => {
+                manifest.committed(published.clone(), &self.data_dir);
+                Err(e)
+            }
         }
-        result
     }
 
     pub(crate) fn roots_restore_index(

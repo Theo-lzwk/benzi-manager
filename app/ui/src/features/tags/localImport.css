@@ -184,22 +184,34 @@ dialog.import-preview:not(.detail-drawer) > .modal-content {
 }
 .import-body {
   overflow: auto;
-  scrollbar-gutter: stable;
-  padding-inline: 20px;
+  --preview-inset: 20px;
+  overflow-wrap: anywhere;
+}
+.import-body::-webkit-scrollbar-track {
+  background: var(--surface);
 }
 .import-tools {
   display: grid;
   gap: 9px;
-  padding-block: 14px;
+  padding: 14px var(--preview-inset);
+}
+.import-tools .tag-settings-buttons strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
 }
 .import-grid {
   display: grid;
   align-items: center;
   gap: 10px;
-  grid-template-columns: 3em minmax(0, 1fr) 158px 5em 5em minmax(0, 1fr);
-  padding: 9px 4px;
+  grid-template-columns: 42px minmax(0, 1fr) 158px 70px 70px minmax(0, 1fr);
+  padding: 9px var(--preview-inset);
   border-bottom: 1px solid var(--border);
   font-size: 14px;
+}
+.import-body > :is(p, button) {
+  margin: 12px var(--preview-inset);
 }
 .import-grid:hover {
   background: var(--raised);
@@ -214,6 +226,7 @@ dialog.import-preview:not(.detail-drawer) > .modal-content {
 .import-grid-head:hover {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--panel);
   color: var(--text-dim);
   font-size: 13px;
@@ -283,10 +296,12 @@ dialog.import-preview:not(.detail-drawer) > .modal-content {
 }
 @media (min-width: 940px) {
   .import-tools {
-    grid-template-columns: minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
     gap: 8px 14px;
   }
   .import-tools .tag-settings-filters {
+    flex: 1 1 24em;
     gap: 8px;
   }
   .import-tools .tag-settings-filters input {
@@ -296,7 +311,7 @@ dialog.import-preview:not(.detail-drawer) > .modal-content {
     padding-inline: 8px;
   }
   .import-tools p {
-    grid-column: 1/-1;
+    flex-basis: 100%;
   }
 }
 @media (max-width: 760px) {
@@ -312,7 +327,7 @@ dialog.import-preview:not(.detail-drawer) > .modal-content {
     padding: 0 8px;
   }
   .import-body {
-    padding-inline: 12px;
+    --preview-inset: 12px;
   }
   .import-grid {
     grid-template-columns: 26px minmax(0, 1fr) 3.5em 3.2em;

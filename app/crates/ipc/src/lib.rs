@@ -6,6 +6,9 @@ mod dto;
 mod error;
 pub mod generate;
 
-pub use contract::{Command, Event, COMMANDS, EVENTS};
+pub use contract::{
+    command_scope, event_scope, protocol_scope, Command, Event, IpcScope, COMMANDS, EVENTS,
+    MANUAL_COMMAND_SCOPES, PROTOCOL_SCOPES,
+};
 pub use dto::*;
 pub use error::{ErrorCode, IpcError};

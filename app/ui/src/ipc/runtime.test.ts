@@ -1,4 +1,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import * as core from "@tauri-apps/api/core";
+import { sampleLibrary } from "../mocks/desktop";
+import { spyWindowInvoke } from "./spyWindowInvoke";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   commands,
@@ -9,7 +12,34 @@ import {
 } from "./bindings";
 import { call, isIpcError, syncCaption } from "./runtime";
 
-afterEach(clearMocks);
+afterEach(() => {
+  vi.restoreAllMocks();
+  clearMocks();
+});
+
+test("实际 invoke 第三个参数绑定窗口、库和进程，只有启动握手免传", async () => {
+  mockIPC(() => null);
+  const invoke = spyWindowInvoke();
+  await commands.windowBootstrap();
+  await commands.librariesList();
+  await commands.progressSet({ editionId: 3, page: 0 });
+  await commands.appOpenLogs();
+  await syncCaption(true);
+  const headers = { "x-benzi-context": JSON.stringify(sampleLibrary) };
+  expect(invoke.mock.calls).toEqual([
+    ["window_bootstrap", {}, undefined],
+    ["libraries_list", {}, { headers }],
+    ["progress_set", { args: { editionId: 3, page: 0 } }, { headers }],
+    ["app_open_logs", {}, { headers }],
+    [
+      "sync_caption",
+      { dark: true, backdrop: "gradient", sharpCorners: false },
+      { headers },
+    ],
+  ]);
+  await expect(call("unexpected")).rejects.toMatchObject({ code: "internal" });
+  expect(invoke).toHaveBeenCalledTimes(5);
+});
 
 test("同步标题栏传递主题及材质，省略时使用渐变", async () => {
   const invoke = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
@@ -97,9 +127,25 @@ test("监听器只接收事件载荷，且可以注销", async () => {
   const stop = await onEvent(EVENTS.thumbReady, handler);
   const payload: ThumbReady = { items: [{ editionId: 3, rev: "1a" }] };
 
-  await call("plugin:event|emit", { event: EVENTS.thumbReady, payload });
+  const send = (value: unknown) =>
+    core.invoke("plugin:event|emit", {
+      event: EVENTS.thumbReady,
+      payload: value,
+    });
+  for (const value of [
+    payload,
+    null,
+    { context: sampleLibrary },
+    { context: { ...sampleLibrary, libraryUid: "b".repeat(32) }, payload },
+    { context: { ...sampleLibrary, dataGeneration: "2" }, payload },
+    { context: { ...sampleLibrary, selectionEpoch: "3" }, payload },
+    { context: { ...sampleLibrary, selectionEpoch: 1 }, payload },
+  ])
+    await send(value);
+  expect(handler).not.toHaveBeenCalled();
+  await send({ context: sampleLibrary, payload });
   expect(handler).toHaveBeenCalledExactlyOnceWith(payload);
   stop();
-  await call("plugin:event|emit", { event: EVENTS.thumbReady, payload });
+  await send({ context: sampleLibrary, payload });
   expect(handler).toHaveBeenCalledTimes(1);
 });

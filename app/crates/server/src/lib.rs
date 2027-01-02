@@ -10,7 +10,9 @@ mod routes;
 #[cfg(test)]
 mod tests;
 pub use auth::{generate_pin, hash_password, verify as verify_password};
-pub use backend::{LibraryRefreshState, LibraryRefreshStatus, ServerBackend};
+pub use backend::{
+    LibraryRefreshState, LibraryRefreshStatus, LibrarySummary, ServerBackend, ServerHost,
+};
 pub use benzi_core::db::repo::remote::Config;
 use benzi_core::db::repo::{remote, settings};
 use std::{
@@ -39,10 +41,24 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 type App = Arc<Shared>;
+enum Source {
+    Single(Arc<dyn ServerBackend>),
+    Hosted(
+        Arc<dyn ServerHost>,
+        Arc<benzi_core::remote_access::RemoteAccess>,
+    ),
+}
+/// 业务层只收到本次请求已核准的实例，不允许自行重新选库。
+struct Business<'a> {
+    shared: &'a App,
+    backend: Arc<dyn ServerBackend>,
+    cache_scope: String,
+    version_required: bool,
+}
 struct Shared {
     closing: AtomicBool,
     cfg: Config,
-    backend: Arc<dyn ServerBackend>,
+    source: Source,
     uuid: String,
     pair: Mutex<Option<network::PendingPair>>,
     limits: Mutex<auth::Limits>,
@@ -52,16 +68,28 @@ struct Shared {
     dist: Option<std::path::PathBuf>,
 }
 impl Shared {
+    #[cfg(test)]
     fn new(cfg: Config, backend: Arc<dyn ServerBackend>) -> Result<App, ServerError> {
-        let uuid = backend
-            .db()
-            .read(settings::get_meta)
-            .map_err(|_| ServerError::Internal)?
-            .db_uuid;
+        Self::from_source(cfg, Source::Single(backend))
+    }
+    fn from_source(cfg: Config, source: Source) -> Result<App, ServerError> {
+        let uuid = match &source {
+            Source::Hosted(_, access) => access
+                .gate()
+                .and_then(|g| g.server_id())
+                .map_err(|_| ServerError::Internal)?,
+            Source::Single(backend) => {
+                backend
+                    .db()
+                    .read(settings::get_meta)
+                    .map_err(|_| ServerError::Internal)?
+                    .db_uuid
+            }
+        };
         Ok(Arc::new(Self {
             closing: AtomicBool::new(false),
             cfg,
-            backend,
+            source,
             uuid,
             pair: Mutex::default(),
             limits: Mutex::default(),
@@ -73,7 +101,17 @@ impl Shared {
     }
     fn capabilities(&self) -> Vec<&'static str> {
         let mut caps = vec!["comic", "integerRatings", "tagRemoval"];
-        if self.backend.supports_library_refresh() {
+        let refresh = match &self.source {
+            Source::Single(backend) => backend.supports_library_refresh(),
+            Source::Hosted(host, _) => {
+                caps.push("multiLibrary");
+                if host.supports_reading_tags() {
+                    caps.push("readingTags");
+                }
+                host.supports_library_refresh()
+            }
+        };
+        if refresh {
             caps.push("libraryRefresh");
         }
         caps
@@ -87,7 +125,15 @@ pub struct RemoteServerHandle {
 }
 impl RemoteServerHandle {
     /// 在独立线程中启动已启用且有密码的配置。端口零仅供临时监听。
-    pub fn start(mut cfg: Config, backend: Arc<dyn ServerBackend>) -> Result<Self, ServerError> {
+    pub fn start(cfg: Config, backend: Arc<dyn ServerBackend>) -> Result<Self, ServerError> {
+        Self::listen(cfg, Source::Single(backend))
+    }
+    /// 启动绑定全局权限库的监听。调用方此时不得持有权限锁。
+    pub fn start_host(cfg: Config, host: Arc<dyn ServerHost>) -> Result<Self, ServerError> {
+        let access = host.access();
+        Self::listen(cfg, Source::Hosted(host, access))
+    }
+    fn listen(mut cfg: Config, source: Source) -> Result<Self, ServerError> {
         if !cfg.enabled || cfg.password_hash.is_none() {
             return Err(ServerError::Invalid);
         }
@@ -107,7 +153,7 @@ impl RemoteServerHandle {
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         cfg.port = addr.port();
-        let state = Shared::new(cfg, backend)?;
+        let state = Shared::from_source(cfg, source)?;
         let app = routes::router(state.clone());
         let (stop, rx) = oneshot::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -166,9 +212,20 @@ impl RemoteServerHandle {
     ) -> Result<network::Pairing, ServerError> {
         network::create(&self.state, base, force_refresh, reader)
     }
-    /// 停止接入并等待在途请求。
-    pub fn shutdown(&mut self) {
+    /// 标记本次监听停止接入，允许宿主在权限锁内调用。
+    pub fn begin_shutdown(&self) {
         self.state.closing.store(true, Ordering::Release);
+    }
+    /// 停止接入并等待在途请求，调用方应先释放权限锁。
+    pub fn shutdown(&mut self) {
+        if self.stop.is_none() {
+            return;
+        }
+        self.begin_shutdown();
+        if let Source::Hosted(_, access) = &self.state.source {
+            // 等待已进入临界区的工作线程，排队的请求在锁内检查 closing。
+            drop(access.gate());
+        }
         if let Some(tx) = self.stop.take() {
             let _ = tx.send(());
         }

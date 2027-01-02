@@ -14,8 +14,10 @@ use benzi_core::{
 };
 use benzi_ipc as wire;
 use benzi_ipc::IpcError;
-use rusqlite::{params, Connection, Transaction};
-use std::path::Path;
+use rusqlite::{params, Transaction};
+use std::{collections::HashSet, path::Path, sync::Mutex};
+
+pub(crate) mod tag_operations;
 
 fn duplicate_kind(kind: wire::DuplicateKind) -> duplicates::Kind {
     match kind {
@@ -25,34 +27,36 @@ fn duplicate_kind(kind: wire::DuplicateKind) -> duplicates::Kind {
     }
 }
 
-static REMOVING: std::sync::Mutex<std::collections::BTreeSet<i64>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-struct RemovalGuard(i64);
-impl RemovalGuard {
-    fn acquire(id: i64) -> Result<Self, IpcError> {
-        if !REMOVING
+// 两类删除共用版本互斥。不同运行对象中的同号版本互不阻塞。
+struct RemovalGuard<'a>(&'a Mutex<HashSet<i64>>, i64);
+impl<'a> RemovalGuard<'a> {
+    fn acquire(removing: &'a Mutex<HashSet<i64>>, id: i64) -> Result<Self, IpcError> {
+        if !removing
             .lock()
             .map_err(|_| error(ErrorCode::Busy))?
             .insert(id)
         {
             return Err(error(ErrorCode::Busy));
         }
-        Ok(Self(id))
+        Ok(Self(removing, id))
     }
 }
-impl Drop for RemovalGuard {
+impl Drop for RemovalGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut ids) = REMOVING.lock() {
-            ids.remove(&self.0);
+        if let Ok(mut ids) = self.0.lock() {
+            ids.remove(&self.1);
         }
     }
 }
 #[test]
 fn removal_guard_blocks_concurrent_trash_and_releases() {
-    let guard = RemovalGuard::acquire(-100).unwrap();
-    assert!(RemovalGuard::acquire(-100).is_err());
+    let first = Mutex::default();
+    let other = Mutex::default();
+    let guard = RemovalGuard::acquire(&first, -100).unwrap();
+    assert!(RemovalGuard::acquire(&first, -100).is_err());
+    assert!(RemovalGuard::acquire(&other, -100).is_ok());
     drop(guard);
-    assert!(RemovalGuard::acquire(-100).is_ok());
+    assert!(RemovalGuard::acquire(&first, -100).is_ok());
 }
 fn removal_error(e: DbError) -> IpcError {
     match e {
@@ -60,6 +64,7 @@ fn removal_error(e: DbError) -> IpcError {
         _ => database(e),
     }
 }
+
 impl Service {
     pub(crate) fn ads_removal_preview(
         &self,
@@ -93,7 +98,7 @@ impl Service {
         })
     }
     pub(crate) fn ads_remove_pages(&self, args: wire::AdRemoval) -> Result<u32, IpcError> {
-        let _guard = RemovalGuard::acquire(args.edition_id.0)?;
+        let _guard = RemovalGuard::acquire(&self.removing_editions, args.edition_id.0)?;
         let probe = self.probe.clone();
         let plan = benzi_core::ad_removal::Plan {
             id: EditionId(args.edition_id.0),
@@ -135,7 +140,7 @@ impl Service {
         args: wire::EditionArgs,
         expected: Option<WorkId>,
     ) -> Result<(), IpcError> {
-        let _guard = RemovalGuard::acquire(args.edition_id.0)?;
+        let _guard = RemovalGuard::acquire(&self.removing_editions, args.edition_id.0)?;
         let probe = self.probe.clone();
         let (work, removed) = self
             .db
@@ -271,7 +276,8 @@ impl Service {
         &self,
         args: wire::LibraryQuery,
     ) -> Result<wire::LibraryQueryResult, IpcError> {
-        let ids = self.read_library(args, query::library_query_with_aliases)?;
+        Self::validate_search_ratings(&args)?;
+        let ids = self.with_search(|view| Self::read_library(&args, |q, e| view.list(q, e)))?;
         Ok(wire::LibraryQueryResult {
             total: ids.len() as u64,
             ids: ids.into_iter().map(|id| wire::WorkId(id.0)).collect(),
@@ -282,7 +288,9 @@ impl Service {
         &self,
         args: wire::LibraryQuery,
     ) -> Result<wire::LibraryFacets, IpcError> {
-        let facets = self.read_library(args, query::library_facets_with_aliases)?;
+        Self::validate_search_ratings(&args)?;
+        let facets =
+            self.with_search(|view| Self::read_library(&args, |q, e| view.facets(q, e)))?;
         Ok(wire::LibraryFacets {
             total: facets.total,
             formats: facets
@@ -336,24 +344,47 @@ impl Service {
         })
     }
 
-    pub(crate) fn read_library<T>(
+    fn validate_search_ratings(args: &wire::LibraryQuery) -> Result<(), IpcError> {
+        query::LibraryQuery::validate_ratings(
+            dto::rating(args.rating_min)?,
+            dto::rating(args.rating_max)?,
+            args.unrated,
+        )
+        .map_err(database)
+    }
+
+    pub(crate) fn with_search<T>(
         &self,
-        args: wire::LibraryQuery,
-        read: impl FnOnce(&Connection, &query::LibraryQuery<'_>, bool) -> Result<T, DbError>,
+        read: impl FnOnce(&query::DesktopView<'_>) -> Result<T, IpcError>,
+    ) -> Result<T, IpcError> {
+        if self.is_stopping() {
+            return Err(error(ErrorCode::Cancelled));
+        }
+        let result =
+            query::DesktopView::read_saved(&self.db, |view| Ok(read(&view))).map_err(database)?;
+        if self.is_stopping() {
+            return Err(error(ErrorCode::Cancelled));
+        }
+        result
+    }
+
+    pub(crate) fn read_library<T>(
+        args: &wire::LibraryQuery,
+        read: impl FnOnce(&query::LibraryQuery<'_>, bool) -> Result<T, DbError>,
     ) -> Result<T, IpcError> {
         let include = args
             .include_tags
-            .into_iter()
+            .iter()
             .map(|id| TagId(id.0))
             .collect::<Vec<_>>();
         let exclude = args
             .exclude_tags
-            .into_iter()
+            .iter()
             .map(|id| TagId(id.0))
             .collect::<Vec<_>>();
         let formats = args
             .formats
-            .into_iter()
+            .iter()
             .map(|format| match format {
                 wire::EditionFormat::Folder => editions::EditionFormat::Folder,
                 wire::EditionFormat::Zip => editions::EditionFormat::Zip,
@@ -386,9 +417,7 @@ impl Service {
             descending: args.descending,
             seed: args.random_seed.unwrap_or(0),
         };
-        self.db
-            .read(|conn| read(conn, &query, args.expand_aliases))
-            .map_err(database)
+        read(&query, args.expand_aliases).map_err(database)
     }
 
     pub(crate) fn text_gloss(
@@ -559,6 +588,7 @@ impl Service {
             })
             .map_err(database)?;
         self.events.updated(args.work_id);
+        self.events.suggestions_changed(&self.db);
         dto::work_tag(tag)
     }
 
@@ -573,6 +603,7 @@ impl Service {
             .map_err(database)?;
         if changed {
             self.events.updated(args.work_id);
+            self.events.suggestions_changed(&self.db);
         }
         Ok(())
     }
@@ -720,6 +751,9 @@ impl Service {
             .db
             .write(move |tx| works::add_tag(tx, &selected, namespace, &args.name, now_ms()))
             .map_err(database)?;
+        if !ids.is_empty() {
+            self.events.suggestions_changed(&self.db);
+        }
         self.works_updated(ids);
         dto::tag(tag)
     }
@@ -730,6 +764,9 @@ impl Service {
             .db
             .write(move |tx| works::remove_tag(tx, &selected, TagId(args.tag_id.0), now_ms()))
             .map_err(database)?;
+        if !ids.is_empty() {
+            self.events.suggestions_changed(&self.db);
+        }
         self.works_updated(ids);
         Ok(())
     }
@@ -831,24 +868,7 @@ impl Service {
             items: page
                 .items
                 .into_iter()
-                .map(|item| {
-                    Ok(wire::TagUsageDto {
-                        works: item.tag.work_count as u64,
-                        tag: dto::tag(item.tag)?,
-                        alias_of: item.alias_of,
-                        other_names: item.other_names,
-                        aliases: item
-                            .aliases
-                            .into_iter()
-                            .map(alias_dto)
-                            .collect::<Result<_, _>>()?,
-                        ip_names: item.ip_names.map(|n| wire::IpNames {
-                            en: n.en,
-                            zh: n.zh,
-                            ja: n.ja,
-                        }),
-                    })
-                })
+                .map(tag_operations::usage_dto)
                 .collect::<Result<_, IpcError>>()?,
             next: page.next,
         })
@@ -1207,7 +1227,7 @@ impl Service {
         if opts.library_index_copy != previous.library_index_copy {
             self.copies.set_enabled(opts.library_index_copy);
         }
-        crate::logging::set_level(opts.log_level);
+        self.update_log_level(opts.log_level);
         if opts.thumb_threads != previous.thumb_threads {
             if let Ok(scheduler) = self.scheduler() {
                 scheduler.set_cover_limit(cover_limit(&opts)).map_err(job)?;

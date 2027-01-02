@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { toIpcError, type IpcError } from "../ipc";
+import { whenActive } from "../ipc/desktop";
 import { useFeedback } from "./feedback";
 
 interface Resource<T> {
   value?: T;
   error?: IpcError;
+  failed?: { load: () => Promise<T>; attempt: number; refresh: number };
 }
 
 export function useResource<T>(
@@ -25,12 +27,15 @@ export function useResource<T>(
         if (active) setState({ value });
       } catch (error) {
         if (!active) return;
-        setState({ error: toIpcError(error) });
+        setState({
+          error: toIpcError(error),
+          failed: { load, attempt, refresh },
+        });
         report(error);
       }
     }
     if (schedule) schedule(run);
-    else void run();
+    else whenActive(() => void run());
     return () => {
       active = false;
     };
@@ -44,5 +49,11 @@ export function useResource<T>(
         : { ...previous, value: edit(previous.value) },
     );
   }, []);
-  return { ...state, reload, update };
+  const currentError =
+    state.failed?.load === load &&
+    state.failed.attempt === attempt &&
+    state.failed.refresh === refresh
+      ? state.error
+      : undefined;
+  return { ...state, currentError, reload, update };
 }

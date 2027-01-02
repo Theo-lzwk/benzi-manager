@@ -7,9 +7,12 @@ import {
   type ReactNode,
 } from "react";
 import { CardPreferences } from "../components/CardPreferences";
-import type { SortKey, TagNamespace } from "../ipc";
-import type { TagTab } from "../features/tags/TagSettingsPage";
-import type { NameView } from "../features/tags/NameTable";
+import type { ReadingSettings, SortKey, TagNamespace } from "../ipc";
+import type {
+  TagTab,
+  DictionarySection,
+} from "../features/tags/TagSettingsPage";
+import type { NameDraft, NameView } from "../features/tags/NameTable";
 import type { CollageScale } from "../components/CardScale";
 
 // 每个历史条目独享，只存当前会话的视图参数。
@@ -23,9 +26,22 @@ type Values = {
   memberList: boolean;
   favoritesOffset: number;
   tagTab: TagTab;
-  tagDictionary: string;
+  tagDictionary: DictionarySection;
+  readingDraft:
+    Pick<ReadingSettings, "revision" | "mode" | "authorized"> | undefined;
+  readingTerm: string;
+  readingLimit: number;
+  readingBlockedLimit: number;
+  readingBlockedTerm: string;
+  readingFavoritesOnly: boolean;
+  suggestionNamespace: TagNamespace | null;
+  suggestionHigh: boolean;
   tagQuery: string;
+  aliasQuery: string;
+  aliasExact: boolean;
+  expandedTag: { id: number; key: string } | undefined;
   tagNamespace: TagNamespace | null;
+  nameDraft: NameDraft | undefined;
   mappedTerms: NameView;
   blockedTerms: NameView;
 };
@@ -35,8 +51,13 @@ export type PageMemory = {
   scrollAnchor?: { id: string; offset: number };
   anchor?: { id: number; offset: number };
 };
+// Tag 页跨区来回时，AppFrame 会先于解绑主动捕获滚动。
+// 旧位置尚未恢复时，两个入口都不能用异步占位页覆盖原条目。
+const restoringTags = new WeakMap<HTMLElement, PageMemory>();
+
 // 非虚拟列表的卡片 ID 和偏移与虚拟网格的行锚点分别记录。
 export function captureScrollMemory(memory: PageMemory, area: HTMLElement) {
+  if (restoringTags.get(area) === memory) return;
   memory.top = area.scrollTop;
   const edge = area.getBoundingClientRect().top;
   const item = area.scrollTop
@@ -58,8 +79,14 @@ export function bindScrollMemory(memory: PageMemory, area: HTMLElement) {
   let restoring = top > 0;
   const observer = new MutationObserver(restore);
   function stop() {
+    restoringTags.delete(area);
     restoring = false;
     observer.disconnect();
+  }
+  function onPointer(event: PointerEvent) {
+    if (restoringTags.has(area) && (event.button === 3 || event.button === 4))
+      return;
+    stop();
   }
   function restore() {
     const item =
@@ -81,18 +108,19 @@ export function bindScrollMemory(memory: PageMemory, area: HTMLElement) {
     if (!restoring) captureScrollMemory(memory, area);
   }
   if (restoring) {
+    if (area.matches(".tag-settings-page")) restoringTags.set(area, memory);
     observer.observe(area, { childList: true, subtree: true });
     restore();
   }
   area.addEventListener("scroll", record);
   area.addEventListener("wheel", stop);
-  area.addEventListener("pointerdown", stop);
+  area.addEventListener("pointerdown", onPointer);
   return () => {
+    if (area.isConnected) captureScrollMemory(memory, area);
     stop();
     area.removeEventListener("scroll", record);
     area.removeEventListener("wheel", stop);
-    area.removeEventListener("pointerdown", stop);
-    if (area.isConnected) captureScrollMemory(memory, area);
+    area.removeEventListener("pointerdown", onPointer);
   };
 }
 const Memory = createContext<PageMemory | null>(null);
@@ -137,4 +165,28 @@ export function usePageState<K extends keyof Values>(
 }
 export function usePageMemory() {
   return useContext(Memory);
+}
+
+// 仅从已展开的正式标签跳到对应写法时设置，保留其他页签的查找、排序和编辑草稿。
+export function useNameSearch() {
+  const memory = useContext(Memory);
+  return (view: "名称对照表" | "别名", query: string) => {
+    if (!memory) return;
+    if (view === "别名")
+      Object.assign(memory.values, { aliasQuery: query, aliasExact: true });
+    else {
+      const mappedTerms: NameView = {
+        exact: true,
+        query,
+        status: "",
+        ns: "",
+        sort: memory.values.mappedTerms?.sort ?? {
+          key: "workCount",
+          desc: true,
+        },
+        limit: 50,
+      };
+      Object.assign(memory.values, { mappedTerms });
+    }
+  };
 }

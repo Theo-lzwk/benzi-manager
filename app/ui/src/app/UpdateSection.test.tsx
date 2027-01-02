@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emitMockEvent as emit } from "../ipc/mockEvents";
 import { commands, EVENTS, type UpdateCheckResult } from "../ipc";
+import { freezeDesktop } from "../ipc/desktop";
 import { UpdateSection, UpdateView, useUpdates } from "./UpdateSection";
 
 const latest: UpdateCheckResult = {
@@ -141,7 +142,7 @@ function Session({ ready }: { ready: boolean }) {
 test("就绪三秒后仅静默检查一次", async () => {
   vi.useFakeTimers();
   const check = vi
-    .spyOn(commands, "appUpdateCheck")
+    .spyOn(commands, "appUpdateCheckAutomatic")
     .mockRejectedValue(new Error("离线"));
   const view = render(<Session ready />);
   await act(async () => {
@@ -163,7 +164,7 @@ test("就绪三秒后仅静默检查一次", async () => {
 test("关闭自动检查时不请求，开启后直接显示已发现的版本", async () => {
   vi.useFakeTimers();
   const check = vi
-    .spyOn(commands, "appUpdateCheck")
+    .spyOn(commands, "appUpdateCheckAutomatic")
     .mockResolvedValue(available);
   const view = render(<Session ready={false} />);
   await act(async () => {
@@ -177,3 +178,25 @@ test("关闭自动检查时不请求，开启后直接显示已发现的版本",
   screen.getByText("发现新版本 v1.1.0");
   expect(check).toHaveBeenCalledTimes(1);
 });
+
+test.each([false, true])(
+  "静默检查到期遇到切换准备，解冻时禁用=%s",
+  async (disabled) => {
+    vi.useFakeTimers();
+    const check = vi
+      .spyOn(commands, "appUpdateCheckAutomatic")
+      .mockResolvedValue(latest);
+    const view = render(<Session ready />);
+    const resume = freezeDesktop();
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(check).not.toHaveBeenCalled();
+      if (disabled) view.rerender(<Session ready={false} />);
+    } finally {
+      await act(async () => resume());
+    }
+    expect(check).toHaveBeenCalledTimes(disabled ? 0 : 1);
+  },
+);

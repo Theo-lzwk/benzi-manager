@@ -1,5 +1,6 @@
 use crate::{
     error::core_code,
+    selection::{self, Request},
     state::{AppState, Service},
 };
 use benzi_core::{
@@ -11,6 +12,7 @@ use benzi_core::{
     query,
 };
 use std::{
+    ops::Deref,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -18,9 +20,28 @@ use std::{
 use tauri::{http, Builder, Manager, Runtime};
 
 #[derive(Clone)]
-pub(crate) struct Context(pub(crate) Arc<Service>);
+pub(crate) struct Context<T = Arc<Service>>(pub(crate) T);
 
-impl ProtocolContext for Context {
+#[derive(Clone)]
+struct Guarded(Arc<Request>);
+
+impl Deref for Guarded {
+    type Target = Service;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.service()
+    }
+}
+
+/// core 超时可先交还空响应，内部读取或封面排队仍在执行。所有克隆共享一次完整请求。
+pub(crate) fn bound(request: Request) -> impl ProtocolContext {
+    Context(Guarded(Arc::new(request)))
+}
+
+impl<T> ProtocolContext for Context<T>
+where
+    T: Deref<Target = Service> + Clone + Send + Sync + 'static,
+{
     fn clone_for_request(&self) -> Box<dyn ProtocolContext> {
         Box::new(self.clone())
     }
@@ -140,20 +161,29 @@ fn read_page(
 
 pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder.register_asynchronous_uri_scheme_protocol("benzi", |ctx, request, responder| {
-        let service = ctx
-            .app_handle()
-            .try_state::<AppState>()
-            .map(|state| state.service());
+        let app = ctx.app_handle().clone();
+        let label = ctx.webview_label().to_owned();
         tauri::async_runtime::spawn_blocking(move || {
-            let response =
-                match protocol::parse(request.method().as_str(), &request.uri().to_string()) {
-                    Ok(route) => match service {
-                        Some(Ok(service)) => protocol::handle(route, &Context(service)),
-                        Some(Err(error)) => unavailable(core_code(error.code)),
-                        None => unavailable(ErrorCode::Busy),
-                    },
-                    Err(reject) => reject.response(),
-                };
+            let state = app.try_state::<AppState>();
+            dispatch(state.as_deref(), &label, &request, |response| {
+                responder.respond(response)
+            });
+        });
+    })
+}
+
+pub(crate) fn dispatch(
+    state: Option<&AppState>,
+    label: &str,
+    request: &http::Request<Vec<u8>>,
+    send: impl FnOnce(http::Response<Vec<u8>>),
+) {
+    respond(
+        state,
+        label,
+        request.method().as_str(),
+        &request.uri().to_string(),
+        |response| {
             let mut response = http_response(response);
             // 只有应用自身可将跨源页面画到可读的画布上。
             if let Some(origin) = request.headers().get("origin") {
@@ -167,9 +197,66 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
                         .insert("Access-Control-Allow-Origin", origin.clone());
                 }
             }
-            responder.respond(response);
-        });
-    })
+            send(response);
+        },
+    );
+}
+
+fn parse(
+    method: &str,
+    uri: &str,
+) -> Result<(protocol::Route, selection::Context), protocol::Reject> {
+    use protocol::Reject::{MethodNotAllowed, NotFound};
+    if method != "GET" {
+        return Err(MethodNotAllowed);
+    }
+    // 只剥离规范的尾部参数。路由和修订仍交给 core 在未解码的原始 URI 上检查。
+    let (route, tail) = uri.split_once("&libraryUid=").ok_or(NotFound)?;
+    let (uid, tail) = tail.split_once("&dataGeneration=").ok_or(NotFound)?;
+    let (generation, epoch) = tail.split_once("&selectionEpoch=").ok_or(NotFound)?;
+    let context = benzi_ipc::LibraryContext {
+        library_uid: uid.to_owned(),
+        data_generation: generation.to_owned(),
+        selection_epoch: epoch.to_owned(),
+    }
+    .try_into()
+    .map_err(|_| NotFound)?;
+    Ok((protocol::parse(method, route)?, context))
+}
+
+fn respond(
+    state: Option<&AppState>,
+    label: &str,
+    method: &str,
+    uri: &str,
+    send: impl FnOnce(Response),
+) {
+    let (route, expected) = match parse(method, uri) {
+        Ok(parsed) => parsed,
+        Err(reject) => return send(reject.response()),
+    };
+    let Some(host) = state else {
+        return send(unavailable(ErrorCode::Busy));
+    };
+    // 封面未命中可以写入任务队列。原图和页缩略图只读源文件，复用本库内存缓存。
+    let write = matches!(route, protocol::Route::Cover { .. });
+    let Ok(request) = host
+        .desktop()
+        .and_then(|w| w.request(label, &expected, write))
+    else {
+        return send(protocol::Reject::NotFound.response());
+    };
+    let context = bound(request);
+    let response = protocol::handle(route, &context);
+    if host
+        .desktop()
+        .and_then(|w| w.context(label))
+        .is_ok_and(|c| c.as_ref() == Some(&expected))
+    {
+        send(response);
+    } else {
+        send(protocol::Reject::NotFound.response());
+    }
 }
 
 fn unavailable(code: ErrorCode) -> Response {
@@ -187,9 +274,13 @@ fn unavailable(code: ErrorCode) -> Response {
 fn http_response(response: Response) -> http::Response<Vec<u8>> {
     let mut builder = http::Response::builder().status(response.status);
     for (name, value) in response.headers {
-        builder = builder.header(name, value);
+        if !name.eq_ignore_ascii_case("cache-control") {
+            builder = builder.header(name, value);
+        }
     }
+    // 不沿用 core 对同修订封面和页缩略图的 immutable，禁止命中浏览器旧缓存绕过宿主核验。
     builder
+        .header(http::header::CACHE_CONTROL, "no-store")
         .body(response.body)
         .unwrap_or_else(|_| http::Response::new(Vec::new()))
 }

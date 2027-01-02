@@ -21,16 +21,36 @@ use std::{
 };
 use tower::ServiceExt;
 
+mod multi_library;
+mod reader_permissions;
+
 struct Host {
+    invalid_read: AtomicBool,
+    reading_checks_left: AtomicUsize,
     db: Arc<LibraryDb>,
     thumbs: Arc<ThumbsDb>,
     pages: PageThumbCache,
     updated: AtomicUsize,
     suggestions_changed: AtomicUsize,
     favorites: AtomicUsize,
+    trash_calls: AtomicUsize,
     dir: tempfile::TempDir,
 }
 impl ServerBackend for Host {
+    fn reading_dictionary(&self) -> Arc<benzi_core::online::Dictionary> {
+        let terms = json!({"version":5,"data":[{"namespace":"other","data":{
+            "synthetic-translation":{"name":"合成译名"}
+        }}]});
+        Arc::new(benzi_core::online::Dictionary::parse(terms.to_string().as_bytes()).unwrap())
+    }
+    fn reading_active(&self) -> bool {
+        self.reading_checks_left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+    }
+    fn validate_read(&self) -> bool {
+        !self.invalid_read.load(Ordering::Relaxed)
+    }
     fn check_update(&self) -> Option<Value> {
         Some(
             json!({"serverVersion":"1","latestVersion":"2","hasUpdate":true,"releaseUrl":"https://example.org","apkUrl":null,"notes":"test"}),
@@ -55,6 +75,7 @@ impl ServerBackend for Host {
         Ok(self.dir.path().into())
     }
     fn trash_works(&self, ids: &[WorkId]) -> Result<(usize, usize), ErrorCode> {
+        self.trash_calls.fetch_add(1, Ordering::Relaxed);
         assert_eq!(ids, &[WorkId(1)]);
         Ok((1, 0))
     }
@@ -98,12 +119,15 @@ fn setup() -> (Arc<Host>, App) {
         std::fs::write(folder.join(name), &png).unwrap()
     }
     let host = Arc::new(Host {
+        invalid_read: AtomicBool::new(false),
+        reading_checks_left: usize::MAX.into(),
         db,
         thumbs: Arc::new(ThumbsDb::open(dir.path()).unwrap()),
         pages: Default::default(),
         updated: 0.into(),
         suggestions_changed: 0.into(),
         favorites: 0.into(),
+        trash_calls: 0.into(),
         dir,
     });
     let cfg = Config {
@@ -126,14 +150,13 @@ impl Client {
             token: String::new(),
         }
     }
-    async fn request(
+    async fn send(
         &self,
         method: &str,
         path: &str,
         data: Value,
         extra: (&str, &str),
-        status: u16,
-    ) -> (HeaderMap, bytes::Bytes) {
+    ) -> (u16, HeaderMap, bytes::Bytes) {
         let mut req = Request::builder()
             .method(method)
             .uri(path)
@@ -157,12 +180,6 @@ impl Client {
             .unwrap();
         let (parts, body) = res.into_parts();
         let b = to_bytes(body, 1024 * 1024).await.unwrap();
-        assert_eq!(
-            parts.status,
-            status,
-            "{path}: {}",
-            String::from_utf8_lossy(&b)
-        );
         assert_eq!(parts.headers["x-frame-options"], "DENY");
         if parts
             .headers
@@ -179,10 +196,27 @@ impl Client {
                 "C:\\",
                 "J:\\",
             ] {
-                assert!(!s.contains(secret), "{s}")
+                assert!(!s.contains(secret), "响应含有不允许的路径字段")
             }
         }
-        (parts.headers, b)
+        (parts.status.as_u16(), parts.headers, b)
+    }
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        data: Value,
+        extra: (&str, &str),
+        status: u16,
+    ) -> (HeaderMap, bytes::Bytes) {
+        let (actual, headers, body) = self.send(method, path, data, extra).await;
+        assert_eq!(
+            actual,
+            status,
+            "{method} {}",
+            path.split('?').next().unwrap()
+        );
+        (headers, body)
     }
     async fn api(&self, m: &str, path: &str, data: Value, status: u16) -> Value {
         let (_, b) = self
@@ -218,7 +252,10 @@ impl Client {
     }
 }
 fn pair(a: &App) -> String {
-    let p = network::create(a, "http://127.0.0.1:18420", true, false).unwrap();
+    pair_for(a, false)
+}
+fn pair_for(a: &App, reader: bool) -> String {
+    let p = network::create(a, "http://127.0.0.1:18420", true, reader).unwrap();
     assert_eq!(p.qr.modules.len(), (p.qr.size * p.qr.size) as usize);
     assert!((now() + 295000..=now() + 300000).contains(&p.expires_at));
     p.url
@@ -232,7 +269,7 @@ fn pair(a: &App) -> String {
 }
 #[tokio::test]
 async fn same_device_pair_and_login() {
-    let (_, app) = setup();
+    let (host, app) = setup();
     let mut c = Client::new(&app);
     let base = "http://127.0.0.1:18420";
     let first = network::create(&app, base, false, false).unwrap();
@@ -270,8 +307,7 @@ async fn same_device_pair_and_login() {
     .await;
     c.api("GET", "auth/me", Value::Null, 401).await;
     assert_eq!(
-        app.backend
-            .db()
+        host.db()
             .read(|db| benzi_core::db::repo::remote::list(db, now()))
             .unwrap()
             .len(),
@@ -689,7 +725,7 @@ async fn reading_and_images() {
             h["x-benzi-image-mode"],
             if q == "original" { "original" } else { "webp" }
         );
-        assert!(h["cache-control"].to_str().unwrap().contains("immutable"));
+        assert_eq!(h["cache-control"], "no-store");
         assert_eq!(benzi_core::thumbs::page_dimensions(&b), Some((1, 1)));
         if q == "original" {
             assert_eq!(
@@ -719,6 +755,21 @@ async fn reading_and_images() {
     .await;
     c.api("GET", "comic/editions/1/cover", Value::Null, 404)
         .await;
+    let bytes = store_cover(&host, rev);
+    let (headers, body) = c
+        .request(
+            "GET",
+            "/api/v1/comic/editions/1/cover?v=stale",
+            Value::Null,
+            ("accept", "*/*"),
+            200,
+        )
+        .await;
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(body, bytes);
+}
+
+fn store_cover(host: &Host, rev: &str) -> Vec<u8> {
     use benzi_core::db::repo::{thumbs, EditionId};
     let bytes = benzi_core::thumbs::render_page_webp(
         &std::fs::read(host.dir.path().join("private-root/private-folder/001.png")).unwrap(),
@@ -745,17 +796,7 @@ async fn reading_and_images() {
             )
         })
         .unwrap();
-    let (headers, body) = c
-        .request(
-            "GET",
-            "/api/v1/comic/editions/1/cover?v=stale",
-            Value::Null,
-            ("accept", "*/*"),
-            200,
-        )
-        .await;
-    assert_eq!(headers["cache-control"], "no-store");
-    assert_eq!(body, bytes);
+    bytes
 }
 #[test]
 fn sliding_window_and_capacity() {
@@ -1500,6 +1541,9 @@ async fn library_refresh_capabilities_auth_origin_validation_and_downgrade() {
             .await["error"]["code"],
         "forbidden"
     );
+    guest
+        .api("HEAD", "library/refresh?jobs=11", Value::Null, 403)
+        .await;
     assert_eq!(refresh_host.trigger_calls.load(Ordering::SeqCst), 0);
     assert_eq!(refresh_host.status_calls.load(Ordering::SeqCst), 0);
 

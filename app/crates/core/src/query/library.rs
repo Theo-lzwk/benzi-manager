@@ -1,4 +1,4 @@
-use super::assist;
+use super::{assist, desktop::Fields};
 use crate::{
     db::repo::{editions::EditionFormat, tags::TagCount, RootId, SeriesId, TagId, WorkId},
     error::DbError,
@@ -53,39 +53,56 @@ pub struct LibraryQuery<'a> {
     pub seed: u64,
 }
 
-struct Filters<'a> {
-    query: &'a LibraryQuery<'a>,
-    words: String,
-    include: String,
-    exclude: String,
-    formats: String,
-}
-
-impl<'a> Filters<'a> {
-    fn new(conn: &Connection, query: &'a LibraryQuery<'_>, expand: bool) -> Result<Self, DbError> {
-        if query.unrated && (query.rating_min.is_some() || query.rating_max.is_some()) {
+impl LibraryQuery<'_> {
+    /// 桌面在准备来源之前校验，公共和其他调用仍由 Filters 使用同一规则。
+    pub fn validate_ratings(
+        min: Option<i64>,
+        max: Option<i64>,
+        unrated: bool,
+    ) -> Result<(), DbError> {
+        if unrated && (min.is_some() || max.is_some()) {
             return Err(DbError::InvalidArgument("未评分条件不能与评分范围同时使用"));
         }
-        if query
-            .rating_min
-            .zip(query.rating_max)
-            .is_some_and(|(min, max)| min > max)
-        {
+        if min.zip(max).is_some_and(|(low, high)| low > high) {
             return Err(DbError::InvalidArgument("最低评分不能超过最高评分"));
         }
-        if [query.rating_min, query.rating_max]
+        if [min, max]
             .into_iter()
             .flatten()
             .any(|r| !(1..=10).contains(&r))
         {
             return Err(DbError::InvalidArgument("评分须为 1 至 10 的整数"));
         }
+        Ok(())
+    }
+}
+
+struct Filters<'a> {
+    query: &'a LibraryQuery<'a>,
+    words: String,
+    has_local: bool,
+    include: String,
+    exclude: String,
+    formats: String,
+}
+
+impl<'a> Filters<'a> {
+    fn new(
+        conn: &Connection,
+        query: &'a LibraryQuery<'_>,
+        expand: bool,
+        local: Option<&Fields>,
+    ) -> Result<Self, DbError> {
+        LibraryQuery::validate_ratings(query.rating_min, query.rating_max, query.unrated)?;
         let tags_json = |ids: &[TagId]| {
             serde_json::json!(ids.iter().map(|id| id.0).collect::<Vec<_>>()).to_string()
         };
+        let (words, has_local) =
+            assist::words(conn, query.text.unwrap_or_default(), expand, local)?;
         Ok(Self {
             query,
-            words: assist::words(conn, query.text.unwrap_or_default(), expand)?,
+            words,
+            has_local,
             include: tags_json(query.include),
             exclude: tags_json(query.exclude),
             formats: serde_json::json!(query
@@ -116,9 +133,11 @@ impl<'a> Filters<'a> {
 }
 
 // 先按词匹配不同的标签和系列名，作品筛选时按关联的主键查找。
+// 可选的第六项单独展开，不让长数组留在每行要查的 words 里。这里必须把
+// json_each.value 转回 INTEGER，否则 SQLite 会丢失 (work_id,word_id) 联合查找。
 macro_rules! search_sql {
-    () => {
-        "WITH words AS MATERIALIZED (
+    ($extra:literal) => {
+        concat!("WITH words AS MATERIALIZED (
              SELECT key AS word_id, value->>0 AS needle, value->>1 AS scope, value->>2 AS negative, value->>3 AS ids,value->>4 AS extra
              FROM json_each(?1) ORDER BY key
          ),
@@ -132,13 +151,25 @@ macro_rules! search_sql {
              UNION ALL SELECT word_id,j.value FROM words CROSS JOIN json_each(ids) j
          ),
          tag_works AS MATERIALIZED (
-             SELECT h.word_id,wt.work_id FROM tag_hits h CROSS JOIN work_tags wt ON wt.tag_id=h.tag_id
+             SELECT h.word_id,wt.work_id FROM tag_hits h CROSS JOIN work_tags wt ON wt.tag_id=h.tag_id", $extra,"
          ),
          series_hits AS MATERIALIZED (
              SELECT word_id,s.id AS series_id FROM words CROSS JOIN series s
              WHERE scope IN ('any','series') AND instr(coalesce(s.search_key,s.name_norm),needle)>0
              UNION ALL SELECT word_id,s.id FROM alternatives CROSS JOIN series s WHERE instr(coalesce(s.search_key,s.name_norm),term)>0
-         )"
+         )")
+    };
+}
+
+// 公共调用和无额外命中的条件直接使用原 SQL，不接触任何桌面数据。
+macro_rules! query_sql {
+    ($filters:expr, $($tail:expr),+ $(,)?) => {
+        if $filters.has_local {
+            concat!(search_sql!("
+             UNION ALL SELECT x.key,CAST(j.value AS INTEGER) FROM json_each(?1) x CROSS JOIN json_each(x.value,'$[5]') j"), $($tail),+)
+        } else {
+            concat!(search_sql!(""), $($tail),+)
+        }
     };
 }
 
@@ -198,9 +229,12 @@ pub fn library_count(
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     let conn = snapshot.as_deref().unwrap_or(conn);
-    let filters = Filters::new(conn, query, expand)?;
-    let sql = concat!(
-        search_sql!(),
+    count(conn, &Filters::new(conn, query, expand, None)?)
+}
+
+fn count(conn: &Connection, filters: &Filters<'_>) -> Result<u64, DbError> {
+    let sql = query_sql!(
+        filters,
         ", candidates AS (",
         candidates_sql!(),
         ") SELECT count(*) FROM candidates w",
@@ -221,7 +255,7 @@ pub fn library_query_with_aliases(
     query: &LibraryQuery<'_>,
     expand: bool,
 ) -> Result<Vec<WorkId>, DbError> {
-    sorted_ids(conn, query, expand, false)
+    list(conn, query, expand, None)
 }
 
 /// 沿用资料库筛选和排序，仅取前四部正常作品的代表版本。
@@ -230,32 +264,57 @@ pub fn collection_preview(
     query: &LibraryQuery<'_>,
     expand: bool,
 ) -> Result<Vec<crate::db::repo::tags::PreviewCover>, DbError> {
-    use crate::db::repo::{settings, tags, EditionId};
     // 封面版本 ID、设置及页标记必须来自同一快照，避免扫描并发删除版本。
     let snapshot = conn
         .is_autocommit()
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     let conn = snapshot.as_deref().unwrap_or(conn);
-    let ids: Vec<EditionId> = sorted_ids(conn, query, expand, true)?;
+    preview(conn, &Filters::new(conn, query, expand, None)?)
+}
+
+fn preview(
+    conn: &Connection,
+    filters: &Filters<'_>,
+) -> Result<Vec<crate::db::repo::tags::PreviewCover>, DbError> {
+    use crate::db::repo::{settings, tags, EditionId};
+    let ids: Vec<EditionId> = sorted_ids(conn, filters, true)?;
     Ok(tags::preview_covers(conn, &ids, &settings::get(conn)?)?)
 }
 
-fn sorted_ids<T: rusqlite::types::FromSql>(
+pub(super) fn collection(
     conn: &Connection,
     query: &LibraryQuery<'_>,
     expand: bool,
-    preview: bool,
-) -> Result<Vec<T>, DbError> {
+    local: Option<&Fields>,
+) -> Result<(u64, Vec<crate::db::repo::tags::PreviewCover>), DbError> {
+    let filters = Filters::new(conn, query, expand, local)?;
+    Ok((count(conn, &filters)?, preview(conn, &filters)?))
+}
+
+pub(super) fn list(
+    conn: &Connection,
+    query: &LibraryQuery<'_>,
+    expand: bool,
+    local: Option<&Fields>,
+) -> Result<Vec<WorkId>, DbError> {
     let snapshot = (expand && query.text.is_some() && conn.is_autocommit())
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     let conn = snapshot.as_deref().unwrap_or(conn);
-    let filters = Filters::new(conn, query, expand)?;
+    sorted_ids(conn, &Filters::new(conn, query, expand, local)?, false)
+}
+
+fn sorted_ids<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    filters: &Filters<'_>,
+    preview: bool,
+) -> Result<Vec<T>, DbError> {
+    let query = filters.query;
     macro_rules! select_ids {
         ($join:literal, $key:literal, $direction:literal,$column:literal,$condition:literal,$limit:literal) => {
-            concat!(
-                search_sql!(),
+            query_sql!(
+                filters,
                 ", candidates AS (",
                 candidates_sql!(),
                 ")",
@@ -367,13 +426,22 @@ pub fn library_facets_with_aliases(
     query: &LibraryQuery<'_>,
     expand: bool,
 ) -> Result<LibraryFacets, DbError> {
+    facets(conn, query, expand, None)
+}
+
+pub(super) fn facets(
+    conn: &Connection,
+    query: &LibraryQuery<'_>,
+    expand: bool,
+    local: Option<&Fields>,
+) -> Result<LibraryFacets, DbError> {
     let snapshot = (expand && query.text.is_some() && conn.is_autocommit())
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     let conn = snapshot.as_deref().unwrap_or(conn);
-    let filters = Filters::new(conn, query, expand)?;
-    let mut statement = conn.prepare_cached(concat!(
-        search_sql!(), ", candidates AS (", candidates_sql!(), "),
+    let filters = Filters::new(conn, query, expand, local)?;
+    let mut statement = conn.prepare_cached(query_sql!(
+        filters, ", candidates AS (", candidates_sql!(), "),
          scored AS MATERIALIZED (
              SELECT id, format, status, root_id, rating,
                     (CASE WHEN coalesce(format_match,0) THEN 0 ELSE 1 END) +

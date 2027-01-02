@@ -49,24 +49,47 @@ fn hits<'a>(groups: &'a Groups, n: &str, scope: &str) -> Vec<&'a Group> {
     result
 }
 
-pub(super) fn words(conn: &Connection, text: &str, expand: bool) -> Result<String, DbError> {
+pub(super) fn words(
+    conn: &Connection,
+    text: &str,
+    expand: bool,
+    local: Option<&super::desktop::Fields>,
+) -> Result<(String, bool), DbError> {
     let tokens = parse_search(text);
-    if !expand
-        || tokens
+    let any = tokens.iter().any(|(_, scope, _)| *scope == "any");
+    let local = local.filter(|_| any);
+    let expand = expand
+        && tokens
             .iter()
-            .all(|(_, scope, _)| matches!(*scope, "series" | "title"))
-    {
-        return Ok(serde_json::json!(tokens).to_string());
+            .any(|(_, scope, _)| !matches!(*scope, "series" | "title"));
+    if !expand && local.is_none() {
+        return Ok((serde_json::json!(tokens).to_string(), false));
     }
-    let groups = Groups::load(conn)?;
-    let mapped = mapped::load(conn, &groups)?;
+    let groups = expand.then(|| Groups::load(conn)).transpose()?;
+    let mapped = groups
+        .as_ref()
+        .map(|groups| mapped::load(conn, groups))
+        .transpose()?
+        .unwrap_or_default();
+    // 公共查询不会进入本地分支。只有普通词（含负词）能命中额外作品，
+    // 限定词、标签 ID 条件、建议和分面标签仍只看已有关联。
+    let mut notes = local
+        .map(|_| super::desktop::note_hits(conn, &tokens))
+        .transpose()?;
     let mut words = Vec::new();
-    for (n, scope, negative) in tokens {
+    let mut has_local = false;
+    for (index, (n, scope, negative)) in tokens.into_iter().enumerate() {
         let mut ids = Vec::new();
         let mut extra = Vec::new();
-        for group in hits(&groups, &n, scope) {
+        let mut matched = HashSet::new();
+        for group in groups.as_ref().into_iter().flat_map(|g| hits(g, &n, scope)) {
             ids.extend(group.tags.iter().map(|(id, _)| id.0));
             if scope == "any" {
+                // 使用本次 Groups 中同一个对象判定命中，保留原作前缀等既有语义。
+                // 不能以折叠后的字符串相同为由跨分类展开，也不能借用标题扩展的 64 项上限。
+                if local.is_some() {
+                    matched.insert(std::ptr::from_ref(group));
+                }
                 for (_, key) in &group.names {
                     if extra.len() >= 64 - usize::from(n.chars().nth(1).is_some()) {
                         break;
@@ -93,9 +116,26 @@ pub(super) fn words(conn: &Connection, text: &str, expand: bool) -> Result<Strin
                 terms.push(key);
             }
         }
+        if let (Some(fields), Some(hits), "any") = (local, &mut notes, scope) {
+            let local_ids = &mut hits[index];
+            fields.extend(&n, expand, &ids, local_ids, |ns, name| {
+                !matched.is_empty()
+                    && groups
+                        .as_ref()
+                        .and_then(|g| g.get(ns, name))
+                        .is_some_and(|g| matched.contains(&std::ptr::from_ref(g)))
+            });
+            if !local_ids.is_empty() {
+                has_local = true;
+                words.push(serde_json::json!([
+                    n, scope, negative, ids, terms, local_ids
+                ]));
+                continue;
+            }
+        }
         words.push(serde_json::json!([n, scope, negative, ids, terms]));
     }
-    Ok(serde_json::json!(words).to_string())
+    Ok((serde_json::Value::Array(words).to_string(), has_local))
 }
 
 fn rank(key: &str, n: &str) -> u8 {

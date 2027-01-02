@@ -1,5 +1,5 @@
 import type { TagDto } from "../../ipc";
-import { tagNames } from "../detail/tagNames";
+import { displayTagName, tagNames } from "../detail/tagNames";
 
 export function TagWorkCount({
   tag,
@@ -17,7 +17,7 @@ export function TagWorkCount({
     <button
       type="button"
       className="library-link"
-      title={`在资料库查看「${tagNames[tag.namespace]} · ${tag.name}」的全部作品`}
+      title={`在资料库按「${tagNames[tag.namespace]} · ${displayTagName(tag.namespace, tag.name)}」筛选`}
       disabled={disabled}
       onClick={() => onFilterTag(tag)}
     >

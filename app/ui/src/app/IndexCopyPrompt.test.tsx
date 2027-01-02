@@ -41,6 +41,7 @@ let lifetime: AbortController;
 afterEach(() => {
   lifetime.abort();
   cleanup();
+  localStorage.removeItem("benzi.ui.sidebar.groups");
   clearMocks();
 });
 
@@ -92,6 +93,7 @@ function setup({
 }
 
 async function addFrom(name: string) {
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   if (name === "添加") {
     const input = screen.getByRole("textbox", { name: "添加资料库文件夹" });

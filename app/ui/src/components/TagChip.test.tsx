@@ -6,6 +6,44 @@ afterEach(cleanup);
 const label = "SyntheticLabel".repeat(80);
 const button = (name: string) => screen.getByRole("button", { name });
 
+test("编辑入口明确本库影响范围，点击不筛选或移除", () => {
+  const edit = vi.fn(),
+    remove = vi.fn(),
+    activate = vi.fn();
+  render(
+    <TagChip
+      variant="removable"
+      kind="work"
+      tagId={7}
+      label="旅行"
+      workCount={37}
+      automatic={false}
+      highlighted={false}
+      busy={false}
+      onEdit={edit}
+      onActivate={activate}
+      onRemove={remove}
+    />,
+  );
+  const title = "修改本库标签「旅行」，影响 37 部作品";
+  const pencil = button(title);
+  expect(pencil.title).toBe(title);
+  expect(pencil.querySelector("svg")?.dataset.icon).toBe("edit");
+  pencil.focus();
+  for (const key of ["Enter", " "]) {
+    expect(fireEvent.keyDown(pencil, { key, repeat: true })).toBe(false);
+    fireEvent.keyUp(pencil, { key });
+    expect(fireEvent.keyDown(pencil, { key })).toBe(true);
+    fireEvent.keyUp(pencil, { key });
+  }
+  expect(document.activeElement).toBe(pencil);
+  expect(edit).not.toHaveBeenCalled();
+  fireEvent.click(pencil);
+  expect(edit).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
+  expect(activate).not.toHaveBeenCalled();
+});
+
 test("只读标签保留完整提示，只有一个可聚焦的筛选动作", () => {
   const filter = vi.fn();
   render(

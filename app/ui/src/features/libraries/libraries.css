@@ -1,0 +1,327 @@
+.top-bar .brand {
+  margin-inline-end: auto;
+  min-width: 0;
+}
+.top-bar .brand h1 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-bar .catalog-menu {
+  margin-inline-start: -8px;
+}
+.catalog-menu {
+  flex: none;
+  font-size: 14px;
+  color: var(--text);
+}
+.catalog-menu .catalog-trigger {
+  padding: 0 10px 0 4px;
+  gap: 8px;
+  height: 40px;
+  max-width: min(32vw, 290px);
+  background: transparent;
+  border: 0;
+  font-weight: 600;
+}
+.catalog-menu .catalog-trigger[aria-expanded="true"] {
+  background: var(--raised);
+}
+.catalog-menu .brand-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+}
+.catalog-menu .catalog-trigger > svg {
+  width: 15px;
+  color: var(--text-dim);
+  flex: none;
+}
+.catalog-menu.compact .catalog-trigger {
+  height: 32px;
+  max-width: 150px;
+  padding-inline: 4px 6px;
+}
+.catalog-menu.compact .brand-icon {
+  width: 25px;
+  height: 25px;
+}
+.catalog-name,
+.catalog-choice > span,
+.catalog-info strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+@media (max-width: 1100px) {
+  .catalog-menu.compact .catalog-name {
+    display: none;
+  }
+}
+.catalog-menu .toolbar-popover .toolbar-popover-panel[role="menu"] {
+  width: min(324px, calc(100vw - 32px));
+  padding: 7px;
+  gap: 2px;
+  background: var(--panel);
+  color: var(--text);
+}
+.catalog-menu .toolbar-popover-panel button.catalog-choice,
+.catalog-startup .catalog-choice {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 20px minmax(0, 1fr) auto 16px;
+  text-align: start;
+  gap: 10px;
+  padding: 7px 10px;
+  min-height: 40px;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+  flex: none;
+}
+.catalog-choice small,
+.catalog-info small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+.catalog-tools {
+  display: flex;
+  gap: 4px;
+  flex: none;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  padding-top: 6px;
+}
+.catalog-menu .catalog-tools button {
+  flex: 1;
+  min-height: 36px;
+  border-radius: var(--radius);
+  padding: 0 6px;
+}
+.catalog-error {
+  color: var(--warn-ink);
+  padding: 10px;
+}
+.workspace.catalog-startup {
+  display: grid;
+  place-items: center;
+  grid-template-rows: minmax(0, 1fr);
+  padding: 20px;
+}
+.catalog-startup .startup-blocked {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(610px, 100%);
+  min-height: 0;
+  margin: 0;
+  max-width: 100%;
+  gap: 12px;
+  padding: clamp(16px, 4vh, 32px);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.catalog-startup .startup-blocked > * {
+  flex: none;
+  max-width: 100%;
+}
+.catalog-startup .startup-blocked > svg {
+  color: var(--accent-icon);
+}
+.catalog-startup .dialog-actions {
+  margin-top: 4px;
+  justify-content: center;
+}
+.catalog-startup .dialog-actions:last-child {
+  align-self: stretch;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.catalog-startup .dialog-actions:last-child button {
+  background: transparent;
+  padding-inline: 10px;
+  font-size: 13px;
+}
+.catalog-startup .dialog-actions:last-child button:hover {
+  background: var(--raised);
+}
+dialog.catalog-dialog:not(.detail-drawer) {
+  width: 730px;
+  max-width: 94vw;
+  max-height: 92dvh;
+  font-size: 14px;
+  overflow: hidden;
+}
+dialog.catalog-dialog:not(.detail-drawer) > .modal-content {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92dvh - 2px);
+}
+.catalog-head,
+.catalog-options,
+.catalog-actions,
+.catalog-entry,
+.catalog-tabs,
+.catalog-options label,
+.catalog-fields label span,
+.catalog-types {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.catalog-head,
+.catalog-options {
+  justify-content: space-between;
+}
+.catalog-head {
+  padding: 18px 24px 12px;
+}
+.catalog-head h2 {
+  font-size: 18px;
+}
+.catalog-tabs {
+  padding: 0 24px;
+  border-bottom: 1px solid var(--border);
+  gap: 18px;
+}
+.catalog-tabs button {
+  padding: 0 2px 7px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  border-radius: 0;
+  color: var(--text-dim);
+}
+.catalog-tabs button[aria-pressed="true"] {
+  border-color: var(--accent-icon);
+  font-weight: 600;
+  color: var(--text);
+}
+.catalog-body {
+  padding: 18px 24px 24px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.catalog-list,
+.catalog-editor {
+  display: grid;
+  gap: 14px;
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.catalog-editor label {
+  display: grid;
+  gap: 6px;
+}
+.catalog-options label {
+  min-width: 0;
+  white-space: nowrap;
+}
+.catalog-options select {
+  max-width: 34vw;
+}
+.catalog-options button {
+  flex: none;
+}
+.catalog-entry {
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.catalog-symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius);
+  background: var(--selected-bg);
+  width: 36px;
+  height: 36px;
+  color: var(--accent-icon);
+}
+.catalog-info {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.catalog-info p {
+  font-size: 12px;
+  color: var(--warn-ink);
+}
+.catalog-actions {
+  gap: 4px;
+}
+.catalog-actions button {
+  font-size: 13px;
+  padding-inline: 9px;
+}
+.catalog-actions button:last-child {
+  background: transparent;
+  color: var(--text-dim);
+  border-color: transparent;
+}
+.catalog-actions button:last-child:hover {
+  color: var(--warn-ink);
+  background: var(--raised);
+}
+.catalog-fields,
+.catalog-setting {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.catalog-fields select,
+.catalog-types button {
+  flex: 1;
+}
+.catalog-types button[aria-pressed="true"] {
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.catalog-editor .catalog-reset {
+  display: flex;
+  align-items: center;
+}
+.catalog-editor .catalog-reset input {
+  min-height: 0;
+  accent-color: var(--accent);
+}
+.catalog-editor .dialog-actions {
+  margin-top: 2px;
+}
+.catalog-body .muted {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.catalog-setting {
+  grid-template-columns: 1fr 1.3fr 1.3fr;
+  align-items: center;
+  padding-block: 7px;
+}
+.catalog-setting + .catalog-setting {
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 680px) {
+  .catalog-entry,
+  .catalog-actions,
+  .catalog-options {
+    flex-wrap: wrap;
+  }
+  .catalog-actions {
+    width: 100%;
+  }
+  .catalog-setting {
+    gap: 6px;
+  }
+}

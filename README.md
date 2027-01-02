@@ -1,64 +1,78 @@
-<h1 align="center">
-  <img src="app/src-tauri/icons/icon.png" alt="本子管理器应用图标" width="42" height="42" align="absmiddle" />
-  本子管理器
-</h1>
-
 <p align="center">
-  <img src="app/ui/src/assets/app-icon.png" alt="本子管理器界面图标" width="160" height="160" />
+  <img src="app/ui/src/assets/app-icon.png" width="96" height="96" alt="" />
 </p>
 
-<p align="center">
-  一款专为 <strong>Windows</strong>（并支持 <strong>跨端手机 / 折叠屏阅读</strong>）打造的本地漫画 / 图集资料库管理与阅读器。<br />
-  采用 <strong>Rust + Tauri + React + Android Kotlin 薄壳</strong> 构建，桌面安装包仅约 7 MB、安卓客户端约 2–3 MB，主打<strong>本地优先、资料库默认只读安全、流畅大库浏览、跨端局域网/远程同步与 Windows 11 原生玻璃外观</strong>。
-</p>
+<h1 align="center">本子管理器</h1>
 
----
+在 Windows 上整理本地漫画和画集，按 Tag 找书，在电脑或 Android 手机上接着读。
 
-## 核心功能
+[下载正式版](https://github.com/Theo-lzwk/benzi-manager/releases) · [更新记录](CHANGELOG.md)
 
-- **多目录与移动硬盘管理**：同时管理多个本地文件夹与外接移动硬盘（按卷序列号识别，拔掉硬盘时优雅标记离线，插回自动恢复），支持文件夹、ZIP、CBZ 直接入库与增量监控扫描。
-- **高效浏览、搜索筛选与系列整理**：支持封面墙 / 文字列表双视图、数万本级别的虚拟化流畅滚动、全文与标签组合检索、智能合集、软件内**手动系列管理**（无需移动硬盘文件即可将分散作品归为同一系列并续排卷号）、跨页返回记住位置与双击「资料库」快速回顶，以及一键隐藏或清理失效记录。
-- **内置轻量阅读器**：支持单页 / 双页 / 条漫长图、日漫从右到左翻页、**混分辨率双页自动等比等高对齐**、快捷键 / 鼠标侧键 / **鼠标中键一键全屏** & 全屏双击顶栏退出、页面收藏、阅读历史与进度记忆、退出返回精准定位刚看作品、广告页识别与一键跳过。
-- **跨端阅读与 Galaxy Z Fold 8 折叠屏适配（v0.4.0 新增）**：
-  - 电脑端内嵌独立跨端 HTTP 服务（「设置 → 跨端访问」一键启停，附 `ⓘ` 局域网 / Tailscale・反代 / 未来 NAS 部署简明教程）；支持二维码 5 分钟一次性扫码配对、PBKDF2 密码/PIN 鉴权与防爆破、自定义外部访问 URL，以及原图与多档实时自适应 WebP 压缩；
-  - 移动端 UI 由电脑端自动托管同步，专为大折叠屏（Galaxy Z Fold 8）优化：合屏单页 / 展屏自动日漫双页跨页（封面单页、横图独占、中缝折痕适配）、折叠展开不丢页码、前后页预解码防闪白，实时双向同步阅读进度、单页收藏、评分与感想笔记，并预留 ASMR 音频 / 小说等多媒体扩展骨架；
-  - 提供极轻**原生安卓薄壳 `.apk`**（约 2–3 MB）：支持多服务器记忆与扫码配对、折叠展开零重载、真全屏沉浸、屏幕常亮与**音量键翻页**。
-- **标签体系与多源补标**：支持按作者、社团、原作、角色、内容等命名空间管理标签、别名合并与文件夹规则自动打标；支持 E-Hentai、Chaika、Hitomi 及本地离线数据包查找标签，并在预览差异后按需导入。
-- **片假名终结者（标题注音）**：为日文标题中的片假名外来语自动标注中文释义，支持 Google 翻译（联网）与内置 JMdict 本地词典（离线）切换。
-- **作品评价、感想与快捷整理**：支持矢量爱心 0–10 分评分（作品详情、作品摘要抽屉与封面右下角快捷浮层均可一键打分）、作品感想与笔记、资料库悬停按 `Delete` 快捷移到回收站（支持勾选不再询问）、重复作品检测对比与阅读数据统计。
-- **Windows 11 原生外观与细节**：内置亚克力玻璃（Acrylic）、云母玻璃（Mica）、柔光渐变与纯色四种材质，支持深浅双主题与「FCK 圆角」全局直角风格，自带应用内 Ed25519 签名自动更新与数据库自动备份。
+| 版本 | 能用到什么 |
+| --- | --- |
+| 正式版 v0.4.4 | 在一个资料库中添加多个文件夹，整理 Tag、筛选作品、阅读和收藏。 |
+| 本地预览版 v0.4.5 | 可以切换独立资料库、使用阅读标签，在桌面搜索已保存的笔记。合并 Tag 时会检查智能合集引用。 |
 
----
+以下图片来自预览版，使用公开的合成样书。正式版的部分按钮和名称有所不同。
 
-## 安全与隐私承诺
+## 1. 建库
 
-- **本地优先，默认离线**：所有索引、缩略图、评分、收藏与感想笔记均保存在本地 SQLite 数据库中，不强制登录、不上传你的本地文件清单。
-- **跨端服务默认关闭且严格受控**：跨端访问默认关闭，仅手动启用后监听；强制密码/PIN 或一次性扫码配对鉴权并内置失败锁定防爆破；HTTP 接口绝不暴露删除文件、修改设置或宿主机物理路径，移动端片假名注音仅只读查询本地词典与已有缓存。
-- **资料库默认只读**：扫描与阅读绝不修改你的原始文件；仅在你主动确认「移到回收站」「删除广告页」或手动开启「资料库索引副本」时才会执行对应受控操作。
+从下载页选择 Windows 10 / 11 x64 安装版（`setup.exe`），或将便携版（`portable-x64.zip`）解压到可写目录。打开「资料库」，点 **添加根目录**，先选一个放着几本书的小文件夹。图片文件夹、ZIP 和 CBZ 都能读。
 
----
+![山海画册资料库中的六本样书和各自的评分](docs/screenshots/library.png)
 
-## 下载与安装
+扫描和阅读默认保留原文件。移入回收站、删除压缩包里的广告页会改动原文件，开启索引副本会向原目录写入索引。
 
-前往右侧 **[Releases](https://github.com/Theo-lzwk/benzi-manager/releases)** 页面下载最新版本：
+## 2. 按 Tag 整理
 
-- **Windows 正式安装版（推荐）**：下载 `benzi-manager-*-x64-setup.exe`（Windows 10 / 11 x64），中文向导一键安装（无需管理员权限），数据自动保存在 `%LOCALAPPDATA%\BenziManager\data`，支持软件内一键检查并自动更新。
-- **Windows 绿色便携版**：下载 `benzi-manager-*-portable-x64.zip`，解压后直接运行 `benzi-manager.exe`，数据保存在程序同级 `data\` 目录中，拷走即用。
-- **Android 伴侣客户端（可选）**：下载 `benzi-manager-*-android.apk`（Android 8.0+，已针对 Galaxy Z Fold 等折叠屏优化），扫码即可连接电脑端跨端服务。
+同一个 IP，有的书写着 `arknights`，有的写着 `アークナイツ`。在「Tag 管理」里，把两种写法归到「明日方舟」，再把常用的简称「粥」设为搜索词。书上统一显示「明日方舟」，找书时仍能用简称。
 
----
+预览版把归到同一 Tag 的其他写法称为 **次级 Tag**，把用来搜索的简称称为 **模糊关键词**。
 
-## 自行构建（开发者）
+![明日方舟的多语言写法和搜索词](docs/screenshots/tags.png)
 
-需要 Windows、Visual Studio 2022 C++ 桌面开发工具、Rust stable MSVC 工具链（见 `app/rust-toolchain.toml`）、Node.js 24+、pnpm（通过 Corepack 启用）、WebView2 运行时、CMake 和 NASM。
+## 3. 搜索
+
+在资料库输入书名、系列名或已入库的 Tag。只想查标题时，输入 `title:夜航`。结果太多，可以再按评分或 Tag 筛选。
+
+忘了书名，只记得写过「月亮一直跟着船走」？在桌面预览版搜 **月亮**，就能从当前库已保存的笔记里找回《夜航》。跨端搜索不匹配桌面笔记。
+
+![《夜航》详情页中的 Tag、评分和写到月亮的笔记](docs/screenshots/detail.png)
+
+## 4. 打开阅读
+
+打开作品进入阅读，按 **D** 切换双页看跨页插画。单页阅读时按 **B** 收藏当前页，下次从「收藏」点缩略图就能回到这一页。
+
+![双页阅读《夜航》，工具栏可切换翻页方向和布局](docs/screenshots/reader.png)
+
+**在手机上接着读**需安装同版本的 Android 8.0+ 伴侣客户端。在电脑的「设置 → 跨端访问」开启共享，手机扫码配对。阅读时请保持电脑端运行，并确保手机能连到电脑。
+
+## 隐私与联网
+
+资料库、笔记和阅读进度保存在本机。跨端访问默认关闭，开启后请只给需要修改资料的人授予管理员权限。只想在手机上看书时，选择只读访客即可。
+
+桌面端默认向 GitHub 检查版本更新，可在设置中关闭。在线查找标签会向你选择的来源发送查询词或作品编号。开启片假名联网注音后，显示标题时会将其中的片假名词发给翻译服务。希望离线使用时，关闭更新检查，保留本地词典和本地元数据查找即可。
+
+## 接下来的计划
+
+先改善桌面启动、滚动和备份时的响应，再优化手机连续阅读。之后会补上未入库的作品自带标签搜索，改进笔记检索、Tag 查重与合并预览，以及鼠标侧键前进和后退时的页面恢复。
+
+<details>
+<summary>从源码启动 Windows 桌面端</summary>
+
+桌面端使用 Rust、Tauri 和 React，Android 客户端使用 Kotlin。请准备 Visual Studio 2022 的 C++ 桌面开发工具、[项目指定的 Rust MSVC 工具链](app/rust-toolchain.toml)、Node.js 24+、pnpm、WebView2、CMake 和 NASM。可通过 Corepack 启用 pnpm。
+
+在仓库根目录打开 PowerShell，运行以下命令。
 
 ```powershell
-# 检查本机开发环境
 powershell -ExecutionPolicy Bypass -File app/scripts/check-env.ps1
-
-# 安装前端依赖并启动开发调试
-pnpm -C app/ui install
+pnpm -C app/ui install --frozen-lockfile
+pnpm -C app/ui build:mobile
+$env:TAURI_APP_PATH = (Resolve-Path 'app/src-tauri').Path
+$env:TAURI_FRONTEND_PATH = (Resolve-Path 'app/ui').Path
 pnpm -C app/ui tauri dev
 ```
 
-查看完整版本记录请参阅 [CHANGELOG.md](CHANGELOG.md)。
+</details>
+
+内置片假名词表源自 EDRDG 的 JMdict，采用 CC BY-SA 4.0 许可。[词表来源与署名](app/crates/core/resources/katakana_en.LICENSE.md)

@@ -2,10 +2,17 @@ import {
   commands,
   type EditionId,
   type LibraryChanged,
+  type LibraryQuery,
   type ThumbReady,
   type WorkCard,
   type WorkId,
 } from "../ipc";
+import {
+  documentClosed,
+  isFrozen,
+  waitForThaw,
+  whenActive,
+} from "../ipc/desktop";
 
 const CARD_BATCH_SIZE = 200;
 const CARD_CACHE_SIZE = 5_000;
@@ -19,28 +26,49 @@ export class LibraryStore {
   private version = 0;
   private viewport: EditionId[] | undefined;
   private sendingViewport = false;
-  private pendingQuery?: () => Promise<void>;
-  private querying = false;
+  private activeQuery?: {
+    condition: LibraryQuery;
+    refresh?: () => Promise<void>;
+  };
 
   constructor(private report: (error: unknown) => void) {}
 
-  scheduleQuery = (run: () => Promise<void>) => {
-    this.pendingQuery = run;
-    if (!this.querying) void this.flushQueries();
+  watchSelection = () => {
+    const release = () => {
+      this.cards.clear();
+      this.inflight.clear();
+      this.listeners.clear();
+      this.coverListeners.clear();
+      this.readyRevisions = new WeakMap();
+      this.viewport = undefined;
+      this.activeQuery = undefined;
+    };
+    documentClosed.addEventListener("abort", release);
+    return () => {
+      documentClosed.removeEventListener("abort", release);
+      // 根组件可能在同一次 abort 分发期间先卸载，仍要清空在途读取。
+      if (documentClosed.aborted) release();
+    };
   };
 
-  private async flushQueries() {
-    this.querying = true;
-    try {
-      while (this.pendingQuery) {
-        const run = this.pendingQuery;
-        this.pendingQuery = undefined;
-        await run();
-      }
-    } finally {
-      this.querying = false;
+  scheduleQuery = (condition: LibraryQuery, run: () => Promise<void>) => {
+    if (documentClosed.aborted) return;
+    // 仅合并同一条件下的后台刷新。换词、清空或改筛选立即独立发出。
+    if (this.activeQuery?.condition === condition && !isFrozen()) {
+      this.activeQuery.refresh = run;
+      return;
     }
-  }
+    const query: NonNullable<LibraryStore["activeQuery"]> = { condition };
+    this.activeQuery = query;
+    whenActive(() => {
+      if (this.activeQuery !== query) return;
+      void run().finally(() => {
+        if (this.activeQuery !== query) return;
+        this.activeQuery = undefined;
+        if (query.refresh) this.scheduleQuery(condition, query.refresh);
+      });
+    });
+  };
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -56,6 +84,10 @@ export class LibraryStore {
   }
 
   ensure(ids: readonly WorkId[]) {
+    if (isFrozen()) {
+      whenActive(() => this.ensure(ids));
+      return;
+    }
     const missing = new Set<WorkId>();
     for (const id of ids) {
       const entry = this.cards.get(id);
@@ -161,6 +193,7 @@ export class LibraryStore {
   }
 
   setViewport(ids: EditionId[]) {
+    if (documentClosed.aborted) return;
     this.viewport = ids;
     if (!this.sendingViewport) void this.flushViewport();
   }
@@ -168,12 +201,16 @@ export class LibraryStore {
   private async flushViewport() {
     this.sendingViewport = true;
     while (this.viewport) {
+      if (isFrozen()) {
+        if (!(await waitForThaw())) break;
+        continue;
+      }
       const editionIds = this.viewport;
       this.viewport = undefined;
       try {
         await commands.coversSetViewport({ editionIds });
       } catch (error) {
-        this.report(error);
+        if (!documentClosed.aborted) this.report(error);
       }
     }
     this.sendingViewport = false;

@@ -36,7 +36,7 @@ export function OnlineMappings({
   );
   const showLookup = term && filter !== "skip";
   return (
-    <section className="tag-list-panel">
+    <section className="tag-list-panel online-mappings">
       <h3>在线 Tag 对照</h3>
       <form
         className="online-tools mapping-search"
@@ -198,7 +198,7 @@ function Row({
               aria-pressed={pref === "skip"}
               onClick={() => void save(pref === "skip" ? "clear" : "skip")}
             >
-              <Icon name={pref === "skip" ? "eye" : "eyeOff"} />
+              <Icon name={pref === "skip" ? "eye" : "block"} />
               {pref === "skip" ? "恢复导入" : "不导入"}
             </button>
             <button
@@ -208,7 +208,8 @@ function Row({
                 void save(pref === "favorite" ? "clear" : "favorite")
               }
             >
-              {pref === "favorite" ? "★" : "☆"} 常用
+              <Icon name="star" />
+              常用
             </button>
           </>
         )}

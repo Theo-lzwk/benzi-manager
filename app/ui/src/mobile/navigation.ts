@@ -1,6 +1,19 @@
 import { createContext, useContext, useLayoutEffect, useState } from "react";
-import type { Cursor, Filters, Identity, Series } from "./api";
+import type { Cursor, Filters, Identity, LibraryOption, Series } from "./api";
 import type { Target } from "./shared";
+
+// 只有主动打开携带时间。详情、清单和阅读页各取一次，重试、重挂和导航快照均不重放。
+export function readingStart(at: number | undefined) {
+  if (at == null) return;
+  return () => {
+    const value = at;
+    at = undefined;
+    return value;
+  };
+}
+export type ReaderTarget = Target & {
+  takeStart?: ReturnType<typeof readingStart>;
+};
 
 export type SegmentIndex = 0 | 1 | 2;
 export type SegmentState = {
@@ -22,7 +35,7 @@ export type Page = {
   author?: { id: number; name: string };
   version?: number;
   panel?: boolean;
-  reader?: Target;
+  reader?: ReaderTarget;
   top?: number;
   anchor?: { id: number; offset: number; index: number };
   filters?: Filters;
@@ -176,17 +189,47 @@ function snapshot(p: Page): Page {
   if (p.settingsQuery) out.settingsQuery = label(p.settingsQuery);
   return out;
 }
-export function scope({
-  serverId,
-  userId,
-  role,
-}: Identity & { serverId: string }) {
+const prefix = "benzi.nav.2:";
+export type Principal = Identity & {
+  serverId: string;
+  sessionId?: number | string;
+};
+export function scope(
+  { serverId, userId, role, sessionId }: Principal,
+  library?: LibraryOption,
+) {
   return typeof serverId === "string" &&
     /^[\w.-]{1,128}$/.test(serverId) &&
+    (id(sessionId) ||
+      (typeof sessionId === "string" && /^[\w.-]{1,128}$/.test(sessionId))) &&
     id(userId) &&
     (role === "admin" || role === "reader")
-    ? "benzi.nav.1:" + JSON.stringify([location.origin, serverId, userId, role])
+    ? prefix +
+        JSON.stringify([
+          location.origin,
+          serverId,
+          sessionId,
+          userId,
+          role,
+          library?.libraryUid,
+          library?.dataGeneration,
+          library?.role,
+        ])
     : undefined;
+}
+// 仅保留当前登录仍可访问的现场。旧版没有会话标识，不能据此恢复。
+export function pruneNavigation(allowed: (string | undefined)[] = []) {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (
+        key.startsWith("benzi.nav.1:") ||
+        (key.startsWith(prefix) && !allowed.includes(key))
+      )
+        localStorage.removeItem(key);
+    }
+  } catch {
+    /* 存储不可用 */
+  }
 }
 export function isShelf(page: Page) {
   return page.tab === 0 && !page.author && page.detail === undefined;
@@ -258,13 +301,17 @@ export class Navigation {
     this.save();
     this.listeners.forEach((fn) => fn());
   }
-  start(key?: string) {
+  // 授权复核中只交接白名单路由，不能从另一标签页覆盖过的本地快照恢复编辑目标。
+  snapshot() {
+    return this.pages.map(snapshot);
+  }
+  start(key?: string, resume?: Page[]) {
     this.epoch++;
     this.key = key;
     let pages: Page[] = [];
     try {
       const data: unknown =
-        key && JSON.parse(localStorage.getItem(key) ?? "null");
+        resume ?? (key && JSON.parse(localStorage.getItem(key) ?? "null"));
       if (
         Array.isArray(data) &&
         data.length <= limit &&
@@ -277,6 +324,22 @@ export class Navigation {
       /* 无效快照回到书架 */
     }
     this.publish(pages.length ? pages : [{ tab: 0 }]);
+  }
+  // 更换上下文后旧组件的卸载和迟到回调都不得再写入历史。
+  detach(switching = false) {
+    if (switching) {
+      this.captureCurrent();
+      // 重返资料库时恢复到最近的书架，不自动重开作品或发起阅读写入。
+      let index = this.pages.length - 1;
+      while (index > 0 && !isShelf(this.pages[index])) index--;
+      this.pages = this.pages.slice(0, index + 1);
+      const page = this.pages.at(-1);
+      if (page) Object.assign(page, { reader: undefined, panel: false });
+      this.save();
+    }
+    this.key = undefined;
+    this.epoch++;
+    this.beforeNavigate = undefined;
   }
   logout() {
     try {

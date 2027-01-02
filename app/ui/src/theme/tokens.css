@@ -20,12 +20,15 @@
   --reader-bg: #1f1f1f;
   --reader-glass: rgb(44 44 46 / 0.86);
   --bg: #1c1d1f;
-  --panel: #26282b;
-  --border: #3a3d42;
-  --text: #e6e6e3;
-  --text-dim: #adb4c0;
+  --panel: #30343c;
+  --surface: #393e48;
+  --raised: #454b56;
+  --border: #555d69;
+  --text: #eef1f6;
+  --text-dim: #c1c8d3;
   --heart: #ff7aa8;
   --warn: #ff6a3d;
+  --warn-ink: #ffad91;
 
   --gradient-top: #1f242e;
   --gradient-top-fade: rgb(31 36 46 / 74%);
@@ -33,8 +36,8 @@
     radial-gradient(ellipse at 4% 0%, #25344a, transparent 62%),
     radial-gradient(ellipse at 94% 94%, #302d37, transparent 58%), #171a20;
   --glass-bg: rgb(34 38 46 / 66%);
-  --glass-bg-strong: rgb(36 40 48 / 94%);
-  --glass-surface: rgb(47 52 61 / 66%);
+  --glass-bg-strong: rgb(48 52 60 / 97%);
+  --glass-surface: rgb(57 62 72 / 82%);
   --glass-border: rgb(216 228 255 / 14%);
   --glass-highlight: rgb(255 255 255 / 8%);
   --glass-shadow: 0 6px 22px rgb(0 0 0 / 16%);
@@ -47,12 +50,14 @@
   --reader-bg: #e6e6e6;
   --reader-glass: rgb(255 255 255 / 0.86);
   --bg: #e9e9e6;
-  --panel: #f5f5f2;
-  --border: #c9cac6;
+  --panel: #fff;
+  --surface: #f7f9fc;
+  --border: #cbd2dc;
   --text: #1c1d1f;
   --text-dim: #5e6166;
   --heart: #e64c8a;
   --warn: #d9481c;
+  --warn-ink: #a93311;
 
   --gradient-top: #f2f5fa;
   --gradient-top-fade: rgb(242 245 250 / 72%);
@@ -60,8 +65,8 @@
     radial-gradient(ellipse at 4% 0%, #d6e6f7, transparent 62%),
     radial-gradient(ellipse at 94% 94%, #f7e6d7, transparent 58%), #eff1f5;
   --glass-bg: rgb(255 255 255 / 55%);
-  --glass-bg-strong: rgb(252 253 255 / 91%);
-  --glass-surface: rgb(255 255 255 / 62%);
+  --glass-bg-strong: rgb(255 255 255 / 97%);
+  --glass-surface: rgb(255 255 255 / 82%);
   --glass-border: rgb(51 72 97 / 17%);
   --glass-highlight: rgb(255 255 255 / 88%);
   --glass-shadow: 0 6px 22px rgb(43 57 80 / 7%);
@@ -84,8 +89,8 @@
 [data-native-backdrop="true"][data-surface="acrylic"],
 [data-native-backdrop="true"][data-surface="mica"] {
   --glass-bg: rgb(255 255 255 / 2%);
-  --glass-bg-strong: rgb(42 42 44 / 94%);
-  --glass-surface: rgb(255 255 255 / 5.5%);
+  --glass-bg-strong: rgb(48 52 60 / 97%);
+  --glass-surface: rgb(255 255 255 / 9%);
   --glass-active: rgb(255 255 255 / 8.5%);
   --glass-border: rgb(255 255 255 / 8%);
   --glass-highlight: rgb(255 255 255 / 5%);
@@ -95,8 +100,8 @@
 [data-native-backdrop="true"][data-surface="acrylic"][data-theme="light"],
 [data-native-backdrop="true"][data-surface="mica"][data-theme="light"] {
   --glass-bg: rgb(255 255 255 / 24%);
-  --glass-bg-strong: rgb(250 250 252 / 94%);
-  --glass-surface: rgb(255 255 255 / 60%);
+  --glass-bg-strong: rgb(255 255 255 / 97%);
+  --glass-surface: rgb(255 255 255 / 76%);
   --glass-active: rgb(0 0 0 / 6%);
   --glass-border: rgb(0 0 0 / 8%);
   --glass-highlight: rgb(255 255 255 / 78%);

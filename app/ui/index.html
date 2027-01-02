@@ -1,11 +1,28 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="dark" data-opening>
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // 首帧只沿用切换时的明暗，不在核实窗口身份前读取任何库的偏好。
+      try {
+        const theme =
+          sessionStorage.getItem("benzi.openingTheme") ??
+          localStorage.getItem("benzi.ui.default.theme");
+        if (theme === "light") document.documentElement.dataset.theme = theme;
+        sessionStorage.removeItem("benzi.openingTheme");
+      } catch {
+        // 存储不可用时仍能启动。
+      }
+      document.documentElement.style.backgroundColor =
+        document.documentElement.dataset.theme === "light"
+          ? "#e9e9e6"
+          : "#1c1d1f";
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>本子管理器</title>
   </head>
   <body>
+    <div id="desktop-opening" role="status">正在打开资料库…</div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -1,7 +1,7 @@
 """本地派单队列。按独立工作树入队，进程结束即让出槽位，不轮询模型。
 
 例：python review/tools/codex-queue.py --base <提交> T-P3-024:rust T-P3-025:all:2
-仅复审使用 T-P3-024:rust:1:review。必须先准备好 task 分支及工作树。
+普通开发默认 Sol 中档，不自动串审。复杂交互与高危开发按 S001 直接调度，显式复审使用 T-P3-024:rust:1:review。必须先准备好 task 分支及工作树。
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -50,20 +50,10 @@ def run_one(job, base, bash, folder):
     else:
         if head(work, "status", "--porcelain"):
             raise ValueError(f"{task} 有保留改动，使用原日志 --from-log 续派")
-        reports = work / "review/reviews"
-        if (reports / f"{task}-r{number}-自审.md").exists():
-            raise ValueError(f"{task} 已有自审记录，核实原轮次后再派")
-        if (reports / f"{task}-r{number}-交付.md").exists():
-            kind = "review"
-        if kind == "review" and not (reports / f"{task}-r{number}-交付.md").exists():
-            raise ValueError(f"{task} 缺交付说明")
         command = [bash, "review/tools/codex-auto-retry.sh", "-t", task, "-S", scope,
                    "-w", work.as_posix(), "-r", number, "-k", kind]
-        if kind == "impl":
-            command += ["-m", "gpt-6.3-astra", "-e", "medium" if int(number) <= 2 else "high",
-                        "-s", "gpt-6.2-sol/high"]
-        else:
-            command += ["-m", "gpt-6.2-sol", "-e", "high"]
+        model = "gpt-6.3-astra" if kind == "review" else "gpt-6.2-sol"
+        command += ["-m", model, "-e", "high" if kind == "review" else "medium"]
 
     def record(status, code=None):
         data = dict(task=task, base=base, head=head(work, "rev-parse", "HEAD"), scope=scope,

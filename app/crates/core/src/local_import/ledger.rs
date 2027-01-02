@@ -27,10 +27,14 @@ fn record(tx: &Transaction<'_>, batch: i64, p: &Preview, d: &Diff, scan: bool) -
         {
             continue;
         }
+        // 旧库的证据仍保护同作品的撤销，不能挡住本库第一次主动导入产生自己的证据。
         let prior: Option<i64> = tx
             .query_row(
-                "SELECT active FROM local_evidence WHERE work=?1 AND ns=?2 AND norm=?3 AND edition=?4 AND revision=?5 ORDER BY batch DESC LIMIT 1",
-                params![p.work_id, d.namespace, d.key, e.edition_id, e.revision],
+                "SELECT CASE WHEN NOT ?6 AND active=1 AND EXISTS(SELECT 1 FROM local_history h WHERE h.batch=e.batch)
+                     THEN 0 ELSE active END
+                 FROM local_evidence e WHERE work=?1 AND ns=?2 AND norm=?3 AND edition=?4 AND revision=?5
+                 ORDER BY batch DESC LIMIT 1",
+                params![p.work_id, d.namespace, d.key, e.edition_id, e.revision, scan],
                 |r| r.get(0),
             )
             .optional()?;
@@ -39,13 +43,14 @@ fn record(tx: &Transaction<'_>, batch: i64, p: &Preview, d: &Diff, scan: bool) -
         }
         valid = true;
         if prior != Some(1) {
+            let (raw_ns, raw_norm) = crate::local_metadata::mapping::key(&d.raw_tag);
             tx.execute(
-                "INSERT INTO local_evidence(batch,work,edition,revision,parser,source,gallery,raw,ns,norm)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                "INSERT INTO local_evidence(batch,work,edition,revision,parser,source,gallery,raw,ns,norm,raw_ns,raw_norm)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
  ON CONFLICT(batch,work,edition,ns,norm) DO UPDATE SET
  revision=excluded.revision,parser=excluded.parser,source=excluded.source,gallery=excluded.gallery,
- raw=excluded.raw,active=1 WHERE local_evidence.active=0",
-                params![batch, p.work_id, e.edition_id, e.revision, PARSER, e.source, e.gallery_id, d.raw_tag, d.namespace, d.key],
+ raw=excluded.raw,raw_ns=excluded.raw_ns,raw_norm=excluded.raw_norm,active=1 WHERE local_evidence.active=0",
+                params![batch, p.work_id, e.edition_id, e.revision, PARSER, e.source, e.gallery_id, d.raw_tag, d.namespace, d.key, raw_ns, raw_norm],
             )?;
         }
     }
@@ -175,7 +180,7 @@ fn calculate(c: &Connection, uid: &str, batch: i64, write: bool) -> Result<Undo>
     let mut stmt = c.prepare(
         "SELECT work,kind,target,protected=0
  AND NOT EXISTS(SELECT 1 FROM local_evidence e WHERE e.work=x.work AND e.ns=x.ns AND e.norm=x.norm AND e.active=1 AND e.batch<>x.batch)
- AND CASE kind WHEN 'auto' THEN EXISTS(SELECT 1 FROM work_tags w WHERE w.work_id=x.work AND w.tag_id=x.target AND w.source='rule' AND w.created_at=x.stamp)
+ AND CASE kind WHEN 'auto' THEN EXISTS(SELECT 1 FROM work_tags w WHERE w.work_id=x.work AND w.tag_id=x.target AND w.source='rule' AND w.created_at=x.stamp AND NOT EXISTS (SELECT 1 FROM reading_choices WHERE work_id=x.work AND tag_id=x.target))
  ELSE EXISTS(SELECT 1 FROM tag_suggestions s WHERE s.work_id=x.work AND s.id=x.target AND s.origin='local' AND s.state='pending' AND s.updated_at=x.stamp) END
  FROM local_changes x WHERE batch=?1",
     )?;
@@ -205,6 +210,15 @@ fn calculate(c: &Connection, uid: &str, batch: i64, write: bool) -> Result<Undo>
             };
             c.execute(sql, params![work, id])?;
         }
+    }
+    // 换根后封存的批次只供查看，不能把它的证据改成已撤销，导致其他批次失去保护。
+    // 允许另存后确有可安全撤销增量的普通批次照常处理。
+    if write
+        && result.removable == 0
+        && c.prepare_cached("SELECT 1 FROM local_history WHERE batch=?1")?
+            .exists([batch])?
+    {
+        return Ok(result);
     }
     if write {
         c.execute(

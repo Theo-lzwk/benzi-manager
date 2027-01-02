@@ -1,3 +1,4 @@
+import { inOtherDialog } from "./activeLayer";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { commands, type WorkCard, type WorkId, type EditionId } from "../ipc";
@@ -92,6 +93,7 @@ export function QuickRating({
       ) + "px";
     popup.querySelector("button")?.focus({ preventScroll: true });
     function outside(event: Event) {
+      if (inOtherDialog(event.target, popup)) return;
       if (
         event instanceof MouseEvent &&
         (event.button === 3 || event.button === 4)
@@ -105,7 +107,7 @@ export function QuickRating({
         close();
     }
     function escape(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !document.querySelector("dialog[open]")) {
         event.stopPropagation();
         close();
         trigger.focus({ preventScroll: true });
@@ -156,7 +158,7 @@ export function QuickRating({
         disabled={busy}
         onClick={() => void save(null)}
       >
-        <Icon name="broom" />
+        <Icon name="eraser" />
       </button>
     </div>,
     document.body,

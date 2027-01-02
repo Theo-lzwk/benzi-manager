@@ -1,3 +1,5 @@
+import { sampleLibrary, samplePrefix, sampleQuery } from "../../mocks/desktop";
+import { withDeparture, readScene } from "../../state/departure";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -125,6 +127,71 @@ test.each(["封面墙", "文字列表"])(
     expect(tile.getAttribute("aria-selected")).toBe("true");
   },
 );
+test("切回书架加载同库同代次锚点，忽略旧代次和另一库的现场", async () => {
+  const { grid } = await library();
+  scroll(grid, 1320);
+  await within(grid).findByText("サンプル作品 00021");
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
+  await act(async () => {
+    await withDeparture(async () => {});
+  });
+  const scene = readScene();
+  expect(scene.page).toBe("library");
+  expect(scene.position?.top).toBe(1320);
+  expect(scene.position?.id).toBeGreaterThan(1);
+  cleanup();
+  render(<App />);
+  const next = await screen.findByRole("listbox", { name: "封面墙" });
+  await waitFor(() => expect(next.scrollTop).toBe(1320));
+  expect(
+    screen.getByRole("button", { name: "多选" }).getAttribute("aria-pressed"),
+  ).toBe("false");
+  localStorage.removeItem(
+    samplePrefix + "scene." + sampleLibrary.dataGeneration,
+  );
+  localStorage.setItem(samplePrefix + "scene.0", JSON.stringify(scene));
+  localStorage.setItem(
+    samplePrefix.replace(sampleLibrary.libraryUid, "b".repeat(32)) +
+      "scene." +
+      sampleLibrary.dataGeneration,
+    JSON.stringify(scene),
+  );
+  expect(readScene().page).toBe("home");
+});
+
+test("切库前捕捉防抖中的搜索内容，移除旧列表锚点", async () => {
+  const { grid } = await library();
+  scroll(grid, 1320);
+  fireEvent.change(screen.getByRole("combobox", { name: "搜索作品" }), {
+    target: { value: "00003" },
+  });
+  await act(async () => {
+    await withDeparture(async () => {});
+  });
+  const query = JSON.parse(
+    localStorage.getItem(samplePrefix + "libraryQuery") ?? "null",
+  ) as LibraryQuery;
+  expect(query.text).toBe("00003");
+  expect(readScene().position?.id).toBeUndefined();
+});
+test("书架恢复时锚点失效回到当前库列表顶部", async () => {
+  localStorage.setItem(
+    samplePrefix + "scene." + sampleLibrary.dataGeneration,
+    JSON.stringify({
+      page: "library",
+      position: { id: 99999, top: 1320, view: "grid", offset: 10 },
+    }),
+  );
+  mockIPC(createLibraryMock(150, lifetime.signal), { shouldMockEvents: true });
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "封面墙" });
+  await within(grid).findByText("サンプル作品 00001");
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  expect(grid.scrollTop).toBe(0);
+});
+
 test("跨页保留滚动，双击侧栏资料库立即回顶", async () => {
   const { grid, nav } = await library();
   scroll(grid, 1320);
@@ -232,6 +299,98 @@ test("悬停 Delete 忽略编辑、重复与弹窗，主动勾选后才免确认
     invoke.mock.calls.filter(([name]) => name === "edition_trash"),
   ).toHaveLength(2);
 });
+
+test.each([
+  ["封面墙", true],
+  ["封面墙", false],
+  ["文字列表", true],
+  ["文字列表", false],
+] as const)(
+  "%s 确认开关 %s，展开建议或工具栏弹层时悬停 Delete 不能越层回收",
+  async (view, confirm) => {
+    writeUiPref("edition.confirmDelete", confirm ? "true" : "false");
+    const trash = vi.spyOn(commands, "editionTrash").mockResolvedValue(null);
+    try {
+      await library();
+      const action = (name: string) => screen.getByRole("button", { name });
+      if (view === "文字列表") fireEvent.click(action(view));
+      const input = screen.getByRole("combobox", { name: "搜索作品" });
+      fireEvent.input(input, { target: { value: "示" } });
+      await screen.findByRole("button", { name: "包含 作者：示例作者" });
+      const tile = () => document.getElementById("work-1")!;
+      function protectedKey(target: Element | Document = document) {
+        hoverTile(tile());
+        fireEvent.keyDown(target, { key: "Delete" });
+        expect(screen.queryByRole("dialog", { name: "移到回收站" })).toBeNull();
+        expect(trash).not.toHaveBeenCalled();
+      }
+      for (const label of [
+        "默认搜索",
+        "只搜原词",
+        "包含 作者：示例作者",
+        "排除 作者：示例作者",
+        "叠加 Tag",
+      ]) {
+        const button = action(label);
+        act(() => button.focus());
+        protectedKey(button);
+      }
+      fireEvent.click(action("叠加 Tag"));
+      fireEvent.input(input, { target: { value: "作者：示" } });
+      const exact = await screen.findByRole("button", {
+        name: "排除 作者：示例作者",
+      });
+      act(() => exact.focus());
+      protectedKey(exact);
+      const cancel = action("取消");
+      act(() => cancel.focus());
+      protectedKey(cancel);
+      fireEvent.keyDown(cancel, { key: "Escape" });
+      act(() => input.blur());
+      fireEvent.click(action("更多"));
+      protectedKey();
+      fireEvent.keyDown(screen.getByRole("dialog", { name: "更多" }), {
+        key: "Escape",
+      });
+      const card = tile();
+      fireEvent.click(card, { ctrlKey: true });
+      fireEvent.click(action("批量加 Tag"));
+      const form = screen.getByRole("dialog", { name: "批量加 Tag" });
+      act(() => form.querySelector("input")?.blur());
+      protectedKey();
+      fireEvent.keyDown(form, { key: "Escape" });
+      fireEvent.click(action("取消选择"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      hoverTile(tile());
+      for (const modifier of [
+        { repeat: true },
+        { isComposing: true },
+        { keyCode: 229 },
+        { shiftKey: true },
+        { ctrlKey: true },
+        { metaKey: true },
+        { altKey: true },
+      ]) {
+        fireEvent.keyDown(document, { key: "Delete", ...modifier });
+      }
+      expect(trash).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.keyDown(document, { key: "Delete" });
+      if (confirm) {
+        const modal = within(
+          screen.getByRole("dialog", { name: "移到回收站" }),
+        );
+        fireEvent.click(modal.getByRole("button", { name: "取消" }));
+        expect(trash).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(trash).toHaveBeenCalledTimes(1));
+        expect(trash).toHaveBeenCalledWith({ editionId: 1 });
+      }
+    } finally {
+      trash.mockRestore();
+    }
+  },
+);
 
 test("滚动和卡片移位后旧悬停目标不能触发回收", async () => {
   writeUiPref("edition.confirmDelete", "false");
@@ -477,7 +636,7 @@ test("列表表头拖动及左右移动会持久化，隐藏和恢复列时表�
   expect(columns().slice(0, 3)).toEqual([rating, pages, title]);
   expect(pages.hasAttribute("data-list-insert")).toBe(false);
   const preference = () =>
-    JSON.parse(localStorage.getItem("benzi.ui.listColumns") ?? "null");
+    JSON.parse(localStorage.getItem(samplePrefix + "listColumns") ?? "null");
   expect(preference().slice(0, 3)).toEqual(["rating", "page_count", "title"]);
 
   fireEvent.keyDown(title.querySelector("button")!, {
@@ -523,7 +682,7 @@ test.each([
   ],
   ['["format","unknown","rating"]', ["标题", "格式", "评分"]],
 ])("读取列表列偏好 %s 时复原合法可见列", async (raw, expected) => {
-  localStorage.setItem("benzi.ui.listColumns", raw);
+  localStorage.setItem(samplePrefix + "listColumns", raw);
   mockIPC(createLibraryMock(2, lifetime.signal), { shouldMockEvents: true });
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
@@ -592,7 +751,7 @@ test("显示浮层切换固定密度，卡片宽度、键盘步长和可见封�
     );
     fireEvent.keyDown(grid, { key: "ArrowUp" });
   }
-  expect(localStorage.getItem("benzi.ui.gridDensity")).toBe("8");
+  expect(localStorage.getItem(samplePrefix + "gridDensity")).toBe("8");
 
   const row = 330 + ((912 - 7 * 16) / 8 - 180) * (256 / 180);
   Object.defineProperties(grid, {
@@ -643,7 +802,7 @@ test("显示浮层设为完整显示后，封面墙和详情都应用偏好", as
   const fit = within(panel).getByRole("radio", { name: "完整显示" });
   fireEvent.click(fit);
   fireEvent.keyDown(fit, { key: "Escape" });
-  expect(localStorage.getItem("benzi.ui.coverFit")).toBe("contain");
+  expect(localStorage.getItem(samplePrefix + "coverFit")).toBe("contain");
   expect(grid.querySelector(".cover-fit-contain img")).toBeTruthy();
 
   fireEvent.keyDown(grid, { key: "Enter" });
@@ -670,7 +829,9 @@ test("空白菜单刷新结果、切换标题和筛选栏、清除生效条件",
     ),
   );
   choose("显示完整标题");
-  expect(localStorage.getItem("benzi.ui.display.fullTitles")).toBe("true");
+  expect(localStorage.getItem(samplePrefix + "display.fullTitles")).toBe(
+    "true",
+  );
   choose("精简标题");
   choose("展开筛选栏");
   fireEvent.click(await screen.findByRole("button", { name: /^失效/ }));
@@ -680,7 +841,7 @@ test("空白菜单刷新结果、切换标题和筛选栏、清除生效条件",
   choose("收起筛选栏");
   choose("清除全部筛选");
   await screen.findByText("サンプル作品 00001");
-  expect(screen.queryByText("全部清除")).toBeNull();
+  expect(screen.queryByRole("button", { name: "删除全部" })).toBeNull();
 });
 
 test("空白右键切换失效文件和视图，行菜单确认后才移到回收站", async () => {
@@ -706,7 +867,7 @@ test("空白右键切换失效文件和视图，行菜单确认后才移到回�
   ).toBe("true");
   fireEvent.click(menu.getByRole("menuitem", { name: "隐藏失效文件" }));
   await waitFor(() => expect(missing.isConnected).toBe(false));
-  expect(localStorage.getItem("benzi.ui.hideMissing")).toBe("true");
+  expect(localStorage.getItem(samplePrefix + "hideMissing")).toBe("true");
   fireEvent.click(blank().getByRole("menuitem", { name: "显示失效文件" }));
   await screen.findByText("サンプル作品 00019");
   const title = "サンプル作品 00002";
@@ -842,13 +1003,13 @@ test("隐藏失效只影响实际查询，可主动查看失效，清除后恢�
   fireEvent.click(screen.getByRole("button", { name: "资料库" }));
   await screen.findByText("サンプル作品 00001");
   expect(queries.at(-1)).toBe("ok");
-  expect(screen.queryByText("全部清除")).toBeNull();
+  expect(screen.queryByRole("button", { name: "删除全部" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "筛选" }));
   await waitFor(() => expect(facets).toContain("ok"));
   fireEvent.click(screen.getByRole("button", { name: /^失效/ }));
   await screen.findByText("サンプル作品 00019");
   expect(queries.at(-1)).toBe("missing");
-  fireEvent.click(screen.getByText("全部清除"));
+  fireEvent.click(screen.getByRole("button", { name: "删除全部" }));
   await waitFor(() => expect(queries.at(-1)).toBe("ok"));
 });
 test("评分下限支持半颗心 7 分、整颗心 8 分、键盘 7 分、快捷项与取消", async () => {
@@ -1140,7 +1301,7 @@ test("普通变更只使对应卡片失效，reset 清空窗口缓存并保持�
   expect(within(grid).queryByText(title)).toBeNull();
 });
 
-test("十次变更合并为两次查询，补查使用最新筛选条件和结果", async () => {
+test("后台变更合并补查，改排序立即查询并使用最新结果", async () => {
   vi.useFakeTimers();
   const mock = createLibraryMock(20, lifetime.signal);
   const queries: LibraryQuery[] = [];
@@ -1183,10 +1344,10 @@ test("十次变更合并为两次查询，补查使用最新筛选条件和结�
     }
     await act(() => vi.advanceTimersByTimeAsync(10));
   }
-  await act(() => vi.advanceTimersByTimeAsync(100));
-  expect(queries).toHaveLength(2);
-  expect(queries.at(-1)?.sort).toBe("title");
-  expect(maxActive).toBe(1);
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(queries).toHaveLength(3);
+  expect(queries.slice(1).map((q) => q.sort)).toEqual(["title", "title"]);
+  expect(maxActive).toBe(2);
   expect(screen.getByText("サンプル作品 00011")).toBeTruthy();
 });
 
@@ -1469,9 +1630,13 @@ test("thumb:ready 只重试当前失败的封面并使用事件中的修订号",
       ],
     }),
   );
-  expect(first.querySelector("img")?.src).toMatch(/\/cover\/1\?v=2a$/u);
+  expect(first.querySelector("img")?.src).toMatch(
+    new RegExp("/cover/1\\?v=2a" + sampleQuery + "$", "u"),
+  );
   expect(second.querySelector("img")).toBe(unaffected);
-  expect(unaffected.src).toMatch(/\/cover\/2\?v=1$/u);
+  expect(unaffected.src).toMatch(
+    new RegExp("/cover/2\\?v=1" + sampleQuery + "$", "u"),
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "文字列表" }));
   const listCover = document.querySelector("#work-3 img")!;
@@ -1480,17 +1645,21 @@ test("thumb:ready 只重试当前失败的封面并使用事件中的修订号",
     emitMockEvent(EVENTS.thumbReady, { items: [{ editionId: 3, rev: "3c" }] }),
   );
   expect(document.querySelector<HTMLImageElement>("#work-3 img")?.src).toMatch(
-    /3c$/u,
+    new RegExp("/cover/3\\?v=3c" + sampleQuery + "$", "u"),
   );
   fireEvent.click(screen.getByRole("button", { name: "封面墙" }));
   const remounted = screen.getByRole("listbox", { name: "封面墙" });
   expect(remounted.querySelector("#work-1 img")).toHaveProperty(
     "src",
-    expect.stringMatching(/\/cover\/1\?v=2a$/u),
+    expect.stringMatching(
+      new RegExp("/cover/1\\?v=2a" + sampleQuery + "$", "u"),
+    ),
   );
   expect(remounted.querySelector("#work-3 img")).toHaveProperty(
     "src",
-    expect.stringMatching(/\/cover\/3\?v=3c$/u),
+    expect.stringMatching(
+      new RegExp("/cover/3\\?v=3c" + sampleQuery + "$", "u"),
+    ),
   );
 });
 
@@ -1946,4 +2115,129 @@ test("桌面菜单外部长按超 400ms 松手不穿透，pointercancel 与右�
   } finally {
     outsideBtn.remove();
   }
+});
+
+test("查询等待保留封面并标明上次结果，初始、空结果、失败和重试均不误报上次状态", async () => {
+  vi.useFakeTimers();
+  const mock = createLibraryMock(48, lifetime.signal);
+  const queries: LibraryQuery[] = [];
+  const pending: Array<{
+    resolve: (value: LibraryQueryResult) => void;
+    reject: (error: IpcError) => void;
+  }> = [];
+  mockIPC(
+    (name, payload) => {
+      if (name !== "library_query") return mock(name, payload);
+      queries.push((payload as { args: LibraryQuery }).args);
+      return new Promise<LibraryQueryResult>((resolve, reject) =>
+        pending.push({ resolve, reject }),
+      );
+    },
+    { shouldMockEvents: true },
+  );
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  const count = () =>
+    document.querySelector(".library-page .page-heading .collection-total")
+      ?.textContent;
+  const advance = async (ms: number) =>
+    act(() => vi.advanceTimersByTimeAsync(ms));
+  const show = async (...ids: number[]) =>
+    act(async () => {
+      pending.shift()!.resolve({ ids, total: ids.length });
+    });
+  const input = () => screen.getByRole("combobox", { name: "搜索作品" });
+  const enter = (value: string) =>
+    fireEvent.input(input(), { target: { value } });
+  const empty = "没有符合条件的作品";
+  await advance(225);
+  expect(count() ?? "").not.toContain("正在检索");
+  await advance(800);
+  expect(count()).toBe("正在检索…");
+  expect(screen.queryByText(empty)).toBeNull();
+  await show(1, 2, 3);
+  await advance(50);
+  expect(count()).toBe("3 部作品");
+  const cover = document.getElementById("work-2");
+  expect(cover).toBeTruthy();
+  enter("00002");
+  await advance(230);
+  expect(count()).toContain("上次结果");
+  expect(count()).not.toContain("正在检索");
+  await advance(2000);
+  expect(count()).toBe("正在检索… 暂显示上次结果");
+  expect(document.getElementById("work-2")).toBe(cover);
+  enter("00003");
+  await advance(230);
+  enter("title:00004");
+  await advance(230);
+  expect(queries.map((q) => q.text)).toEqual([
+    null,
+    "00002",
+    "00003",
+    "title:00004",
+  ]);
+  const old = pending.shift()!;
+  await show(2);
+  await advance(500);
+  expect(count()).toBe("正在检索… 暂显示上次结果");
+  expect(document.getElementById("work-2")).toBe(cover);
+  await show();
+  await act(async () => old.resolve({ ids: [2], total: 1 }));
+  await advance(10);
+  expect(count()).toBe("0 部作品");
+  expect(screen.getByText(empty)).toBeTruthy();
+  enter("00005");
+  await advance(200);
+  await advance(1000);
+  expect(count()).toBe("正在检索…");
+  expect(screen.queryByText(empty)).toBeNull();
+  const failure: IpcError = {
+    code: "busy",
+    message: "示例查询繁忙",
+    detail: null,
+    retryable: true,
+  };
+  const retry = () => screen.getByRole("button", { name: "重试" });
+  for (let i = 0; i < 2; i++) {
+    await act(async () => {
+      pending.shift()!.reject(failure);
+    });
+    expect(
+      screen.getByText(failure.message, { selector: ".empty-state *" }),
+    ).toBeTruthy();
+    expect(count() ?? "").not.toContain("正在检索");
+    fireEvent.click(retry());
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    await advance(1250);
+    expect(
+      screen.queryByText(failure.message, { selector: ".empty-state *" }),
+    ).toBeNull();
+    expect(count()).toBe("正在检索…");
+  }
+  expect(queries.slice(-3).map((q) => q.text)).toEqual([
+    "00005",
+    "00005",
+    "00005",
+  ]);
+  await show(5);
+  await advance(65);
+  expect(count()).toBe("1 部作品");
+  expect(document.getElementById("work-5")).toBeTruthy();
+  enter("00006");
+  await advance(200);
+  await advance(460);
+  expect(count()).toContain("上次结果");
+  fireEvent.click(screen.getByRole("button", { name: "删除全部" }));
+  await advance(10);
+  expect(queries.at(-1)?.text).toBeNull();
+  const stale = pending.shift()!;
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  await show(1, 2, 3, 4, 5);
+  await act(async () => stale.reject({ ...failure, message: "迟到的错误" }));
+  expect(screen.queryByText("迟到的错误")).toBeNull();
+  await advance(700);
+  expect(count()).toBe("5 部作品");
+  expect(document.getElementById("work-1")).toBeTruthy();
+  expect(pending).toHaveLength(0);
 });

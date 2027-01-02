@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   commands,
   EVENTS,
@@ -7,9 +7,11 @@ import {
   toIpcError,
 } from "../ipc";
 import { useIpcEvent } from "../state/useIpcEvent";
+import { desktop, whenActive } from "../ipc/desktop";
 
 // 状态驻留在主框架，切换页面不会中断下载进度或丢失检查结果。
 export function useUpdates(automatic = false) {
+  const { updateUnavailable } = desktop();
   const [result, setResult] = useState<UpdateCheckResult>();
   const [action, setAction] = useState<"check" | "install">();
   const [failure, setFailure] = useState<{
@@ -21,13 +23,17 @@ export function useUpdates(automatic = false) {
   const busy = useRef(false);
   useIpcEvent(EVENTS.updateProgress, setProgress);
   async function check(silent = false) {
-    if (busy.current) return;
+    if (busy.current || updateUnavailable) return;
     busy.current = true;
     checked.current = true;
     setAction("check");
     setFailure(undefined);
     try {
-      setResult(await commands.appUpdateCheck());
+      // 宿主统一去重。切换资料库重载 WebView 时，React 的 ref 会重新初始化。
+      const next = silent
+        ? await commands.appUpdateCheckAutomatic()
+        : await commands.appUpdateCheck();
+      if (next) setResult(next);
     } catch (e) {
       if (!silent)
         setFailure({
@@ -39,15 +45,24 @@ export function useUpdates(automatic = false) {
       setAction(undefined);
     }
   }
+  const checkAutomatically = useEffectEvent(() => {
+    if (!checked.current) void check(true);
+  });
   useEffect(() => {
-    if (!automatic || checked.current) return;
+    if (!automatic || checked.current || updateUnavailable) return;
+    let active = true;
     const timer = setTimeout(() => {
-      if (!checked.current) void check(true);
+      whenActive(() => {
+        if (active) checkAutomatically();
+      });
     }, 3000);
-    return () => clearTimeout(timer);
-  }, [automatic]);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [automatic, updateUnavailable]);
   async function install() {
-    if (busy.current) return;
+    if (busy.current || updateUnavailable) return;
     busy.current = true;
     setProgress(undefined);
     setFailure(undefined);
@@ -64,7 +79,15 @@ export function useUpdates(automatic = false) {
       setAction(undefined);
     }
   }
-  return { result, action, failure, progress, check, install };
+  return {
+    result,
+    action,
+    failure,
+    progress,
+    check,
+    install,
+    updateUnavailable,
+  };
 }
 
 function size(bytes: number) {
@@ -81,7 +104,14 @@ export function UpdateView({
   check,
   install,
   blocked,
+  updateUnavailable,
 }: ReturnType<typeof useUpdates> & { blocked?: boolean }) {
+  if (updateUnavailable)
+    return (
+      <div className="software-update" role="status">
+        {updateUnavailable}
+      </div>
+    );
   const available = result?.status === "available";
   const percent = progress?.total
     ? Math.min(100, Math.floor((progress.downloaded * 100) / progress.total))

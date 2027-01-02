@@ -51,11 +51,15 @@ const title = (id: number) => "サンプル作品 " + String(id).padStart(5, "0"
 const group = (id: number) => screen.getByRole("article", { name: title(id) });
 
 async function openSuggestions() {
+  await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Tag 管理" }));
   fireEvent.click(screen.getByRole("button", { name: /^待确认/u }));
   await screen.findByRole("heading", { name: "待确认" });
+  // 初次订阅会同步触发一次重读，旧行仍供阅读，交互应等待当前列表。
+  await waitFor(() => expect(screen.queryByText("正在加载建议…")).toBeNull());
 }
 
-test("侧栏显示初始建议数，并在建议变更和作品移除时重新读取总数", async () => {
+test("建议变更和作品移除仅更新待确认页签计数，侧栏两种宽度都不提示", async () => {
   let total = 4;
   mount(3, (mock) => (name, payload) => {
     if (name === "suggestions_summary") {
@@ -68,13 +72,26 @@ test("侧栏显示初始建议数，并在建议变更和作品移除时重新�
     return mock(name, payload);
   });
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
-  const pending = await nav.findByRole("button", { name: "待确认 4" });
-  expect(pending.previousElementSibling).toBe(
-    nav.getByRole("button", { name: "Tag 管理" }),
-  );
+  const tags = nav.getByRole("button", { name: "Tag 管理" });
+  expect(nav.queryByRole("button", { name: /待确认/ })).toBeNull();
+  await openSuggestions();
+  const pending = await screen.findByRole("button", { name: "待确认 4" });
+  const checkSidebar = () => {
+    expect(tags.querySelector(".sidebar-count")).toBeNull();
+    expect(tags.hasAttribute("aria-description")).toBe(false);
+    expect(tags.getAttribute("title")).toBe("Tag 管理");
+  };
+  checkSidebar();
+  fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
+  expect(tags.textContent).toBe("");
+  checkSidebar();
   total = 8;
   await act(() => emitMockEvent(EVENTS.suggestionsChanged, { total }));
-  expect(await nav.findByRole("button", { name: "待确认 8" })).toBe(pending);
+  expect(await screen.findByRole("button", { name: "待确认 8" })).toBe(pending);
+  checkSidebar();
+  fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
+  expect(tags.textContent).toBe("Tag 管理");
+  checkSidebar();
   total = 0;
   await act(() =>
     emitMockEvent(EVENTS.libraryChanged, {
@@ -84,7 +101,8 @@ test("侧栏显示初始建议数，并在建议变更和作品移除时重新�
       reset: false,
     }),
   );
-  expect(await nav.findByRole("button", { name: "待确认" })).toBe(pending);
+  expect(await screen.findByRole("button", { name: "待确认" })).toBe(pending);
+  checkSidebar();
 });
 
 test("全部接受使用筛选前的总数，确认后发送无筛选接受命令", async () => {
@@ -96,6 +114,7 @@ test("全部接受使用筛选前的总数，确认后发送无筛选接受命�
   fireEvent.click(screen.getByRole("checkbox", { name: "只看高置信度" }));
   const all = await screen.findByRole("button", { name: "全部接受（4 条）" });
   expect(all.classList.contains("primary")).toBe(true);
+  await waitFor(() => expect(all).toHaveProperty("disabled", false));
   fireEvent.click(all);
   const dialog = screen.getByRole("dialog", { name: "接受全部建议" });
   expect(within(dialog).getByText("接受全部 4 条建议？")).toBeTruthy();
@@ -150,6 +169,11 @@ test("逐条接受和拒绝，清空的作品组移除", async () => {
   expect(invoke).toHaveBeenCalledWith("suggestions_accept", {
     args: { ids: [1] },
   });
+  await waitFor(() =>
+    expect(
+      within(group(2)).getByRole("button", { name: "拒绝建议 示例主题" }),
+    ).toHaveProperty("disabled", false),
+  );
   fireEvent.click(
     within(group(2)).getByRole("button", { name: "拒绝建议 示例主题" }),
   );
@@ -360,7 +384,10 @@ test("封面和标题能打开详情，接受后建议进入标签区并隐藏�
       drawer.queryByRole("button", { name: "接受建议 测试署名" }),
     ).toBeNull(),
   );
-  expect(invoke).toHaveBeenCalledWith("suggestions_for_work", {
+  expect(invoke).not.toHaveBeenCalledWith("suggestions_for_work", {
+    args: { workId: 1 },
+  });
+  expect(invoke).toHaveBeenCalledWith("reading_tags_get", {
     args: { workId: 1 },
   });
   fireEvent.click(drawer.getByRole("button", { name: "返回" }));
@@ -412,3 +439,141 @@ test.each([
   );
   expect(invoke).toHaveBeenCalledWith(command, { args: { ids: [1] } });
 });
+
+test("待确认统计未返回或读取失败时页签隐藏数量，重试后的零不被迟到的旧统计覆盖", async () => {
+  let fail = false;
+  let total = 4;
+  let hold = false;
+  let finish!: (data: SuggestionsSummaryDto) => void;
+  const old = new Promise<SuggestionsSummaryDto>((resolve) => {
+    finish = resolve;
+  });
+  const invoke = mount(3, (mock) => (cmd, payload) => {
+    if (cmd !== "suggestions_summary") return mock(cmd, payload);
+    if (hold) return old;
+    if (fail)
+      throw {
+        code: "busy",
+        message: "统计失败",
+        detail: null,
+        retryable: true,
+      } satisfies IpcError;
+    return { total, works: 0, byNamespace: [] };
+  });
+  await openSuggestions();
+  const tab = await screen.findByRole("button", { name: "待确认 4" });
+  const sidebar = screen.getByRole("button", { name: "Tag 管理" });
+  const empty = () => {
+    expect(tab.textContent).toBe("待确认");
+    expect(sidebar.querySelector(".sidebar-count")).toBeNull();
+  };
+  fireEvent.click(screen.getByRole("button", { name: "全部接受（4 条）" }));
+  hold = true;
+  await act(async () => emitMockEvent(EVENTS.suggestionsChanged, { total: 9 }));
+  empty();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  hold = false;
+  fail = true;
+  await act(async () => emitMockEvent(EVENTS.suggestionsChanged, { total: 7 }));
+  const retry = await screen.findByRole("button", { name: "重试统计" });
+  empty();
+  total = 0;
+  fail = false;
+  fireEvent.click(retry);
+  await screen.findByRole("button", { name: "全部接受（0 条）" });
+  await act(async () => finish({ total: 9, works: 1, byNamespace: [] }));
+  empty();
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd.startsWith("suggestions_accept")),
+  ).toHaveLength(0);
+});
+
+test.each(["全部接受（4 条）", "接受当前筛选下的全部"])(
+  "同号换词使旧决定失效，刷新中与失败不能处理，重试只接受新项 %s",
+  async (label) => {
+    let next: "initial" | "waiting" | "fresh" = "initial";
+    let fail!: (error: unknown) => void;
+    const suspended = new Promise<never>((_, reject) => {
+      fail = reject;
+    });
+    const invoke = mount(3, (mock) => (cmd, payload) => {
+      if (cmd !== "suggestions_list" || next === "initial")
+        return mock(cmd, payload);
+      if (next === "waiting") return suspended;
+      const page = mock(cmd, payload) as SuggestionsPage;
+      return {
+        ...page,
+        works: page.works.map((work) => ({
+          ...work,
+          items: work.items.map((item) => ({
+            ...item,
+            name: "新名字" + item.id,
+          })),
+        })),
+      };
+    });
+    await openSuggestions();
+    const button = (name: string) => screen.getByRole("button", { name });
+    const old = button("接受建议 测试署名");
+    fireEvent.click(button(label));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    next = "waiting";
+    await act(async () =>
+      emitMockEvent(EVENTS.suggestionsChanged, { total: 4 }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const probe = () => {
+      expect(group(2)).toBeTruthy();
+      const accept = button("接受建议 测试署名");
+      fireEvent.keyDown(accept, { key: "Delete" });
+      fireEvent.keyDown(accept, { key: "Enter" });
+      for (const target of [
+        accept,
+        button("拒绝建议 测试署名"),
+        within(group(2)).getByRole("button", { name: "全部拒绝" }),
+        within(group(2)).getByRole("button", { name: "全部接受" }),
+        button("全部接受（4 条）"),
+        button("接受当前筛选下的全部"),
+      ]) {
+        expect(target).toHaveProperty("disabled", true);
+        fireEvent.click(target);
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        invoke.mock.calls.filter(
+          ([cmd]) =>
+            cmd.startsWith("suggestions_accept") ||
+            cmd === "suggestions_reject",
+        ),
+      ).toHaveLength(0);
+    };
+    await waitFor(() => expect(button("全部接受（4 条）")).toBeTruthy());
+    probe();
+    await act(async () =>
+      fail({
+        code: "busy",
+        detail: null,
+        retryable: true,
+        message: "列表刷新失败",
+      }),
+    );
+    await screen.findByRole("button", { name: "重试" });
+    probe();
+    next = "fresh";
+    fireEvent.click(button("重试"));
+    const fresh = await screen.findByRole("button", {
+      name: "接受建议 新名字1",
+    });
+    expect(old.isConnected).toBe(false);
+    expect(fresh).toHaveProperty("disabled", false);
+    fireEvent.keyDown(fresh, { key: "Delete" });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("suggestions_reject", {
+        args: { ids: [1] },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("article", { name: title(1) })).toBeNull(),
+    );
+  },
+);

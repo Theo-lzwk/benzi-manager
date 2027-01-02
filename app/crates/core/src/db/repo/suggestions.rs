@@ -4,12 +4,13 @@ use super::{
     editions, normalize, settings, tag_aliases::Aliases, tags, tags::TagNamespace, EditionId,
     WorkId,
 };
+use crate::reading_tags::policy;
 use crate::{error::DbError, naming, thumbs};
 use rusqlite::{params, Connection, Row, Transaction};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// 线上建议的 ID、名称、来源和置信度。
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: i64,
     pub namespace: TagNamespace,
@@ -67,9 +68,10 @@ macro_rules! filters {
 
 /// 统计待确认建议的总数。
 pub fn total(conn: &Connection) -> Result<u64, DbError> {
+    let hidden = serde_json::json!(policy::hidden_pending(conn, None)?).to_string();
     Ok(conn.query_row(
-        "SELECT count(*) FROM tag_suggestions WHERE state='pending'",
-        [],
+        "SELECT count(*) FROM tag_suggestions WHERE state='pending' AND id NOT IN (SELECT value FROM json_each(?1))",
+        [hidden],
         |row| row.get(0),
     )?)
 }
@@ -77,12 +79,13 @@ pub fn total(conn: &Connection) -> Result<u64, DbError> {
 /// 在同一快照读取待确认建议的各项计数。
 pub fn summary(conn: &Connection) -> Result<Summary, DbError> {
     let view = conn.unchecked_transaction()?;
+    let hidden = serde_json::json!(policy::hidden_pending(&view, None)?).to_string();
     let mut stmt = view.prepare_cached(
         "SELECT namespace,count(*),count(*) FILTER(WHERE confidence>=0.8)
-         FROM tag_suggestions WHERE state='pending' GROUP BY namespace ORDER BY namespace",
+         FROM tag_suggestions WHERE state='pending' AND id NOT IN (SELECT value FROM json_each(?1)) GROUP BY namespace ORDER BY namespace",
     )?;
     let by_namespace = stmt
-        .query_map([], |row| {
+        .query_map([&hidden], |row| {
             Ok(NamespaceCount {
                 namespace: row.get(0)?,
                 count: row.get(1)?,
@@ -92,8 +95,8 @@ pub fn summary(conn: &Connection) -> Result<Summary, DbError> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let works = view.query_row(
         "SELECT count(*) FROM (SELECT work_id FROM tag_suggestions INDEXED BY tag_suggestions_pending_work
-                              WHERE state='pending' GROUP BY work_id)",
-        [],
+                              WHERE state='pending' AND id NOT IN (SELECT value FROM json_each(?1)) GROUP BY work_id)",
+        [hidden],
         |row| row.get(0),
     )?;
     Ok(Summary {
@@ -127,8 +130,14 @@ pub fn for_work(conn: &Connection, work: WorkId) -> Result<Vec<Item>, DbError> {
         "SELECT id,namespace,name,confidence,origin,source_provider FROM tag_suggestions
          WHERE work_id=?1 AND state='pending' ORDER BY namespace,name_norm",
     )?;
-    let items = stmt.query_map([work], |row| item(row, 0))?;
-    Ok(items.collect::<rusqlite::Result<_>>()?)
+    let mut items = stmt
+        .query_map([work], |row| item(row, 0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !items.is_empty() {
+        let hidden = policy::hidden_pending(conn, Some(work.0))?;
+        items.retain(|item| !hidden.contains(&item.id));
+    }
+    Ok(items)
 }
 
 /// 按作品 ID 倒序分页。每组只含符合条件的建议。
@@ -153,7 +162,7 @@ pub fn list(
     let mut stmt = view.prepare_cached(concat!(
         "WITH page AS MATERIALIZED (
            SELECT work_id FROM tag_suggestions INDEXED BY tag_suggestions_pending_work
-           WHERE state='pending' AND work_id<=?3 ",
+           WHERE state='pending' AND work_id<=?3 AND id NOT IN (SELECT value FROM json_each(?5)) ",
         filters!(),
         " GROUP BY work_id ORDER BY work_id DESC LIMIT ?4
          )
@@ -164,7 +173,7 @@ pub fn list(
            SELECT id FROM editions WHERE work_id=w.id ORDER BY id LIMIT 1
          )
          CROSS JOIN tag_suggestions s INDEXED BY tag_suggestions_pending_work ON s.work_id=p.work_id
-         WHERE s.state='pending' ",
+         WHERE s.state='pending' AND s.id NOT IN (SELECT value FROM json_each(?5)) ",
         filters!(),
         " ORDER BY w.id DESC,s.namespace,s.name_norm",
     ))?;
@@ -173,7 +182,8 @@ pub fn list(
         filter.namespace,
         filter.high_only,
         last_id,
-        limit + 1
+        limit + 1,
+        serde_json::json!(policy::hidden_pending(&view, None)?).to_string()
     ])?;
     let mut works: Vec<WorkSuggestions> = Vec::with_capacity(limit);
     let mut next = None;
@@ -289,6 +299,7 @@ pub(crate) fn ip_names(conn: &Connection) -> Result<HashMap<String, String>, DbE
 pub(crate) struct Generation<'a> {
     pub ip_names: &'a mut HashMap<String, String>,
     pub aliases: &'a Aliases,
+    pub protection: policy::PendingProtection,
     pub auto_accept: &'a [TagNamespace],
     pub now: i64,
 }
@@ -319,7 +330,21 @@ pub(crate) fn replace(
     let mut merged = HashMap::<_, naming::Suggestion>::new();
     for mut suggestion in candidates {
         let key = comparison_key(suggestion.namespace, &suggestion.name);
-        if key.is_empty() {
+        if key.is_empty()
+            || options.protection.hides(
+                options.aliases,
+                work.0,
+                suggestion.namespace,
+                &suggestion.name,
+                None,
+            )
+            || policy::protected(
+                tx,
+                work.0,
+                &policy::name_keys(options.aliases, suggestion.namespace, &suggestion.name),
+                None,
+            )?
+        {
             continue;
         }
         if suggestion.namespace == TagNamespace::Ip
@@ -465,11 +490,19 @@ pub struct Accepted {
     pub works: Vec<WorkId>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Acceptance {
+    Automatic,
+    Explicit,
+    Filtered,
+}
+
 fn accept_selected<P: rusqlite::Params>(
     tx: &Transaction<'_>,
     sql: &str,
     params: P,
     now: i64,
+    mode: Acceptance,
 ) -> Result<Accepted, DbError> {
     let mut stmt = tx.prepare_cached(sql)?;
     let selected = stmt
@@ -484,20 +517,31 @@ fn accept_selected<P: rusqlite::Params>(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let work_ids: BTreeSet<WorkId> = selected.iter().map(|row| row.1).collect();
+    if selected.is_empty() {
+        return Ok(Accepted::default());
+    }
+    let work = work_ids
+        .first()
+        .filter(|_| work_ids.len() == 1)
+        .map(|id| id.0);
     let mut canonical = if selected.iter().any(|row| row.2 == TagNamespace::Ip) {
         ip_names(tx)?
     } else {
         HashMap::new()
     };
-    let aliases = if selected.iter().any(|row| row.2 == TagNamespace::Ip) {
-        Aliases::load(tx)?
-    } else {
-        Aliases::default()
-    };
+    let aliases = Aliases::load(tx)?;
+    let protection =
+        policy::PendingProtection::load(tx, &aliases, work, mode == Acceptance::Explicit)?;
     let mut result = Accepted::default();
     let mut works = BTreeSet::new();
     let mut delete = tx.prepare_cached("DELETE FROM tag_suggestions WHERE id=?1")?;
     for (id, work_id, namespace, name, confidence, alias) in selected {
+        if protection.hides_id(id)
+            || protection.hides(&aliases, work_id.0, namespace, &name, alias.as_deref())
+        {
+            continue;
+        }
         let name = if namespace == TagNamespace::Ip
             && naming::canonical_ip(&name).is_none()
             && !aliases.is_target(namespace, &name)
@@ -509,7 +553,14 @@ fn accept_selected<P: rusqlite::Params>(
         } else {
             &name
         };
-        apply_accepted(tx, work_id, namespace, name, confidence, now)?;
+        let tag = apply_accepted(tx, work_id, namespace, name, confidence, now)?;
+        if mode != Acceptance::Automatic {
+            let mut keys = policy::name_keys(&aliases, namespace, name);
+            if let Some(raw) = &alias {
+                keys.extend(policy::name_keys(&aliases, namespace, raw));
+            }
+            policy::choose(tx, work_id.0, tag.0, &keys, false, true, now)?;
+        }
 
         if let Some(raw) = alias.filter(|s| normalize(s) != normalize(name)) {
             // 同名别名可能在建议产生后被用户占用，保留用户选择。
@@ -532,7 +583,7 @@ fn apply_accepted(
     name: &str,
     confidence: f64,
     now: i64,
-) -> Result<(), DbError> {
+) -> Result<super::TagId, DbError> {
     let tag_id = tags::get_or_create(tx, namespace, name, now)?;
     tx.prepare_cached("DELETE FROM tag_vetoes WHERE work_id=?1 AND tag_id=?2")?
         .execute(params![work_id, tag_id])?;
@@ -554,17 +605,26 @@ fn apply_accepted(
         )?
         .execute(params![work_id, tag_id, confidence])?;
     }
-    Ok(())
+    Ok(tag_id)
 }
 
 /// 接受待确认 ID，跳过重复、已处理或不存在的 ID。
 pub fn accept(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<Accepted, DbError> {
+    accept_ids(tx, ids, now, Acceptance::Explicit)
+}
+fn accept_ids(
+    tx: &Transaction<'_>,
+    ids: &[i64],
+    now: i64,
+    mode: Acceptance,
+) -> Result<Accepted, DbError> {
     accept_selected(
         tx,
         "SELECT id,work_id,namespace,name,confidence,online_alias FROM tag_suggestions
          WHERE state='pending' AND id IN (SELECT value FROM json_each(?1)) ORDER BY id",
         [serde_json::json!(ids).to_string()],
         now,
+        mode,
     )
 }
 
@@ -579,7 +639,7 @@ pub fn accept_non_local(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<A
         "SELECT id,work_id,namespace,name,confidence,online_alias FROM tag_suggestions
          WHERE state='pending' AND origin<>'local' AND id IN (SELECT value FROM json_each(?1)) ORDER BY id",
         [serde_json::json!(ids).to_string()],
-        now,
+        now,Acceptance::Explicit,
     )
 }
 
@@ -595,17 +655,74 @@ pub fn accept_where(tx: &Transaction<'_>, filter: Filter, now: i64) -> Result<Ac
         ),
         params![filter.namespace, filter.high_only],
         now,
+        Acceptance::Filtered,
     )
 }
 
 /// 拒绝待确认 ID，返回实际改变状态的数量。
 pub fn reject(tx: &Transaction<'_>, ids: &[i64], now: i64) -> Result<u64, DbError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id,work_id,namespace,name,online_alias FROM tag_suggestions
+         WHERE state='pending' AND id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let selected = stmt
+        .query_map([serde_json::json!(ids).to_string()], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, TagNamespace>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let Some(first) = selected.first() else {
+        return Ok(0);
+    };
+    let work = selected
+        .iter()
+        .all(|row| row.1 == first.1)
+        .then_some(first.1);
+    let aliases = Aliases::load(tx)?;
+    // 旧响应可能仍持有屏蔽前的建议 ID。不能借此把临时隐藏变成本作永久拒绝。
+    let protection = policy::PendingProtection::load(tx, &aliases, work, false)?;
+    let mut rejected_ids = Vec::new();
+    for (id, work, ns, name, alias) in selected {
+        if protection.hides_id(id) || protection.hides(&aliases, work, ns, &name, alias.as_deref())
+        {
+            continue;
+        }
+        let mut keys = policy::name_keys(&aliases, ns, &name);
+        if let Some(alias) = alias {
+            keys.extend(policy::name_keys(&aliases, ns, &alias));
+        }
+        if policy::protected(tx, work, &keys, None)? {
+            continue;
+        }
+        let mut evidence = tx.prepare_cached(
+            "SELECT raw_ns,raw_norm FROM local_evidence
+             WHERE work=?1 AND ns=?2 AND norm=?3 AND raw_norm<>''",
+        )?;
+        let mut raw = Vec::new();
+        for (category, key) in &keys {
+            raw.extend(
+                evidence
+                    .query_map(params![work, category, key], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            );
+        }
+        keys.extend(raw);
+        policy::reject(tx, work, &keys, None, false, now)?;
+        rejected_ids.push(id);
+    }
     Ok(tx
         .prepare_cached(
             "UPDATE tag_suggestions SET state='rejected',updated_at=?2
          WHERE state='pending' AND id IN (SELECT value FROM json_each(?1))",
         )?
-        .execute(params![serde_json::json!(ids).to_string(), now])? as u64)
+        .execute(params![serde_json::json!(rejected_ids).to_string(), now])? as u64)
 }
 
 pub(crate) fn add_online(
@@ -627,7 +744,14 @@ pub(crate) fn add_online(
     let mut ids = Vec::new();
     for (ns, name, alias) in items {
         let key = comparison_key(ns, &name);
-        if key.is_empty() || !blocked.insert((ns.as_str(), key)) {
+        let mut keys = policy::name_keys(&aliases, ns, &name);
+        if let Some(raw) = &alias {
+            keys.extend(policy::name_keys(&aliases, ns, raw));
+        }
+        if key.is_empty()
+            || policy::protected(tx, work.0, &keys, None)?
+            || !blocked.insert((ns.as_str(), key))
+        {
             continue;
         }
         let confidence = if ns == TagNamespace::Content {
@@ -642,5 +766,5 @@ pub(crate) fn add_online(
             ids.push(tx.last_insert_rowid())
         }
     }
-    Ok((inserted, accept(tx, &ids, now)?))
+    Ok((inserted, accept_ids(tx, &ids, now, Acceptance::Automatic)?))
 }

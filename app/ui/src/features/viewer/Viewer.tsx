@@ -24,9 +24,14 @@ import { hasEditingMenu } from "../../components/editable";
 import { Modal } from "../../components/Feedback";
 import { Icon } from "../../components/Icon";
 import { PageList } from "./PageList";
+import {
+  departing,
+  useReaderDeparture,
+  departureFailure,
+} from "../../state/departure";
 import "./viewer.css";
 export type ViewerHandle = {
-  saveProgress: () => Promise<void> | undefined;
+  saveProgress: () => Promise<boolean> | undefined;
 };
 
 export function Viewer({
@@ -47,7 +52,7 @@ export function Viewer({
   favoritesRevision?: number;
   drawer?: Omit<
     ComponentProps<typeof DetailDrawer>,
-    "workId" | "close" | "openViewer"
+    "workId" | "close" | "openViewer" | "tagsOnly" | "readingVisible"
   > & { onChanged: (id: WorkId) => void };
   openFavorites?: () => void;
   onClose: (save?: Promise<void>) => void;
@@ -113,6 +118,7 @@ export function Viewer({
     fullscreen,
     setWindowFullscreen,
     detailHost,
+    drawerOpen,
     pinned,
   } = view;
   const actions = useReaderActions(
@@ -155,19 +161,44 @@ export function Viewer({
   }, []);
 
   useImperativeHandle(ref, () => ({
-    saveProgress: () => flushProgress()?.then(() => undefined),
+    saveProgress: flushProgress,
   }));
+  useReaderDeparture(async () => {
+    const pending = flushProgress();
+    if (pending && !(await pending))
+      throw departureFailure("阅读进度未保存，请留在当前资料库重试");
+    if (fullscreen && !(await setWindowFullscreen(false)))
+      throw departureFailure("未能退出全屏，请稍后重试");
+  }, onClose);
 
   function keyDown(event: KeyboardEvent) {
     if (event.defaultPrevented || panel === "context") return;
     const target = event.target;
+    if (
+      departing() ||
+      (target instanceof Element && target.closest(".catalog-menu"))
+    )
+      return;
+    if (drawerOpen) return;
     if (event.key === "Escape" && panel) {
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) dismiss();
       return;
     }
-    if (event.key === "Tab") controls.wake();
+    if (event.key === "Tab") {
+      controls.wake();
+      if (!panel && target === stage.current && !event.shiftKey) {
+        const trigger = stage.current
+          ?.closest(".viewer-layout")
+          ?.querySelector<HTMLButtonElement>("[data-library-trigger]");
+        if (trigger) {
+          event.preventDefault();
+          trigger.focus();
+          return;
+        }
+      }
+    }
     if (
       event.ctrlKey &&
       !event.altKey &&
@@ -271,6 +302,10 @@ export function Viewer({
         className="viewer"
         onClose={() => {
           if (
+            !departing() &&
+            !document.querySelector(
+              '.viewer [data-library-trigger][aria-expanded="true"]',
+            ) &&
             !hasEditingMenu(document.activeElement) &&
             !(document.activeElement instanceof HTMLInputElement)
           )
@@ -301,13 +336,18 @@ export function Viewer({
           onMouseMove={contextOpen ? undefined : controls.move}
           onMouseLeave={contextOpen ? undefined : controls.leave}
           onMouseDown={(e) => {
-            if (e.target instanceof Element && e.target.closest("button"))
+            if (
+              e.target instanceof Element &&
+              e.target.closest("button") &&
+              !e.target.closest(".catalog-menu")
+            )
               e.preventDefault();
           }}
           onClickCapture={(e) => {
             if (
               panel !== "context" &&
               e.target instanceof Element &&
+              !e.target.closest(".catalog-menu") &&
               e.target.closest("button") &&
               e.detail > 0
             )
@@ -341,7 +381,7 @@ export function Viewer({
             fit={fit}
             first={firstPage}
             rtl={rtl}
-            ready={!!count}
+            ready={!!count && !drawerOpen}
             onToggleFullscreen={
               !panel
                 ? () => {
@@ -466,41 +506,40 @@ export function Viewer({
       </Modal>
       {removal.dialog}
       {trash.dialog}
-      {(panel === "detail" || panel === "contextDetail") &&
-        drawer &&
-        workId !== undefined && (
-          <div
-            className="viewer-detail"
-            ref={detailHost}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Escape" &&
-                !event.defaultPrevented &&
-                event.target instanceof Element &&
-                event.target
-                  .closest("dialog")
-                  ?.classList.contains("detail-drawer")
-              ) {
-                event.preventDefault();
-                event.stopPropagation();
-                dismiss();
-              }
+      {drawerOpen && drawer && workId !== undefined && (
+        <div
+          className="viewer-detail"
+          ref={detailHost}
+          onKeyDown={(event) => {
+            if (
+              event.key === "Escape" &&
+              !event.defaultPrevented &&
+              event.target instanceof Element &&
+              event.target
+                .closest("dialog")
+                ?.classList.contains("detail-drawer")
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) dismiss();
+            }
+          }}
+        >
+          <DetailDrawer
+            {...drawer}
+            tagsOnly={panel === "tags"}
+            editionId={editionId}
+            workId={workId}
+            close={dismiss}
+            openViewer={(_id, _title, page) => {
+              dismiss();
+              if (page !== undefined) goOriginal(page);
             }}
-          >
-            <DetailDrawer
-              {...drawer}
-              editionId={editionId}
-              workId={workId}
-              close={dismiss}
-              openViewer={(_id, _title, page) => {
-                dismiss();
-                if (page !== undefined) goOriginal(page);
-              }}
-              openDetail={(id) => void close(() => drawer.openDetail(id), true)}
-              onFilterTag={(tag) => void close(() => drawer.onFilterTag(tag))}
-            />
-          </div>
-        )}
+            openDetail={(id) => void close(() => drawer.openDetail(id), true)}
+            onFilterTag={(tag) => void close(() => drawer.onFilterTag(tag))}
+          />
+        </div>
+      )}
     </>
   );
 }

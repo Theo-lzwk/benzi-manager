@@ -1,3 +1,4 @@
+use crate::{registry::Record, selection::Context};
 use benzi_core::db::{repo::suggestions, LibraryDb};
 use benzi_ipc::*;
 use std::{
@@ -10,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, serde::Serialize)]
+#[serde(untagged)]
 pub(crate) enum Event {
     Progress(ScanProgress),
     Finished(ScanSummary),
@@ -23,20 +26,95 @@ pub(crate) enum Event {
     Services(ServicesStatus),
 }
 
+pub(crate) struct Delivery {
+    pub(crate) context: Context,
+    pub(crate) event: Event,
+}
+
+type Sink = Box<dyn Fn(Delivery) + Send>;
+
+/// 目前只有主窗口接收业务事件。投递线程不持有服务、窗口或登记锁。
+#[derive(Default)]
+pub(crate) struct Router {
+    selected: Mutex<Option<Context>>,
+    sink: Mutex<Option<Sink>>,
+}
+
+impl Router {
+    pub(crate) fn install(&self, sink: impl Fn(Delivery) + Send + 'static) {
+        *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(sink));
+    }
+
+    pub(crate) fn select(&self, context: Option<&Context>) {
+        *self.selected.lock().unwrap_or_else(|e| e.into_inner()) = context.cloned();
+    }
+
+    pub(crate) fn close(&self) {
+        self.select(None);
+        self.sink.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    fn current(&self, context: &Context) -> bool {
+        self.selected
+            .lock()
+            .is_ok_and(|v| v.as_ref() == Some(context))
+    }
+
+    fn deliver(&self, context: &Context, event: Event) {
+        if let Ok(sink) = self.sink.lock() {
+            if let Some(sink) = sink.as_ref().filter(|_| self.current(context)) {
+                // 窗口提交与 WebView 接收仍可能交错，接收端必须再比对原代次。
+                sink(Delivery {
+                    context: context.clone(),
+                    event,
+                });
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct Events(Sender<Option<Event>>, Arc<Mutex<()>>);
+pub(crate) struct Events {
+    sender: Sender<Option<Delivery>>,
+    ordered: Arc<Mutex<()>>,
+    router: Arc<Router>,
+    uid: Arc<str>,
+    generation: u64,
+}
 
 impl Events {
+    #[cfg(test)]
     pub(crate) fn start(sink: impl Fn(Event) + Send + 'static) -> std::io::Result<Self> {
-        let (send, receive) = mpsc::channel();
+        let router = Arc::new(Router::default());
+        router.install(move |delivery| sink(delivery.event));
+        router.select(Some(&Context {
+            library_uid: "0".repeat(32),
+            data_generation: 1,
+            selection_epoch: 1,
+        }));
+        Self::scoped(&Record::legacy("0".repeat(32), 1), router)
+    }
+
+    pub(crate) fn scoped(record: &Record, router: Arc<Router>) -> std::io::Result<Self> {
+        let (sender, receive) = mpsc::channel::<Option<Delivery>>();
+        let events = Self {
+            sender,
+            ordered: Arc::default(),
+            router: router.clone(),
+            uid: record.library_uid.as_str().into(),
+            generation: record.data_generation,
+        };
         thread::Builder::new()
             .name("benzi-events".into())
             .spawn(move || {
                 let mut pending = Pending::default();
+                let mut epoch: Option<Context> = None;
                 loop {
                     let now = Instant::now();
-                    for event in pending.flush(now) {
-                        sink(event);
+                    if let Some(context) = epoch.as_ref() {
+                        for event in pending.flush(now) {
+                            router.deliver(context, event);
+                        }
                     }
                     let input = if let Some(deadline) = pending.deadline() {
                         receive.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -44,9 +122,17 @@ impl Events {
                         receive.recv().map_err(|_| RecvTimeoutError::Disconnected)
                     };
                     match input {
-                        Ok(Some(event)) => {
+                        Ok(Some(Delivery { context, event })) => {
+                            if !router.current(&context) {
+                                continue;
+                            }
+                            if epoch.as_ref() != Some(&context) {
+                                // 合并、节流和去重记录都不得跨越一次选择。
+                                pending = Pending::default();
+                                epoch = Some(context.clone());
+                            }
                             if let Some(event) = pending.push(event, Instant::now()) {
-                                sink(event);
+                                router.deliver(&context, event);
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => {}
@@ -54,15 +140,49 @@ impl Events {
                     }
                 }
             })?;
-        Ok(Self(send, Arc::new(Mutex::new(()))))
+        Ok(events)
     }
 
     pub(crate) fn send(&self, event: Event) {
-        let _ = self.0.send(Some(event));
+        self.send_for(None, event);
+    }
+
+    /// 阅读写线程仅核验路由器的选择快照，不等待库锁或窗口锁。
+    pub(crate) fn selected(&self, context: &Context) -> bool {
+        context.library_uid == *self.uid
+            && context.data_generation == self.generation
+            && self.router.current(context)
+    }
+
+    fn send_for(&self, expected: Option<&Context>, event: Event) {
+        // 只取得轻量选择快照，不回调窗口或登记。后台作业可能正持有根或数据库锁。
+        if let Ok(selected) = self.router.selected.lock() {
+            if let Some(context) = selected
+                .as_ref()
+                .filter(|c| c.library_uid == *self.uid && c.data_generation == self.generation)
+                .filter(|c| expected.is_none_or(|ctx| ctx == *c))
+            {
+                let _ = self.sender.send(Some(Delivery {
+                    context: context.clone(),
+                    event,
+                }));
+            }
+        }
     }
 
     pub(crate) fn stop(&self) {
-        let _ = self.0.send(None);
+        let _ = self.sender.send(None);
+    }
+
+    pub(crate) fn apply_log_level(&self, level: Option<benzi_core::db::repo::settings::LogLevel>) {
+        if let Ok(selected) = self.router.selected.lock() {
+            if selected
+                .as_ref()
+                .is_some_and(|c| c.library_uid == *self.uid && c.data_generation == self.generation)
+            {
+                crate::logging::apply_level(level);
+            }
+        }
     }
 
     pub(crate) fn changes(&self, added: Vec<WorkId>, updated: Vec<WorkId>, removed: Vec<WorkId>) {
@@ -79,10 +199,61 @@ impl Events {
     }
 
     pub(crate) fn suggestions_changed(&self, db: &LibraryDb) {
+        self.suggestions_for(db, None);
+    }
+
+    /// 文档重载可在不切换库的情况下换代，通知不能跟随新页面。
+    pub(crate) fn reading_changed(&self, db: &LibraryDb, context: &Context, work: Option<WorkId>) {
+        if let Some(id) = work {
+            self.send_for(
+                Some(context),
+                Event::Library(LibraryChanged {
+                    added: vec![],
+                    updated: vec![id],
+                    removed: vec![],
+                    reset: false,
+                }),
+            );
+        }
+        self.suggestions_for(db, Some(context));
+    }
+
+    // 仅新批量关联与单标签删除。计数等候期间也可能换文档，逐条按原选择投递。
+    pub(crate) fn existing_tags_changed(
+        &self,
+        db: &LibraryDb,
+        context: &Context,
+        updated: Vec<WorkId>,
+    ) {
+        self.suggestions_for(db, Some(context));
+        self.send_for(
+            Some(context),
+            Event::Library(LibraryChanged {
+                added: vec![],
+                updated,
+                removed: vec![],
+                reset: false,
+            }),
+        );
+    }
+
+    pub(crate) fn tag_deleted(&self, context: &Context) {
+        self.send_for(
+            Some(context),
+            Event::Library(LibraryChanged {
+                added: vec![],
+                updated: vec![],
+                removed: vec![],
+                reset: true,
+            }),
+        );
+    }
+
+    fn suggestions_for(&self, db: &LibraryDb, expected: Option<&Context>) {
         // 按读取快照的顺序入队，避免旧计数覆盖并发提交后的新计数。
-        if let Ok(_ordered) = self.1.lock() {
+        if let Ok(_ordered) = self.ordered.lock() {
             if let Ok(total) = db.read(suggestions::total) {
-                self.send(Event::Suggestions(SuggestionsChanged { total }));
+                self.send_for(expected, Event::Suggestions(SuggestionsChanged { total }));
             }
         }
     }

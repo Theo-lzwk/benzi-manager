@@ -45,3 +45,22 @@ test.each(accents)("%s 浅深色按钮、选中项和焦点对比度", (accent) 
     }
   }
 });
+
+test.each(accents)(
+  "%s 桌面表头、链接、单选标记和焦点覆盖当前面板与悬停底色",
+  (accent) => {
+    for (const theme of ["light", "dark"] as const) {
+      const p = accentPalette(accent, theme);
+      // 普通面板、表层、悬停、设置行和选项叠加悬停、Tag 计数悬停。
+      const backgrounds =
+        theme === "light"
+          ? ["#ffffff", "#f7f9fc", "#f1f1f2", "#e3e5e8", "#edf1f6"]
+          : ["#30343c", "#393e48", "#454b56", "#494e57", "#3f434b"];
+      for (const bg of backgrounds) {
+        expect(contrast(bg, p["--accent-text"])).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(bg, p["--accent-icon"])).toBeGreaterThanOrEqual(3);
+        expect(contrast(bg, p["--focus-ring"])).toBeGreaterThanOrEqual(3);
+      }
+    }
+  },
+);

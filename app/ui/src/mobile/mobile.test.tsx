@@ -150,7 +150,7 @@ function fixture() {
   function Wrapper({
     children,
     initial = {},
-    identity,
+    identity = { role: "admin" },
   }: {
     children: React.ReactNode;
     initial?: Partial<Settings>;
@@ -560,7 +560,9 @@ it("详情注音、半星、失焦保存与清空、标签跳转", async () => {
   fireEvent.click(screen.getByLabelText("保存"));
   await screen.findByText("已保存");
   expect(save).toHaveBeenLastCalledWith(2, "待保存");
-  fireEvent.click(screen.getByLabelText("清空"));
+  const clearNotes = screen.getByLabelText("清空");
+  expect(clearNotes.querySelector("svg")?.dataset.icon).toBe("eraser");
+  fireEvent.click(clearNotes);
   await waitFor(() => expect(save).toHaveBeenCalledWith(2, null));
   fireEvent.click(screen.getByText("样例"));
   expect(tag).toHaveBeenCalledWith(work.tags[0]);
@@ -767,12 +769,17 @@ it("旧页进度请求失败且新页已经同步时不重传旧页", async () =
         fail = reject;
       }),
   );
+  const added = vi.spyOn(window, "addEventListener");
   render(
     <Wrapper initial={{ layoutMode: "single" }}>
       <MediaViewerRouter work={work} target={{ workId: 2 }} exit={vi.fn()} />
     </Wrapper>,
   );
   await screen.findByAltText("第 1 页");
+  // 图片在布局阶段已可查询，音量键监听到 useEffect 才就绪。
+  await waitFor(() =>
+    expect(added).toHaveBeenCalledWith("benzi:volumeKey", expect.any(Function)),
+  );
   await act(async () => {
     volume("down");
   });
@@ -885,7 +892,9 @@ it("标签与评分筛选重置保留当前合集，拒绝逆序评分区间", a
   expect(facets).not.toHaveBeenCalledWith(
     expect.objectContaining({ ratingMin: 8, ratingMax: 2 }),
   );
-  fireEvent.click(screen.getByText("清空筛选"));
+  const clearFilters = screen.getByText("清空筛选");
+  expect(clearFilters.querySelector("svg")?.dataset.icon).toBe("eraser");
+  fireEvent.click(clearFilters);
   expect((screen.getByText("应用") as HTMLButtonElement).disabled).toBe(false);
   expect(facets).toHaveBeenLastCalledWith(
     expect.objectContaining({ collectionId: 4, q: "合成搜索" }),
@@ -1380,7 +1389,9 @@ it("详情中文标签、半心点选与清除、展开预览后直达物理页"
   } as DOMRect);
   await act(async () => fireEvent.click(heart, { detail: 1, clientX: 5 }));
   expect(rate).toHaveBeenCalledWith(2, 9);
-  await act(async () => fireEvent.click(screen.getByLabelText("清除评分")));
+  const resetRating = screen.getByLabelText("清除评分");
+  expect(resetRating.querySelector("svg")?.dataset.icon).toBe("reset");
+  await act(async () => fireEvent.click(resetRating));
   expect(rate).toHaveBeenCalledWith(2, null);
   const hearts = screen.getByRole("group", { name: "评分" });
   vi.spyOn(hearts, "getBoundingClientRect").mockReturnValue({
@@ -1481,7 +1492,10 @@ it("追加加载去重且按服务端行数翻页，已断开的观察器不会�
   expect(screen.getAllByText(card.title)).toHaveLength(1);
   act(() => callbacks[1]());
   await screen.findByText("追加末卷");
-  expect(screen.getByText("已加载全部")).toBeTruthy();
+  expect(screen.queryByText("已加载全部")).toBeNull();
+  expect(screen.queryByText("加载中…")).toBeNull();
+  expect(callbacks).toHaveLength(2);
+  act(() => callbacks[1]());
   act(() => callbacks[0]());
   expect(list.mock.calls.map(([params]) => params?.offset)).toEqual([0, 1, 2]);
 });
@@ -1600,7 +1614,8 @@ it("访客只读，筛选遮罩阻断搜索，列表和净化标题保留追加�
   ).toBeTruthy();
   act(() => reach());
   await screen.findByText("末卷");
-  expect(screen.getByText("已加载全部")).toBeTruthy();
+  expect(screen.queryByText("已加载全部")).toBeNull();
+  expect(screen.queryByText("加载中…")).toBeNull();
   fireEvent.click(screen.getByLabelText("列表"));
   expect(document.querySelectorAll(".rows .heart")).toHaveLength(2);
   expect(screen.getAllByText(/10 页.*10/)).toHaveLength(2);
@@ -2067,6 +2082,60 @@ it("单页双缓冲等待解码时保留前帧，命中缓存同步回切，画�
       Object.defineProperty(HTMLImageElement.prototype, "decode", descriptor);
     else Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
   }
+});
+
+it("恢复条漫自动定位和折叠重排不写库，真实滚动才同步", async () => {
+  const { Wrapper, api, progress } = fixture();
+  const { container } = render(
+    <Wrapper initial={{ layoutMode: "strip" }}>
+      <MediaViewerRouter
+        work={work}
+        target={{ workId: 2, page: 2 }}
+        exit={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByAltText("第 3 页");
+  expect(api.comicPages).toHaveBeenCalledWith(3, true);
+  const strip = container.querySelector(".strip .pages")!;
+  Array.from(strip.children).forEach((child, i) =>
+    Object.defineProperty(child, "offsetTop", { value: i * 100 }),
+  );
+  fireEvent.scroll(strip, { target: { scrollTop: 0 } });
+  fireEvent.wheel(strip, { deltaY: 10 });
+  fold(390);
+  fireEvent.scroll(strip, { target: { scrollTop: 100 } });
+  fireEvent(window, new Event("pagehide"));
+  expect(progress).not.toHaveBeenCalled();
+  fireEvent.touchMove(strip, { touches: [{ clientY: 50 }] });
+  fireEvent.scroll(strip, { target: { scrollTop: 300 } });
+  await act(async () => {
+    fireEvent(window, new Event("pagehide"));
+  });
+  expect(progress).toHaveBeenCalledOnce();
+  expect(progress.mock.calls[0][1].page).toBe(3);
+});
+
+it("恢复的广告页重新隐藏、切换方向和画质不构成翻页", async () => {
+  const { Wrapper, progress } = fixture();
+  const { container } = render(
+    <Wrapper initial={{ layoutMode: "single" }}>
+      <MediaViewerRouter
+        work={work}
+        target={{ workId: 2, page: 5 }}
+        exit={vi.fn()}
+      />
+    </Wrapper>,
+  );
+  await screen.findByAltText("第 6 页");
+  await openHud(container);
+  fireEvent.click(screen.getByLabelText("设置"));
+  fireEvent.click(screen.getByLabelText("临时显示广告页"));
+  await screen.findByAltText("第 7 页");
+  fireEvent.click(screen.getByText("从左到右"));
+  fireEvent.click(screen.getByText("高清"));
+  fireEvent(window, new Event("pagehide"));
+  expect(progress).not.toHaveBeenCalled();
 });
 
 it("条漫切换广告显示时保持物理页位置", async () => {
@@ -2905,7 +2974,7 @@ it.each([404, 410])("详情返回 %i 后清除书架中的失效作品", async (
   render(<App />);
   fireEvent.click(await screen.findByText(card.title));
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-  await screen.findByText("已加载全部");
+  await screen.findByText("暂无作品");
   expect(screen.queryByText(card.title)).toBeNull();
 });
 
@@ -3430,6 +3499,7 @@ it("书签按作品实际翻页，组内重试后可取消，失效版本不可�
 
 const principal = {
   ...server,
+  sessionId: 810,
   serverId: "synthetic",
   role: "reader" as const,
   userId: 7,
@@ -3535,7 +3605,7 @@ it("在途书架请求可在后台完成，返回时直接复用结果", async (
 });
 
 it.each([{ userId: 8 }, { serverId: "other" }])(
-  "切换身份 %o 销毁隐藏书架，冷启动不预取",
+  "切换身份 %o 销毁隐藏书架，不恢复旧身份遗留的栈",
   async (change) => {
     let account = principal;
     const nav = new Navigation();
@@ -3559,9 +3629,9 @@ it.each([{ userId: 8 }, { serverId: "other" }])(
     account = { ...principal, ...change };
     fireEvent(window, new Event("online"));
     await waitFor(() => expect(screen.queryByText("原书架")).toBeNull());
-    expect(list).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByLabelText("书架"));
+    expect(localStorage.getItem(key)).toBeNull();
     await screen.findByText("新书架");
+    expect(screen.queryByText("应用与阅读设置")).toBeNull();
     expect(list).toHaveBeenCalledTimes(2);
   },
 );
@@ -3614,14 +3684,7 @@ it("鉴权之前不展示快照，重新挂载恢复筛选、版本和实际阅�
     editionId: 8,
     page: 1,
   });
-  authenticated = false;
-  const denied = render(<App />);
-  await screen.findByText("登录");
-  expect(denied.container.querySelector(".viewer")).toBeNull();
-  expect(localStorage.getItem(key)).toBe(saved);
-  denied.unmount();
-  authenticated = true;
-  render(<App />);
+  const restored = render(<App />);
   await waitFor(() =>
     expect(
       document.querySelector('.viewer .canvas img[alt="第 2 页"]'),
@@ -3642,6 +3705,12 @@ it("鉴权之前不展示快照，重新挂载恢复筛选、版本和实际阅�
         url.includes("includeTags=11"),
     ),
   ).toBe(true);
+  restored.unmount();
+  authenticated = false;
+  const denied = render(<App />);
+  await screen.findByText("登录");
+  expect(denied.container.querySelector(".viewer")).toBeNull();
+  expect(localStorage.getItem(key)).toBeNull();
 });
 it("从我的进入历史，展开屏幕后仍按来源返回，退出清除快照", async () => {
   vi.stubGlobal(
@@ -3843,10 +3912,12 @@ it("扫码切换账户时迟到的鉴权结果不得恢复其他账户", async (
     );
   });
   await act(async () => resolveOld(json(stale)));
-  expect(screen.getByText("共 0 本")).toBeTruthy();
+  expect(screen.queryByText("共 0 本")).toBeNull();
   await act(async () => resolvePair(json(next)));
-  await screen.findByText("应用与阅读设置");
-  expect(JSON.parse(localStorage.getItem(scope(next)!)!).at(-1).tab).toBe(3);
+  await screen.findByText("共 0 本");
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(localStorage.getItem(scope(stale)!)).toBeNull();
+  expect(JSON.parse(localStorage.getItem(scope(next)!)!).at(-1).tab).toBe(0);
 });
 
 it("扫码尚未完成时明确退出先清除快照，待配对返回后注销", async () => {
@@ -3954,7 +4025,7 @@ it("书架更多复用注音和完整标题，访客不能多选", async () => {
   vi.spyOn(api, "listWorks").mockResolvedValue({ items: [card], total: 1 });
   vi.spyOn(api, "glossTexts").mockResolvedValue({ items: [] });
   const shelf = (hidden: boolean) => (
-    <Wrapper>
+    <Wrapper identity={{ role: "reader" }}>
       <LibraryView
         initial={{}}
         clear={vi.fn()}
@@ -5631,7 +5702,7 @@ it("普通阅读账号与旧服务仅刷新已入库列表，且空列表与短�
       <LibraryView initial={{}} clear={vi.fn()} detail={vi.fn()} />
     </Context.Provider>,
   );
-  await screen.findByText("已加载全部");
+  await screen.findByText("暂无作品");
   fireEvent.click(screen.getByRole("button", { name: "更多" }));
   expect(screen.queryByRole("menuitem", { name: "刷新" })).toBeNull();
   items = [card];
@@ -7125,7 +7196,7 @@ it("T-P3-033-r2 E2：主书架下拉刷新复用并发锁与切出复位，合�
     </Wrapper>
   );
   const mainView = render(renderMainShelf(false));
-  await screen.findByText("已加载全部");
+  await screen.findByText("暂无作品");
   const mainEl = screen.getByTestId("shelf-main");
   const pinchArea = mainEl.querySelector<HTMLElement>(".shelfPinchArea")!;
 

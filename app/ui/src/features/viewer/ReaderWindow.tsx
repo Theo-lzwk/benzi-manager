@@ -1,5 +1,7 @@
+import { activeLayer, dismissLayer } from "../../components/activeLayer";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import { departing } from "../../state/departure";
 import { useFeedback } from "../../state/feedback";
 import { useUiPref } from "../../state/uiPrefs";
 import { Icon } from "../../components/Icon";
@@ -7,11 +9,27 @@ import { Hint } from "./Menus";
 
 export function useReaderWindow(
   fullscreen: boolean,
+  drawerOpen: boolean,
   back: () => void,
   turn: (offset: -1 | 1) => void,
 ) {
+  const { activeModal } = useFeedback();
   const [side] = useUiPref("reader.sideButtons");
   const handle = useEffectEvent((button: number) => {
+    const layer = activeLayer(activeModal?.());
+    if (!(layer instanceof HTMLDialogElement)) return;
+    // 关窗询问和退出确认都在阅读器之外。只能让当前弹窗处理后退，
+    // 阅读器根窗口则保留翻页、阅读方向、全屏和进度保护。
+    if (!layer.classList.contains("viewer")) {
+      if (button === 3) dismissLayer(layer);
+      return;
+    }
+    if (departing() || drawerOpen) return;
+    if (layer.querySelector('[data-library-trigger][aria-expanded="true"]')) {
+      // 复用库菜单的 Escape 处理，关闭后焦点回到切库按钮。
+      if (button === 3) dismissLayer(layer);
+      return;
+    }
     if (side === "page") turn(button === 3 ? -1 : 1);
     else if (button === 3) back();
   });
@@ -19,14 +37,16 @@ export function useReaderWindow(
     let pressed: number | undefined;
     function intercept(event: MouseEvent) {
       if (event.button !== 3 && event.button !== 4) return;
-      event.preventDefault();
       event.stopPropagation();
+      // 侧键不触发浮层的外点关闭，保留随后负责分发的 mousedown。
+      if (event.type === "pointerdown") return;
+      event.preventDefault();
       if (event.type === "mousedown") {
         pressed = event.button;
         handle(event.button);
       } else if (event.type === "auxclick") pressed = undefined;
     }
-    const events = ["mousedown", "mouseup", "auxclick"] as const;
+    const events = ["pointerdown", "mousedown", "mouseup", "auxclick"] as const;
     for (const type of events) window.addEventListener(type, intercept, true);
     return () => {
       for (const type of events)

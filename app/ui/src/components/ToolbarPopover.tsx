@@ -1,3 +1,4 @@
+import { inOtherDialog } from "./activeLayer";
 import {
   useEffect,
   useId,
@@ -134,6 +135,9 @@ export function ToolbarPopover({
   fitViewport = false,
   disabled = false,
   checkable = false,
+  libraryTrigger = false,
+  consumeEditorClick,
+  onOpen,
 }: {
   label: string;
   ariaLabel?: string;
@@ -147,6 +151,10 @@ export function ToolbarPopover({
   fitViewport?: boolean;
   disabled?: boolean;
   checkable?: boolean;
+  libraryTrigger?: boolean;
+  // 仅编辑器浮层启用。拖出仍属于原按下，回焦后重复回车不再打开。
+  consumeEditorClick?: (event: MouseEvent) => boolean;
+  onOpen?: () => void;
 }) {
   const [state, setState] = useState<"closed" | "open" | "restore-focus">(
     "closed",
@@ -178,6 +186,14 @@ export function ToolbarPopover({
     (last?.[last.length - 1] ?? focus)?.focus();
     focusLast.current = false;
 
+    function isOutside(target: EventTarget | null): target is Node {
+      return (
+        target instanceof Node &&
+        !root.current?.contains(target) &&
+        !inOtherDialog(target, root.current)
+      );
+    }
+
     function shouldPassThrough(target: Node) {
       return (
         target instanceof Element &&
@@ -191,7 +207,7 @@ export function ToolbarPopover({
 
     function onPointerDown(event: Event) {
       const target = event.target;
-      if (!(target instanceof Node) || root.current?.contains(target)) return;
+      if (!isOutside(target)) return;
       if (shouldPassThrough(target)) {
         // 目标是另一菜单触发器或工具栏控制按钮：关闭当前弹层，放行一步切换/操作。
         setState("closed");
@@ -210,9 +226,14 @@ export function ToolbarPopover({
       setState("closed");
     }
 
-    function onClickCapture(event: Event) {
+    function onClickCapture(event: MouseEvent) {
       const target = event.target;
-      if (!(target instanceof Node) || root.current?.contains(target)) return;
+      if (!isOutside(target)) return;
+      if (consumeEditorClick?.(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (shouldPassThrough(target)) {
         setState("closed");
         return;
@@ -223,8 +244,7 @@ export function ToolbarPopover({
     }
 
     function onFocusIn(event: Event) {
-      if (event.target instanceof Node && !root.current?.contains(event.target))
-        setState("closed");
+      if (isOutside(event.target)) setState("closed");
     }
 
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -235,7 +255,7 @@ export function ToolbarPopover({
       document.removeEventListener("click", onClickCapture, true);
       document.removeEventListener("focusin", onFocusIn);
     };
-  }, [state, open]);
+  }, [state, open, consumeEditorClick]);
 
   useLayoutEffect(() => {
     if (!open || !fitViewport) return;
@@ -304,12 +324,24 @@ export function ToolbarPopover({
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
         if (
+          consumeEditorClick &&
+          event.target === button.current &&
+          event.repeat &&
+          event.nativeEvent.keyCode !== 229 &&
+          event.key === "Enter"
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (
           !open &&
           !disabled &&
           menu &&
           (event.key === "ArrowDown" || event.key === "ArrowUp")
         ) {
           event.preventDefault();
+          onOpen?.();
           focusLast.current = event.key === "ArrowUp";
           setState("open");
           return;
@@ -363,6 +395,7 @@ export function ToolbarPopover({
         type="button"
         disabled={disabled}
         data-popover-trigger=""
+        data-library-trigger={libraryTrigger ? "" : undefined}
         className={className}
         aria-label={
           ariaLabel ??
@@ -373,6 +406,7 @@ export function ToolbarPopover({
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => {
+          if (!disabled && !open) onOpen?.();
           if (!disabled) setState(open ? "closed" : "open");
         }}
       >

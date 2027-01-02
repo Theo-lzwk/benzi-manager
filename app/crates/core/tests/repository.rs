@@ -561,7 +561,7 @@ fn tag_priority_and_vetoes_and_series_are_applied_in_writes() {
                 }
             )?);
             assert!(tags::remove(tx, work, tag, 7)?);
-            assert!(!tags::is_vetoed(tx, work, tag)?);
+            assert!(tags::is_vetoed(tx, work, tag)?);
             tags::add(tx, link)?;
 
             let folder_tag = tags::get_or_create(tx, TagNamespace::Personal, "folder-only", 8)?;

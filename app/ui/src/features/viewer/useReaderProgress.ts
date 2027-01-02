@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
 import { commands, type EditionId, type OpenEditionResult } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
+import { departing } from "../../state/departure";
 
 export function useReaderProgress(
   editionId: EditionId,
@@ -36,7 +37,10 @@ export function useReaderProgress(
   const heartbeat = useEffectEvent(saveProgress);
   useEffect(() => {
     if (!edition || edition.pageCount === 0) return;
-    const timer = setInterval(() => heartbeat(), 20_000);
+    const timer = setInterval(() => {
+      // 预览前的最后一次保存已由阅读器接管，退出全屏的异步间隙不能再排队写入。
+      if (!departing()) heartbeat();
+    }, 20_000);
     return () => {
       clearInterval(timer);
       clearTimeout(debounce.current);
@@ -45,6 +49,7 @@ export function useReaderProgress(
 
   function flushProgress() {
     clearTimeout(debounce.current);
+    if (refreshing.current) return Promise.resolve(false);
     return edition?.pageCount ? saveProgress() : undefined;
   }
 

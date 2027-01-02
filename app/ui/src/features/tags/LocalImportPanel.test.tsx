@@ -12,7 +12,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { LocalImportSample, LocalImportStatus } from "../../ipc";
 import { FeedbackContext } from "../../state/feedback";
 import { LocalImportPanel } from "./LocalImportPanel";
-import { invalidatePreview } from "./PreviewSession";
+import { invalidatePreview, samePreview } from "./PreviewSession";
 
 const sample: LocalImportSample = {
   token: "sample-v1",
@@ -68,6 +68,7 @@ function mount({
   selected = [] as number[],
   hold = undefined as Promise<void> | undefined,
   holdRecalculation = undefined as Promise<void> | undefined,
+  cancellation = undefined as Promise<void> | undefined,
   progressId = "",
 } = {}) {
   let state: LocalImportStatus = {
@@ -116,7 +117,7 @@ function mount({
       case "local_import_progress":
         return { checkId: progressId, checked: 13, total: 40 };
       case "local_import_cancel_check":
-        return null;
+        return cancellation ?? null;
       case "local_import_discover":
       case "local_import_recalculate": {
         const result = {
@@ -183,17 +184,20 @@ function mount({
     }
   });
   mockIPC(invoke);
-  render(
+  const panel = (rawRevision: number) => (
     <FeedbackContext.Provider value={{ report, notify, mountToasts: vi.fn() }}>
       <LocalImportPanel
+        rawRevision={rawRevision}
         selected={selected}
         records={records}
         revision={0}
         changed={() => {}}
       />
-    </FeedbackContext.Provider>,
+    </FeedbackContext.Provider>
   );
+  const view = render(panel(0));
   return {
+    verify: () => view.rerender(panel(1)),
     report,
     notify,
     changeRules: () => {
@@ -510,15 +514,15 @@ test("书架选择保留样本，普通词可手工命名，重算保持搜索�
     { args: expect.objectContaining({ workIds: [6, 9], rootId: null }) },
   ]);
   fireEvent.change(search, { target: { value: "unknown" } });
-  await click("编辑 invalid:unknown");
+  await click("修改次级 Tag invalid:unknown");
   fireEvent.change(screen.getByLabelText("请选择分类"), {
     target: { value: "content" },
   });
   fireEvent.change(screen.getByLabelText("Tag 名称"), {
     target: { value: "新词" },
   });
-  await click("记住对照");
-  await click("确认记住对照");
+  await click("保存次级 Tag");
+  await click("确认保存次级 Tag");
   await screen.findByText("已记住规则，并按原样本重新计算。");
   expect(calls("local_mapping_save")).toEqual([
     {
@@ -650,7 +654,7 @@ test("预览内修改规则时复用样本，改压缩包检查范围时需重�
   expect(calls("local_import_discover")).toHaveLength(1);
 });
 
-test("仅真实原词屏蔽可恢复，忽略别名与单作品否决分别提示", async () => {
+test("仅真实原词屏蔽可恢复，忽略模糊关键词与单作品否决分别提示", async () => {
   const base = sample.works[0];
   const blocked = { ...base.tags[0], action: "blocked", reason: "blocked" };
   const { calls } = mount({
@@ -670,11 +674,13 @@ test("仅真实原词屏蔽可恢复，忽略别名与单作品否决分别提�
     },
   });
   await click("检查并预览");
-  await screen.findByText(/请到「词库与规则 → 别名」处理/);
+  await screen.findByText(
+    /请到「词库与规则 → Tag管理 → 更多规则 → 模糊关键词」处理/,
+  );
   expect(screen.queryByLabelText("取消屏蔽 artist:alpha")).toBeNull();
   expect(screen.queryByLabelText("取消屏蔽 artist:gamma")).toBeNull();
   expect(screen.getByText(/曾被拒绝或手动移除/)).toBeTruthy();
-  expect(screen.getByLabelText("编辑 artist:alpha")).toBeTruthy();
+  expect(screen.getByLabelText("修改次级 Tag artist:alpha")).toBeTruthy();
   expect(calls("local_mapping_save")).toEqual([]);
   await click("取消屏蔽 artist:beta");
   await click("确认取消屏蔽");
@@ -741,7 +747,7 @@ test.each([true, false])(
     fireEvent.change(screen.getByLabelText("筛选原词"), {
       target: { value: "旧名称" },
     });
-    await click("编辑 artist:alpha");
+    await click("修改次级 Tag artist:alpha");
     expect(screen.getByLabelText("Tag 名称")).toHaveProperty("value", "新名称");
     expect(calls("local_mapping_save")).toEqual([]);
   },
@@ -870,7 +876,7 @@ test("记住屏蔽只作用于当前库单词，不跳过批量、跨库及有�
   const { calls } = mount();
   await click("检查并预览");
   await click("屏蔽 artist:alpha");
-  await screen.findByText(/词库与规则 → 已屏蔽/);
+  await screen.findByText(/词库与规则 → 屏蔽管理/);
   fireEvent.click(screen.getByLabelText(/不再提醒/));
   await click("确认屏蔽");
   await screen.findByText(/已记住规则/);
@@ -932,7 +938,7 @@ test("屏蔽和排除重叠时保留自定义译名，只能恢复后再编辑",
   expect(
     screen.getByLabelText("取消屏蔽 artist:alpha").querySelector("svg"),
   ).toBeTruthy();
-  expect(screen.queryByLabelText("编辑 artist:alpha")).toBeNull();
+  expect(screen.queryByLabelText("修改次级 Tag artist:alpha")).toBeNull();
   expect(screen.getByLabelText("批量改分类")).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "批量屏蔽" })).toHaveProperty(
     "disabled",
@@ -960,3 +966,85 @@ test("书架入口选全库后仅原选择集合可以跨页继续预览", async
   await screen.findByRole("button", { name: "检查并预览" });
   expect(screen.queryByRole("button", { name: "继续预览" })).toBeNull();
 });
+
+test("原词改动只识别当时的同库检查及其派生预览，新检查与其他库独立", async () => {
+  const task = deferred();
+  const entry = mount({ hold: task.hold });
+  await click("检查并预览");
+  await waitFor(() =>
+    expect(entry.calls("local_import_discover")).toHaveLength(1),
+  );
+  const matches = samePreview("one");
+  expect(samePreview("two")()).toBe(false);
+  expect(matches()).toBe(true);
+  await act(async () => task.finish());
+  await click("关闭预览");
+  expect(matches()).toBe(true);
+  await click("继续预览");
+  await click("关闭预览");
+  expect(matches()).toBe(true);
+  await click("重新检查");
+  await click("关闭预览");
+  expect(matches()).toBe(false);
+  expect(entry.calls("local_import_recalculate")).toHaveLength(1);
+  expect(entry.calls("local_import_cancel_check")).toHaveLength(0);
+});
+
+test.each(["paused", "partial"])(
+  "原词回执后从任务记录核实 %s 批次，保留进行中的撤销确认",
+  async (batch) => {
+    const entry = mount({ records: true, batch });
+    await screen.findByText(batch === "partial" ? /· 部分失败/ : /· 已暂停/);
+    if (batch === "partial") {
+      await click("预览撤销");
+      await screen.findByText(/可撤回 1 项/);
+    }
+    entry.addScanBatch();
+    entry.verify();
+    if (batch === "partial") {
+      expect(screen.getByRole("button", { name: "确认撤销" })).toBeTruthy();
+      await click("取消");
+      expect(entry.calls("local_import_undo")).toEqual([
+        { args: { libraryUid: "one", batchId: 3, confirm: false } },
+      ]);
+    }
+    await screen.findByRole("progressbar", { name: "批次 5 进度" });
+    expect(entry.calls("local_import_status")).toHaveLength(2);
+    expect(entry.calls("local_import_control")).toHaveLength(0);
+    expect(entry.calls("local_import_execute")).toHaveLength(0);
+  },
+);
+
+test.each(["规则先变", "主动取消在先", "仅主动取消"] as const)(
+  "%s，取消失败不能为失效结果恢复预览资格",
+  async (order) => {
+    const task = deferred(),
+      cancel = deferred();
+    const entry = mount({ hold: task.hold, cancellation: cancel.hold });
+    await click("检查并预览");
+    await waitFor(() =>
+      expect(entry.calls("local_import_discover")).toHaveLength(1),
+    );
+    if (order !== "规则先变") await click("取消检查");
+    if (order !== "仅主动取消") act(() => invalidatePreview());
+    await act(async () => cancel.fail());
+    expect(screen.getByText(/取消失败/)).toBeTruthy();
+    expect(entry.calls("local_import_cancel_check")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "取消检查" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    await act(async () => task.finish());
+    if (order !== "仅主动取消") {
+      await screen.findByText(/原检查结果已失效/);
+      expect(screen.queryByText(/已取消检查|继续预览|抽样预览 ·/)).toBeNull();
+      await click("检查并预览");
+    }
+    await screen.findByText(/抽样预览 ·/);
+    expect(entry.calls("local_import_discover")).toHaveLength(
+      order === "仅主动取消" ? 1 : 2,
+    );
+    expect(entry.calls("local_import_recalculate")).toHaveLength(0);
+    expect(entry.calls("local_import_execute")).toHaveLength(0);
+  },
+);

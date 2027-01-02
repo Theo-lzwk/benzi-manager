@@ -167,7 +167,7 @@ export function Rating({
             onChange(null);
           }}
         >
-          <Icon name="reset" width={15} height={15} />
+          <Icon name="eraser" width={15} height={15} />
         </button>
       )}
       {fromFolder && <span className="muted">来自文件夹</span>}

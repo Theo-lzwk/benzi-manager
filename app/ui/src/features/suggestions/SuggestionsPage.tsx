@@ -1,4 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { usePageState } from "../../state/pageMemory";
+import { useTagInputGuard } from "../tags/useTagInputGuard";
 import type { PreviewCover } from "../../components/Cover";
 import { ConfirmDialog, EmptyState } from "../../components/Feedback";
 import { Icon } from "../../components/Icon";
@@ -8,7 +10,6 @@ import {
   type SuggestionsFilterArgs,
   type SuggestionsPage as SuggestionsData,
   type SuggestionsSummaryDto,
-  type TagNamespace,
   type WorkId,
   type WorkSuggestionsDto,
 } from "../../ipc";
@@ -21,6 +22,7 @@ const limit = 50;
 
 type Props = {
   summary?: SuggestionsSummaryDto;
+  summaryFailed?: boolean;
   revision: number;
   refresh: () => void;
   openDetail: (workId: WorkId) => void;
@@ -29,26 +31,31 @@ type Props = {
 
 export function SuggestionsPage({
   summary,
+  summaryFailed,
   revision,
   refresh,
   openDetail,
   preview,
 }: Props) {
-  const [namespace, setNamespace] = useState<TagNamespace | null>(null);
-  const [highOnly, setHighOnly] = useState(false);
+  const guard = useTagInputGuard();
+  const [namespace, setNamespace] = usePageState("suggestionNamespace", null);
+  const [highOnly, setHighOnly] = usePageState("suggestionHigh", false);
   const { report } = useFeedback();
   const { busy, run } = useSuggestionAction();
   const [snapshot, setSnapshot] = useState<
-    SuggestionsData & SuggestionsFilterArgs
+    SuggestionsData & SuggestionsFilterArgs & { revision: number }
   >();
   const data =
     snapshot?.namespace === namespace && snapshot.highOnly === highOnly
       ? snapshot
       : undefined;
   const [failed, setFailed] = useState<"append" | "refresh">();
-  const [loading, setLoading] = useState(true);
+  const [requestType, setRequestType] = useState<
+    "refresh" | "append" | undefined
+  >("refresh");
+  const loading = !!requestType;
   const [confirm, setConfirm] = useState<
-    SuggestionsFilterArgs & { count: number; all: boolean }
+    SuggestionsFilterArgs & { count: number; all: boolean; revision: number }
   >();
   const pending = useRef<AbortController>(null);
   const pages = useRef(0);
@@ -66,12 +73,20 @@ export function SuggestionsPage({
   const count =
     namespace === null ? total : (countByNamespace.get(namespace) ?? 0);
 
+  // 刷新中保留旧行供阅读，但不可再用旧编号处理建议。追加分页不使已有行失效。
+  const stale =
+    data?.revision !== revision ||
+    requestType === "refresh" ||
+    failed === "refresh";
+  const unavailable = busy || stale;
   async function load(append: boolean) {
+    if (append && stale) return;
+    if (!append) setConfirm(undefined);
     if (append && (pending.current || data?.next == null)) return;
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
-    setLoading(true);
+    setRequestType(append ? "append" : "refresh");
     setFailed(undefined);
     const pageCount = append ? 1 : Math.max(1, pages.current);
     let next = append ? (data?.next ?? null) : null;
@@ -92,6 +107,7 @@ export function SuggestionsPage({
       } while (next !== null && loaded < pageCount);
       pages.current = append ? pages.current + loaded : loaded;
       setSnapshot((previous) => ({
+        revision,
         namespace,
         highOnly,
         works: append ? [...(previous?.works ?? []), ...works] : works,
@@ -105,7 +121,7 @@ export function SuggestionsPage({
     } finally {
       if (pending.current === request) {
         pending.current = null;
-        setLoading(false);
+        setRequestType(undefined);
       }
     }
   }
@@ -132,7 +148,8 @@ export function SuggestionsPage({
   });
   useEffect(() => {
     const node = tail.current;
-    const area = scroll.current;
+    const area =
+      scroll.current?.closest(".tag-settings-page") ?? scroll.current;
     if (!node || !area || loading) return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -145,23 +162,25 @@ export function SuggestionsPage({
   }, [data?.next, loading]);
 
   function decide(ids: number[], accept: boolean) {
+    if (unavailable) return;
     void run(
       () => decideSuggestions(ids, accept),
       ids.length,
       (complete) => {
         if (complete) {
           const removed = new Set(ids);
-          setSnapshot(
-            (previous) =>
-              previous && {
-                ...previous,
-                works: previous.works
-                  .map((work) => ({
-                    ...work,
-                    items: work.items.filter(({ id }) => !removed.has(id)),
-                  }))
-                  .filter(({ items }) => items.length > 0),
-              },
+          setSnapshot((previous) =>
+            previous?.revision === revision
+              ? {
+                  ...previous,
+                  works: previous.works
+                    .map((work) => ({
+                      ...work,
+                      items: work.items.filter(({ id }) => !removed.has(id)),
+                    }))
+                    .filter(({ items }) => items.length > 0),
+                }
+              : previous,
           );
         }
         refresh();
@@ -175,6 +194,7 @@ export function SuggestionsPage({
     count,
   }: NonNullable<typeof confirm>) {
     setConfirm(undefined);
+    if (unavailable) return;
     void run(
       () => commands.suggestionsAcceptWhere({ namespace, highOnly }),
       count,
@@ -184,6 +204,7 @@ export function SuggestionsPage({
 
   return (
     <section
+      {...guard}
       className="suggestions-page"
       aria-label="待确认的 Tag"
       ref={scroll}
@@ -200,9 +221,11 @@ export function SuggestionsPage({
         <button
           type="button"
           className="primary"
-          disabled={busy || !summary?.total}
+          key={revision}
+          disabled={unavailable || !summary?.total}
           onClick={() =>
             setConfirm({
+              revision,
               namespace: null,
               highOnly: false,
               count: summary?.total ?? 0,
@@ -210,9 +233,14 @@ export function SuggestionsPage({
             })
           }
         >
-          全部接受（{summary?.total ?? 0} 条）
+          全部接受{summary && `（${summary.total} 条）`}
         </button>
       </div>
+      {summaryFailed && (
+        <p role="alert">
+          无法读取待确认数量。<button onClick={refresh}>重试统计</button>
+        </p>
+      )}
       <div className="suggestions-toolbar">
         <label>
           命名空间
@@ -226,10 +254,11 @@ export function SuggestionsPage({
               setNamespace(value ?? null);
             }}
           >
-            <option value="">全部（{total}）</option>
+            <option value="">全部{summary && `（${total}）`}</option>
             {namespaces.map((name) => (
               <option key={name} value={name}>
-                {tagNames[name]}（{countByNamespace.get(name) ?? 0}）
+                {tagNames[name]}
+                {summary && `（${countByNamespace.get(name) ?? 0}）`}
               </option>
             ))}
           </select>
@@ -245,8 +274,17 @@ export function SuggestionsPage({
         </label>
         <button
           type="button"
-          disabled={busy || loading || count === 0}
-          onClick={() => setConfirm({ namespace, highOnly, count, all: false })}
+          key={revision}
+          disabled={
+            busy ||
+            loading ||
+            !!failed ||
+            data?.revision !== revision ||
+            count === 0
+          }
+          onClick={() =>
+            setConfirm({ revision, namespace, highOnly, count, all: false })
+          }
         >
           接受当前筛选下的全部
         </button>
@@ -258,7 +296,11 @@ export function SuggestionsPage({
           return (
             <article
               className="suggestion-work"
-              key={workId}
+              key={JSON.stringify([
+                workId,
+                items.map(({ id, namespace, name }) => [id, namespace, name]),
+              ])}
+              data-scroll-anchor={"suggestion-" + workId}
               aria-label={title}
             >
               <button
@@ -292,21 +334,25 @@ export function SuggestionsPage({
                   </button>
                 </h3>
                 <SuggestionTags
+                  key={"tags" + data.revision}
                   items={items}
-                  busy={busy}
+                  busy={unavailable}
                   decide={(id, accept) => decide([id], accept)}
                 />
-                <div className="suggestion-work-actions">
+                <div
+                  className="suggestion-work-actions"
+                  key={"group" + data.revision}
+                >
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={unavailable}
                     onClick={() => decide(ids, true)}
                   >
                     全部接受
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={unavailable}
                     onClick={() => decide(ids, false)}
                   >
                     全部拒绝
@@ -320,7 +366,7 @@ export function SuggestionsPage({
       {!loading && !failed && data?.works.length === 0 && (
         <EmptyState title="没有待确认的 Tag" />
       )}
-      {failed && (
+      {failed && !loading && (
         <button type="button" onClick={() => void load(failed === "append")}>
           重试
         </button>
@@ -329,14 +375,14 @@ export function SuggestionsPage({
         <div ref={tail}>
           <button
             type="button"
-            disabled={loading || !!failed}
+            disabled={stale || loading || !!failed}
             onClick={() => void load(true)}
           >
             加载更多
           </button>
         </div>
       )}
-      {confirm !== undefined && (
+      {confirm && !unavailable && confirm.revision === revision && (
         <ConfirmDialog
           title={confirm.all ? "接受全部建议" : "接受当前筛选下的全部建议"}
           message={

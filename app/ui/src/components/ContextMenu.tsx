@@ -1,3 +1,4 @@
+import { inOtherDialog } from "./activeLayer";
 import { Icon } from "./Icon";
 import {
   Fragment,
@@ -6,7 +7,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -31,6 +34,8 @@ function actionIcon(label: string) {
 }
 type Entry = {
   group?: string;
+  icon?: ComponentProps<typeof Icon>["name"];
+  scope?: string;
   shortcut?: string;
   disabled?: boolean;
   label: string;
@@ -42,18 +47,67 @@ type Entry = {
 export type MenuAction = Entry & { run: () => void };
 export type MenuItem = MenuAction | (Entry & { children: MenuAction[] });
 
-export type MenuAnchor = { x: number; y: number; trigger: HTMLElement | null };
+export type MenuAnchor = {
+  x: number;
+  y: number;
+  trigger: HTMLElement | null;
+  fromButton?: boolean;
+};
+
+export function buttonAnchor(trigger: HTMLElement): MenuAnchor {
+  const { left, bottom } = trigger.getBoundingClientRect();
+  return { x: left, y: bottom, trigger, fromButton: true };
+}
+
+export type MenuOutsidePress = (menu: HTMLElement, down: MouseEvent) => void;
+
+// pointerdown 关闭菜单后，浏览器仍会向同一按钮派发 click。
+// 拦住这一次手势，下一次按键或按下时立即解除，不改变其他菜单的行为。
+function consumeFollowUp(origin: EventTarget | null) {
+  const guard = new AbortController();
+  function finish(event: Event) {
+    guard.abort();
+    if (
+      (event.type === "click" || event.type === "contextmenu") &&
+      origin instanceof Node &&
+      event.target instanceof Node &&
+      (origin.contains(event.target) || event.target.contains(origin))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+  for (const type of [
+    "click",
+    "contextmenu",
+    "pointerdown",
+    "pointercancel",
+    "keydown",
+  ])
+    document.addEventListener(type, finish, {
+      capture: true,
+      signal: guard.signal,
+    });
+}
 
 export function ContextMenu({
   anchor,
   items,
   label,
   onClose,
+  heading,
+  dismissOnly = false,
+  onOutsidePress,
 }: {
   anchor: MenuAnchor;
   items: MenuItem[];
   label: string;
   onClose: () => void;
+  heading?: ReactNode;
+  /** 外点仅收起菜单，不能触发下层的按钮或导航。 */
+  dismissOnly?: boolean;
+  /** 外点关闭时，由调用方接续保护本次已消费的主键按下。 */
+  onOutsidePress?: MenuOutsidePress;
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -78,22 +132,49 @@ export function ContextMenu({
   useLayoutEffect(() => {
     const node = menu.current;
     if (!node) return;
+    // 阅读抽屉的毛玻璃会改变 fixed 的坐标原点。顶层浮窗始终使用视口坐标。
+    if (dismissOnly) node.showPopover?.();
     function position() {
       if (!node) return;
       const { width, height } = node.getBoundingClientRect();
+      const inset = dismissOnly ? 8 : 0;
+      let { x, y } = anchor;
+      if (dismissOnly) {
+        const rect = anchor.fromButton
+          ? anchor.trigger?.getBoundingClientRect()
+          : undefined;
+        const left = rect?.left ?? x;
+        const right = rect?.right ?? x;
+        const top = rect?.top ?? y;
+        const bottom = rect?.bottom ?? y;
+        const gap = rect ? 4 : 0;
+        x = left + width + inset <= window.innerWidth ? left : right - width;
+        if (bottom + gap + height + inset <= window.innerHeight)
+          y = bottom + gap;
+        else if (top >= height + gap + inset) y = top - height - gap;
+        else {
+          // 长原词撑高菜单时，优先挪到侧边，避免第二次点击触发菜单项。
+          x =
+            right + width + 4 + inset <= window.innerWidth
+              ? right + 4
+              : left - width - 4;
+          y = top;
+        }
+      }
       node.style.left =
-        Math.max(0, Math.min(anchor.x, window.innerWidth - width)) + "px";
+        Math.max(inset, Math.min(x, window.innerWidth - width - inset)) + "px";
       node.style.top =
-        Math.max(0, Math.min(anchor.y, window.innerHeight - height)) + "px";
+        Math.max(inset, Math.min(y, window.innerHeight - height - inset)) +
+        "px";
       const sub = child.current;
       const button = expanded === undefined ? null : buttons.current[expanded];
       if (!sub || !button) return;
       const box = node.getBoundingClientRect();
-      const x =
+      const childX =
         box.right + sub.offsetWidth <= window.innerWidth
           ? box.right
           : box.left - sub.offsetWidth;
-      sub.style.left = Math.max(0, x) + "px";
+      sub.style.left = Math.max(0, childX) + "px";
       sub.style.top =
         Math.max(
           0,
@@ -109,10 +190,11 @@ export function ContextMenu({
     if (child.current) observer.observe(child.current);
     window.addEventListener("resize", position);
     return () => {
+      if (dismissOnly) node.hidePopover?.();
       observer.disconnect();
       window.removeEventListener("resize", position);
     };
-  }, [anchor, expanded]);
+  }, [anchor, expanded, dismissOnly]);
 
   useLayoutEffect(() => {
     buttons.current[0]?.focus({ preventScroll: true });
@@ -120,6 +202,7 @@ export function ContextMenu({
 
   useEffect(() => {
     function outside(event: Event) {
+      if (inOtherDialog(event.target, menu.current)) return;
       if (
         event instanceof MouseEvent &&
         (event.button === 3 || event.button === 4)
@@ -131,6 +214,16 @@ export function ContextMenu({
           child.current?.contains(event.target))
       )
         return;
+      if (dismissOnly) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === "pointerdown") {
+          consumeFollowUp(event.target);
+          if (menu.current && event instanceof MouseEvent && event.button === 0)
+            onOutsidePress?.(menu.current, event);
+        }
+        anchor.trigger?.focus({ preventScroll: true });
+      }
       onClose();
     }
     function scroll(event: Event) {
@@ -153,7 +246,7 @@ export function ContextMenu({
       window.removeEventListener("scroll", scroll, true);
       window.removeEventListener("blur", onClose);
     };
-  }, [anchor, onClose]);
+  }, [anchor, onClose, dismissOnly, onOutsidePress]);
 
   function dismiss() {
     onClose();
@@ -240,7 +333,16 @@ export function ContextMenu({
       return (
         <div
           key={depth}
-          className="context-menu"
+          className={
+            dismissOnly ? "context-menu context-menu-guarded" : "context-menu"
+          }
+          popover={
+            dismissOnly &&
+            !nested &&
+            typeof HTMLElement.prototype.showPopover === "function"
+              ? "manual"
+              : undefined
+          }
           ref={nested ? child : menu}
           onScroll={nested ? undefined : () => setExpanded(undefined)}
           role="menu"
@@ -248,6 +350,7 @@ export function ContextMenu({
           onKeyDown={onKeyDown}
           onContextMenu={(event) => event.preventDefault()}
         >
+          {!nested && heading}
           {entries.map((item, index) => (
             <Fragment key={item.label}>
               {item.separator && <hr />}
@@ -268,7 +371,9 @@ export function ContextMenu({
                   item.disabled || item.disabledReason ? true : undefined
                 }
                 aria-describedby={
-                  item.disabledReason ? id + depth + "-" + index : undefined
+                  item.disabledReason || item.scope
+                    ? id + depth + "-" + index
+                    : undefined
                 }
                 ref={
                   nested
@@ -306,9 +411,14 @@ export function ContextMenu({
                   </span>
                 )}
                 {item.checked === undefined && (
-                  <Icon name={actionIcon(item.label)} />
+                  <Icon name={item.icon ?? actionIcon(item.label)} />
                 )}
                 {item.label}
+                {item.scope && !item.disabledReason && (
+                  <span className="menu-scope" id={id + depth + "-" + index}>
+                    {item.scope}
+                  </span>
+                )}
                 {"children" in item && (
                   <span className="menu-arrow" aria-hidden="true">
                     ▸

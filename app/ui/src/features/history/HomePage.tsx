@@ -1,4 +1,5 @@
 import { MoreMenu } from "../../components/ToolbarPopover";
+import { useCurrentLibrary } from "../libraries/LibraryMenu";
 import { DisplayOptions } from "../library/DisplayOptions";
 import { useDensityZoom } from "../../components/CardScale";
 import { autoColumns, gridGap } from "../../components/useVirtualWindow";
@@ -34,6 +35,9 @@ type Props = {
   preview?: PreviewCover;
   refresh: number;
   showLibrary: () => void;
+  onShortcut?: (
+    target: "recent" | "high" | "explore" | "series" | "authors" | "tags",
+  ) => void;
   showHistory: () => void;
   openPage: (id: WorkId) => void;
   open: (id?: WorkId) => void;
@@ -91,10 +95,12 @@ function RecentWorks({
   refresh,
   showHistory,
   showLibrary,
+  onShortcut,
   open,
   openPage,
   openViewer,
 }: Props) {
+  const preset = useCurrentLibrary()?.appearance.preset ?? "doujin";
   const [quick, setQuick] = useState<Quick>();
   const pendingRatings = useRef(new Set<WorkId>());
   const closeQuick = useCallback(() => setQuick(undefined), []);
@@ -180,6 +186,45 @@ function RecentWorks({
           read={() => openViewer(menu.card.primaryEditionId, menu.card.title)}
         />
       )}
+      {onShortcut && preset !== "manga" && (
+        <nav className="home-shortcuts" aria-label="本库快捷入口">
+          {preset !== "doujin" && (
+            <button
+              type="button"
+              disabled={!value?.length}
+              onClick={() => {
+                const first = value?.[0];
+                if (first) openViewer(first.entry.editionId, first.card.title);
+              }}
+            >
+              继续阅读
+            </button>
+          )}
+          {preset === "ebook" && (
+            <>
+              <button type="button" onClick={() => onShortcut("authors")}>
+                作者
+              </button>
+              <button type="button" onClick={() => onShortcut("tags")}>
+                分类
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => onShortcut("recent")}>
+            最近添加
+          </button>
+          {preset === "doujin" && (
+            <>
+              <button type="button" onClick={() => onShortcut("high")}>
+                高评分
+              </button>
+              <button type="button" onClick={() => onShortcut("explore")}>
+                探索
+              </button>
+            </>
+          )}
+        </nav>
+      )}
       <div className="page-heading">
         <h2>最近看过</h2>
         <button className="history-link" type="button" onClick={showHistory}>
@@ -261,6 +306,12 @@ function RecentWorks({
             </div>
           ))}
         </div>
+      )}
+      {preset === "manga" && (
+        <section className="home-queue" aria-label="推荐队列">
+          <h2>推荐队列</h2>
+          <span className="muted">暂无推荐</span>
+        </section>
       )}
     </section>
   );

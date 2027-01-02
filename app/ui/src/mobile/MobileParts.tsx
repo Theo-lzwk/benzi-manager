@@ -22,10 +22,12 @@ export function PageHeader({
 
 export function Cover({
   src,
+  onError,
   fallback,
   children,
 }: {
   src?: string;
+  onError?: () => void;
   fallback: ReactNode;
   children?: ReactNode;
 }) {
@@ -38,6 +40,7 @@ export function Cover({
           alt=""
           draggable={false}
           src={src}
+          onError={onError}
         />
       ) : (
         fallback

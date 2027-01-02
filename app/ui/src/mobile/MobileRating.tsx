@@ -35,6 +35,7 @@ export function useWorkRating(
   }, [api, workId, initial]);
 
   async function saveRating(score: number | null) {
+    if (!api.isCurrent() || !api.canWrite()) return;
     const request = ++sequence.current;
     setSaving(true);
     report("");

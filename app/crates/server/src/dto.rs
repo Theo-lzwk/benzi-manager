@@ -68,7 +68,7 @@ fn collection_query(mut v: Value) -> Value {
     }
     v
 }
-fn card(app: &App, c: editions::CardFields, s: &settings::Settings) -> Value {
+fn card(app: &Business<'_>, c: editions::CardFields, s: &settings::Settings) -> Value {
     json!({
     "workId": c.work_id.0,
     "editionId": c.edition_id.0,
@@ -100,7 +100,7 @@ fn limit(p: &Params, default: u32, max: u32) -> Result<u32, ApiError> {
         Ok(n)
     }
 }
-fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
+fn filtered(app: &Business<'_>, p: &Params, facets: bool) -> ResultValue {
     let db = app.backend.db();
     let base = if let Some(id) = opt::<i64>(p, "collectionId")? {
         db.read(collections::list)?
@@ -113,7 +113,13 @@ fn filtered(app: &App, p: &Params, facets: bool) -> ResultValue {
     };
     filtered_query(app, p, facets, &base, false)
 }
-fn filtered_query(app: &App, p: &Params, facets: bool, base: &Value, preview: bool) -> ResultValue {
+fn filtered_query(
+    app: &Business<'_>,
+    p: &Params,
+    facets: bool,
+    base: &Value,
+    preview: bool,
+) -> ResultValue {
     let db = app.backend.db();
     let text = [base["text"].as_str(), p.get("q").map(String::as_str)]
         .into_iter()
@@ -302,14 +308,14 @@ fn previews(rows: &[tags::PreviewCover]) -> Value {
     )
 }
 
-pub(super) fn delete_history(app: &App, id: i64) -> Result<(), ApiError> {
+pub(super) fn delete_history(app: &Business<'_>, id: i64) -> Result<(), ApiError> {
     app.backend
         .db()
         .write(move |tx| history::delete_session(tx, id))?;
     Ok(())
 }
 
-pub(super) fn remove_tag(app: &App, id: i64, tag: i64) -> Result<(), ApiError> {
+pub(super) fn remove_tag(app: &Business<'_>, id: i64, tag: i64) -> Result<(), ApiError> {
     let work = WorkId(id);
     app.backend.db().write(move |tx| {
         if !tags::remove(tx, work, TagId(tag), now())? {
@@ -318,10 +324,16 @@ pub(super) fn remove_tag(app: &App, id: i64, tag: i64) -> Result<(), ApiError> {
         Ok(())
     })?;
     app.backend.notify_work_updated(work);
+    app.backend.notify_suggestions_changed();
     Ok(())
 }
 
-pub(super) fn decide_tag(app: &App, id: i64, tag: i64, accept: bool) -> Result<(), ApiError> {
+pub(super) fn decide_tag(
+    app: &Business<'_>,
+    id: i64,
+    tag: i64,
+    accept: bool,
+) -> Result<(), ApiError> {
     let work = WorkId(id);
     app.backend.db().write(move |tx| {
         if !suggestions::for_work(tx, work)?
@@ -342,7 +354,7 @@ pub(super) fn decide_tag(app: &App, id: i64, tag: i64, accept: bool) -> Result<(
     Ok(())
 }
 
-pub(super) fn delete_series(app: &App, id: i64) -> Result<(), ApiError> {
+pub(super) fn delete_series(app: &Business<'_>, id: i64) -> Result<(), ApiError> {
     let ids = app
         .backend
         .db()
@@ -352,7 +364,7 @@ pub(super) fn delete_series(app: &App, id: i64) -> Result<(), ApiError> {
     }
     Ok(())
 }
-pub(super) fn series_cover(app: &App, id: i64, data: Value) -> ResultValue {
+pub(super) fn series_cover(app: &Business<'_>, id: i64, data: Value) -> ResultValue {
     let edition = match data.get("editionId").ok_or(ApiError::Bad)? {
         Value::Null => None,
         n => Some(EditionId(n.as_i64().ok_or(ApiError::Bad)?)),
@@ -371,7 +383,7 @@ pub(super) fn series_cover(app: &App, id: i64, data: Value) -> ResultValue {
         json!({"seriesId":id,"coverEditionId":row.cover_edition_id.map(|e|e.0),"coverRev":row.cover_rev}),
     )
 }
-pub(super) fn rename_series(app: &App, id: i64, data: Value) -> ResultValue {
+pub(super) fn rename_series(app: &Business<'_>, id: i64, data: Value) -> ResultValue {
     let name = data["name"]
         .as_str()
         .ok_or(ApiError::Bad)?
@@ -387,7 +399,7 @@ pub(super) fn rename_series(app: &App, id: i64, data: Value) -> ResultValue {
     }
     Ok(json!({"seriesId":id,"name":name}))
 }
-pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultValue {
+pub(super) fn library(app: &Business<'_>, what: &str, p: &Params, data: Value) -> ResultValue {
     let db = app.backend.db();
     match what {
         "series" => {
@@ -520,7 +532,7 @@ pub(super) fn library(app: &App, what: &str, p: &Params, data: Value) -> ResultV
         _ => Err(ApiError::Missing),
     }
 }
-pub(super) fn work(app: &App, id: WorkId, rest: &[&str], data: Value) -> ResultValue {
+pub(super) fn work(app: &Business<'_>, id: WorkId, rest: &[&str], data: Value) -> ResultValue {
     let db = app.backend.db();
     let result = match rest {
         ["rating" | "rating-v2"] => {
@@ -615,7 +627,7 @@ let last_read:Option<i64>=tx.query_row("SELECT max(p.updated_at) FROM progress p
     Ok(result)
 }
 
-pub(super) fn manage(app: &App, op: &str, data: Value) -> ResultValue {
+pub(super) fn manage(app: &Business<'_>, op: &str, data: Value) -> ResultValue {
     let raw = data["workIds"].as_array().ok_or(ApiError::Bad)?;
     if raw.is_empty() || raw.len() > if op == "trash" { 100 } else { 200 } {
         return Err(ApiError::Bad);
@@ -664,7 +676,7 @@ pub(super) fn manage(app: &App, op: &str, data: Value) -> ResultValue {
 }
 
 fn favorite_items(
-    app: &App,
+    app: &Business<'_>,
     c: &Connection,
     items: Vec<favorites::Favorite>,
 ) -> Result<Vec<Value>, DbError> {

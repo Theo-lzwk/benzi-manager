@@ -1,3 +1,4 @@
+import { sampleQuery } from "../mocks/desktop";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   coverUrl,
@@ -19,13 +20,15 @@ test.each([
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
   for (const width of pageThumbWidths) {
     expect(pageThumbUrl(1, 0, "a", width)).toBe(
-      `${origin}/thumb/1/0/${width}?v=a`,
+      `${origin}/thumb/1/0/${width}?v=a${sampleQuery}`,
     );
     expect(pickThumbWidth(width)).toBe(width);
   }
-  expect(coverUrl(0, "a")).toBe(`${origin}/cover/0?v=a`);
+  expect(coverUrl(0, "a")).toBe(`${origin}/cover/0?v=a${sampleQuery}`);
   const rev = "0123456789abcdef".repeat(2);
-  expect(pageUrl(12, 0, rev)).toBe(`${origin}/page/12/0?v=${rev}`);
+  expect(pageUrl(12, 0, rev)).toBe(
+    `${origin}/page/12/0?v=${rev}${sampleQuery}`,
+  );
 });
 
 test.each([-1, 0.5, NaN, Infinity, 2 ** 53])("拒绝非法数字 %s", (value) => {

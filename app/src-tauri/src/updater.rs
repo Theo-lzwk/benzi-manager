@@ -1,5 +1,8 @@
 //! 仅宿主访问配置中的更新源，前端不能指定下载地址或签名。
-use crate::state::AppState;
+use crate::{
+    selection::{Context, Request},
+    state::{AppState, Service},
+};
 use benzi_ipc::{
     ErrorCode, InstallMode, IpcError, UpdateCheckResult, UpdatePhase, UpdateProgressEvent,
     UpdateStatus,
@@ -16,8 +19,9 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[derive(Default)]
 pub(crate) struct UpdateManager {
-    cached: Mutex<Option<Update>>,
+    cached: Mutex<Option<(Context, Update)>>,
     busy: AtomicBool,
+    automatic: AtomicBool,
 }
 
 struct Guard<'a>(&'a AtomicBool);
@@ -64,14 +68,34 @@ fn proxy(raw: &str) -> Option<Url> {
     (url.has_host() && url.port() != Some(0) && url.path() == "/").then_some(url)
 }
 
-fn network_settings(state: &AppState) -> (Duration, Option<Url>) {
-    let config = state
-        .service()
-        .ok()
-        .and_then(|s| s.db.read(benzi_core::plugins::config).ok());
-    let timeout = config.as_ref().map_or(15, |c| u64::from(c.timeout_secs));
-    let proxy = config.and_then(|c| c.proxy_url).as_deref().and_then(proxy);
-    (Duration::from_secs(timeout), proxy)
+pub(crate) fn network_settings(service: &Service) -> Result<(Duration, Option<Url>), IpcError> {
+    if service.is_stopping() {
+        return Err(IpcError::new(ErrorCode::OnlineDisabled, "资料库正在关闭"));
+    }
+    network_settings_for(&service.db)
+}
+
+fn network_settings_for(
+    db: &benzi_core::db::LibraryDb,
+) -> Result<(Duration, Option<Url>), IpcError> {
+    let invalid = || {
+        IpcError::new(
+            ErrorCode::OnlineDisabled,
+            "无法验证更新网络设置，请先检查网络和代理配置",
+        )
+    };
+    let config = db
+        .read(benzi_core::plugins::config)
+        .map_err(|_| invalid())?;
+    if !crate::online::validate_update_config(&config) {
+        return Err(invalid());
+    }
+    let proxy = config
+        .proxy_url
+        .as_deref()
+        .map(|text| proxy(text).ok_or_else(invalid))
+        .transpose()?;
+    Ok((Duration::from_secs(config.timeout_secs.into()), proxy))
 }
 
 fn update_error(error: tauri_plugin_updater::Error) -> IpcError {
@@ -99,9 +123,8 @@ fn update_error(error: tauri_plugin_updater::Error) -> IpcError {
 
 async fn check<R: Runtime>(
     app: &AppHandle<R>,
-    state: &AppState,
+    (timeout, proxy): (Duration, Option<Url>),
 ) -> Result<Option<Update>, IpcError> {
-    let (timeout, proxy) = network_settings(state);
     let mut builder = app.updater_builder().timeout(timeout);
     if let Some(url) = proxy {
         builder = builder.proxy(url);
@@ -115,11 +138,14 @@ async fn check<R: Runtime>(
 }
 
 // 只读检查，不替换桌面等待用户确认的更新包。
-pub(crate) async fn remote_check(app: &AppHandle) -> Result<serde_json::Value, IpcError> {
+pub(crate) async fn remote_check(
+    app: &AppHandle,
+    db: &benzi_core::db::LibraryDb,
+) -> Result<serde_json::Value, IpcError> {
     let manager = manager(app)?;
     let _guard = manager.enter()?;
     let state = app.state::<AppState>();
-    let update = check(app, &state).await?;
+    let update = check(app, network_settings_for(db)?).await?;
     let current = state.info.version;
     let version = update.as_ref().map_or(current, |u| u.version.as_str());
     let releases = "https://github.com/Theo-lzwk/benzi-manager/releases";
@@ -134,10 +160,12 @@ pub(crate) async fn remote_check(app: &AppHandle) -> Result<serde_json::Value, I
 pub(crate) async fn app_update_check<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
+    request: Request,
+    context: Context,
 ) -> Result<UpdateCheckResult, IpcError> {
     let manager = manager(app)?;
     let _guard = manager.enter()?;
-    let update = check(app, state).await?;
+    let update = check(app, network_settings(request.service())?).await?;
     let result = UpdateCheckResult {
         current_version: state.info.version.into(),
         install_mode: mode(state.info.install_mode),
@@ -150,27 +178,39 @@ pub(crate) async fn app_update_check<R: Runtime>(
         body: update.as_ref().and_then(|u| u.body.clone()),
         date: update.as_ref().and_then(|u| u.date.map(|d| d.to_string())),
     };
-    *manager.cached.lock().unwrap_or_else(|e| e.into_inner()) = update;
+    *manager.cached.lock().unwrap_or_else(|e| e.into_inner()) = update.map(|u| (context, u));
     Ok(result)
+}
+
+pub(crate) async fn app_update_check_automatic<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    request: Request,
+    context: Context,
+) -> Result<Option<UpdateCheckResult>, IpcError> {
+    if manager(app)?.automatic.swap(true, Ordering::AcqRel) {
+        return Ok(None);
+    }
+    app_update_check(app, state, request, context)
+        .await
+        .map(Some)
 }
 
 pub(crate) async fn app_update_install<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
+    request: Request,
+    context: Context,
 ) -> Result<(), IpcError> {
     let manager = manager(app)?;
     let _guard = manager.enter()?;
-    let cached = manager
+    let (timeout, proxy) = network_settings(request.service())?;
+    let (_, mut update) = manager
         .cached
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take();
-    let mut update = match cached {
-        Some(u) => u,
-        None => check(app, state)
-            .await?
-            .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "已无可用更新"))?,
-    };
+        .take_if(|(owner, _)| *owner == context)
+        .ok_or_else(|| IpcError::new(ErrorCode::Conflict, "请在当前窗口重新检查并确认更新"))?;
     // 仅允许 HTTPS 更新包地址，避免明文传输风险。
     if update.download_url.scheme() != "https" {
         return Err(IpcError::new(
@@ -180,7 +220,6 @@ pub(crate) async fn app_update_install<R: Runtime>(
     }
     // 插件 2.14.1 不会把检查的 timeout 传入 Update；下载前重新读取网络设置。
     // 未显式配置本地代理时保持 no_proxy=false，允许回退 Windows 系统代理。
-    let (timeout, proxy) = network_settings(state);
     update.timeout = Some(timeout);
     update.no_proxy = false;
     update.proxy = proxy;
@@ -221,14 +260,16 @@ pub(crate) async fn app_update_install<R: Runtime>(
         Ok(bytes) => bytes,
         Err(error) => {
             // 下载或验签失败不关闭服务，保留已确认版本供重试。
-            *manager.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
+            *manager.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some((context, update));
             return Err(update_error(error));
         }
     };
+    // 下载和签名校验结束才能释放请求。停服会排空写入，不能持有自己的写屏障。
+    drop(request);
     state.shutdown();
     if let Err(error) = update.install(&bytes) {
         crate::window::show_main(app);
-        *manager.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
+        *manager.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some((context, update));
         return Err(update_error(error));
     }
     app.restart()

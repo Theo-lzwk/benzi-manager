@@ -1,8 +1,8 @@
-import { useState } from "react";
+import type { PrepareRemoval } from "../library/useLibraryFilters";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../components/Feedback";
 import {
   commands,
-  toIpcError,
   type TagAliasDto,
   type TagDto,
   type TagNamespace,
@@ -10,14 +10,22 @@ import {
 } from "../../ipc";
 import { Icon } from "../../components/Icon";
 import { useFeedback } from "../../state/feedback";
-import { normalizeTag, tagNames } from "../detail/tagNames";
+import { displayTagName, normalizeTag, tagNames } from "../detail/tagNames";
 import { useResource } from "../../state/useResource";
+import { AliasEditor } from "./AliasEditor";
+import { useTagInputGuard } from "./useTagInputGuard";
+import { useAliasActions } from "./useAliasActions";
 import { useTagChange } from "./useTagChange";
 import { TagWorkCount } from "./TagWorkCount";
+import { usePageState } from "../../state/pageMemory";
+import { CandidateName, candidateKey, MatchHint } from "./CandidateNames";
+import { LocalMappings, type RawDraft } from "./LocalMappings";
+import type { BlockWrites } from "./BlockWrites";
+import { DeleteTag } from "./DeleteTag";
 import { TagResults } from "./TagResults";
 
 function tagLabel(tag: TagDto) {
-  return `${tagNames[tag.namespace]}：${tag.name}`;
+  return `${tagNames[tag.namespace]}：${displayTagName(tag.namespace, tag.name)}`;
 }
 
 async function mergeTargets(
@@ -44,17 +52,29 @@ function TagNames({
   changed: () => void;
 }) {
   const [name, setName] = useState(source.tag.name);
-  const [aliasBusy, setBusy] = useState(false);
+  const aliasActions = useAliasActions(changed);
   const rename = useTagChange(libraryUid, () => {
     changed();
     close();
   });
-  const busy = aliasBusy || rename.busy;
-  const { report } = useFeedback();
+  const busy = aliasActions.busy || rename.busy;
+
+  function cancel() {
+    if (!rename.busy && aliasActions.cancel()) close();
+  }
 
   const [aliases, setAliases] = useState(source.aliases);
   const [pattern, setPattern] = useState("");
-  const [conflict, setConflict] = useState("");
+  const conflict = aliasActions.problem;
+  const aliasField = useRef<HTMLInputElement>(null);
+  const resume = useRef(false);
+  useEffect(() => {
+    if (!resume.current || busy) return;
+    resume.current = false;
+    const active = document.activeElement;
+    if (active === document.body || aliasField.current?.form?.contains(active))
+      aliasField.current?.focus();
+  }, [aliases, busy, conflict]);
   const ip = source.ipNames;
   const official = ip
     ? [
@@ -64,31 +84,27 @@ function TagNames({
       ]
     : [];
   const title = "名字 — " + tagLabel(source.tag);
-  async function editAlias(remove?: TagAliasDto) {
-    setBusy(true);
-    setConflict("");
-    try {
-      if (remove) {
-        await commands.tagAliasesDelete({ id: remove.id });
-        setAliases(aliases.filter((a) => a.id !== remove.id));
-      } else {
-        const alias = await commands.tagAliasesUpsert({
+  function editAlias(remove?: TagAliasDto) {
+    resume.current = true;
+    if (remove) {
+      aliasActions.remove(remove, () =>
+        setAliases(aliases.filter((a) => a.id !== remove.id)),
+      );
+    } else {
+      aliasActions.save(
+        {
           id: null,
           namespace: source.tag.namespace,
           name: source.tag.name,
           pattern: pattern.trim(),
-        });
-        setAliases([...aliases, alias]);
-        setPattern("");
-      }
-      changed();
-    } catch (error) {
-      const problem = toIpcError(error);
-      if (problem.code === "conflict")
-        setConflict(problem.detail ?? problem.message);
-      else report(error);
-    } finally {
-      setBusy(false);
+        },
+        source.tag,
+        undefined,
+        (alias) => {
+          setAliases([...aliases, alias]);
+          setPattern("");
+        },
+      );
     }
   }
 
@@ -99,7 +115,9 @@ function TagNames({
         style={{ display: "flex", gap: 8, alignItems: "center" }}
       >
         {language && <small className="muted">{language}</small>}
-        <span style={{ flex: 1 }}>{value}</span>
+        <span style={{ flex: 1 }}>
+          {alias ? value : displayTagName(source.tag.namespace, value)}
+        </span>
         {value !== source.tag.name && (
           <button
             disabled={busy}
@@ -122,16 +140,11 @@ function TagNames({
   }
 
   return (
-    <Modal
-      title={title}
-      className="tag-settings-dialog"
-      onClose={() => {
-        if (!busy) close();
-      }}
-    >
+    <Modal title={title} className="tag-settings-dialog" onClose={cancel}>
       <h3>{title}</h3>
       <div>
-        显示名 <strong>{source.tag.name}</strong>
+        显示名{" "}
+        <strong>{displayTagName(source.tag.namespace, source.tag.name)}</strong>
       </div>
       {ip && (
         <>
@@ -139,7 +152,7 @@ function TagNames({
           {official.map(([language, value]) => row(value, language))}
         </>
       )}
-      <strong>其他名字</strong>
+      <strong>模糊关键词</strong>
       {aliases
         .filter(
           (a) =>
@@ -157,17 +170,19 @@ function TagNames({
       >
         <input
           style={{ minWidth: 0, flex: 1 }}
-          aria-label="新名字或缩写"
+          ref={aliasField}
+          aria-label="模糊关键词"
           placeholder="输入新名字或缩写…"
           disabled={busy}
           value={pattern}
           onChange={(e) => {
             setPattern(e.target.value);
-            setConflict("");
+            aliasActions.clearProblem();
           }}
         />
-        <button disabled={busy || !pattern.trim()}>添加</button>
+        <button disabled={busy || !pattern.trim()}>增加模糊关键词</button>
       </form>
+      {aliasActions.status && <p role="status">{aliasActions.status}</p>}
       {conflict && <p role="alert">{conflict}</p>}
       <p className="tag-settings-hint">
         将同步更新 {source.works} 部作品和关联的原名称。同分类已有同名 Tag
@@ -192,7 +207,11 @@ function TagNames({
           />
         </label>
         <div className="dialog-actions">
-          <button type="button" disabled={busy} onClick={close}>
+          <button
+            type="button"
+            disabled={rename.busy || aliasActions.writing}
+            onClick={cancel}
+          >
             取消
           </button>
           <button
@@ -210,16 +229,27 @@ function TagNames({
 }
 
 export function ExistingTags({
+  writes,
+  refreshSuggestions,
+  openNameView,
+  prepareRemoval,
   onFilterTag,
   aliases,
   revision,
   changed,
 }: {
+  writes: BlockWrites;
+  refreshSuggestions: () => void;
   onFilterTag: (tag: TagDto) => void;
+  openNameView: (view: "名称对照表" | "别名", query?: string) => void;
+  prepareRemoval?: PrepareRemoval;
   aliases?: TagAliasDto[];
   revision: number;
   changed: () => void;
 }) {
+  const [expanded, setExpanded] = usePageState("expandedTag", undefined);
+  const [draft, setDraft] = useState<RawDraft>();
+  const [aliasTarget, setAliasTarget] = useState<TagDto>();
   const [rename, setRename] = useState<TagUsageDto>();
   const [choice, setChoice] = useState<{
     source: TagUsageDto;
@@ -230,6 +260,33 @@ export function ExistingTags({
   const [looking, setBusy] = useState(false);
   const busy = looking || merge.busy || !status.value;
   const { report } = useFeedback();
+
+  // 规范名没有目标分类。展示只复用已有的直接规则，不猜测缺失或歧义的分类。
+  const byPattern = useMemo(() => {
+    const rules = new Map<string, TagAliasDto | null>();
+    for (const entry of aliases ?? []) {
+      const key = normalizeTag(entry.pattern);
+      rules.set(key, rules.has(key) ? null : entry);
+    }
+    return rules;
+  }, [aliases]);
+
+  function mergeHint(source: TagUsageDto) {
+    const name = source.aliasOf;
+    if (name === null) return null;
+    const rule = byPattern.get(normalizeTag(source.tag.name));
+    const target =
+      rule?.namespace &&
+      rule.name &&
+      normalizeTag(rule.name) === normalizeTag(name)
+        ? displayTagName(rule.namespace, name)
+        : name;
+    return (
+      <span className="tag-merge-hint" title={target}>
+        可以合并到 {target}
+      </span>
+    );
+  }
 
   async function suggestMerge(source: TagUsageDto, name: string) {
     setBusy(true);
@@ -257,12 +314,68 @@ export function ExistingTags({
     }
   }
 
+  const [rules, setRules] = useState(false);
+  const guard = useTagInputGuard();
   return (
-    <section className="tag-list-panel">
+    <section className="tag-list-panel" {...guard}>
       {status.error && <button onClick={status.reload}>重试读取资料库</button>}
       <TagResults
+        secondary={
+          <div
+            className="rule-tools"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setRules(false);
+                e.currentTarget.querySelector("button")?.focus();
+              }
+            }}
+          >
+            <button aria-expanded={rules} onClick={() => setRules(!rules)}>
+              更多规则
+              <Icon name="chevron" />
+            </button>
+            {rules && (
+              <>
+                <button
+                  title="管理次级 Tag，含待指定和已屏蔽的原词"
+                  onClick={() => openNameView("名称对照表")}
+                >
+                  次级 Tag
+                </button>
+                <button
+                  title="管理全部模糊关键词，含忽略规则"
+                  onClick={() => openNameView("别名")}
+                >
+                  模糊关键词
+                </button>
+              </>
+            )}
+          </div>
+        }
         revision={revision}
-        render={(item) => (
+        expandedRow={(candidate) =>
+          expanded?.key === candidateKey(candidate.usage.tag) && (
+            <tr className="formal-detail">
+              <td colSpan={4}>
+                <LocalMappings
+                  writes={writes}
+                  revision={revision}
+                  refreshSuggestions={refreshSuggestions}
+                  onFilterTag={onFilterTag}
+                  changed={changed}
+                  detail={{
+                    candidate,
+                    draft,
+                    setDraft,
+                    openNameView,
+                    addAlias: () => setAliasTarget(candidate.usage.tag),
+                  }}
+                />
+              </td>
+            </tr>
+          )
+        }
+        render={(item, candidate) => (
           <>
             <td>
               <TagWorkCount
@@ -272,49 +385,63 @@ export function ExistingTags({
               />
             </td>
             <td>{tagNames[item.tag.namespace]}</td>
-            <td>
-              <strong>{item.tag.name}</strong>
-              {item.otherNames.length > 0 && (
-                <span
-                  className="tag-settings-hint"
-                  title={item.otherNames.join(" · ")}
+            <td className="formal-cell">
+              <div className="formal-heading">
+                {candidate && (
+                  <CandidateName
+                    candidate={candidate}
+                    expanded={expanded?.key === candidateKey(item.tag)}
+                    toggle={() => {
+                      setDraft(undefined);
+                      setExpanded(
+                        expanded?.key === candidateKey(item.tag)
+                          ? undefined
+                          : { id: item.tag.id, key: candidateKey(item.tag) },
+                      );
+                    }}
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  title="修改标签名称"
+                  aria-label={`改名 ${displayTagName(item.tag.namespace, item.tag.name)}`}
+                  onClick={() => setRename(item)}
                 >
-                  {item.otherNames.slice(0, 4).join(" · ")}
-                  {item.otherNames.length > 4 &&
-                    " 等 " + item.otherNames.length + " 个"}
-                </span>
-              )}
-              {item.aliasOf !== null && (
-                <span className="tag-merge-hint">
-                  可以合并到 {item.aliasOf}
-                </span>
-              )}
+                  <Icon name="edit" />
+                </button>
+              </div>
             </td>
-            <td>
+            <td className="formal-actions">
+              {candidate && <MatchHint candidate={candidate} />}
+              {mergeHint(item)}
               <div className="tag-settings-buttons">
                 <button
                   type="button"
                   disabled={busy}
-                  aria-label={`名字 ${item.tag.name}`}
-                  onClick={() => setRename(item)}
-                >
-                  <Icon name="edit" />
-                  名字
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label={`合并到… ${item.tag.name}`}
+                  aria-label={`合并到… ${displayTagName(item.tag.namespace, item.tag.name)}`}
                   onClick={() => setChoice({ source: item })}
                 >
                   <Icon name="arrow" />
                   合并到…
                 </button>
+                {candidate && prepareRemoval && (
+                  <DeleteTag
+                    candidate={candidate}
+                    disabled={busy}
+                    prepareRemoval={prepareRemoval}
+                    changed={() => {
+                      setExpanded(undefined);
+                      changed();
+                    }}
+                  />
+                )}
+
                 {item.aliasOf !== null && (
                   <button
                     type="button"
                     disabled={busy}
-                    aria-label={`合并 ${item.tag.name}`}
+                    aria-label={`合并 ${displayTagName(item.tag.namespace, item.tag.name)}`}
                     onClick={() => {
                       if (item.aliasOf !== null)
                         void suggestMerge(item, item.aliasOf);
@@ -329,6 +456,14 @@ export function ExistingTags({
           </>
         )}
       />
+      {aliasTarget && (
+        <AliasEditor
+          target={aliasTarget}
+          revision={revision}
+          close={() => setAliasTarget(undefined)}
+          changed={changed}
+        />
+      )}
       {rename && status.value && (
         <TagNames
           libraryUid={status.value.libraryUid}

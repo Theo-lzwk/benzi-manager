@@ -1,3 +1,4 @@
+import { LibraryTrigger } from "./MobileLibraries";
 import { BackButton, Cover, PageHeader } from "./MobileParts";
 import { flushSync } from "react-dom";
 import { usePosture } from "./posture";
@@ -187,6 +188,7 @@ function Drawer({
             type="button"
             onClick={() => set((prev) => clearMobileFilters(prev, value.q))}
           >
+            <Glyph icon="清除" />
             清空筛选
           </button>
           <button
@@ -520,7 +522,8 @@ export function LibraryView({
         {!searching && (
           <h1>
             <span className="shelfHeadingText">
-              书架 {total != null && <small>共 {total} 本</small>}
+              <LibraryTrigger fallback="书架" />{" "}
+              {total != null && <small>共 {total} 本</small>}
             </span>
             {compact ? (
               <IconButton
@@ -1065,7 +1068,7 @@ function Shelf({
               {error} · 重试
             </button>
           ) : done ? (
-            "已加载全部"
+            !books.length && "暂无作品"
           ) : (
             "加载中…"
           )}

@@ -1,3 +1,9 @@
+import type {
+  ReadingOperation,
+  ReadingOutcome,
+  ReadingSnapshot,
+} from "../ipc/bindings";
+
 export type Quality = "original" | "high" | "medium" | "data_saver";
 export type LibraryRefreshState =
   "queued" | "running" | "done" | "partial_failure" | "failed";
@@ -20,13 +26,46 @@ type Info = Server & {
   capabilities: string[];
 };
 export type Identity = { role?: "admin" | "reader"; userId?: number };
-type Session = Server &
+export type Session = Server &
   Identity & {
-    sessionId: string;
+    sessionId?: string | number;
+    capabilities?: string[];
     deviceName: string;
     expiresAt: number;
   };
+export type LibraryOption = {
+  libraryUid: string;
+  dataGeneration: string;
+  name: string;
+  icon: string;
+  workCount: string;
+  unavailable: boolean;
+  role: "admin" | "reader";
+};
+export type LibrarySelection = {
+  libraries: LibraryOption[];
+  libraryUid: string | null;
+  selectionEpoch: string;
+};
 type Tag = { id: number; namespace: string; name: string; source?: string };
+export type MobileReadingSnapshot = Omit<
+  ReadingSnapshot,
+  "mode" | "suggestions"
+> & {
+  libraryUid: string;
+  dataGeneration: string;
+  selectionEpoch: string;
+  mode: ReadingSnapshot["mode"] | null;
+  suggestions: Tag[];
+};
+export type MobileReadingOutcome = Omit<ReadingOutcome, "snapshot"> & {
+  snapshot: MobileReadingSnapshot;
+};
+export type MobileReadingOperation =
+  | Exclude<ReadingOperation, { kind: "select" }>
+  | (Extract<ReadingOperation, { kind: "select" }> & {
+      action: "add" | "addAndFavorite" | "ignore" | "block";
+    });
 type Progress = { page: number; pageCount: number; updatedAt: number };
 type Book = {
   workId: number;
@@ -145,22 +184,300 @@ export class ApiError extends Error {
 }
 const root = "/api/v1";
 const edition = (id: number) => "/comic/editions/" + id;
+function stale() {
+  return new ApiError(409, "stale_context", "资料库选择已变化，请重试", 0);
+}
+
+function invalidReading() {
+  return new ApiError(400, "invalid_argument", "阅读标签操作无效", 0);
+}
+
+function operationKey(value: string) {
+  return typeof value === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(value);
+}
+
+function readingAction(input: MobileReadingOperation): MobileReadingOperation {
+  switch (input?.kind) {
+    case "automatic":
+      if (Object.keys(input).length === 1) return { kind: "automatic" };
+      break;
+    case "select": {
+      const { action, ids } = input;
+      if (
+        Object.keys(input).length === 3 &&
+        ["add", "addAndFavorite", "ignore", "block"].includes(action) &&
+        Array.isArray(ids) &&
+        ids.length &&
+        new Set(ids).size === ids.length &&
+        ids.every((id) => typeof id === "string" && id)
+      )
+        return { kind: "select", action, ids: [...ids] };
+      break;
+    }
+    case "respond": {
+      const { original, tag, answer } = input;
+      if (
+        Object.keys(input).length === 4 &&
+        operationKey(original) &&
+        Number.isSafeInteger(tag) &&
+        tag > 0 &&
+        ["favorite", "later", "never"].includes(answer)
+      )
+        return { kind: "respond", original, tag, answer };
+    }
+  }
+  throw invalidReading();
+}
+
+function sessionKey(server: Session) {
+  return JSON.stringify([
+    server.serverId,
+    server.sessionId,
+    server.role,
+    server.userId,
+    server.capabilities?.includes("multiLibrary") === true,
+    server.capabilities?.includes("readingTags") === true,
+  ]);
+}
+
+function validateSelection(value: LibrarySelection) {
+  const decimal = (s: unknown) => typeof s === "string" && /^\d+$/.test(s);
+  const seen = new Set<string>();
+  if (!decimal(value?.selectionEpoch) || !Array.isArray(value.libraries))
+    throw stale();
+  for (const item of value.libraries) {
+    if (
+      !item ||
+      typeof item.libraryUid !== "string" ||
+      !item.libraryUid ||
+      seen.has(item.libraryUid) ||
+      !decimal(item.dataGeneration) ||
+      !decimal(item.workCount) ||
+      typeof item.name !== "string" ||
+      typeof item.icon !== "string" ||
+      typeof item.unavailable !== "boolean" ||
+      (item.role !== "admin" && item.role !== "reader")
+    )
+      throw stale();
+    seen.add(item.libraryUid);
+  }
+  if (value.libraryUid !== null && !seen.has(value.libraryUid)) throw stale();
+  return value;
+}
+
+function selectionKey(selection: LibrarySelection, reader: boolean) {
+  const { libraries, libraryUid, selectionEpoch } = selection;
+  // 名称、图标与数量更新不改变权限。同一登录已续订的授权不能重新绑定旧快照。
+  return JSON.stringify([
+    libraryUid,
+    selectionEpoch,
+    libraries.map((item) => [
+      item.libraryUid,
+      item.dataGeneration,
+      item.unavailable,
+      reader ? "reader" : item.role,
+    ]),
+  ]);
+}
+
+type Binding = {
+  signal: AbortSignal;
+  writable: boolean;
+  capabilities?: string[];
+  mediaScope: string;
+  context?: {
+    libraryUid: string;
+    dataGeneration: string;
+    selectionEpoch: string;
+  };
+};
+
+// 根客户端只交给登录和导航层。每次绑定单独创建请求队列，旧闭包永远不读新身份。
 export function createApi(
   onUnauthorized: () => void = () => {},
   onReachability?: (reachable: boolean) => void,
+  onStale?: (blocked: boolean) => void,
 ) {
+  let current: AbortController | undefined;
+  let session: string | undefined;
+  let authorized: string | undefined;
+  let reader = false;
+  let negotiated: string | undefined;
+  let selected: string | undefined;
+  function remember(value?: LibrarySelection) {
+    authorized = value && selectionKey(value, reader);
+    const active = value?.libraries.find(
+      (item) => item.libraryUid === value.libraryUid,
+    );
+    const key =
+      value &&
+      JSON.stringify([
+        value.libraryUid,
+        value.selectionEpoch,
+        active?.dataGeneration,
+        active?.role,
+        active?.unavailable,
+      ]);
+    if (key !== selected) invalidate();
+    selected = key;
+  }
+  function invalidate() {
+    current?.abort();
+    current = undefined;
+  }
+  function reset() {
+    invalidate();
+    session = undefined;
+    remember();
+    onUnauthorized();
+  }
+  function authenticated(server?: Session) {
+    const identity =
+      server && JSON.stringify([server.serverId, server.sessionId]);
+    if (server?.capabilities?.includes("multiLibrary")) {
+      if (
+        !server.serverId ||
+        !server.sessionId ||
+        (server.role !== "admin" && server.role !== "reader")
+      ) {
+        remember();
+        invalidate();
+        throw stale();
+      }
+      negotiated = identity;
+    } else if (server && negotiated === identity) {
+      // 同一会话协商过多库后，不因能力位丢失退回单库。
+      remember();
+      invalidate();
+      throw stale();
+    } else {
+      negotiated = undefined;
+    }
+    const key = server && sessionKey(server);
+    if (!key || key !== session) {
+      invalidate();
+      remember();
+    }
+    reader = server?.role === "reader";
+    session = key;
+  }
+  function recheck(blocked: boolean) {
+    if (blocked) {
+      invalidate();
+      remember();
+    }
+    onStale?.(blocked);
+  }
+  const lifecycle = {
+    onUnauthorized: reset,
+    onReachability,
+    authenticated,
+    invalidate,
+    recheck,
+    remember,
+  };
+  const auth = createClient(lifecycle);
+  function bind(server: Session, selection?: LibrarySelection) {
+    const multi = server.capabilities?.includes("multiLibrary") === true;
+    if (
+      sessionKey(server) !== session ||
+      multi !== !!selection ||
+      (multi && (!server.serverId || !server.sessionId))
+    )
+      throw stale();
+    if (
+      selection &&
+      selectionKey(validateSelection(selection), reader) !== authorized
+    )
+      throw stale();
+    const active = selection?.libraries.find(
+      (item) => item.libraryUid === selection.libraryUid,
+    );
+    invalidate();
+    current = new AbortController();
+    if (multi && (!active || active.unavailable)) current.abort();
+    const binding: Binding = {
+      signal: current.signal,
+      capabilities: server.capabilities?.slice(),
+      writable: multi
+        ? server.role === "admin" && active?.role === "admin"
+        : server.role === undefined || server.role === "admin",
+      // 图片由浏览器自行携带同源 Cookie，独立缓存键避免复用另一登录的已解码对象。
+      mediaScope: Math.random().toString(36).slice(2),
+      context:
+        active && selection
+          ? {
+              libraryUid: active.libraryUid,
+              dataGeneration: active.dataGeneration,
+              selectionEpoch: selection.selectionEpoch,
+            }
+          : undefined,
+    };
+    return createClient(lifecycle, binding);
+  }
+  return { ...auth, bind, invalidate };
+}
+
+function createClient(
+  {
+    onUnauthorized,
+    onReachability,
+    authenticated,
+    invalidate,
+    recheck,
+    remember,
+  }: {
+    onUnauthorized: () => void;
+    onReachability: ((reachable: boolean) => void) | undefined;
+    authenticated: (server?: Session) => void;
+    invalidate: () => void;
+    recheck: (blocked: boolean) => void;
+    remember: (value?: LibrarySelection) => void;
+  },
+  binding?: Binding,
+) {
+  let multi = !!binding?.context;
+  let writable = binding?.writable ?? true;
+  const isCurrent = () => !binding?.signal.aborted;
+  const canWrite = () => isCurrent() && writable;
+  function media(
+    path: string,
+    params: { v: string | null; w?: number; quality?: Quality },
+  ) {
+    if (!isCurrent() || (multi && (!params.v || !binding?.context))) return "";
+    return (
+      root +
+      path +
+      query({ ...params, ...binding?.context, scope: binding?.mediaScope })
+    );
+  }
   let sessionRevision = 0;
   let integerRatings: boolean | undefined;
   let tagRemoval = false;
+  let readingTags = false;
   let libraryRefresh: boolean | undefined;
   const capabilityListeners = new Set<() => void>();
   function setCapabilities(caps: string[] | undefined) {
     const next = caps?.includes("libraryRefresh");
     const removal = caps?.includes("tagRemoval") === true;
-    if (libraryRefresh === next && tagRemoval === removal) return;
+    const reading =
+      !!binding?.context &&
+      binding.capabilities?.includes("readingTags") === true &&
+      caps?.includes("readingTags") === true;
+    if (
+      libraryRefresh === next &&
+      tagRemoval === removal &&
+      readingTags === reading
+    )
+      return;
+    readingTags = reading;
     tagRemoval = removal;
     libraryRefresh = next;
     capabilityListeners.forEach((listener) => listener());
+  }
+  if (binding) {
+    setCapabilities(binding.capabilities);
+    integerRatings = binding.capabilities?.includes("integerRatings") === true;
   }
   function incompatible() {
     return new ApiError(
@@ -209,31 +526,79 @@ export function createApi(
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
-    const revision = sessionRevision;
+    const auth = path.startsWith("/auth/");
+    const selecting = path === "/libraries/select";
+    const control = auth || selecting || path === "/libraries";
+    const business = !control && path !== "/health";
+    if (!isCurrent() || (control && binding) || (business && multi && !binding))
+      throw stale();
+    if (
+      business &&
+      method !== "GET" &&
+      path !== "/library/gloss" &&
+      !canWrite()
+    )
+      throw new ApiError(403, "forbidden", "只读访客无权执行此操作", 0);
+    if (auth && method === "POST") {
+      sessionRevision++;
+      authenticated();
+    }
+    if (multi && path === "/auth/me") sessionRevision++;
+    if (selecting) {
+      // POST 丢失响应时，服务端可能已经切换。必须重新获取列表再开放业务。
+      sessionRevision++;
+      invalidate();
+      remember();
+    }
+    const context = binding?.context;
+    const headers: Record<string, string> = {};
+    if (context && business) {
+      headers["X-Library-Uid"] = context.libraryUid;
+      headers["X-Data-Generation"] = context.dataGeneration;
+      headers["X-Selection-Epoch"] = context.selectionEpoch;
+    }
+    if (data !== undefined) headers["Content-Type"] = "application/json";
+    const requestRevision = sessionRevision;
+    function guard() {
+      if (!isCurrent()) throw stale();
+      signal?.throwIfAborted();
+      if (
+        (control || path === "/health") &&
+        requestRevision !== sessionRevision
+      )
+        throw new ApiError(401, "unauthorized", "会话已变更", 0);
+    }
+    const lifetime = binding?.signal;
+    const fetchSignal =
+      lifetime && signal && AbortSignal.any
+        ? AbortSignal.any([lifetime, signal])
+        : (signal ?? lifetime);
     let res: Response;
     try {
       res = await fetch(root + path, {
         method,
         credentials: "same-origin",
         keepalive: path.endsWith("/progress"),
-        ...(signal ? { signal } : {}),
+        cache: "no-store",
+        ...(fetchSignal ? { signal: fetchSignal } : {}),
+        ...(Object.keys(headers).length ? { headers } : {}),
         ...(data === undefined
           ? {}
           : {
-              headers: { "Content-Type": "application/json" },
               body: JSON.stringify(data),
             }),
       });
     } catch (e) {
-      if (!signal?.aborted) onReachability?.(false);
+      guard();
+      onReachability?.(false);
       throw e;
     }
-    signal?.throwIfAborted();
+    guard();
     onReachability?.(res.status < 500);
     if (!res.ok) {
       if (
         res.status === 401 &&
-        revision === sessionRevision &&
+        requestRevision === sessionRevision &&
         path !== "/auth/login" &&
         path !== "/auth/pair"
       ) {
@@ -243,12 +608,21 @@ export function createApi(
         onUnauthorized();
       }
       const body: unknown = await res.json().catch(() => null);
+      if (res.status !== 401) guard();
       const error =
         body && typeof body === "object" && "error" in body ? body.error : null;
       const fields =
         error && typeof error === "object"
           ? (error as Record<string, unknown>)
           : {};
+      if (binding && business) {
+        if (
+          res.status === 403 ||
+          (res.status === 409 && fields.code === "stale_context")
+        )
+          recheck(multi);
+        else if (multi && res.status === 404) recheck(false);
+      }
       const retryAfter = fields.retryAfterSec ?? res.headers.get("Retry-After");
       const retry =
         typeof retryAfter === "number" || typeof retryAfter === "string"
@@ -264,25 +638,28 @@ export function createApi(
       );
     }
     const result: T = res.status === 204 ? (undefined as T) : await res.json();
-    if (
-      path === "/auth/login" ||
-      path === "/auth/pair" ||
-      path === "/auth/logout"
-    )
-      sessionRevision++;
+    guard();
+    if (selecting || path === "/libraries") {
+      try {
+        remember(validateSelection(result as LibrarySelection));
+      } catch (e) {
+        remember();
+        throw e;
+      }
+    }
     if (path === "/auth/logout") {
       integerRatings = undefined;
       setCapabilities(undefined);
-    }
-    if (
-      path === "/auth/login" ||
-      path === "/auth/pair" ||
-      ((path === "/auth/me" || path === "/health") &&
-        revision === sessionRevision)
-    ) {
+    } else if (auth || path === "/health") {
       const caps = (result as Info)?.capabilities;
-      if (path !== "/health")
+      if (auth) {
+        const server = result as Session;
+        authenticated(server);
+        multi = caps?.includes("multiLibrary") === true;
+        writable =
+          !multi && (server.role === undefined || server.role === "admin");
         integerRatings = caps?.includes("integerRatings") === true;
+      }
       setCapabilities(caps);
     }
     return result;
@@ -319,9 +696,63 @@ export function createApi(
     });
     return result;
   }
+  // 快照只在签发它的登录和选库绑定内使用。同号作品、相同代次也不能跨会话提交。
+  const issued = new WeakMap<
+    MobileReadingSnapshot,
+    {
+      workId: number;
+      revision: string;
+      allowed: Map<string, ReadingSnapshot["candidates"][number]["actions"]>;
+    }
+  >();
+  function checkReadingAccess() {
+    if (!isCurrent()) throw stale();
+    if (!readingTags)
+      throw new ApiError(400, "unsupported", "当前服务不支持阅读标签", 0);
+  }
+  function rememberReading(workId: number, snapshot: MobileReadingSnapshot) {
+    checkReadingAccess();
+    const context = binding?.context;
+    if (
+      !context ||
+      snapshot?.workId !== workId ||
+      snapshot.libraryUid !== context.libraryUid ||
+      snapshot.selectionEpoch !== context.selectionEpoch ||
+      snapshot.dataGeneration !== context.dataGeneration ||
+      typeof snapshot.revision !== "string" ||
+      !snapshot.revision
+    )
+      throw stale();
+    issued.set(snapshot, {
+      workId,
+      revision: snapshot.revision,
+      allowed: new Map(snapshot.candidates.map((c) => [c.id, [...c.actions]])),
+    });
+    return snapshot;
+  }
   return {
+    isCurrent,
+    canWrite,
+    accessSignal: binding?.signal,
+    isMultiLibrary: () => multi,
+    libraries: async () => {
+      if (!multi || binding) throw stale();
+      return request<LibrarySelection>("/libraries");
+    },
+    selectLibrary: async (
+      { libraryUid, dataGeneration }: LibraryOption,
+      selectionEpoch: string,
+    ) => {
+      if (!multi || binding) throw stale();
+      return request<LibrarySelection>("/libraries/select", "POST", {
+        libraryUid,
+        dataGeneration,
+        selectionEpoch,
+      });
+    },
     health: () => request<Info & { ok: boolean }>("/health"),
     supportsTagRemoval: () => tagRemoval,
+    supportsReadingTags: () => isCurrent() && readingTags,
     supportsLibraryRefresh: () => libraryRefresh === true,
     onCapabilitiesChanged(listener: () => void) {
       capabilityListeners.add(listener);
@@ -417,6 +848,64 @@ export function createApi(
       writeLibrary("history", () =>
         request<void>("/library/history/" + id, "DELETE"),
       ),
+    getReadingTags: (workId: number, signal?: AbortSignal) =>
+      afterLibraryWrites(workId, async () => {
+        checkReadingAccess();
+        if (!Number.isSafeInteger(workId) || workId < 1) throw invalidReading();
+        const snapshot = await request<MobileReadingSnapshot>(
+          "/works/" + workId + "/reading-tags",
+          "GET",
+          undefined,
+          signal,
+        );
+        return rememberReading(workId, snapshot);
+      }),
+    submitReadingTags: async (
+      snapshot: MobileReadingSnapshot,
+      operationId: string,
+      action: MobileReadingOperation,
+      signal?: AbortSignal,
+    ) => {
+      checkReadingAccess();
+      if (!canWrite())
+        throw new ApiError(403, "forbidden", "只读访客无权执行此操作", 0);
+      const original = issued.get(snapshot);
+      if (
+        !original ||
+        snapshot.libraryUid !== binding?.context?.libraryUid ||
+        snapshot.dataGeneration !== binding?.context?.dataGeneration ||
+        snapshot.selectionEpoch !== binding?.context?.selectionEpoch ||
+        snapshot.workId !== original.workId ||
+        snapshot.revision !== original.revision
+      )
+        throw stale();
+      if (!operationKey(operationId)) throw invalidReading();
+      // 入队前复制白名单字段，不随面板的编辑状态改变请求，也不回传候选或证据。
+      const body = {
+        operationId,
+        revision: original.revision,
+        action: readingAction(action),
+      };
+      const intent = body.action;
+      if (
+        intent.kind === "select" &&
+        intent.ids.some(
+          (id) => !original.allowed.get(id)?.includes(intent.action),
+        )
+      )
+        throw invalidReading();
+      return writeLibrary(original.workId, async () => {
+        checkReadingAccess();
+        const result = await request<MobileReadingOutcome>(
+          "/works/" + original.workId + "/reading-tags/actions",
+          "POST",
+          body,
+          signal,
+        );
+        rememberReading(original.workId, result?.snapshot);
+        return result;
+      });
+    },
     removeTag: (workId: number, id: number) =>
       writeLibrary(workId, () =>
         request<void>("/works/" + workId + "/tags/" + id, "DELETE"),
@@ -499,17 +988,19 @@ export function createApi(
         ),
       ),
     comicPages: (id: number, preview = false) =>
-      request<Comic>(edition(id) + "/pages" + (preview ? "?preview=1" : "")),
+      request<Comic>(
+        edition(id) + "/pages" + (preview || !canWrite() ? "?preview=1" : ""),
+      ),
     comicPageUrl: (id: number, index: number, v: string, quality: Quality) =>
-      root + edition(id) + "/pages/" + index + query({ v, quality }),
+      media(edition(id) + "/pages/" + index, { v, quality }),
     comicCoverUrl: (id: number, v: string | null) =>
-      root + edition(id) + "/cover" + query({ v }),
+      media(edition(id) + "/cover", { v }),
     comicThumbUrl: (
       id: number,
       index: number,
       v: string | null,
       w: 128 | 192 | 256 | 384 | 512,
-    ) => root + edition(id) + "/thumb/" + index + query({ v, w }),
+    ) => media(edition(id) + "/thumb/" + index, { v, w }),
     comicSetProgress: (
       id: number,
       body: {
@@ -551,4 +1042,4 @@ export function createApi(
       request<void>("/comic/favorites/" + id, "DELETE"),
   };
 }
-export type Api = ReturnType<typeof createApi>;
+export type Api = ReturnType<typeof createClient>;

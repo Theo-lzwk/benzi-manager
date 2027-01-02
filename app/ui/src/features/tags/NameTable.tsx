@@ -9,11 +9,16 @@ import type {
   TagDto,
   TagNamespace,
 } from "../../ipc";
-import { normalizeTag, namespaces, tagNames } from "../detail/tagNames";
+import {
+  displayTagName,
+  normalizeTag,
+  namespaces,
+  tagNames,
+} from "../detail/tagNames";
 import { categories } from "./ImportRules";
 
 const statuses: Record<LocalTermStatus, string> = {
-  known: "已对照",
+  known: "已对应",
   mapped: "已修改",
   ambiguous: "待选择",
   pending: "待指定",
@@ -40,14 +45,23 @@ function workCount(row: LocalTerm) {
 function category(row: LocalTerm) {
   return row.namespace ? tagNames[row.namespace] : "待指定";
 }
-function display(row: LocalTerm) {
+function display(row: LocalTerm, formatted = false) {
+  const format = (tag: TagDto) =>
+    formatted ? displayTagName(tag.namespace, tag.name) : tag.name;
   if (row.status === "ambiguous") {
-    const names = [...new Set(row.candidates.map((c) => c.name))];
+    // 沿用原名判重和截断，避免格式化后把不同候选折成一个。
+    const unique = new Map<string, TagDto>();
+    for (const candidate of row.candidates)
+      if (!unique.has(candidate.name)) unique.set(candidate.name, candidate);
+    const names = [...unique.values()].map(format);
     if (names.length)
       return names.slice(0, 3).join(" / ") + (names.length > 3 ? " …" : "");
     return row.translation || "待选择";
   }
-  return row.target?.name || row.name || row.translation || "";
+  if (row.target?.name) return format(row.target);
+  if (row.name)
+    return formatted ? displayTagName(row.namespace, row.name) : row.name;
+  return row.translation || "";
 }
 function cell(row: LocalTerm, key: Column) {
   switch (key) {
@@ -68,27 +82,69 @@ type EditProps = {
   map: (entry: LocalMapping) => void;
 };
 
+export type NameDraft = {
+  rawTag: string;
+  sourceId?: number;
+  sourceKey: string;
+  together: boolean;
+  namespace: TagNamespace | null;
+  name: string;
+};
+
+// 历史只保存输入，不保存预检令牌。原词对照或目标变化后不能继续旧编辑。
+function sourceKey(row: LocalTerm, revision: number) {
+  return JSON.stringify([
+    revision,
+    row.status,
+    row.namespace,
+    row.name,
+    row.target?.id,
+    row.target?.namespace,
+    row.target?.name,
+  ]);
+}
+
+function sourceTag(row: LocalTerm) {
+  return row.status === "ambiguous" || row.status === "pending"
+    ? null
+    : row.target;
+}
+
+function startEdit(row: LocalTerm, revision: number): NameDraft {
+  const source = sourceTag(row);
+  return {
+    rawTag: row.rawTag,
+    sourceId: row.target?.id,
+    sourceKey: sourceKey(row, revision),
+    together: !!source,
+    namespace: source?.namespace ?? row.namespace,
+    name: row.status === "ambiguous" ? "" : display(row),
+  };
+}
+
 function InlineName({
+  reveal,
+  draft,
+  edit,
   row,
   shared,
   busy,
   cancel,
   change,
   map,
-}: EditProps & { row: LocalTerm; shared: number }) {
+}: EditProps & {
+  reveal: boolean;
+  draft: NameDraft;
+  edit: (value: NameDraft) => void;
+  row: LocalTerm;
+  shared: number;
+}) {
   const form = useRef<HTMLFormElement>(null);
   useLayoutEffect(() => {
-    form.current?.scrollIntoView?.({ block: "nearest" });
-  }, []);
-  const source =
-    row.status === "ambiguous" || row.status === "pending" ? null : row.target;
-  const [together, setTogether] = useState(!!source);
-  const [namespace, setNamespace] = useState<TagNamespace | null>(
-    source?.namespace ?? row.namespace,
-  );
-  const [name, setName] = useState(
-    row.status === "ambiguous" ? "" : display(row),
-  );
+    if (reveal) form.current?.scrollIntoView?.({ block: "nearest" });
+  }, [reveal]);
+  const source = sourceTag(row);
+  const { together, namespace, name } = draft;
   const linked = together && source;
   const allowed = linked ? namespaces : categories.map(([key]) => key);
   const validCategory = allowed.find((key) => key === namespace);
@@ -122,7 +178,7 @@ function InlineName({
             type="button"
             disabled={busy}
             aria-pressed={together}
-            onClick={() => setTogether(true)}
+            onClick={() => edit({ ...draft, together: true })}
           >
             统一改名
           </button>
@@ -130,7 +186,7 @@ function InlineName({
             type="button"
             disabled={busy}
             aria-pressed={!together}
-            onClick={() => setTogether(false)}
+            onClick={() => edit({ ...draft, together: false })}
           >
             单独指定对应
           </button>
@@ -146,11 +202,10 @@ function InlineName({
               disabled={busy || !categories.some(([ns]) => ns === c.namespace)}
               aria-pressed={namespace === c.namespace && name === c.name}
               onClick={() => {
-                setNamespace(c.namespace);
-                setName(c.name);
+                edit({ ...draft, namespace: c.namespace, name: c.name });
               }}
             >
-              {tagNames[c.namespace]} · {c.name}
+              {tagNames[c.namespace]} · {displayTagName(c.namespace, c.name)}
               {c.id > 0 && "（" + c.workCount + " 部）"}
             </button>
           ))}
@@ -162,7 +217,9 @@ function InlineName({
           aria-label="目标分类"
           value={validCategory ?? ""}
           disabled={busy}
-          onChange={(e) => setNamespace(e.target.value as TagNamespace)}
+          onChange={(e) =>
+            edit({ ...draft, namespace: e.target.value as TagNamespace })
+          }
         >
           {!validCategory && (
             <option value="" disabled>
@@ -176,13 +233,13 @@ function InlineName({
           ))}
         </select>
         <input
-          autoFocus
+          autoFocus={reveal}
           aria-label="显示名称"
           required
           disabled={busy}
           placeholder="输入显示名称"
           value={name}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => edit({ ...draft, name: e.target.value })}
         />
         <button type="button" disabled={busy} onClick={cancel}>
           取消
@@ -201,6 +258,7 @@ function InlineName({
 }
 
 export type NameView = {
+  exact?: boolean;
   query: string;
   status: string;
   ns: string;
@@ -219,22 +277,28 @@ export function NameTable({
   rows,
   onFilterTag,
   blockedOnly,
+  direct,
   busy,
   change,
   map,
   act,
   add,
+  revision,
   editing,
   setEditing,
 }: Pick<EditProps, "busy" | "change" | "map"> & {
   rows: LocalTerm[];
   onFilterTag: (tag: TagDto) => void;
   blockedOnly: boolean;
-  editing?: string;
-  setEditing: (value?: string) => void;
+  direct: Record<"clear" | "block", boolean>;
+  revision: number;
+  editing?: NameDraft;
+  setEditing: (value?: NameDraft) => void;
   act: (terms: LocalTerm[], action: "block" | "clear") => void;
   add: () => void;
 }) {
+  // 历史只恢复草稿，只有在本次挂载中主动开始编辑才定位、聚焦输入框。
+  const [revealEditor, setRevealEditor] = useState(false);
   const editTrigger = useRef<HTMLButtonElement>(null);
   const [view, setView] = usePageState(
     blockedOnly ? "blockedTerms" : "mappedTerms",
@@ -243,13 +307,14 @@ export function NameTable({
   const { query, status, ns, sort, limit } = view;
 
   function reset(fields: Partial<NameView>) {
-    setView({ ...view, ...fields, limit: 50 });
+    setView({ ...view, ...fields, exact: false, limit: 50 });
     setEditing(undefined);
   }
   const visible = useMemo(() => {
     const q = normalizeTag(query);
     const result = rows.filter(
       (row) =>
+        (!view.exact || row.rawTag === query) &&
         (!blockedOnly || row.status === "blocked") &&
         (!status || row.status === status) &&
         (!ns || (row.namespace ?? "unknown") === ns) &&
@@ -270,7 +335,7 @@ export function NameTable({
         (sort.desc ? -order : order) || collate.compare(a.rawTag, b.rawTag)
       );
     });
-  }, [rows, query, blockedOnly, status, ns, sort]);
+  }, [rows, query, blockedOnly, status, ns, sort, view.exact]);
   const onlyBlocked = blockedOnly || status === "blocked";
   const order = sort.desc ? "descending" : "ascending";
   function reorder(key: Column) {
@@ -284,7 +349,7 @@ export function NameTable({
         <input
           type="search"
           aria-label="查找原名称或显示名称"
-          placeholder="搜索原名称或显示名称"
+          placeholder="搜原名或显示名"
           value={query}
           disabled={busy}
           onChange={(e) => {
@@ -349,18 +414,24 @@ export function NameTable({
         {!blockedOnly && (
           <button disabled={busy} onClick={add}>
             <Icon name="plus" />
-            新增对照
+            增加次级 Tag
           </button>
         )}
         {onlyBlocked && visible.length > 1 && (
           <button disabled={busy} onClick={() => act(visible, "clear")}>
+            <Icon name="reset" />
             恢复筛选结果（{visible.length}）
           </button>
         )}
       </div>
+      {view.exact && (
+        <p className="tag-settings-heading tag-settings-hint">
+          仅显示对应原词。修改搜索词可查找其他写法。
+        </p>
+      )}
       <table
         className="tag-table"
-        aria-label={blockedOnly ? "已屏蔽的原名称" : "名称对照表"}
+        aria-label={blockedOnly ? "已屏蔽的原名称" : "次级 Tag 表"}
       >
         <thead>
           <tr>
@@ -387,7 +458,9 @@ export function NameTable({
         </thead>
         <tbody>
           {visible.slice(0, limit).map((row) => {
-            const active = editing === row.rawTag;
+            const active =
+              editing?.rawTag === row.rawTag &&
+              editing.sourceKey === sourceKey(row, revision);
             const blocked = row.status === "blocked";
             const toggle = blocked ? "取消屏蔽" : "屏蔽";
             return (
@@ -421,7 +494,7 @@ export function NameTable({
                   <td>{category(row)}</td>
                   <td>{row.rawTag}</td>
                   <td>
-                    <strong>{display(row) || "—"}</strong>
+                    <strong>{display(row, true) || "—"}</strong>
                     {row.status === "mapped" && row.canReset === false && (
                       <small>来源 · 在线对照</small>
                     )}
@@ -437,12 +510,15 @@ export function NameTable({
                       {!blocked && (
                         <button
                           disabled={busy}
-                          aria-label={"编辑 " + row.rawTag}
-                          title="编辑"
+                          aria-label={"修改次级 Tag " + row.rawTag}
+                          title="修改次级 Tag"
                           aria-expanded={active}
-                          onClick={(e) => {
-                            editTrigger.current = e.currentTarget;
-                            setEditing(active ? undefined : row.rawTag);
+                          ref={active ? editTrigger : undefined}
+                          onClick={() => {
+                            setRevealEditor(!active);
+                            setEditing(
+                              active ? undefined : startEdit(row, revision),
+                            );
                           }}
                         >
                           <Icon name="edit" />
@@ -452,7 +528,7 @@ export function NameTable({
                         <button
                           disabled={busy}
                           aria-label={"恢复默认 " + row.rawTag}
-                          title="恢复默认对照"
+                          title="恢复默认次级 Tag 规则"
                           onClick={() => act([row], "clear")}
                         >
                           <Icon name="reset" />
@@ -460,12 +536,22 @@ export function NameTable({
                       )}
                       <button
                         disabled={busy}
-                        className={blocked ? "term-restore" : "term-block"}
+                        className={
+                          blockedOnly
+                            ? "term-restore raw-restore"
+                            : blocked
+                              ? "term-restore"
+                              : "term-block"
+                        }
+                        data-tag-direct-write={
+                          direct[blocked ? "clear" : "block"] || undefined
+                        }
                         aria-label={toggle + " " + row.rawTag}
                         title={toggle}
                         onClick={() => act([row], blocked ? "clear" : "block")}
                       >
-                        <Icon name={blocked ? "eye" : "eyeOff"} />
+                        <Icon name={blocked ? "eye" : "block"} />
+                        {blockedOnly && toggle}
                       </button>
                     </div>
                   </td>
@@ -474,11 +560,9 @@ export function NameTable({
                   <tr className="term-editor">
                     <td colSpan={6}>
                       <InlineName
-                        key={JSON.stringify([
-                          row.target?.id,
-                          row.namespace,
-                          row.name,
-                        ])}
+                        reveal={revealEditor}
+                        draft={editing}
+                        edit={setEditing}
                         row={row}
                         busy={busy}
                         cancel={() => {

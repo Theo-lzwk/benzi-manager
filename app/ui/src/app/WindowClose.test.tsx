@@ -12,6 +12,8 @@ import { App } from "../App";
 import { EVENTS, type AppInfo } from "../ipc";
 import { emitMockEvent } from "../ipc/mockEvents";
 import { createLibraryMock } from "../mocks/libraryMock";
+import { sampleLibrary } from "../mocks/desktop";
+import { preparePreview, withDeparture } from "../state/departure";
 
 let lifetime: AbortController;
 const prefKey = "benzi.ui.closeAction";
@@ -161,6 +163,121 @@ test.each(["保存完成", "等待超时", "再次关窗"])(
     }
   },
 );
+
+test("阅读器内菜单接收 Tab、方向键和 Esc，进度失败阻止切库和退出", async () => {
+  localStorage.setItem(prefKey, "exit");
+  const invoke = setup((name) => {
+    if (name === "libraries_list")
+      return {
+        revision: "1",
+        context: sampleLibrary,
+        startup: "last",
+        lastUid: null,
+        libraries: [sampleLibrary.libraryUid, "b".repeat(32)].map(
+          (libraryUid, i) => ({
+            ...sampleLibrary,
+            libraryUid,
+            order: i,
+            workCount: "8",
+            offline: false,
+            unavailable: null,
+            appearance: {
+              displayName: i ? "第二库" : "第一库",
+              icon: "book",
+              preset: "doujin",
+              theme: null,
+            },
+          }),
+        ),
+      };
+    if (name === "progress_set")
+      throw {
+        code: "busy",
+        message: "写入失败",
+        detail: null,
+        retryable: true,
+      };
+  });
+  fireEvent.click(await screen.findByText("サンプル作品 00001"));
+  const drawer = await screen.findByRole("dialog", { name: "作品摘要" });
+  fireEvent.click(await within(drawer).findByRole("button", { name: "阅读" }));
+  const reader = within(await screen.findByRole("dialog", { name: "查看器" }));
+  const slider = await reader.findByRole<HTMLInputElement>("slider");
+  const page = slider.value;
+  const menu = reader.getByRole("button", { name: "切换资料库" });
+  fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+  expect(document.activeElement).toBe(menu);
+  fireEvent.click(menu);
+  const next = await reader.findByRole("menuitemradio", { name: "第二库" });
+  fireEvent.keyDown(next, { key: "ArrowRight" });
+  fireEvent.keyDown(next, { key: "a" });
+  fireEvent.keyDown(next, { key: "Escape" });
+  expect(slider.value).toBe(page);
+  expect(document.activeElement).toBe(menu);
+  expect(reader.queryByRole("menu")).toBeNull();
+  fireEvent.click(menu);
+  fireEvent.click(await reader.findByRole("menuitemradio", { name: "第二库" }));
+  await reader.findByText("阅读进度未保存，请留在当前资料库重试");
+  expect(
+    invoke.mock.calls.some(
+      ([name]) => name === "library_prepare" || name === "ads_mark",
+    ),
+  ).toBe(false);
+  await requestClose();
+  expect(invoke).toHaveBeenCalledWith("app_window_close", {
+    args: { action: "cancel" },
+  });
+  expect(invoke).not.toHaveBeenCalledWith("app_window_close", {
+    args: { action: "exit" },
+  });
+});
+
+test("预览前失败留在原阅读器，重试成功卸载阅读器并清除心跳与防抖", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let rejected = true;
+  const invoke = setup((name) => {
+    if (name === "progress_set" && rejected)
+      throw {
+        code: "busy",
+        message: "进度保存失败",
+        detail: null,
+        retryable: true,
+      };
+  });
+  fireEvent.click(await screen.findByText("サンプル作品 00001"));
+  const drawer = await screen.findByRole("dialog", { name: "作品摘要" });
+  fireEvent.click(await within(drawer).findByRole("button", { name: "阅读" }));
+  const reader = within(await screen.findByRole("dialog", { name: "查看器" }));
+  await reader.findByRole("slider");
+  fireEvent.click(reader.getByRole("button", { name: "下一页" }));
+  const confirm = vi.fn(async () => {});
+  await act(async () => {
+    await expect(
+      withDeparture(confirm, { requirePreview: true }),
+    ).rejects.toThrow("重新预览");
+    await expect(preparePreview()).rejects.toThrow("阅读进度未保存");
+  });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(reader.getByRole("slider")).toBeTruthy();
+  rejected = false;
+  await act(async () => {
+    expect(await preparePreview()).toBe(true);
+  });
+  expect(screen.queryByRole("dialog", { name: "查看器" })).toBeNull();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(21000);
+  });
+  await act(async () => {
+    expect(await withDeparture(confirm, { requirePreview: true })).toBe(true);
+  });
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(invoke.mock.calls.filter(([name]) => name === "progress_set")).toEqual(
+    [
+      ["progress_set", { args: { editionId: 1, page: 1 } }],
+      ["progress_set", { args: { editionId: 1, page: 1 } }],
+    ],
+  );
+});
 
 test("设置页可更改关窗偏好，随后收到关窗事件时使用新值", async () => {
   const invoke = setup();

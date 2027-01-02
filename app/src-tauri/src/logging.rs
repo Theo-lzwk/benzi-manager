@@ -207,12 +207,13 @@ pub(crate) fn install(data: &Path) {
     }
 }
 
-pub(crate) fn set_level(level: benzi_core::db::repo::settings::LogLevel) {
+pub(crate) fn apply_level(level: Option<benzi_core::db::repo::settings::LogLevel>) {
     use benzi_core::db::repo::settings::LogLevel;
     if let Some(logger) = LOGGER.get() {
         let level = match level {
-            LogLevel::Info => LevelFilter::Info,
-            LogLevel::Debug => LevelFilter::Debug,
+            Some(LogLevel::Info) => LevelFilter::Info,
+            Some(LogLevel::Debug) => LevelFilter::Debug,
+            None => parse_level(std::env::var("BENZI_LOG").ok().as_deref()),
         };
         logger.level.store(level as u8, Ordering::Relaxed);
         log::set_max_level(level);
@@ -317,6 +318,29 @@ pub(crate) fn startup_error(step: &str, error: &IpcError) {
         "startup",
         &format!("启动失败 步骤={step} code={code} {}", error.message),
     );
+}
+
+#[cfg(test)]
+pub(crate) fn in_log_test_child(test: &str) -> bool {
+    // 独立子进程安装全局日志门面，避免影响并行测试。
+    const CHILD: &str = "BENZI_TEST_FILE_LOG_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .env("BENZI_LOG", "info")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    print!("{stdout}");
+    false
 }
 
 #[cfg(test)]

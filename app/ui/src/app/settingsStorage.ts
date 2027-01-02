@@ -1,4 +1,5 @@
 import { commands, type Settings } from "../ipc";
+import { trackWrite } from "../state/pendingWrites";
 
 let pending: Promise<unknown> = Promise.resolve();
 
@@ -12,5 +13,5 @@ export function updateSettings(edit: (current: Settings) => Settings) {
     commands.settingsSet(edit(current)),
   );
   pending = saved.catch(() => {});
-  return saved;
+  return trackWrite(saved);
 }

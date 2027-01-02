@@ -30,3 +30,45 @@ export function splitTagInput(text: string) {
 export function normalizeTag(name: string) {
   return name.normalize("NFKC").trim().toLowerCase();
 }
+
+const titleConnectors = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "but",
+  "or",
+  "nor",
+  "for",
+  "so",
+  "yet",
+  "as",
+  "at",
+  "by",
+  "in",
+  "of",
+  "on",
+  "to",
+  "up",
+  "via",
+  "from",
+  "into",
+  "with",
+]);
+
+// 仅用于标签显示。定位、编辑和提交始终使用原名。
+export function displayTagName(namespace: string | null, name: string) {
+  if (namespace !== "ip") return name;
+  // 奇数位置是完整单词。保留分隔符、撇号、官方拼写和非英文词。
+  const parts = name.split(/([\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}\p{M}]+)*)/u);
+  for (let i = 1; i < parts.length; i += 2) {
+    const word = parts[i];
+    if (!/^[A-Za-z][a-z'’]*$/u.test(word)) continue;
+    const internal = i > 1 && i < parts.length - 2;
+    parts[i] =
+      internal && titleConnectors.has(word.toLowerCase())
+        ? word.toLowerCase()
+        : word[0].toUpperCase() + word.slice(1);
+  }
+  return parts.join("");
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::logging::in_log_test_child;
 use benzi_core::{config, db::LibraryDb, volumes::VolumeProbe};
 #[cfg(windows)]
 use benzi_core::{
@@ -25,6 +26,21 @@ use tauri::{
 };
 
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
+
+mod partition;
+mod reading;
+mod switching;
+mod tag_operations;
+
+fn manifest_entries(path: &Path) -> Option<Vec<crate::paths::RegisteredRoot>> {
+    match serde_json::from_slice(&fs::read(path).unwrap()).unwrap() {
+        crate::paths::RootPaths::Versioned {
+            format_version: 1,
+            roots,
+        } => roots,
+        _ => panic!("根清单必须阻止旧版打开数据库"),
+    }
+}
 
 fn request(command: &str, body: Value) -> InvokeRequest {
     let origin = if cfg!(any(windows, target_os = "android")) {
@@ -73,16 +89,39 @@ fn mock_app(state: AppState) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
     (app, window)
 }
 
+fn with_header(name: &str, body: Value, header: &str) -> InvokeRequest {
+    let mut invoke = request(name, body);
+    invoke
+        .headers
+        .insert("x-benzi-context", header.parse().unwrap());
+    invoke
+}
+
+// 单库旧夹具从实际窗口取得当次选择。跨选择、错窗和无头反例直接构造 InvokeRequest。
+fn selected(window: &WebviewWindow<MockRuntime>, name: &str, body: Value) -> InvokeRequest {
+    if name == "window_bootstrap" || name.starts_with("plugin:") {
+        return request(name, body);
+    }
+    let host = window.state::<AppState>();
+    let context = host
+        .desktop()
+        .and_then(|s| s.context(window.label()))
+        .ok()
+        .flatten();
+    let header = serde_json::to_string(&context.as_ref().map(LibraryContext::from)).unwrap();
+    with_header(name, body, &header)
+}
+
 fn call<T: DeserializeOwned>(window: &WebviewWindow<MockRuntime>, name: &str, body: Value) -> T {
-    let response =
-        get_ipc_response(window, request(name, body)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let response = get_ipc_response(window, selected(window, name, body))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
     response
         .deserialize()
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn fail(window: &WebviewWindow<MockRuntime>, name: &str, body: Value) -> benzi_ipc::ErrorCode {
-    let response = get_ipc_response(window, request(name, body)).unwrap_err();
+    let response = get_ipc_response(window, selected(window, name, body)).unwrap_err();
     serde_json::from_value::<IpcError>(response).unwrap().code
 }
 
@@ -183,18 +222,10 @@ fn remote_lifecycle_and_port_conflict() {
     );
     let service = state.service().unwrap();
     service
-        .db
-        .write(|tx| {
-            benzi_core::db::repo::remote::create_session(
-                tx,
-                [3; 32],
-                "phone",
-                "",
-                None,
-                crate::state::now_ms(),
-            )?;
-            Ok(())
-        })
+        .remote
+        .gate()
+        .unwrap()
+        .create_role_session([3; 32], "phone", "", None, crate::state::now_ms(), "admin")
         .unwrap();
     for revoke in [false, true] {
         let result: RemoteSettingsResult = call(
@@ -226,7 +257,7 @@ fn remote_lifecycle_and_port_conflict() {
             "remote_pin_reveal",
             json!({"args":{"role":"reader"}}),
         );
-        let config = service.db.read(benzi_core::db::repo::remote::get).unwrap();
+        let config = service.remote.gate().unwrap().config().unwrap();
         if config.guest_pin_protected.is_some() {
             assert_eq!(shown.pin, fresh.generated_pin);
         } else {
@@ -279,8 +310,35 @@ fn invokes_every_command_through_the_registered_handler() {
     let (app, window) = mock_app(state);
     for command in COMMANDS {
         let body = match command.args_type() {
+            Some(args) if args == "ReadingSubmitArgs" => {
+                json!({"args":{"workId":1,"revision":"stale","operationId":"test","action":{"kind":"automatic"}}})
+            }
+            Some(args) if args == "ReadingConfigureArgs" => {
+                json!({"args":{"revision":"stale","operationId":"test","command":{"kind":"configure","mode":"manual","authorized":[]}}})
+            }
+            Some(args) if args == "LibraryTarget" => json!({"args":{"libraryUid":"unknown"}}),
+            Some(args) if args == "LibraryManagement" => {
+                json!({"args":{"revision":"1","operation":{"startup":"choose"}}})
+            }
+            Some(args) if args == "SwitchTicket" => json!({"args":{"ticket":"1"}}),
+            Some(args) if args == "PartitionTicket" => json!({"args":{"ticket":"expired"}}),
+            Some(args) if args == "PartitionRequest" => {
+                json!({"args":{"mode":"split","name":"新库","path":null,"roots":["2"]}})
+            }
+            Some(args) if args == "PartitionConfirmation" => {
+                json!({"args":{"token":"expired","confirmed":false,"claimLegacy":false,"targetUid":null,"decisions":[]}})
+            }
+            Some(args) if args == "DetachTarget" => {
+                json!({"args":{"libraryUid":"unknown","revision":"1"}})
+            }
+            Some(args) if args == "DetachConfirmation" => {
+                json!({"args":{"libraryUid":"unknown","revision":"1","token":"t","confirmed":false}})
+            }
             Some(args) if args == "RemoteSettingsArgs" => {
                 json!({"args":{"enabled":false,"bindMode":"loopback","port":18420,"externalUrl":null,"trustProxy":false,"serverName":"Test","newPassword":null,"revokeSessionsOnPasswordChange":true}})
+            }
+            Some(args) if args == "RemotePermissionsArgs" => {
+                json!({"args":{"sessionId":null,"revision":"stale","grants":[]}})
             }
             Some(args) if args == "RemoteRevokeArgs" => json!({"args":{"sessionId":null}}),
             Some(args) if args == "LocalImportSettings" => {
@@ -353,27 +411,39 @@ fn invokes_every_command_through_the_registered_handler() {
             }
             None => json!({}),
         };
-        if command.name == "app_info" {
-            let info = call::<AppInfo>(&window, command.name, body);
-            assert_eq!(info.schema_version, 99);
+        if command.name != "window_bootstrap" {
+            let rejected =
+                get_ipc_response(&window, request(command.name, body.clone())).unwrap_err();
+            assert_eq!(
+                serde_json::from_value::<IpcError>(rejected).unwrap().code,
+                ErrorCode::Conflict,
+                "裸调用 {}",
+                command.name
+            );
+        }
+        if command.name == "window_bootstrap" {
+            let info = call::<DesktopBootstrap>(&window, command.name, body);
+            assert_eq!(app.state::<AppState>().schema_version, 99);
             assert_eq!(info.version, "0.1.6-test");
-            assert_eq!(info.install_mode, Some(InstallMode::Portable));
+            assert_eq!(info.fault.unwrap().code, ErrorCode::DbTooNew);
+            assert!(info.context.is_none() && !info.legacy && info.update_unavailable.is_some());
+            assert_eq!(
+                crate::updater::mode(app.state::<AppState>().info.install_mode),
+                InstallMode::Portable
+            );
         } else if matches!(
             command.name,
-            "app_log"
-                | "app_open_data_dir"
-                | "app_window_close"
-                | "app_window_decorations"
-                | "window_set_fullscreen"
+            "app_log" | "app_window_close" | "app_window_decorations" | "window_set_fullscreen"
         ) {
             call::<()>(&window, command.name, body);
         } else if command.name == "window_is_fullscreen" {
             call::<bool>(&window, command.name, body);
-        } else if command.name == "page_probe" {
-            assert_eq!(
-                call::<Option<ErrorCode>>(&window, command.name, body),
-                Some(ErrorCode::DbTooNew)
-            );
+        } else if command.name == "app_open_data_dir" {
+            if app.state::<AppState>().verified_data_dir().is_some() {
+                call::<()>(&window, command.name, body);
+            } else {
+                assert_eq!(fail(&window, command.name, body), ErrorCode::PathNotAllowed);
+            }
         } else if command.name == "app_open_logs" {
             let expected = if cfg!(windows) {
                 benzi_ipc::ErrorCode::PathNotAllowed
@@ -381,13 +451,6 @@ fn invokes_every_command_through_the_registered_handler() {
                 benzi_ipc::ErrorCode::NotImplemented
             };
             assert_eq!(fail(&window, command.name, body), expected);
-        } else if matches!(command.name, "app_update_check" | "app_update_install")
-            || (matches!(command.name, "edition_reveal" | "pages_reveal") && !cfg!(windows))
-        {
-            assert_eq!(
-                fail(&window, command.name, body),
-                benzi_ipc::ErrorCode::NotImplemented
-            );
         } else {
             assert_eq!(
                 fail(&window, command.name, body),
@@ -401,7 +464,7 @@ fn invokes_every_command_through_the_registered_handler() {
 }
 
 #[test]
-fn allows_app_info_when_migration_history_is_invalid() {
+fn allows_bootstrap_when_migration_history_is_invalid() {
     let data = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(data.path()).unwrap();
     db.write(|tx| {
@@ -410,15 +473,21 @@ fn allows_app_info_when_migration_history_is_invalid() {
     })
     .unwrap();
     drop(db);
-    let (_app, window) = open_app(data.path());
-    assert_eq!(
-        call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        22
-    );
+    let (app, window) = open_app(data.path());
+    assert_eq!(app.state::<AppState>().schema_version, 24);
+    assert_eq!(startup_failure(&window).code, ErrorCode::MigrationFailed);
     assert_eq!(
         fail(&window, "settings_get", json!({})),
         benzi_ipc::ErrorCode::MigrationFailed
     );
+}
+
+fn startup_failure(window: &WebviewWindow<MockRuntime>) -> IpcError {
+    let boot: DesktopBootstrap = call(window, "window_bootstrap", json!({}));
+    assert!(boot.context.is_none() && !boot.legacy && boot.update_unavailable.is_some());
+    let failure = boot.fault.unwrap();
+    assert_eq!(fail(window, "app_info", json!({})), failure.code);
+    failure
 }
 
 fn uncheckpointed_db() -> (tempfile::TempDir, PathBuf) {
@@ -490,8 +559,8 @@ fn startup_stale_manifest_cannot_hide_committed_wal_root() {
             assert_eq!(result.unwrap_err().code, ErrorCode::PathNotAllowed);
         } else {
             assert!(
-                matches!(result.unwrap(), crate::paths::DataPreflight::Verified(ref entries)
-                if entries.len() == 1 && entries[0].path == root)
+                matches!(result.unwrap(), crate::paths::DataPreflight::DatabaseFault { error, .. }
+                if error.code == ErrorCode::Database)
             );
         }
         assert_eq!(fs::metadata(&temp).unwrap().modified().unwrap(), before);
@@ -570,7 +639,8 @@ fn assert_stale_manifest_rejected(wal: bool, shm: bool) {
     }
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
 
-    // 同一份旧库改放到根目录外，允许读取遗漏的登记、合并 WAL、迁移并修复清单。
+    // 053 不允许跨库自动接管清单之外的根。移出内容根后先拒绝不一致的
+    // 清单，补全真实登记再验证合并 WAL、升级及重复启动。
     let safe = tmp.path().join("safe-data");
     fs::create_dir(&safe).unwrap();
     for path in before.keys() {
@@ -603,12 +673,32 @@ fn assert_stale_manifest_rejected(wal: bool, shm: bool) {
         }
     }
 
+    let safe_before = file_metadata(&safe);
+    let state = AppState::open_for_window(
+        app_config(&safe),
+        |_| {},
+        Arc::new(benzi_core::volumes::PlatformVolumeProbe),
+        std::time::Instant::now(),
+        |_| panic!("未核对完整清单就开始写入"),
+        |_, _| {},
+    );
+    assert_eq!(state.service().err().unwrap().code, ErrorCode::Database);
+    assert_eq!(file_metadata(&safe), safe_before);
+    drop(state);
+    crate::paths::write_roots_file(
+        &safe,
+        &[crate::paths::RegisteredRoot {
+            path: root.canonicalize().unwrap(),
+            volume_serial: volume.serial,
+            rel_path: benzi_platform::split_volume_path(&root).unwrap().1,
+        }],
+    )
+    .unwrap();
     for _ in 0..2 {
         let state = AppState::open(app_config(&safe), |_| {}).unwrap();
         assert!(state.service().is_ok());
-        assert_eq!(state.schema_version, 22);
-        let repaired: Vec<crate::paths::RegisteredRoot> =
-            serde_json::from_slice(&fs::read(safe.join("roots.json")).unwrap()).unwrap();
+        assert_eq!(state.schema_version, 24);
+        let repaired = manifest_entries(&safe.join("roots.json")).unwrap();
         assert_eq!(repaired.len(), 1);
         assert_eq!(repaired[0].path, root.canonicalize().unwrap());
         assert_eq!(repaired[0].volume_serial, volume.serial);
@@ -707,9 +797,7 @@ fn uncheckpointed_database_without_roots_manifest_shows_fault_without_writes() {
     let (_temp, data) = uncheckpointed_db();
     let before = file_metadata(&data);
     let (app, window) = open_app(&data);
-    let info: AppInfo = call(&window, "app_info", json!({}));
-    assert_eq!(info.services.state, ServicesState::Failed);
-    let failure = info.services.error.unwrap();
+    let failure = startup_failure(&window);
     assert_eq!(failure.code, benzi_ipc::ErrorCode::Busy);
     assert!(failure.detail.unwrap().contains("WAL"));
     assert_eq!(fail(&window, "settings_get", json!({})), failure.code);
@@ -723,9 +811,7 @@ fn corrupt_roots_manifest_shows_fault_without_writes() {
     fs::write(data.join("roots.json"), b"[").unwrap();
     let before = file_metadata(&data);
     let (app, window) = open_app(&data);
-    let info: AppInfo = call(&window, "app_info", json!({}));
-    assert_eq!(info.services.state, ServicesState::Failed);
-    let failure = info.services.error.unwrap();
+    let failure = startup_failure(&window);
     assert_eq!(failure.code, benzi_ipc::ErrorCode::Database);
     assert!(failure.detail.unwrap().contains("roots.json"));
     assert_eq!(fail(&window, "settings_get", json!({})), failure.code);
@@ -740,7 +826,7 @@ fn uncheckpointed_database_with_roots_manifest_is_recovered() {
     let (app, window) = open_app(&data);
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        22
+        24
     );
     let state = app.state::<AppState>();
     let service = state.service().unwrap();
@@ -866,13 +952,85 @@ fn synthetic_bmp() -> Vec<u8> {
     bytes
 }
 
-#[cfg(windows)]
 fn query_body() -> Value {
     json!({ "args": {
         "text": null, "rootId": null, "includeTags": [], "excludeTags": [], "ratingMin": null,
         "ratingMax": null, "unrated": false, "formats": [], "seriesId": null,
         "status": "ok", "sort": "added", "descending": true, "randomSeed": null
     }})
+}
+
+#[test]
+fn tag_merge_rechecks_saved_filters_after_preview_and_names_every_collection() {
+    use benzi_core::db::repo::tags::{self, TagNamespace as Ns};
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, window) = open_app(tmp.path());
+    let state = app.state::<AppState>();
+    let service = state.service().unwrap();
+    let (from, to) = service
+        .db
+        .write(|tx| {
+            Ok((
+                tags::get_or_create(tx, Ns::Content, "合成来源", 1)?.0,
+                tags::get_or_create(tx, Ns::Content, "合成目标", 1)?.0,
+            ))
+        })
+        .unwrap();
+    let change = json!({"args":{"libraryUid":service.record.library_uid,"tagId":from,
+        "oldNamespace":"content","oldName":"合成来源","namespace":"content","name":"合成目标","token":null}});
+    let preview = call::<TagsChange>(&window, "tags_change", change.clone());
+    let mut commit = change.clone();
+    commit["args"]["token"] = json!(preview.token);
+    for (field, name) in [("includeTags", "包含来源"), ("excludeTags", "排除来源")] {
+        let mut query = query_body()["args"].take();
+        query[field] = json!([from]);
+        call::<CollectionArgs>(
+            &window,
+            "collections_create",
+            json!({"args":{"name":name,"query":query}}),
+        );
+    }
+    let read = || call::<Vec<SmartCollection>>(&window, "collections_list", json!({}));
+    let before = read();
+    for (method, body) in [
+        ("tags_change", commit),
+        ("tags_change", change),
+        (
+            "tags_merge",
+            json!({"args":{"fromTagId":from,"toTagId":to}}),
+        ),
+        (
+            "tags_rename",
+            json!({"args":{"tagId":from,"name":"合成目标"}}),
+        ),
+    ] {
+        let raw = get_ipc_response(&window, selected(&window, method, body)).unwrap_err();
+        let error: IpcError = serde_json::from_value(raw).unwrap();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.message.contains("包含来源") && error.message.contains("排除来源"));
+        assert_eq!(
+            serde_json::to_value(read()).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+    }
+    let renamed = call::<TagDto>(
+        &window,
+        "tags_rename",
+        json!({"args":{"tagId":from,"name":"保留编号"}}),
+    );
+    assert_eq!(renamed.id.0, from);
+    for (name, include) in [("包含来源", true), ("排除来源", false)] {
+        let rows = read();
+        let row = rows.iter().find(|r| r.name == name).unwrap();
+        let ids = if include {
+            &row.query.include_tags
+        } else {
+            &row.query.exclude_tags
+        };
+        assert_eq!(ids, [renamed.id].as_slice());
+        assert!(row.missing_tags.is_empty());
+    }
+    state.shutdown();
 }
 
 #[test]
@@ -1689,7 +1847,7 @@ fn root_add_succeeds_after_manifest_failures_and_next_add_repairs_it() {
         assert!(manifest.is_pending());
         assert_eq!(manifest.write_failures, 0);
     }
-    assert!(!manifest.exists());
+    assert!(manifest_entries(&manifest).is_none());
     let roots = call::<Vec<RootDto>>(&window, "roots_list", json!({}));
     assert_eq!(
         roots.iter().map(|root| root.id).collect::<Vec<_>>(),
@@ -1699,8 +1857,7 @@ fn root_add_succeeds_after_manifest_failures_and_next_add_repairs_it() {
     service.roots_gate.lock().unwrap().write_failures = 1;
     add(&second);
     assert!(!service.roots_gate.lock().unwrap().is_pending());
-    let registered: Vec<crate::paths::RegisteredRoot> =
-        serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    let registered = manifest_entries(&manifest).unwrap();
     let paths: Vec<_> = registered.into_iter().map(|root| root.path).collect();
     assert_eq!(
         paths,
@@ -1738,7 +1895,7 @@ fn startup_upgrades_legacy_roots_manifest() {
     let registered: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
     assert_eq!(
         registered,
-        json!([{"path": root, "volumeSerial": serial, "relPath": rel_path}])
+        json!({"formatVersion":1,"roots":[{"path": root, "volumeSerial": serial, "relPath": rel_path}]})
     );
 }
 
@@ -2094,7 +2251,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     wait_for(|| service.scheduler().is_ok());
     assert_eq!(
         call::<AppInfo>(&window, "app_info", json!({})).schema_version,
-        22
+        24
     );
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
     assert_eq!(
@@ -2105,10 +2262,7 @@ fn scans_and_uses_the_library_through_ipc_and_protocol() {
     let root: RootDto = call(&window, "roots_add", add.clone());
     assert!(root.online);
     let manifest = service.data_dir.join("roots.json");
-    let registered = || {
-        serde_json::from_slice::<Vec<crate::paths::RegisteredRoot>>(&fs::read(&manifest).unwrap())
-            .unwrap()
-    };
+    let registered = || manifest_entries(&manifest).unwrap();
     let entries = registered();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, library.canonicalize().unwrap());
@@ -3042,28 +3196,6 @@ fn removing_root_reprojects_shared_work_from_surviving_editions() {
     }
 }
 
-fn in_log_test_child(test: &str) -> bool {
-    // 独立子进程安装全局日志门面，避免影响并行测试。
-    const CHILD: &str = "BENZI_TEST_FILE_LOG_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        return true;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env(CHILD, "1")
-        .env("BENZI_LOG", "info")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    print!("{stdout}");
-    false
-}
-
 fn read_logs(data: &Path) -> String {
     fs::read_dir(data.join("logs"))
         .unwrap()
@@ -3517,7 +3649,15 @@ fn batch_commands_share_manual_rules_and_emit_one_library_change() {
         .db
         .read(|conn| {
             let veto = |id| tags::is_vetoed(conn, DbWorkId(id), DbTagId(tag_id));
-            assert!(veto(1)? && veto(2)? && !veto(3)? && veto(4)?);
+            assert!(veto(1)? && veto(2)? && veto(3)? && veto(4)?);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT count(DISTINCT work_id) FROM reading_denials WHERE tag_id=?1",
+                    [tag_id],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                4
+            );
             Ok(())
         })
         .unwrap();
@@ -3544,6 +3684,15 @@ fn batch_commands_share_manual_rules_and_emit_one_library_change() {
                 assert!(rows[0].confirmed);
                 assert_eq!(rows[0].confidence, 1.0);
             }
+            assert!(tags::is_vetoed(conn, DbWorkId(4), DbTagId(tag_id))?);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT group_concat(DISTINCT work_id) FROM reading_denials WHERE tag_id=?1",
+                    [tag_id],
+                    |r| r.get::<_, String>(0)
+                )?,
+                "4"
+            );
             Ok(())
         })
         .unwrap();
@@ -3643,7 +3792,7 @@ fn batch_commands_share_manual_rules_and_emit_one_library_change() {
 }
 
 #[test]
-fn copied_roots_manifest_boots_an_empty_library() {
+fn copied_roots_manifest_requires_recovery_and_clean_library_starts() {
     struct EmptyProbe;
     impl VolumeProbe for EmptyProbe {
         fn mounted_volumes(&self) -> Result<MountedVolumes, PlatformError> {
@@ -3687,6 +3836,20 @@ fn copied_roots_manifest_boots_an_empty_library() {
     .unwrap();
     fs::copy(source.join("roots.json"), data.join("roots.json")).unwrap();
     assert!(!data.join("library.db").exists());
+    let before = file_metadata(&data);
+    let state = AppState::open_for_window(
+        app_config(&data),
+        |_| {},
+        Arc::new(EmptyProbe),
+        std::time::Instant::now(),
+        |_| panic!("残缺资产应保持只读"),
+        |_, _| {},
+    );
+    assert_eq!(state.service().err().unwrap().code, ErrorCode::Database);
+    assert_eq!(file_metadata(&data), before);
+    assert!(!data.join("library.db").exists());
+    let data = temp.path().join("clean");
+    drop(LibraryDb::open(&data).unwrap());
     let (tx, rx) = mpsc::channel();
     let state = AppState::open_for_window(
         app_config(&data),
@@ -3709,7 +3872,9 @@ fn copied_roots_manifest_boots_an_empty_library() {
     );
     assert!(data.join("library.db").is_file());
     assert!(call::<Vec<RootDto>>(&window, "roots_list", json!({})).is_empty());
-    assert_eq!(fs::read_to_string(data.join("roots.json")).unwrap(), "[]\n");
+    assert!(manifest_entries(&data.join("roots.json"))
+        .unwrap()
+        .is_empty());
     let stats: StatsOverview = call(
         &window,
         "stats_overview",
@@ -3782,7 +3947,7 @@ fn startup_rejects_hardlinked_databases_before_v21_upgrade() {
 }
 
 #[test]
-fn startup_preflight_failure_reaches_app_info_with_log_step() {
+fn startup_preflight_failure_reaches_bootstrap_with_log_step() {
     let data = tempfile::tempdir().unwrap();
     fs::create_dir(data.path().join("library.db")).unwrap();
     let reports = std::cell::RefCell::new(Vec::new());
@@ -3800,15 +3965,14 @@ fn startup_preflight_failure_reaches_app_info_with_log_step() {
         [("主库与根目录清单预检".into(), ErrorCode::PathNotAllowed)]
     );
     let (_app, window) = mock_app(state);
-    let info: AppInfo = call(&window, "app_info", json!({}));
-    assert_eq!(info.services.state, ServicesState::Failed);
-    assert_eq!(info.services.error.unwrap().code, ErrorCode::PathNotAllowed);
+    assert_eq!(startup_failure(&window).code, ErrorCode::PathNotAllowed);
     assert!(!data.path().join("benzi.lock").exists());
 }
 
 #[test]
-fn startup_manifest_sync_failure_reaches_app_info_with_log_step() {
+fn startup_manifest_sync_failure_reaches_bootstrap_with_log_step() {
     let data = tempfile::tempdir().unwrap();
+    drop(LibraryDb::open(data.path()).unwrap());
     let reports = std::cell::RefCell::new(Vec::new());
     let state = AppState::open_for_window(
         app_config(data.path()),
@@ -3820,12 +3984,10 @@ fn startup_manifest_sync_failure_reaches_app_info_with_log_step() {
     );
     assert_eq!(
         reports.into_inner(),
-        [("同步根目录清单".into(), ErrorCode::PathNotAllowed)]
+        [("打开或迁移主库".into(), ErrorCode::PathNotAllowed)]
     );
     let (_app, window) = mock_app(state);
-    let info: AppInfo = call(&window, "app_info", json!({}));
-    assert_eq!(info.services.state, ServicesState::Failed);
-    assert_eq!(info.services.error.unwrap().code, ErrorCode::PathNotAllowed);
+    assert_eq!(startup_failure(&window).code, ErrorCode::PathNotAllowed);
 }
 
 #[test]
@@ -3836,6 +3998,7 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
         return;
     }
     let data = tempfile::tempdir().unwrap();
+    drop(LibraryDb::open(data.path()).unwrap());
     let state = AppState::open_logged(
         Ok(app_config(data.path())),
         std::time::Instant::now(),
@@ -3865,8 +4028,11 @@ fn settings_set_validates_each_key_and_returns_effective_values() {
     ] {
         let mut args = valid.clone();
         args[field] = invalid;
-        let response =
-            get_ipc_response(&window, request("settings_set", json!({"args": args}))).unwrap_err();
+        let response = get_ipc_response(
+            &window,
+            selected(&window, "settings_set", json!({"args": args})),
+        )
+        .unwrap_err();
         let error: IpcError = serde_json::from_value(response).unwrap();
         assert_eq!(error.code, ErrorCode::InvalidArgument, "{field}");
         assert!(error.detail.unwrap().contains(key), "{field}");
@@ -5305,6 +5471,43 @@ fn metadata_confirmation_exposes_source_on_both_suggestion_commands() {
         json!({"args":{"enabled":true,"newTagName":"zh","contentLimit":15}}),
     );
     let args = json!({"args":{"workId":1,"provider":"chaika","externalId":"21","extraJson":null,"tags":[{"rawTag":"artist:synthetic"}]}});
+    assert_eq!(
+        fail(&window, "metadata_apply", args.clone()),
+        ErrorCode::Conflict
+    );
+    // 模拟在线来源返回的预览，全程离线。真实离线包预览在同文件的前一用例覆盖。
+    let context = app
+        .state::<AppState>()
+        .desktop()
+        .unwrap()
+        .context("main")
+        .unwrap()
+        .unwrap();
+    let receipt = Receipt::new(context, app.state::<Arc<Credentials>>().inner().clone());
+    receipt
+        .remember_metadata(
+            WorkId(1),
+            &MetadataPreviewDto {
+                provider: "chaika".into(),
+                external_id: "21".into(),
+                extra_json: None,
+                title: "合成".into(),
+                title_jpn: None,
+                category: None,
+                page_count: None,
+                tags: vec![MetadataTagDiffDto {
+                    raw_tag: "artist:synthetic".into(),
+                    name: "synthetic".into(),
+                    namespace: Some(TagNamespace::Author),
+                    status: MetadataTagStatus::New,
+                    reason: String::new(),
+                    provider: "chaika".into(),
+                    default_selected: true,
+                    online_alias: None,
+                }],
+            },
+        )
+        .unwrap();
     assert_eq!(
         call::<MetadataApplyResult>(&window, "metadata_apply", args.clone()).added_suggestions,
         1

@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, test, expect, vi } from "vitest";
+import { sampleLibrary } from "../mocks/desktop";
 import type { BackupSettings, BackupFile } from "../ipc";
 import { BackupSettingsGroup } from "./BackupSettingsGroup";
 import {
@@ -21,6 +22,7 @@ const defaults: BackupSettings = {
   intervalDays: 0,
   thumbnails: false,
 };
+const libraryUid = "a".repeat(32);
 afterEach(() => {
   cleanup();
   clearMocks();
@@ -96,57 +98,103 @@ test("立即备份导出偏好、显示进度和文件，恢复前展示预览�
     if (name === "backup_settings") return defaults;
     if (name === "backup_create") return pending;
     if (name === "plugin:dialog|open") return "sample.bzbak";
-    if (name === "backup_preview")
+    if (name === "libraries_list")
       return {
-        createdAt: "2026-01-01",
-        version: "0.2.0",
-        works: 42,
+        revision: "1",
+        context: sampleLibrary,
+        libraries: [{ ...sampleLibrary, appearance: { displayName: "甲库" } }],
+      };
+    if (name === "roots_list") return [];
+    if (name === "partition_preview")
+      return {
         token: "chosen",
+        mode: "restore",
+        name: null,
+        targetUid: libraryUid,
+        originalUid: libraryUid,
+        originalVersion: 22,
+        requiredBytes: "123",
+        conflicts: [],
+        impacts: [],
+        retained: { works: "42", editions: "45", roots: ["甲"] },
+        moved: null,
+      };
+    if (name === "partition_confirm") return { ticket: "approved" };
+    if (name === "partition_restart")
+      throw {
+        code: "busy",
+        message: "任务仍在进行",
+        detail: null,
+        retryable: true,
       };
     return payload;
   });
   localStorage.setItem("other", "ignored");
-  localStorage.setItem("benzi.ui.theme", "dark");
+  localStorage.setItem(`benzi.ui.library.${libraryUid}.theme`, "dark");
+  localStorage.setItem("benzi.ui.app.autoCheckUpdate", "true");
+  localStorage.setItem(`benzi.ui.library.${"b".repeat(32)}.theme`, "ignored");
   mockIPC(invoke);
   render(<BackupSettingsGroup />);
   await screen.findByText("立即备份");
   click("立即备份");
   await screen.findByRole("progressbar");
-  const preferences = { entries: [["benzi.ui.theme", "dark"]] };
+  const preferences = {
+    entries: [[`benzi.ui.library.${libraryUid}.theme`, "dark"]],
+  };
   expect(invoke).toHaveBeenCalledWith("backup_create", { args: preferences });
   finish({ path: "sample.bzbak", bytes: 512 });
   await screen.findByText(/备份完成.*sample.bzbak.*<0.1 MB/);
   click("从备份恢复…");
-  await screen.findByText(
-    /2026-01-01.*0.2.0.*42 部作品.*恢复后程序会重启。恢复前会先把当前数据备份一次。/,
-  );
-  expect(invoke.mock.calls.some(([name]) => name === "backup_restore")).toBe(
+  await screen.findByText(/42 部作品.*45 个版本/);
+  expect(screen.getByText(/恢复前会先备份当前数据/)).toBeTruthy();
+  expect(invoke.mock.calls.some(([name]) => name === "partition_confirm")).toBe(
     false,
   );
-  click("确认恢复");
-  await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("backup_restore", {
-      args: { token: "chosen", preferences },
-    }),
-  );
+  click("确认并重启");
+  await screen.findByText(/任务仍在进行/);
+  expect(invoke.mock.calls.slice(-3)).toEqual([
+    ["backup_preferences", { args: preferences }],
+    [
+      "partition_confirm",
+      {
+        args: {
+          token: "chosen",
+          confirmed: true,
+          claimLegacy: false,
+          targetUid: libraryUid,
+          decisions: [],
+        },
+      },
+    ],
+    ["partition_restart", { args: { ticket: "approved" } }],
+  ]);
 });
 
-test("启动恢复仅替换界面偏好并在写回成功后确认", async () => {
+test("启动恢复仅替换明确归属的偏好并在写回成功后确认", async () => {
   const preferences = { entries: [["benzi.ui.theme", "light"]] };
-  const invoke = vi.fn((name: string) =>
-    name === "backup_startup" ? { preferences, failed: false } : null,
-  );
+  const invoke = vi.fn((name: string) => {
+    if (name === "backup_startup") return { preferences, failed: false };
+    if (name === "local_import_status") return { libraryUid };
+    return null;
+  });
   mockIPC(invoke);
   vi.spyOn(window, "setInterval").mockReturnValue(1);
   localStorage.setItem("other", "keep");
-  localStorage.setItem("benzi.ui.old", "remove");
+  localStorage.setItem("benzi.ui.old", "unknown");
+  localStorage.setItem(`benzi.ui.library.${libraryUid}.theme`, "remove");
   await startBackups();
-  expect(exportPreferences()).toEqual(preferences);
+  expect(exportPreferences()).toEqual({
+    entries: [[`benzi.ui.library.${libraryUid}.theme`, "light"]],
+  });
   expect(localStorage.getItem("other")).toBe("keep");
+  expect(localStorage.getItem("benzi.ui.old")).toBe("unknown");
+  expect(localStorage.getItem(`benzi.ui.library.${libraryUid}.theme`)).toBe(
+    "light",
+  );
   expect(invoke).toHaveBeenCalledWith("backup_preferences", {
     args: preferences,
   });
   expect(() =>
-    importPreferences({ entries: [["other", "replace"]] }),
+    importPreferences({ entries: [["other", "replace"]] }, libraryUid),
   ).toThrow();
 });

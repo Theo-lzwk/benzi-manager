@@ -1,14 +1,25 @@
 import type {
+  ReadingSubmitArgs,
+  ReadingConfigureArgs,
+  DesktopLibraries,
   AdSettings,
   AdEnableArgs,
   AdDeleteArgs,
   AdImportArgs,
 } from "../ipc";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { sampleDesktop, sampleLibrary } from "./desktop";
+import { createReadingMock } from "./readingTags";
 import {
   EVENTS,
   type AddRootArgs,
   type AddTagArgs,
+  type AddExistingTagArgs,
+  type WorksExistingTagArgs,
+  type TagSelection,
+  type TagDeleteArgs,
+  type TagDeletePreview,
+  type TagCandidatePage,
   type AppInfo,
   type TextGlossArgs,
   type CardsArgs,
@@ -40,6 +51,8 @@ import {
   type RescanArgs,
   type RootDto,
   type ScanSummary,
+  type RemotePermissionsDto,
+  type RemotePermissionsArgs,
   type RemotePairingArgs,
   type RemoteServerStatus,
   type RemoteSettingsArgs,
@@ -356,7 +369,7 @@ export function createLibraryMock(
   }
   let localImport: LocalImportStatus = {
     enabled: false,
-    libraryUid: "synthetic",
+    libraryUid: sampleLibrary.libraryUid,
     onScan: false,
     autoConfirmed: false,
     batches: [],
@@ -390,6 +403,14 @@ export function createLibraryMock(
         m.namespace === "artist" && m.raw === "合成作者" && m.pref === "skip",
     );
   let mockPair: { baseUrl: string; expiresAt: number } | undefined;
+  let permissions: RemotePermissionsDto = {
+    revision: "1",
+    libraries: [
+      { libraryUid: "mock", dataGeneration: "1", name: "示例资料库" },
+    ],
+    defaults: [],
+    sessions: [],
+  };
   let remote: RemoteServerStatus = {
     enabled: false,
     running: false,
@@ -1002,7 +1023,11 @@ export function createLibraryMock(
   }
 
   function addTag(ids: WorkId[], args: Omit<AddTagArgs, "workId">) {
-    const tag = findOrCreateTag(args);
+    return attachTag(ids, findOrCreateTag(args));
+  }
+
+  function attachTag(ids: WorkId[], tag: TagDto) {
+    reading.changed();
     const entry = manualTag(tag);
     for (const id of ids) {
       vetoes.get(id)?.delete(tag.id);
@@ -1016,10 +1041,12 @@ export function createLibraryMock(
   }
 
   function untag(ids: WorkId[], tagId: TagDto["id"]) {
+    reading.changed();
     for (const id of ids) {
       const entries = getWorkTags(id);
       const removed = entries.find((entry) => entry.tag.id === tagId);
-      if (removed && removed.source !== "manual") {
+      if (removed) {
+        reading.remove(id, tagId);
         const veto = vetoes.get(id) ?? new Set();
         veto.add(tagId);
         vetoes.set(id, veto);
@@ -1073,6 +1100,7 @@ export function createLibraryMock(
   }
 
   function suggestionsChanged() {
+    reading.changed();
     void emitMockEvent(EVENTS.suggestionsChanged, {
       total: suggestionSummary().total,
     });
@@ -1203,6 +1231,20 @@ export function createLibraryMock(
     );
   }
 
+  function mergeTargetName(source: TagDto) {
+    const alias = aliasFor(source.name);
+    if (!alias?.name || !alias.namespace) return null;
+    const target = normalizeTag(alias.name);
+    return (
+      [...tags.values()].find(
+        (tag) =>
+          tag.id !== source.id &&
+          tag.namespace === alias.namespace &&
+          normalizeTag(tag.name) === target,
+      )?.name ?? null
+    );
+  }
+
   function rememberTagName(pattern: string, target: TagDto) {
     const id = aliasFor(pattern)?.id ?? ++nextAliasId;
     aliases.set(id, {
@@ -1212,6 +1254,188 @@ export function createLibraryMock(
       name: target.name,
     });
     queueSuggestionJob();
+  }
+
+  let tagTicket = 0;
+  const candidatePages = new Map<
+    number,
+    {
+      targets: Map<string, TagDto>;
+      names: string;
+      next: number | null;
+      query: string;
+      order: string;
+    }
+  >();
+
+  function namesRevision() {
+    return JSON.stringify([vocabularyRevision, ...aliases.values()]);
+  }
+
+  function candidates(args: TagsUsageArgs): TagCandidatePage {
+    const { namespace, query, cursor, limit } = args;
+    if (limit < 1) fail("invalid_argument", "标签分页参数无效");
+    // 与宿主正式名 NFKC + 小写 + Unicode White_Space 首尾裁剪一致。
+    const formalKey = (name: string) =>
+      name
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    const folded = (name: string) =>
+      formalKey(name)
+        .replace(/[ァ-ヶ]/gu, (ch) =>
+          String.fromCharCode(ch.charCodeAt(0) - 0x60),
+        )
+        .replace(/\p{White_Space}+/gu, " ");
+    const exact = formalKey(query ?? "");
+    const needle = folded(query ?? "");
+    const terms = vocabulary().rows;
+    const ticket = ++tagTicket;
+    const matches = (name: string) =>
+      Boolean(needle) && folded(name).includes(needle);
+    const sorted = countTags([...tags.values()])
+      .filter((tag) => namespace === null || tag.namespace === namespace)
+      .flatMap((tag) => {
+        const names = namesOf(tag);
+        const originals = terms.filter((term) => term.target?.id === tag.id);
+        const rawTags = originals.map((term) => term.rawTag);
+        const matchedName = matches(tag.name);
+        const matchedAliases = names.otherNames.filter(matches);
+        const matchedRawTags = originals
+          .filter(
+            (term) => matches(term.rawTag) || matches(term.translation ?? ""),
+          )
+          .map((term) => term.rawTag);
+        if (
+          needle &&
+          !matchedName &&
+          !matchedAliases.length &&
+          !matchedRawTags.length
+        )
+          return [];
+        return [
+          {
+            usage: {
+              tag,
+              ...names,
+              works: tag.workCount,
+              aliasOf: mergeTargetName(tag),
+            },
+            rawTags,
+            matchedName,
+            matchedExactName: Boolean(exact) && formalKey(tag.name) === exact,
+            matchedAliases,
+            matchedRawTags,
+            matchedTranslations: [
+              ...new Set(
+                originals.flatMap(({ translation }) =>
+                  translation && matches(translation) ? [translation] : [],
+                ),
+              ),
+            ].sort(),
+            selection: {
+              tagId: tag.id,
+              namespace: tag.namespace,
+              name: tag.name,
+              token: "",
+            },
+          },
+        ];
+      })
+      .sort(
+        (a, b) =>
+          Number(b.matchedExactName) - Number(a.matchedExactName) ||
+          Number(b.matchedName) - Number(a.matchedName) ||
+          b.usage.works - a.usage.works ||
+          a.usage.tag.id - b.usage.tag.id,
+      );
+    const order = JSON.stringify(sorted.map(({ usage }) => usage.tag));
+    const search = JSON.stringify([namespace, query]);
+    const names = namesRevision();
+    let start = 0;
+    if (cursor !== null) {
+      const previous = candidatePages.get(cursor);
+      if (
+        !previous?.next ||
+        previous.query !== search ||
+        previous.names !== names ||
+        previous.order !== order
+      )
+        fail("conflict", "请刷新候选列表");
+      start = previous.next;
+    }
+    const end = start + Math.min(limit, 200);
+    const items = sorted.slice(start, end);
+    const targets = new Map<string, TagDto>();
+    items.forEach(({ usage: { tag }, selection }, index) => {
+      selection.token = String(ticket) + "." + index;
+      targets.set(
+        selection.token,
+        required(tags.get(tag.id), "找不到示例标签"),
+      );
+    });
+    candidatePages.set(ticket, {
+      targets,
+      names,
+      query: search,
+      order,
+      next: end < sorted.length ? end : null,
+    });
+    if (candidatePages.size > 128)
+      candidatePages.delete(candidatePages.keys().next().value ?? 0);
+    return { items, next: end < sorted.length ? ticket : null };
+  }
+
+  function selectedTag(selection: TagSelection) {
+    const page = candidatePages.get(Number(selection.token.split(".")[0]));
+    const tag = tags.get(selection.tagId);
+    if (
+      !tag ||
+      !page ||
+      page.targets.get(selection.token) !== tag ||
+      tag.name !== selection.name ||
+      tag.namespace !== selection.namespace ||
+      page.names !== namesRevision()
+    )
+      fail("conflict", "请重新选择标签");
+    return tag;
+  }
+
+  const deletePreviews = new Map<string, TagDeletePreview>();
+
+  function unusedTag(selection: TagSelection) {
+    const tag = selectedTag(selection);
+    const ns = tag.namespace;
+    const same = (name: string) =>
+      normalizeTag(name) === normalizeTag(tag.name);
+    const settings = reading.settings();
+    if (
+      countTags([tag])[0].workCount ||
+      [...vetoes.values()].some((items) => items.has(tag.id)) ||
+      [...suggestions.values()].some((items) =>
+        items.some((item) => item.namespace === ns && same(item.name)),
+      ) ||
+      [...aliases.values()].some(
+        (alias) =>
+          same(alias.pattern) ||
+          (alias.namespace === ns && same(alias.name ?? "")),
+      ) ||
+      vocabulary().rows.some((term) => term.target?.id === tag.id) ||
+      settings.targets.some((item) => item.tag === tag.id) ||
+      settings.blocks.some(
+        (item) =>
+          item.tag === tag.id || (item.namespace === ns && same(item.key)),
+      ) ||
+      ads.signatures.some((entry) => same(entry.group ?? "")) ||
+      collections.some(
+        (item) =>
+          item.query.includeTags.includes(tag.id) ||
+          item.query.excludeTags.includes(tag.id) ||
+          item.tags.some((label) => label.id === tag.id),
+      )
+    )
+      fail("conflict", "示例标签仍有引用");
+    return tag;
   }
 
   function countTags(matches: TagDto[]) {
@@ -1262,11 +1486,74 @@ export function createLibraryMock(
     return changed.length;
   }
 
+  const reading = createReadingMock({
+    local: () => localImport,
+    tags,
+    pending: suggestions,
+    vetoes,
+    fail,
+    formal: (id) => {
+      required(cards.get(id), "找不到示例作品");
+      return getWorkTags(id);
+    },
+    add: (id, name, automatic) => {
+      const tag = findOrCreateTag({ namespace: "content", name });
+      const entry = manualTag(tag);
+      if (automatic) entry.source = "rule";
+      workTags.set(id, [...getWorkTags(id), entry]);
+      return tag.id;
+    },
+    updated: (id) => {
+      update(id === undefined ? [...cards.keys()] : [id]);
+      suggestionsChanged();
+    },
+  });
+  let automaticallyChecked = false;
   return (name, payload) => {
     const args: unknown =
       payload && "args" in payload ? payload.args : undefined;
     switch (name) {
+      case "reading_tags_get":
+        return reading.get((args as WorkArgs).workId);
+      case "reading_tags_submit":
+        return reading.submit(args as ReadingSubmitArgs);
+      case "reading_tags_management":
+        return reading.settings();
+      case "reading_tags_configure":
+        return reading.configure(args as ReadingConfigureArgs);
+      case "libraries_list":
+        return {
+          revision: "1",
+          context: sampleLibrary,
+          startup: "last",
+          lastUid: sampleLibrary.libraryUid,
+          libraries: [
+            {
+              libraryUid: sampleLibrary.libraryUid,
+              dataGeneration: "1",
+              appearance: {
+                displayName: "默认资料库",
+                preset: "doujin",
+                icon: "book",
+                theme: null,
+              },
+              order: 0,
+              workCount: String(count),
+              offline: false,
+              unavailable: null,
+            },
+          ],
+        } satisfies DesktopLibraries;
+      case "partition_status":
+        return null;
+      case "window_bootstrap":
+        return sampleDesktop;
+      case "app_update_check_automatic":
       case "app_update_check":
+        if (name === "app_update_check_automatic") {
+          if (automaticallyChecked) return null;
+          automaticallyChecked = true;
+        }
         return {
           status: "up_to_date",
           currentVersion: __APP_VERSION__,
@@ -1524,6 +1811,66 @@ export function createLibraryMock(
         const { workId, rating } = args as SetRatingArgs;
         rate([workId], rating);
         return null;
+      }
+      case "tags_candidates":
+        return candidates(args as TagsUsageArgs);
+      case "tags_delete_preview": {
+        const selection = args as TagSelection;
+        const tag = unusedTag(selection);
+        for (const [key, old] of deletePreviews)
+          if (old.selection.tagId === tag.id) deletePreviews.delete(key);
+        const token = "delete-" + ++tagTicket;
+        deletePreviews.set(token, { selection: { ...selection }, token });
+        return { selection, token };
+      }
+      case "tags_delete": {
+        const { selection, token, confirmed } = args as TagDeleteArgs;
+        const preview = deletePreviews.get(token);
+        deletePreviews.delete(token);
+        if (
+          !preview ||
+          confirmed !== true ||
+          preview.selection.token !== selection.token ||
+          preview.selection.tagId !== selection.tagId ||
+          preview.selection.namespace !== selection.namespace ||
+          preview.selection.name !== selection.name
+        )
+          fail("conflict", "预检已过期");
+        const tag = unusedTag(selection);
+        tags.delete(tag.id);
+        reading.changed();
+        void emitMockEvent(EVENTS.libraryChanged, {
+          added: [],
+          updated: [],
+          removed: [],
+          reset: true,
+        });
+        return null;
+      }
+      case "work_add_existing_tag":
+      case "works_add_existing_tag": {
+        const request = args as AddExistingTagArgs | WorksExistingTagArgs;
+        const tag = selectedTag(request.selection);
+        const workIds =
+          "workId" in request ? [request.workId] : request.workIds;
+        const ids = selectedIds({ workIds });
+        if (ids.length !== new Set(workIds).size)
+          fail("conflict", "请选择仍存在的作品");
+        attachTag(ids, tag);
+        for (const id of ids) {
+          const left = suggestions
+            .get(id)
+            ?.filter(
+              (item) =>
+                item.namespace !== tag.namespace ||
+                normalizeTag(item.name) !== normalizeTag(tag.name),
+            );
+          if (left?.length) suggestions.set(id, left);
+          else suggestions.delete(id);
+        }
+        suggestionsChanged();
+        const result = countTags([tag])[0];
+        return name === "work_add_existing_tag" ? manualTag(result) : result;
       }
       case "work_add_tag": {
         const { workId, ...tag } = args as AddTagArgs;
@@ -1801,6 +2148,7 @@ export function createLibraryMock(
       case "local_vocabulary":
         return vocabulary();
       case "local_import_save": {
+        reading.changed();
         const { enabled, onScan, rules, confirmAuto } =
           args as LocalImportSettings;
         localImport = {
@@ -2042,7 +2390,7 @@ export function createLibraryMock(
               "』的名字",
           );
         if (existing && existing.id !== id)
-          fail("conflict", "这个写法已经有别名了");
+          fail("conflict", "这个写法已经有模糊关键词了");
         const alias = { id: id ?? ++nextAliasId, pattern, namespace, name };
         aliases.set(alias.id, alias);
         queueSuggestionJob();
@@ -2069,16 +2417,11 @@ export function createLibraryMock(
         const end = start + Math.min(200, limit);
         return {
           items: sorted.slice(start, end).map((tag) => {
-            const alias = aliasFor(tag.name);
             return {
               tag,
               ...namesOf(tag),
               works: tag.workCount,
-              aliasOf:
-                alias &&
-                (alias.name !== tag.name || alias.namespace !== tag.namespace)
-                  ? alias.name
-                  : null,
+              aliasOf: mergeTargetName(tag),
             };
           }),
           next: sorted.length > end ? end : null,
@@ -2449,6 +2792,20 @@ export function createLibraryMock(
         coverJobs();
         startSuggestionJob();
         return null;
+      case "remote_permissions_get":
+        return permissions;
+      case "remote_permissions_set": {
+        const edit = args as RemotePermissionsArgs;
+        if (edit.sessionId !== null || edit.revision !== permissions.revision)
+          throw new Error("授权已变化");
+        mockPair = undefined;
+        permissions = {
+          ...permissions,
+          revision: String(Number(permissions.revision) + 1),
+          defaults: edit.grants,
+        };
+        return permissions;
+      }
       case "remote_status":
         return remote;
       case "remote_sessions_list":

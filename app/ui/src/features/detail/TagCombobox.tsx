@@ -1,6 +1,8 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -13,7 +15,7 @@ import {
 } from "../../ipc";
 import { CountedOption, WorkCount } from "../../components/WorkCount";
 import { useFeedback } from "../../state/feedback";
-import { namespaces, tagNames } from "./tagNames";
+import { displayTagName, namespaces, tagNames } from "./tagNames";
 
 type Lookup = { namespace: TagNamespace | null; prefix: string };
 
@@ -32,6 +34,7 @@ export function TagCombobox({
   hint,
   search,
   assist,
+  searchActions,
 }: {
   label: string;
   placeholder: string;
@@ -47,12 +50,34 @@ export function TagCombobox({
   hint?: ReactNode;
   search?: boolean;
   assist?: SearchAssist;
+  searchActions?: {
+    choosing: boolean;
+    composing: boolean;
+    exact: (tag: TagDto, mode: "include" | "exclude") => void;
+    dismiss: () => void;
+    start: (text: string) => void;
+    finish: (text: string) => void;
+  };
 }) {
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(-1);
+  const [activeIndex, setActive] = useState(-1);
+  // 候选刷新后旧序号可能已指向另一个 Tag。键盘只接受本次主动选中的那一批。
+  const [activeAssist, setActiveAssist] = useState<SearchAssist>();
+  const active =
+    !search || (assist && assist === activeAssist) ? activeIndex : -1;
   const [matches, setMatches] = useState<{ key: string; tags: TagDto[] }>();
   const { report } = useFeedback();
   const listId = useId();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const focusedOption = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    // 浏览器卸载获焦的候选时可能不发 blur。只接回落在 body 的焦点。
+    const button = focusedOption.current;
+    if (!button || button.isConnected) return;
+    focusedOption.current = null;
+    if (open && document.activeElement === document.body)
+      searchInput.current?.focus({ preventScroll: true });
+  }, [assist, open]);
   const prefix = lookup?.prefix;
   const namespace = lookup?.namespace ?? null;
   const key = JSON.stringify([namespace, prefix, value]);
@@ -62,7 +87,8 @@ export function TagCombobox({
       : open && !disabled && prefix !== undefined && matches?.key === key
         ? matches.tags
         : [];
-  const showHint = open && !!value.trim() && !!hint;
+  const showHint =
+    open && (!!value.trim() || !!searchActions?.choosing) && !!hint;
 
   useEffect(() => {
     if (search || prefix === undefined || !open || disabled) return;
@@ -94,6 +120,7 @@ export function TagCombobox({
   }, [search, namespace, prefix, open, disabled, key, report]);
 
   function dismiss() {
+    searchActions?.dismiss();
     setOpen(false);
     setActive(-1);
     setMatches(undefined);
@@ -105,7 +132,12 @@ export function TagCombobox({
   }
 
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing || disabled) return;
+    if (
+      event.nativeEvent.isComposing ||
+      disabled ||
+      (search && event.nativeEvent.keyCode === 229)
+    )
+      return;
     if (event.key === "Backspace" && value === "" && onEmptyBackspace) {
       event.preventDefault();
       if (!event.repeat) onEmptyBackspace();
@@ -137,6 +169,7 @@ export function TagCombobox({
             : suggestions.length - 1
           : active + (event.key === "ArrowDown" ? 1 : -1);
       const index = (next + suggestions.length) % suggestions.length;
+      if (search) setActiveAssist(assist);
       setActive(index);
       document
         .getElementById(listId + "-" + index)
@@ -145,14 +178,45 @@ export function TagCombobox({
   }
 
   return (
-    <div className="tag-input">
+    <div
+      className="tag-input"
+      onFocusCapture={
+        searchActions &&
+        ((event) => {
+          const target = event.target;
+          focusedOption.current =
+            target instanceof HTMLButtonElement &&
+            target.closest(".search-suggestion")
+              ? target
+              : null;
+        })
+      }
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        if (searchActions) focusedOption.current = null;
+        dismiss();
+        onResetBackspace?.();
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          !event.nativeEvent.isComposing &&
+          event.target instanceof HTMLButtonElement
+        ) {
+          event.stopPropagation();
+          event.currentTarget.querySelector("input")?.focus();
+          dismiss();
+        }
+      }}
+    >
       <input
+        ref={searchActions ? searchInput : undefined}
         type={search ? "search" : "text"}
         role="combobox"
         data-popover-focus
         aria-label={label}
         aria-autocomplete="list"
-        aria-expanded={suggestions.length > 0}
+        aria-expanded={showHint || suggestions.length > 0}
         aria-controls={suggestions.length ? listId : undefined}
         aria-activedescendant={
           suggestions[active] ? listId + "-" + active : undefined
@@ -162,11 +226,17 @@ export function TagCombobox({
         value={value}
         readOnly={disabled}
         onFocus={() => setOpen(true)}
-        onBlur={() => {
-          dismiss();
-          onResetBackspace?.();
-        }}
+        onClick={() => setOpen(true)}
         onChange={(event) => {
+          // 已取消的组合可能再投递一次组字，普通 insertText 仍按新输入处理。
+          const native = event.nativeEvent;
+          if (
+            searchActions &&
+            !searchActions.composing &&
+            native instanceof InputEvent &&
+            (native.isComposing || native.inputType === "insertCompositionText")
+          )
+            return;
           onChange(event.target.value);
           onResetBackspace?.();
           setMatches(undefined);
@@ -174,6 +244,24 @@ export function TagCombobox({
           setOpen(true);
         }}
         onKeyDown={keyDown}
+        onCompositionStart={
+          searchActions &&
+          ((event) => {
+            setActive(-1);
+            searchActions.start(event.currentTarget.value);
+          })
+        }
+        onCompositionEnd={
+          searchActions &&
+          ((event) => {
+            if (!searchActions.composing) {
+              event.currentTarget.value = value;
+              return;
+            }
+            searchActions.finish(event.currentTarget.value);
+            setOpen(true);
+          })
+        }
       />
       {(showHint || suggestions.length > 0) && (
         <div className="tag-suggestions">
@@ -188,25 +276,63 @@ export function TagCombobox({
                 ? assist?.suggestions.map(
                     ({ tag, matchedAlias, workCount }, index) => (
                       <div
-                        key={tag.id}
-                        role="option"
-                        id={listId + "-" + index}
-                        aria-selected={index === active}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => pick(tag)}
+                        className="search-suggestion"
+                        key={tag.id + ":" + value}
                       >
-                        <span className="counted-option">
-                          <span className="counted-option-label">
-                            <small className="muted" aria-hidden="true">
-                              {tagNames[tag.namespace]}{" "}
-                            </small>
-                            {tag.name}
-                            {matchedAlias && (
-                              <span className="muted"> · {matchedAlias}</span>
-                            )}
+                        <div
+                          title={
+                            searchActions?.choosing
+                              ? "包含此 Tag"
+                              : "补全搜索词"
+                          }
+                          role="option"
+                          id={listId + "-" + index}
+                          aria-selected={index === active}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => pick(tag)}
+                        >
+                          <span className="counted-option">
+                            <span className="counted-option-label">
+                              <small className="muted" aria-hidden="true">
+                                {tagNames[tag.namespace]}{" "}
+                              </small>
+                              {displayTagName(tag.namespace, tag.name)}
+                              {matchedAlias && (
+                                <span className="muted"> · {matchedAlias}</span>
+                              )}
+                            </span>
+                            <WorkCount count={workCount} />
                           </span>
-                          <WorkCount count={workCount} />
-                        </span>
+                        </div>
+                        {searchActions &&
+                          (["include", "exclude"] as const).map((mode) => {
+                            const action = mode === "include" ? "包含" : "排除";
+                            return (
+                              <button
+                                type="button"
+                                key={mode}
+                                aria-label={
+                                  action +
+                                  " " +
+                                  tagNames[tag.namespace] +
+                                  "：" +
+                                  displayTagName(tag.namespace, tag.name)
+                                }
+                                title={action + "此 Tag 的精确匹配"}
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={(event) => {
+                                  event.currentTarget
+                                    .closest(".tag-input")
+                                    ?.querySelector("input")
+                                    ?.focus();
+                                  dismiss();
+                                  searchActions.exact(tag, mode);
+                                }}
+                              >
+                                {action}
+                              </button>
+                            );
+                          })}
                       </div>
                     ),
                   )
@@ -230,7 +356,7 @@ export function TagCombobox({
                             onClick={() => pick(tag)}
                           >
                             <CountedOption
-                              label={tag.name}
+                              label={displayTagName(tag.namespace, tag.name)}
                               count={countFor(tag)}
                               selected={index === active}
                             />

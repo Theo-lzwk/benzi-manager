@@ -27,6 +27,13 @@
 | 扫描与迁移 | `cargo test -p benzi-core --test scanner --test scan_pages --test migrations` | 按模块选择，空包、合法残留 ZIP、备份、旧库升级和源文件只读 |
 | 本地元数据与批次 | `cargo test -p benzi-core --test local_metadata --test local_import --test migrations --test tag_suggestions --test online`、LocalImportPanel.test.tsx、TagSettingsPage.test.tsx、mobile.test.tsx | L3 追加队列、扫描及受影响 IPC / HTTP 集成。验证损坏和冲突、旧预览、重启、否决、源树只读、人工保护和撤销，真实库不进自动化 |
 | 跨端刷新 | mobile.test.tsx 加 `cargo test -p benzi-server -p benzi-manager` | 真实 HTTP 与队列、角色拒绝、同源、连点去重、切服晚到、旧客户端、源文件不变 |
+| 多库及恢复 | core 的 registration、migrations 与宿主 registry、partition、selection、backup、ipc，App.test.tsx、MobileLibraries.test.tsx、mobile.test.tsx | 旧版结构、断点、源根、拆分与回执、同号 A/B/A、冷库和访客，WebView2 实际切换、Android WebView 返回，权限降低后拒绝旧请求 |
+| 单作品阅读标签 | core 的 reading_tags、reading_actions、reading_history_keys、tag_suggestions、history_mapping_partition，ipc contract，manager 与 server 的 reading_tags，features/readingTags、DetailPage、Viewer、ReadingManagement、mobile/ | S011 §7、撤销不破坏手改、重放和同义去重、跨端回读、旧端与访客、各端清零隐藏，超限和失败不扣数 |
+| 搜索及原词 | LibraryPage、LibraryFeatures、libraryStore、uiPrefs、TagChip、TagSettingsPage、DetailPage、App 及布局用例 | 关闭菜单查询增量为零，保留文本、包含、排除、作者和来源，防抖中点作者再前进和后退、按库恢复，长词与窄窗主题 |
+| r4 已有标签与新建 | TagAddition、DetailPage、ReadingTagInput、BatchTagInput、LibraryFeatures，`cargo test -p benzi-core --test tag_safety`，宿主 IPC | 详情、抽屉、阅读与批量，回车和输入法、无命中、别名冲突、改名或删除后重试、切库与目标集变化。核真实 ID、只写一次 |
+| r5 词库、待确认与正式标签删除 | TagManagement、TagSettingsPage、SuggestionsPage、AliasEditor、BlockManagement、ReadingManagement、App、LibraryFeatures 与 tag_safety 的 selection、references、deletion、anomalies、tracking | 词库默认正式列表，写法分组、无附属行、全格点击和两个加号。仅页签计数。单一屏蔽名单的单词、正式项、重叠、未解析、跨页、失败与过期。取消、过期确认、仍有引用、无引用、删后同名、回执与跨库保护 |
+| r4 桌面已存笔记与自带词 | `cargo test -p benzi-core --test desktop_search`、核心 query::desktop、宿主 switching::desktop_search、服务端和移动端既有查询回归 | 授权开关、列表与分面、合集、未确认命中不写入、拒绝、撤权、缩减来源后重建、超额无半份结果、切库、备份恢复。远程不附带本地私有来源。标为忽略的压力用例另记口径与结果 |
+| r5 桌面视觉与条件条 | displayLayout、LibraryFeatures、LibraryPage、TagChip、App、设置和主题用例，隔离交互和实图 | 三枚图标、无文字提示误读、浅深普通及强制色，悬停、按住、键盘、禁用、焦点。普通开关去描边且保留投影。筛选空行高 28px，上下各 4px。长词、多行、增减、跨密度、两行收一行后同点连击和滚动。验证只清搜索与筛选 |
 | 安卓 Kotlin、Manifest、Gradle | [Android 验证入口](VALIDATION.md) 的单测、构建与隔离安装 | 原生启动、边缘返回、后台恢复、旋转、WebView 联动 |
 
 示例快速复现 `pnpm -C ui test src/mobile/mobile.test.tsx -t "手机排序|手机菜单"`。单改主题无需跑扫描。小范围 Rust 改动先 fmt，再对受影响 crate 做 clippy 和相关 cargo test。纯前端通常跳过 Rust，涉及嵌入资源时必须额外核对产物。
@@ -34,17 +41,16 @@
 ## 执行顺序、复用和失败
 
 - 前端与无资源依赖的后端检查可并行，默认预留约四分之一 CPU、内存及时间余量。资源紧张先降测试并发到 1。禁止并发重建同一输出目录。移动嵌入构建先完成 build:mobile，再执行依赖 dist-mobile 的 Rust 编译、文档测试和打包。Tauri 自带 beforeBuildCommand，避免额外手动重复构建。
-- 仅复用同一源树、未提交差异、依赖锁、工具链、环境、功能开关和测试输入均可核对的成功结果。记录命令、候选 SHA、数量、耗时、失败及未测项。不同环境、无证据或共享入口变化时补跑。总工与复审保留独立高风险抽测。不可用旧报告替代最终发布门禁。
+- 仅复用同一源树、未提交差异、依赖锁、工具链、环境、功能开关和测试输入均可核对的成功结果。记录命令、候选 SHA、数量、耗时、失败及未测项。不同环境、无证据或共享入口变化时补跑。复审仅在怀疑真实阻断缺陷时定点运行 1 个最小复现用例。不可用旧报告替代最终发布门禁。
 - 失败先保存错误、输入与版本，区分产品、测试、环境。修复后复跑原用例和调用链。偶发通过须保留首次失败，不得用反复重跑充当通过证明。覆盖风险未解决时明确阻塞或待验证。
 - 常规、历史回归、集成、性能专项、人工专项分别标记。标记忽略的规模测试按相关性能风险触发，真实库检查仅在单独授权下只读执行。禁止一键运行所有 ignored 测试。
-- 用例淘汰前逐项写明原保护行为、需求撤销或替代测试位置、反例和复审决定。慢、旧、偶发均不能单独作为删除理由。保留迁移、备份、权限、删除保护、只读、异常 ZIP 和状态恢复等防线。
+- 用例淘汰前逐项写明原保护行为、需求撤销或替代测试位置、反例和处理依据。慢、旧、偶发均不能单独作为删除理由。保留迁移、备份、权限、删除保护、只读、异常 ZIP 和状态恢复等防线。
 
 ## 待改善清单
 
 | 观察 | 处理条件 |
 | --- | --- |
 | mobile.test.tsx 同时覆盖多个业务 | 按职责渐进拆分并共用 fixture，核对用例映射和行为覆盖 |
-| CSS 字符串和规则顺序断言 | 先补真实布局或计算样式测试，再考虑淘汰实现细节断言 |
+| CSS 字符串和规则顺序断言 | 不再新增 displayLayout 的 CSS 字符串正则断言。后续样式调整碰坏的脆性正则直接清理，布局行为用实际渲染或计算样式验证 |
 | 翻页后立即断言下一张图片 | 复现预解码命中和异步分支，验证视图复位，独立记录偶发问题 |
-| typecheck、build、build:mobile 均含 tsc | 同一输入的合并检查可另立任务优化，保留独立脚本的完整性，当前不删除关卡 |
 | 多次手写浏览器场景 | 优先共用合成 API、视口、截图和触摸驱动。现有工具不足时明确缺口，禁止把临时脚本当作公共工具 |

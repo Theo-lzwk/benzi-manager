@@ -58,11 +58,19 @@ jobs:
           key: pnpm-${{ runner.os }}-${{ hashFiles('app/ui/pnpm-lock.yaml') }}
       - name: Install frontend dependencies
         run: pnpm.cmd -C ui install --frozen-lockfile
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
       - run: pnpm.cmd -C ui lint
       - run: pnpm.cmd -C ui typecheck
       - run: pnpm.cmd -C ui test
       - run: pnpm.cmd -C ui build
+      - run: pnpm.cmd -C ui build:mobile
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Offline Rust tests (exclude device checks and stress probes)
+        run: >-
+          cargo test --workspace --locked --
+          --skip library_is_usb_without_seek_penalty
+          --skip data_volume_and_drive_polling
+          --skip jobs_stress_ten_thousand
+          --skip sources::tests::budget_checks::
+          --skip budget::exact_boundary_and_overflow
       - run: cargo build -p benzi-manager

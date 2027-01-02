@@ -64,7 +64,7 @@ export function DisplayOptions() {
         <legend>封面密度</legend>
         <div className="density-options">
           {densities.map(([value, label, icon]) => (
-            <label key={value} title={label}>
+            <label key={value} title={label} data-density={value}>
               <input
                 type="radio"
                 aria-label={label}

@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { LibraryMenu } from "../libraries/LibraryMenu";
 import { Kbd } from "../../components/Kbd";
 import { Rating } from "../../components/Rating";
 import { WindowButtons } from "./ReaderWindow";
@@ -71,9 +72,11 @@ export function ViewerHeader({
         panel === "file" ||
           panel === "info" ||
           panel === "bookmarks" ||
-          panel === "detail",
+          panel === "detail" ||
+          panel === "tags",
       )}
     >
+      <LibraryMenu compact />
       <h2
         data-tauri-drag-region={frameless ? "" : undefined}
         title={count ? `${title} › ${name} [${label(page)}]` : title}
@@ -211,13 +214,27 @@ export function ViewerHeader({
         </>
       )}
       {count > 0 && (
-        <button
-          type="button"
-          disabled={!canOpenDetail}
-          onClick={() => toggle("detail")}
-        >
-          详情
-        </button>
+        <>
+          <button
+            type="button"
+            disabled={!canOpenDetail}
+            aria-label="作品标签"
+            aria-haspopup="dialog"
+            aria-expanded={panel === "tags"}
+            onClick={() => toggle("tags")}
+          >
+            标签
+          </button>
+          <button
+            type="button"
+            disabled={!canOpenDetail}
+            aria-haspopup="dialog"
+            aria-expanded={panel === "detail"}
+            onClick={() => toggle("detail")}
+          >
+            详情
+          </button>
+        </>
       )}
       {frameless && <WindowButtons />}
       <button
@@ -285,7 +302,10 @@ export function ViewerFooter({ view, pages, actions, menus }: ToolbarProps) {
       className="viewer-progress viewer-glass"
       {...controls.control(
         "bottom",
-        panel === "list" || panel === "rating" || panel === "detail",
+        panel === "list" ||
+          panel === "rating" ||
+          panel === "detail" ||
+          panel === "tags",
       )}
     >
       <button

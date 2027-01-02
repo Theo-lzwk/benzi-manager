@@ -120,6 +120,16 @@ const LIBRARY_MIGRATIONS: &[Migration<'static>] = &[
         name: "local_import",
         sql: include_str!("local_import.sql"),
     },
+    Migration {
+        version: 23,
+        name: "partition_history",
+        sql: include_str!("partition_history.sql"),
+    },
+    Migration {
+        version: 24,
+        name: "reading_policy",
+        sql: include_str!("reading_policy.sql"),
+    },
 ];
 
 const THUMBS_MIGRATIONS: &[Migration<'static>] = &[
@@ -247,14 +257,7 @@ pub(super) fn apply(
     let mut backed_up = false;
     let mut fresh_library = false;
     loop {
-        if let Err(error) = super::check_connection_files(connection) {
-            // apply_library 的调用方也可能传入已有 WAL 的外部连接。
-            connection.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
-            return Err(error);
-        }
+        super::check_connection_files(connection)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = inspect(&tx, kind, migrations)?;
         fresh_library |= kind == Kind::Library && version == 0;
@@ -282,6 +285,21 @@ pub(super) fn apply(
 
         let migrate_one = || {
             tx.execute_batch(migration.sql)?;
+            // 仅内置的本步脚本可触发旧证据回填。和建表、校验记录及版本号共同提交。
+            if kind == Kind::Library
+                && migration.version == 23
+                && migration.name == LIBRARY_MIGRATIONS[22].name
+                && migration.sql == LIBRARY_MIGRATIONS[22].sql
+            {
+                super::repo::tags::targets::upgrade(&tx)?;
+            }
+            if kind == Kind::Library
+                && migration.version == 24
+                && migration.name == LIBRARY_MIGRATIONS[23].name
+                && migration.sql == LIBRARY_MIGRATIONS[23].sql
+            {
+                crate::local_metadata::mapping::HistoryIndex::backfill(&tx)?;
+            }
             if version == 0 {
                 tx.pragma_update(None, "application_id", kind.application_id())?;
                 if kind == Kind::Library {
@@ -319,7 +337,10 @@ pub(super) fn apply(
     }
 }
 
-fn validate_history(connection: &Connection, migrations: &[Migration<'_>]) -> Result<(), DbError> {
+pub(super) fn validate_history(
+    connection: &Connection,
+    migrations: &[Migration<'_>],
+) -> Result<(), DbError> {
     let mut statement =
         connection.prepare("SELECT version, checksum FROM schema_migrations ORDER BY version")?;
     let mut rows = statement.query([])?;
@@ -359,12 +380,14 @@ pub(super) fn timestamp(time: OffsetDateTime) -> String {
 }
 
 pub(super) fn snapshot(source: &Connection, pending: &Path) -> Result<(), DbError> {
+    super::check_connection_files(source)?;
     let mut target = super::open_sqlite(pending, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let backup = Backup::new(source, &mut target)?;
     if backup.step(-1)? != StepResult::Done {
         return Err(DbError::BackupIncomplete);
     }
-    Ok(())
+    drop(backup);
+    super::allow_close_checkpoint(&target)
 }
 
 fn backup(source: &Connection, data_dir: &Path, version: i32) -> Result<(), DbError> {

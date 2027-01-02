@@ -46,8 +46,10 @@ impl Service {
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
+        // 同备份与根管理，先取本库清单锁，再持有登记写锁到文件落盘。
+        let registry = self.catalog.guard()?;
         let mut roots = gate.copy_roots(&self.db, self.probe.as_ref())?;
-        roots.extend(self.library_dir.iter().cloned());
+        roots.extend(registry.protected_roots(&self.record)?);
         copy_to(&page, Path::new(&args.dir), &roots)
     }
     pub(crate) fn pages_open_copy_dir(&self, args: PageCopyResult) -> Result<(), IpcError> {
@@ -100,7 +102,7 @@ fn copy_to(page: &RawPage, dir: &Path, roots: &[PathBuf]) -> Result<PageCopyResu
             return Err(error(ErrorCode::TargetInLibrary));
         }
         match fs::canonicalize(root) {
-            Ok(real) if paths::within(&dir, &real) => {
+            Ok(real) if paths::physical_within(&dir, &real)? => {
                 return Err(error(ErrorCode::TargetInLibrary))
             }
             Ok(_) => (),

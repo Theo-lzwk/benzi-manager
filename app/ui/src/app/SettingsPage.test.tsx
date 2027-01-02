@@ -1,3 +1,6 @@
+import { trialVersion } from "./displayVersion";
+import { samplePrefix } from "../mocks/desktop";
+import { prefKey } from "../state/preferenceKeys";
 import { createLibraryMock } from "../mocks/libraryMock";
 import { FeedbackContext } from "../state/feedback";
 import { buildPerfSummary, countPerf, resetPerfStats } from "../state/perfDiag";
@@ -258,9 +261,9 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
     fireEvent.click(control);
     if (key === "display.katakanaGloss")
       await waitFor(() =>
-        expect(localStorage.getItem("benzi.ui." + key)).toBe(value),
+        expect(localStorage.getItem(prefKey(key))).toBe(value),
       );
-    expect(localStorage.getItem("benzi.ui." + key)).toBe(value);
+    expect(localStorage.getItem(prefKey(key))).toBe(value);
     const shared = screen.getByRole("button", { name: key });
     expect(shared.textContent).toBe(value);
     fireEvent.click(shared);
@@ -270,7 +273,7 @@ test("遍历界面偏好键，设置控件立即写入并与其他使用同一�
       expect(control.getAttribute("aria-checked")).toBe(
         String(value === "false"),
       );
-    expect(localStorage.getItem("benzi.ui." + key)).toBe(uiPrefValues[key][0]);
+    expect(localStorage.getItem(prefKey(key))).toBe(uiPrefValues[key][0]);
   }
   await screen.findByRole("heading", { name: "日志" });
   const groups = [
@@ -371,7 +374,9 @@ test("恢复界面偏好时同步关闭后端注音", async () => {
   expect(invoke).toHaveBeenCalledWith("gloss_settings_set", {
     args: { enabled: false, source: "dictionary" },
   });
-  expect(localStorage.getItem("benzi.ui.display.katakanaGloss")).toBeNull();
+  expect(
+    localStorage.getItem(samplePrefix + "display.katakanaGloss"),
+  ).toBeNull();
 });
 test("设置组收起和展开写入偏好，重新挂载后保留，开关保留可访问状态且无文字", async () => {
   const { unmount } = mount();
@@ -598,10 +603,10 @@ test("封面尺寸保存尚未返回时改回原值，仍确认并按顺序保�
   expect(inputValue("封面尺寸")).toBe("256");
 });
 
-test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.ui.*", async () => {
+test("恢复默认列独立生效，确认恢复界面偏好时只重置本库", async () => {
   writeUiPref("theme", "light");
-  localStorage.setItem("benzi.ui.listColumns", '["title"]');
-  localStorage.setItem("benzi.ui.libraryQuery", "{}");
+  localStorage.setItem(samplePrefix + "listColumns", '["title"]');
+  localStorage.setItem(samplePrefix + "libraryQuery", "{}");
   localStorage.setItem("benzi.ui.other", "old");
   localStorage.setItem("benzi.ui", "preserved");
   localStorage.setItem("unrelated", "preserved");
@@ -614,9 +619,9 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   expect(localStorage.getItem("benzi.ui.settings.treeStyle")).toBe("false");
   click("恢复默认列");
   expect(
-    JSON.parse(localStorage.getItem("benzi.ui.listColumns") ?? "null"),
+    JSON.parse(localStorage.getItem(samplePrefix + "listColumns") ?? "null"),
   ).toEqual(defaultListColumns);
-  expect(localStorage.getItem("benzi.ui.theme")).toBe("light");
+  expect(localStorage.getItem(samplePrefix + "theme")).toBe("light");
   const colors = within(screen.getByRole("group", { name: "主题色" }));
   expect(colors.getAllByRole("radio")).toHaveLength(7);
   fireEvent.click(colors.getByRole("radio", { name: "深邃紫" }));
@@ -638,14 +643,19 @@ test("恢复默认列独立生效，确认恢复界面偏好时仅清理 benzi.u
   click("恢复默认值");
   expect(onReset).toHaveBeenCalledOnce();
   expect(
-    surfaces.getByRole<HTMLInputElement>("radio", { name: "亚克力玻璃" })
-      .checked,
+    surfaces.getByRole<HTMLInputElement>("radio", { name: "纯色" }).checked,
   ).toBe(true);
-  expect(page.getAttribute("data-tree-style")).toBe("true");
+  expect(page.getAttribute("data-tree-style")).toBe("false");
   expect(
     colors.getByRole<HTMLInputElement>("radio", { name: "活力黄" }).checked,
   ).toBe(true);
-  expect(Object.keys(localStorage).sort()).toEqual(["benzi.ui", "unrelated"]);
+  expect(Object.keys(localStorage).sort()).toEqual([
+    "benzi.ui",
+    "benzi.ui.other",
+    "benzi.ui.settings.treeStyle",
+    "benzi.ui.surfaceStyle",
+    "unrelated",
+  ]);
   expect(
     within(
       screen.getByRole("group", { name: "主题" }),
@@ -973,7 +983,9 @@ test("关于与更新显示运行模式、默认自动检查并打开数据目�
     />,
   );
   await screen.findByText("安装版");
-  expect(screen.getByText("v" + __APP_VERSION__)).toBeTruthy();
+  expect(
+    screen.getByText("v" + (trialVersion || __APP_VERSION__)),
+  ).toBeTruthy();
   expect(
     screen
       .getByRole("switch", { name: "启动时自动检查更新" })

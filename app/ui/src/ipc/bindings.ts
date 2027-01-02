@@ -17,6 +17,8 @@ export type AdSettings = { enabled: boolean, qr: boolean, signatures: Array<AdSi
 
 export type AdSignature = { id: number, group: string | null, sampleEditionId: EditionId | null, samplePage: number | null, createdAt: number, hits: number, };
 
+export type AddExistingTagArgs = { workId: WorkId, selection: TagSelection, };
+
 export type AddRootArgs = { path: string, };
 
 export type AddTagArgs = { workId: WorkId, namespace: TagNamespace, name: string, };
@@ -50,6 +52,16 @@ export type CollectionCreateArgs = { name: string, query: LibraryQuery, };
 export type CollectionMoveArgs = { id: number, position: number, };
 
 export type CollectionUpdateArgs = { id: number, name?: string | null, query?: LibraryQuery | null, };
+
+export type DesktopBootstrap = { version: string, context: LibraryContext | null, legacy: boolean, theme: string | null, fault: IpcError | null, updateUnavailable: string | null, };
+
+export type DesktopLibraries = { revision: string, context: LibraryContext | null, startup: LibraryStartup, lastUid: string | null, libraries: Array<DesktopLibrary>, };
+
+export type DesktopLibrary = { libraryUid: string, dataGeneration: string, appearance: LibraryAppearance, order: number, workCount: string | null, offline: boolean, unavailable: IpcError | null, };
+
+export type DetachConfirmation = { libraryUid: string, revision: string, token: string, confirmed: boolean, };
+
+export type DetachTarget = { libraryUid: string, revision: string, };
 
 export type DirKind = "book" | "category" | "multivolume" | "other";
 
@@ -139,19 +151,37 @@ export type IpNames = { en: string, zh: string, ja: string, };
 
 export type IpcError = { code: ErrorCode, message: string, detail: string | null, retryable: boolean, };
 
+export type IpcScope = "process" | "window" | "library";
+
 export type JobId = number;
 
 export type JobPhase = "scan" | "cover" | "fingerprint" | "verify" | "folder_rules" | "thumbs_gc" | "restore_index" | "ad_check";
 
 export type JobsSummary = { queued: [number, number, number, number], running: number, failed: number, paused: boolean, applyingFolderRules: boolean, phases: Array<PhaseProgress>, };
 
+export type LibraryAppearance = { displayName: string, preset: LibraryPreset, icon: string, theme: string | null, };
+
 export type LibraryChanged = { added: Array<WorkId>, updated: Array<WorkId>, removed: Array<WorkId>, reset: boolean, };
 
+export type LibraryContext = { libraryUid: string, dataGeneration: string, selectionEpoch: string, };
+
+export type LibraryDetachPreview = { token: string, libraryUid: string, revision: string, displayName: string, activeJobs: string, remoteSessions: string, current: boolean, lastLibrary: boolean, };
+
+export type LibraryEdit = { "create": LibraryAppearance } | { "update": { libraryUid: string, appearance: LibraryAppearance, } } | { "reorder": Array<string> } | { "startup": LibraryStartup };
+
 export type LibraryFacets = { total: number, formats: Array<FormatCount>, statuses: Array<StatusCount>, roots: Array<RootCount>, ratings: Array<RatingCount>, series: Array<SeriesCount>, tags: Array<TagCount>, };
+
+export type LibraryManagement = { revision: string, operation: LibraryEdit, };
+
+export type LibraryPreset = "doujin" | "manga" | "ebook";
 
 export type LibraryQuery = { expandAliases: boolean, text: string | null, rootId: RootId | null, includeTags: Array<TagId>, excludeTags: Array<TagId>, ratingMin: number | null, ratingMax: number | null, unrated: boolean, formats: Array<EditionFormat>, seriesId: number | null, status: StatusFilter, sort: SortKey, descending: boolean, randomSeed: number | null, };
 
 export type LibraryQueryResult = { ids: Array<WorkId>, total: number, };
+
+export type LibraryStartup = "last" | { "fixed": string } | "choose";
+
+export type LibraryTarget = { libraryUid: string, };
 
 export type LocalImportBatch = { id: number, state: string, scope: string, createdAt: number, total: number, counts: LocalImportCounts, };
 
@@ -263,6 +293,28 @@ export type PageMatch = "exact" | "near" | "different" | "unknown";
 
 export type PageProbeArgs = { editionId: EditionId, index: number, };
 
+export type PartitionChoice = "retained" | "moved" | "both" | "acknowledgeLoss";
+
+export type PartitionConfirmation = { token: string, confirmed: boolean, decisions: Array<PartitionDecision>, targetUid: string | null, claimLegacy: boolean, };
+
+export type PartitionConflict = { key: string, label: string, subject: string, count: string, allowed: Array<PartitionChoice>, };
+
+export type PartitionCounts = { roots: Array<string>, works: string, editions: string, missing: string | null, unreadable: string | null, progress: string | null, readingSessions: string | null, editionFavorites: string | null, pageMarks: string | null, };
+
+export type PartitionDecision = { key: string, choice: PartitionChoice, };
+
+export type PartitionImpact = { side: string | null, label: string, count: string, };
+
+export type PartitionMode = "split" | "restore" | "copy";
+
+export type PartitionPreview = { token: string, mode: PartitionMode, name: string | null, targetUid: string | null, originalUid: string | null, originalVersion: number | null, requiredBytes: string, retained: PartitionCounts | null, moved: PartitionCounts | null, conflicts: Array<PartitionConflict>, impacts: Array<PartitionImpact>, };
+
+export type PartitionRequest = { mode: PartitionMode, name: string | null, path: string | null, roots: Array<string>, };
+
+export type PartitionStatus = { operationId: string, phase: string, message: string, sourceUid: string | null, newUid: string | null, };
+
+export type PartitionTicket = { ticket: string, };
+
 export type PauseArgs = { paused: boolean, };
 
 export type PhaseProgress = { phase: JobPhase, queued: number, running: number, done: number, failed: number, };
@@ -289,15 +341,57 @@ export type RatingCount = { bucket: number | null, count: number, };
 
 export type RatingSource = "manual" | "folder";
 
+export type ReadingAction = "clarify" | "add" | "addAndFavorite" | "ignore" | "block";
+
+export type ReadingAnswer = "favorite" | "later" | "never";
+
+export type ReadingApplied = "committed" | "replay" | "alreadyAdded";
+
+export type ReadingBlock = { id: number, tag: TagId | null, namespace: string, key: string, };
+
+export type ReadingCandidate = { id: string, namespace: TagNamespace | null, name: string, targetId: TagId | null, rawTags: Array<string>, pendingIds: number[], state: ReadingState, reason: string, actions: Array<ReadingAction>, singleOnly: boolean, };
+
+export type ReadingCommand = { "kind": "configure", mode: ReadingMode, authorized: Array<TagNamespace>, } | { "kind": "favorite", tag: TagId, value: boolean, } | { "kind": "unblock", id: number, };
+
+export type ReadingConfigureArgs = { operationId: string, revision: string, command: ReadingCommand, };
+
+export type ReadingFormal = { id: TagId, namespace: TagNamespace, name: string, source: string, confirmed: boolean, };
+
+export type ReadingMode = "manual" | "learning" | "curated";
+
+export type ReadingOperation = { "kind": "select", action: ReadingAction, ids: Array<string>, } | { "kind": "automatic", } | { "kind": "respond", original: string, tag: TagId, answer: ReadingAnswer, };
+
+export type ReadingOutcome = { snapshot: ReadingSnapshot, applied: ReadingApplied, prompts: Array<TagId>, };
+
+export type ReadingSettings = { revision: string, mode: ReadingMode, authorized: Array<TagNamespace>, rules: LocalImportRules | null, targets: Array<ReadingTarget>, blocks: Array<ReadingBlock>, replay: boolean, };
+
+export type ReadingSnapshot = { suggestions: Array<SuggestionDto>, workId: WorkId, revision: string, formal: Array<ReadingFormal>, candidates: Array<ReadingCandidate>, counts: Record<string, number>, remaining: number, mode: ReadingMode, canAutomatic: boolean, status: ReadingStatus, issues: Array<string>, };
+
+export type ReadingState = "clarify" | "manual" | "eligible";
+
+export type ReadingStatus = "disabled" | "empty" | "unavailable" | "ready" | "conflict";
+
+export type ReadingSubmitArgs = { workId: WorkId, operationId: string, revision: string, action: ReadingOperation, };
+
+export type ReadingTarget = { tag: TagId, namespace: TagNamespace, name: string, favorite: boolean, silenced: boolean, works: number, };
+
 export type RemoteAddressCandidate = { label: string, url: string, kind: RemoteAddressKind, recommended: boolean, };
 
 export type RemoteAddressKind = "lan" | "tailscale" | "external" | "loopback" | "other";
 
 export type RemoteBindMode = "lan" | "loopback";
 
+export type RemoteGrantDto = { libraryUid: string, dataGeneration: string, role: RemoteRole, };
+
+export type RemoteLibraryDto = { libraryUid: string, dataGeneration: string, name: string, };
+
 export type RemotePairingArgs = { role?: RemoteRole, baseUrl: string, forceRefresh?: boolean, };
 
 export type RemotePairingDto = { pairUrl: string, expiresAt: number, ttlSecs: number, qr: QrMatrixDto, };
+
+export type RemotePermissionsArgs = { revision: string, sessionId: number | null, grants: Array<RemoteGrantDto>, };
+
+export type RemotePermissionsDto = { revision: string, libraries: Array<RemoteLibraryDto>, defaults: Array<RemoteGrantDto>, sessions: Array<RemoteSessionGrantsDto>, };
 
 export type RemotePinRegenerateArgs = { role?: RemoteRole, revokeSessions: boolean, };
 
@@ -312,6 +406,8 @@ export type RemoteRole = "admin" | "reader";
 export type RemoteServerStatus = { guestEnabled?: boolean, running: boolean, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, hasPassword: boolean, activeSessions: number, addresses: Array<RemoteAddressCandidate>, lastError: string | null, };
 
 export type RemoteSessionDto = { role: RemoteRole, online: boolean, permanent: boolean, deviceId: string | null, id: number, deviceName: string, userAgent: string, createdAt: number, lastSeenAt: number, expiresAt: number, };
+
+export type RemoteSessionGrantsDto = { sessionId: number, grants: Array<RemoteGrantDto>, };
 
 export type RemoteSettingsArgs = { guestEnabled?: boolean, guestPassword?: string, enabled: boolean, bindMode: RemoteBindMode, port: number, externalUrl: string | null, trustProxy: boolean, serverName: string, newPassword: string | null, revokeSessionsOnPasswordChange: boolean, };
 
@@ -425,21 +521,33 @@ export type SuggestionsPage = { works: Array<WorkSuggestionsDto>, next: number |
 
 export type SuggestionsSummaryDto = { total: number, works: number, byNamespace: Array<SuggestionsNamespaceDto>, };
 
+export type SwitchTicket = { ticket: string, };
+
 export type TagAliasDeleteArgs = { id: number, };
 
 export type TagAliasDto = { id: number, pattern: string, namespace: TagNamespace | null, name: string | null, };
 
 export type TagAliasUpsertArgs = { id: number | null, pattern: string, namespace: TagNamespace | null, name: string | null, };
 
+export type TagCandidate = { usage: TagUsageDto, rawTags: Array<string>, matchedName: boolean, matchedExactName: boolean, matchedAliases: Array<string>, matchedRawTags: Array<string>, matchedTranslations: Array<string>, selection: TagSelection, };
+
+export type TagCandidatePage = { items: Array<TagCandidate>, next: number | null, };
+
 export type TagChip = { id: TagId, namespace: TagNamespace, name: string, source: TagSource, };
 
 export type TagCount = { tag: TagDto, count: number, };
+
+export type TagDeleteArgs = { selection: TagSelection, token: string, confirmed: boolean, };
+
+export type TagDeletePreview = { selection: TagSelection, token: string, };
 
 export type TagDto = { id: TagId, namespace: TagNamespace, name: string, workCount: number, };
 
 export type TagId = number;
 
 export type TagNamespace = "author" | "circle" | "ip" | "character" | "content" | "language" | "group" | "attribute" | "source" | "type" | "personal";
+
+export type TagSelection = { tagId: TagId, namespace: TagNamespace, name: string, token: string, };
 
 export type TagSource = "manual" | "plugin" | "rule" | "folder" | "filename";
 
@@ -509,6 +617,8 @@ export type WorkTagDto = { tag: TagDto, source: TagSource, confidence: number, c
 
 export type WorksArgs = { workIds: Array<WorkId>, };
 
+export type WorksExistingTagArgs = { workIds: Array<WorkId>, selection: TagSelection, };
+
 export type WorksRatingArgs = { workIds: Array<WorkId>, rating: number | null, };
 
 export type WorksSeriesArgs = { workIds: Array<WorkId>, name: string, autoOrdinal: boolean, };
@@ -519,9 +629,229 @@ export type WorksUntagArgs = { workIds: Array<WorkId>, tagId: TagId, };
 
 export const ERROR_CODES: readonly ErrorCode[] = ["invalid_argument","not_found","already_exists","conflict","path_not_allowed","target_in_library","library_offline","root_offline","root_missing","permission_denied","io","unsupported_format","corrupt_file","path_not_unicode","database","db_too_new","migration_failed","busy","cancelled","timeout","not_implemented","network","region_blocked","rate_limited","parse_failed","online_disabled","internal"];
 
+export const COMMAND_SCOPES = Object.freeze({
+  "library_prepare": "window",
+  "window_bootstrap": "window",
+  "libraries_list": "window",
+  "libraries_manage": "window",
+  "library_commit": "window",
+  "library_cancel": "window",
+  "library_release": "window",
+  "library_detach_preview": "window",
+  "library_detach": "window",
+  "partition_preview": "window",
+  "partition_confirm": "window",
+  "partition_status": "window",
+  "partition_restart": "window",
+  "app_info": "library",
+  "app_update_check": "library",
+  "app_update_check_automatic": "library",
+  "app_update_install": "library",
+  "app_log": "process",
+  "app_open_logs": "process",
+  "app_open_data_dir": "process",
+  "app_window_close": "window",
+  "app_window_decorations": "window",
+  "window_set_fullscreen": "window",
+  "window_is_fullscreen": "window",
+  "roots_list": "library",
+  "roots_add": "library",
+  "roots_restore_index": "library",
+  "roots_remove": "library",
+  "roots_prune_missing": "library",
+  "roots_rescan": "library",
+  "volumes_list": "library",
+  "collections_list": "library",
+  "collections_create": "library",
+  "collections_update": "library",
+  "collections_delete": "library",
+  "collections_move": "library",
+  "library_query": "library",
+  "library_facets": "library",
+  "gloss_settings_get": "library",
+  "gloss_settings_set": "library",
+  "gloss_cache_clear": "library",
+  "text_gloss": "library",
+  "library_cards": "library",
+  "work_get": "library",
+  "work_set_notes": "library",
+  "work_set_rating": "library",
+  "work_add_tag": "library",
+  "work_add_existing_tag": "library",
+  "work_remove_tag": "library",
+  "series_members": "library",
+  "series_delete": "library",
+  "series_set_cover": "library",
+  "series_rename": "library",
+  "series_list": "library",
+  "work_set_series": "library",
+  "work_remove_series": "library",
+  "works_add_series": "library",
+  "works_add_tag": "library",
+  "works_add_existing_tag": "library",
+  "works_remove_tag": "library",
+  "works_set_rating": "library",
+  "works_tag_counts": "library",
+  "search_assist": "library",
+  "tags_list": "library",
+  "tags_usage": "library",
+  "tags_candidates": "library",
+  "tags_delete_preview": "library",
+  "tags_delete": "library",
+  "tags_merge": "library",
+  "tags_rename": "library",
+  "offline_packs_list": "library",
+  "offline_packs_import": "library",
+  "offline_packs_uninstall": "library",
+  "plugins_list": "library",
+  "plugins_set_config": "library",
+  "online_settings_get": "library",
+  "online_settings_set": "library",
+  "local_import_status": "library",
+  "local_import_save": "library",
+  "local_import_discover": "library",
+  "local_import_recalculate": "library",
+  "local_import_folders": "library",
+  "local_import_progress": "library",
+  "local_import_cancel_check": "library",
+  "local_import_execute": "library",
+  "local_import_preview": "library",
+  "local_import_start": "library",
+  "local_import_control": "library",
+  "local_import_undo": "library",
+  "ehtag_status": "library",
+  "ehtag_update": "library",
+  "tags_change": "library",
+  "local_vocabulary": "library",
+  "local_mapping_list": "library",
+  "local_mapping_save": "library",
+  "online_tags_map_list": "library",
+  "metadata_refs_list": "library",
+  "metadata_search": "library",
+  "metadata_preview": "library",
+  "metadata_apply": "library",
+  "gallery_search": "library",
+  "gallery_fetch": "library",
+  "online_tags_map_set": "library",
+  "tag_aliases_list": "library",
+  "tag_aliases_upsert": "library",
+  "tag_aliases_delete": "library",
+  "folders_list": "library",
+  "folder_rule_set": "library",
+  "edition_trash": "library",
+  "edition_open": "library",
+  "edition_preview": "library",
+  "edition_reveal": "library",
+  "pages_reveal": "library",
+  "ads_reasons": "library",
+  "ads_removal_preview": "library",
+  "ads_remove_pages": "library",
+  "ads_pages": "library",
+  "ads_check": "library",
+  "ads_mark": "library",
+  "ads_unmark": "library",
+  "ads_settings": "library",
+  "ads_enable": "library",
+  "ads_delete": "library",
+  "ads_export": "library",
+  "ads_import": "library",
+  "ads_scan": "library",
+  "ads_cancel": "library",
+  "pages_info": "library",
+  "pages_copy_to": "library",
+  "pages_open_copy_dir": "library",
+  "progress_set": "library",
+  "favorites_add": "library",
+  "favorites_remove": "library",
+  "favorites_list": "library",
+  "favorites_of_edition": "library",
+  "favorites_open": "library",
+  "history_list": "library",
+  "history_delete": "library",
+  "history_clear": "library",
+  "reading_tags_get": "library",
+  "reading_tags_submit": "library",
+  "reading_tags_management": "library",
+  "reading_tags_configure": "library",
+  "suggestions_summary": "library",
+  "suggestions_list": "library",
+  "suggestions_for_work": "library",
+  "suggestions_accept": "library",
+  "suggestions_accept_non_local": "library",
+  "suggestions_reject": "library",
+  "suggestions_accept_where": "library",
+  "suggestions_rebuild": "library",
+  "page_probe": "library",
+  "covers_set_viewport": "library",
+  "jobs_summary": "library",
+  "jobs_set_paused": "library",
+  "backup_settings": "library",
+  "backup_configure": "library",
+  "backup_create": "library",
+  "backup_preview": "library",
+  "backup_restore": "library",
+  "backup_startup": "library",
+  "backup_preferences": "library",
+  "remote_permissions_get": "library",
+  "remote_permissions_set": "library",
+  "remote_status": "library",
+  "remote_settings_set": "library",
+  "remote_pin_reveal": "library",
+  "remote_pin_regenerate": "library",
+  "remote_pairing_create": "library",
+  "remote_sessions_list": "library",
+  "remote_sessions_revoke": "library",
+  "settings_get": "library",
+  "settings_set": "library",
+  "duplicates_list": "library",
+  "duplicates_ignore": "library",
+  "duplicates_unignore": "library",
+  "stats_overview": "library",
+} as const satisfies Record<string, IpcScope>);
+
+export const EVENT_SCOPES = Object.freeze({
+  "update:progress": "process",
+  "scan:progress": "library",
+  "scan:finished": "library",
+  "gloss:updated": "library",
+  "favorites:changed": "library",
+  "library:changed": "library",
+  "suggestions:changed": "library",
+  "thumb:ready": "library",
+  "jobs:summary": "library",
+  "volume:changed": "library",
+  "app:services": "library",
+  "app:close-requested": "window",
+} as const satisfies Record<string, IpcScope>);
+
+export const MANUAL_COMMAND_SCOPES = Object.freeze({
+  "sync_caption": "window",
+  "plugin:dialog|open": "window",
+} as const satisfies Record<string, IpcScope>);
+
+export const PROTOCOL_SCOPES = Object.freeze({
+  "cover": "library",
+  "page": "library",
+  "thumb": "library",
+} as const satisfies Record<string, IpcScope>);
+
 export const commands = {
+  libraryPrepare: (args: LibraryTarget): Promise<SwitchTicket> => call("library_prepare", { args }),
+  windowBootstrap: (): Promise<DesktopBootstrap> => call("window_bootstrap"),
+  librariesList: (): Promise<DesktopLibraries> => call("libraries_list"),
+  librariesManage: (args: LibraryManagement): Promise<DesktopLibraries> => call("libraries_manage", { args }),
+  libraryCommit: (args: SwitchTicket): Promise<LibraryContext> => call("library_commit", { args }),
+  libraryCancel: (args: SwitchTicket): Promise<null> => call("library_cancel", { args }),
+  libraryRelease: (args: LibraryTarget): Promise<boolean> => call("library_release", { args }),
+  libraryDetachPreview: (args: DetachTarget): Promise<LibraryDetachPreview> => call("library_detach_preview", { args }),
+  libraryDetach: (args: DetachConfirmation): Promise<null> => call("library_detach", { args }),
+  partitionPreview: (args: PartitionRequest): Promise<PartitionPreview> => call("partition_preview", { args }),
+  partitionConfirm: (args: PartitionConfirmation): Promise<PartitionTicket> => call("partition_confirm", { args }),
+  partitionStatus: (): Promise<PartitionStatus | null> => call("partition_status"),
+  partitionRestart: (args: PartitionTicket): Promise<null> => call("partition_restart", { args }),
   appInfo: (): Promise<AppInfo> => call("app_info"),
   appUpdateCheck: (): Promise<UpdateCheckResult> => call("app_update_check"),
+  appUpdateCheckAutomatic: (): Promise<UpdateCheckResult | null> => call("app_update_check_automatic"),
   appUpdateInstall: (): Promise<null> => call("app_update_install"),
   appLog: (args: AppLogArgs): Promise<null> => call("app_log", { args }),
   appOpenLogs: (): Promise<null> => call("app_open_logs"),
@@ -553,6 +883,7 @@ export const commands = {
   workSetNotes: (args: SetNotesArgs): Promise<WorkNotesDto> => call("work_set_notes", { args }),
   workSetRating: (args: SetRatingArgs): Promise<null> => call("work_set_rating", { args }),
   workAddTag: (args: AddTagArgs): Promise<WorkTagDto> => call("work_add_tag", { args }),
+  workAddExistingTag: (args: AddExistingTagArgs): Promise<WorkTagDto> => call("work_add_existing_tag", { args }),
   workRemoveTag: (args: RemoveTagArgs): Promise<null> => call("work_remove_tag", { args }),
   seriesMembers: (args: SeriesMembersArgs): Promise<Array<WorkId>> => call("series_members", { args }),
   seriesDelete: (args: SeriesMembersArgs): Promise<null> => call("series_delete", { args }),
@@ -563,12 +894,16 @@ export const commands = {
   workRemoveSeries: (args: WorkRemoveSeriesArgs): Promise<null> => call("work_remove_series", { args }),
   worksAddSeries: (args: WorksSeriesArgs): Promise<SeriesDto> => call("works_add_series", { args }),
   worksAddTag: (args: WorksTagArgs): Promise<TagDto> => call("works_add_tag", { args }),
+  worksAddExistingTag: (args: WorksExistingTagArgs): Promise<TagDto> => call("works_add_existing_tag", { args }),
   worksRemoveTag: (args: WorksUntagArgs): Promise<null> => call("works_remove_tag", { args }),
   worksSetRating: (args: WorksRatingArgs): Promise<null> => call("works_set_rating", { args }),
   worksTagCounts: (args: WorksArgs): Promise<Array<TagCount>> => call("works_tag_counts", { args }),
   searchAssist: (args: SearchAssistArgs): Promise<SearchAssist> => call("search_assist", { args }),
   tagsList: (args: TagsListArgs): Promise<Array<TagDto>> => call("tags_list", { args }),
   tagsUsage: (args: TagsUsageArgs): Promise<TagUsagePage> => call("tags_usage", { args }),
+  tagsCandidates: (args: TagsUsageArgs): Promise<TagCandidatePage> => call("tags_candidates", { args }),
+  tagsDeletePreview: (args: TagSelection): Promise<TagDeletePreview> => call("tags_delete_preview", { args }),
+  tagsDelete: (args: TagDeleteArgs): Promise<null> => call("tags_delete", { args }),
   tagsMerge: (args: TagsMergeArgs): Promise<number> => call("tags_merge", { args }),
   tagsRename: (args: TagsRenameArgs): Promise<TagDto> => call("tags_rename", { args }),
   offlinePacksList: (): Promise<Array<OfflinePackDto>> => call("offline_packs_list"),
@@ -640,6 +975,10 @@ export const commands = {
   historyList: (args: HistoryArgs): Promise<HistoryPage> => call("history_list", { args }),
   historyDelete: (args: HistoryDeleteArgs): Promise<null> => call("history_delete", { args }),
   historyClear: (): Promise<null> => call("history_clear"),
+  readingTagsGet: (args: WorkArgs): Promise<ReadingSnapshot> => call("reading_tags_get", { args }),
+  readingTagsSubmit: (args: ReadingSubmitArgs): Promise<ReadingOutcome> => call("reading_tags_submit", { args }),
+  readingTagsManagement: (): Promise<ReadingSettings> => call("reading_tags_management"),
+  readingTagsConfigure: (args: ReadingConfigureArgs): Promise<ReadingSettings> => call("reading_tags_configure", { args }),
   suggestionsSummary: (): Promise<SuggestionsSummaryDto> => call("suggestions_summary"),
   suggestionsList: (args: SuggestionsListArgs): Promise<SuggestionsPage> => call("suggestions_list", { args }),
   suggestionsForWork: (args: WorkArgs): Promise<Array<SuggestionDto>> => call("suggestions_for_work", { args }),
@@ -659,6 +998,8 @@ export const commands = {
   backupRestore: (args: RestoreBackupArgs): Promise<null> => call("backup_restore", { args }),
   backupStartup: (): Promise<BackupStartup> => call("backup_startup"),
   backupPreferences: (args: UiPreferences): Promise<null> => call("backup_preferences", { args }),
+  remotePermissionsGet: (): Promise<RemotePermissionsDto> => call("remote_permissions_get"),
+  remotePermissionsSet: (args: RemotePermissionsArgs): Promise<RemotePermissionsDto> => call("remote_permissions_set", { args }),
   remoteStatus: (): Promise<RemoteServerStatus> => call("remote_status"),
   remoteSettingsSet: (args: RemoteSettingsArgs): Promise<RemoteSettingsResult> => call("remote_settings_set", { args }),
   remotePinReveal: (args: RemotePinRevealArgs): Promise<RemotePinResult> => call("remote_pin_reveal", { args }),

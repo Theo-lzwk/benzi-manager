@@ -1,3 +1,10 @@
+import { App } from "../../App";
+import { createLibraryMock, previewCover } from "../../mocks/libraryMock";
+import { emitMockEvent } from "../../ipc/mockEvents";
+import * as desktop from "../../ipc/desktop";
+import { samplePrefix } from "../../mocks/desktop";
+import { finishWrites } from "../../state/pendingWrites";
+import { withDeparture } from "../../state/departure";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -12,15 +19,20 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   commands,
+  EVENTS,
   pageUrl,
   type ErrorCode,
   type IpcError,
   type ProgressArgs,
+  type ReadingSnapshot,
 } from "../../ipc";
 import { buildPerfSummary, resetPerfStats } from "../../state/perfDiag";
 import { writeUiPref } from "../../state/uiPrefs";
 import { LibraryStore } from "../../state/libraryStore";
-import { createRef } from "react";
+import { createRef, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { createModalStack, FeedbackContext } from "../../state/feedback";
+import { Toasts, type Notice } from "../../components/Feedback";
 import { Viewer, type ViewerHandle } from "./Viewer";
 import { WindowButtons } from "./ReaderWindow";
 
@@ -51,6 +63,30 @@ afterEach(() => {
   resetPerfStats();
   writeUiPref("reader.direction", "ltr");
 });
+
+// 沿用 AppFrame 的弹窗栈，把实际通知渲染到当前可交互的对话框。
+function ReaderFeedback({ children }: { children: ReactNode }) {
+  const [host, setHost] = useState<HTMLElement>();
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const feedback = useMemo(
+    () => ({
+      report: vi.fn(),
+      notify: (message: string) => setNotices([{ id: 1, message }]),
+      ...createModalStack(setHost),
+    }),
+    [],
+  );
+  return (
+    <FeedbackContext.Provider value={feedback}>
+      {children}
+      {host &&
+        createPortal(
+          <Toasts notices={notices} dismiss={() => setNotices([])} />,
+          host,
+        )}
+    </FeedbackContext.Provider>
+  );
+}
 
 async function open(
   startPage = 3,
@@ -120,6 +156,41 @@ async function open(
         series: [],
         folderPath: [],
       };
+    if (name === "reading_tags_get")
+      return {
+        workId: 71,
+        revision: "reader",
+        formal: [
+          {
+            id: 10,
+            name: "示例",
+            namespace: "author",
+            source: "folder",
+            confirmed: true,
+          },
+        ],
+        candidates: [
+          {
+            id: "trip",
+            namespace: "content",
+            name: "旅行",
+            targetId: null,
+            rawTags: ["旅行"],
+            pendingIds: [],
+            state: "manual",
+            reason: "",
+            actions: ["add", "ignore"],
+            singleOnly: false,
+          },
+        ],
+        counts: { content: 1 },
+        remaining: 1,
+        mode: "manual",
+        canAutomatic: false,
+        status: "ready",
+        issues: [],
+        suggestions: [],
+      } satisfies ReadingSnapshot;
     if (name === "suggestions_for_work") return [];
     if (name === "work_set_rating") {
       rating = (payload as { args: import("../../ipc").SetRatingArgs }).args
@@ -216,6 +287,7 @@ async function open(
       editionId={editionId}
       onClose={onClose}
     />,
+    { wrapper: ReaderFeedback },
   );
   await act(async () => {});
   return {
@@ -681,7 +753,7 @@ test("鼠标点击后不保留焦点，拖动期间保留进度条，跳页面�
   act(() => animation.focus());
   fireEvent.click(animation, { detail: 1 });
   expect(document.activeElement).toBe(viewport());
-  expect(localStorage.getItem("benzi.ui.reader.animation")).toBe("false");
+  expect(localStorage.getItem(samplePrefix + "reader.animation")).toBe("false");
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(toolbar.getAttribute("data-hidden")).toBe("true");
   await act(async () => press("F11"));
@@ -802,7 +874,9 @@ test("页名、双页首图、菜单键盘选择、信息、复制拒绝", async
     args: { editionId, page: 3, dir: "synthetic" },
   });
   expect(screen.getByText("不能复制到资料库里面")).toBeTruthy();
-  expect(localStorage.getItem("benzi.ui.reader.copyDir")).toBe("synthetic");
+  expect(localStorage.getItem(samplePrefix + "reader.copyDir")).toBe(
+    "synthetic",
+  );
 });
 test("固定工具栏后两处控件保持显示，图标按钮均有提示和可访问名称", async () => {
   vi.useFakeTimers();
@@ -823,7 +897,7 @@ test("固定工具栏后两处控件保持显示，图标按钮均有提示和�
   fireEvent.click(pin);
   expect(pin.getAttribute("aria-pressed")).toBe("true");
   expect(layout?.getAttribute("data-pinned")).toBe("true");
-  expect(localStorage.getItem("benzi.ui.reader.pinned")).toBe("true");
+  expect(localStorage.getItem(samplePrefix + "reader.pinned")).toBe("true");
   await act(async () => press("F11"));
   fireEvent.mouseLeave(layout!);
   await act(() => vi.advanceTimersByTimeAsync(2000));
@@ -1103,6 +1177,25 @@ test("拖动进度时取消或窗口失焦会撤销预览", async () => {
   expectPage(3);
 });
 
+test("切库进度失败保留阅读器和当前页，重试写入成功才继续", async () => {
+  const { writes, onClose } = await open();
+  const next = vi.fn(async () => {});
+  vi.spyOn(commands, "progressSet").mockRejectedValueOnce(
+    new Error("进度写入失败"),
+  );
+  await act(async () => press("ArrowRight"));
+  await act(async () => {
+    await expect(withDeparture(next)).rejects.toThrow("阅读进度未保存");
+  });
+  expect(next).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "查看器" })).toBeTruthy();
+  await act(async () => {
+    expect(await withDeparture(next)).toBe(true);
+  });
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(writes.at(-1)).toEqual({ editionId, page: 4 });
+});
 test("进度在最后一次翻页后防抖 500 ms，20 秒心跳和 Esc 关闭保存", async () => {
   vi.useFakeTimers();
   const { writes, onClose, unmount } = await open();
@@ -1319,6 +1412,239 @@ test("收藏失败恢复空心星形", async () => {
   );
   expect(screen.queryByRole("img", { name: "已收藏" })).toBeNull();
   expect(screen.queryByText("已收藏这一页")).toBeNull();
+});
+
+test("标签面板只在打开时读取，关闭后保留双页、缩放、滚动和阅读焦点", async () => {
+  writeUiPref("reader.spread", "double");
+  const { invoke, onClose } = await open(3);
+  const reads = () =>
+    invoke.mock.calls.filter(([name]) => name === "reading_tags_get");
+  await act(async () => press("ArrowRight"));
+  expect(range("6–7")).toBeTruthy();
+  expect(reads()).toHaveLength(0);
+
+  fireEvent.click(button("放大"));
+  const zoom = screen
+    .getByRole("button", { name: /切换适应方式，当前\d+%/u })
+    .getAttribute("aria-label")!;
+  const stage = viewport();
+  stage.scrollTop = 97;
+  stage.scrollLeft = 65;
+  await act(async () => fireEvent.click(button("作品标签"), { detail: 1 }));
+  const panel = screen.getByRole("dialog", { name: "作品标签" });
+  expect(reads()).toEqual([["reading_tags_get", { args: { workId: 71 } }]]);
+  expect(
+    within(panel).queryByRole("button", { name: "进入详情页" }),
+  ).toBeNull();
+  const close = button("关闭标签");
+  close.focus();
+  press("ArrowLeft");
+  press("d");
+  fireEvent.keyDown(close, { key: "-", ctrlKey: true });
+  fireEvent.wheel(panel, { deltaY: 100 });
+  fireEvent.wheel(stage, { deltaY: 100, ctrlKey: true });
+  fireEvent.click(stage, { clientX: 200 });
+  press("Escape");
+  expect(panel.isConnected).toBe(false);
+  expect(document.activeElement).toBe(stage);
+  expect(stage.scrollTop).toBe(97);
+  expect(stage.scrollLeft).toBe(65);
+  expect(button(zoom)).toBeTruthy();
+  expect(range("6–7")).toBeTruthy();
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => press("ArrowLeft"));
+  expect(range("4–5")).toBeTruthy();
+  expect(reads()).toHaveLength(1);
+  expect(
+    invoke.mock.calls.some(([name]) => name === "reading_tags_submit"),
+  ).toBe(false);
+});
+
+test("关闭标签后再收到可自动采纳的快照，不提交或打断下一页", async () => {
+  const { invoke, onClose } = await open();
+  const get = commands.readingTagsGet;
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => {
+    resolve = done;
+  });
+  const read = vi
+    .spyOn(commands, "readingTagsGet")
+    .mockImplementationOnce(async (args) => {
+      const snapshot = await get(args);
+      await pending;
+      return { ...snapshot, mode: "learning", canAutomatic: true };
+    });
+  await act(async () => fireEvent.click(button("作品标签")));
+  expect(read).toHaveBeenCalledOnce();
+  fireEvent.click(button("关闭标签"));
+  await act(async () => press("ArrowRight"));
+  await act(async () => resolve());
+  expectPage(5);
+  expect(screen.queryByRole("dialog", { name: "作品标签" })).toBeNull();
+  expect(read).toHaveBeenCalledOnce();
+  expect(
+    invoke.mock.calls.some(([name]) => name === "reading_tags_submit"),
+  ).toBe(false);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+test("保存标签时可继续阅读，离库仍要等待这次写入并处理失败", async () => {
+  const { onClose } = await open();
+  vi.spyOn(desktop, "boundLibrary").mockReturnValue({
+    ...desktop.boundLibrary(),
+  });
+  let fail!: () => void;
+  const write = vi.spyOn(commands, "readingTagsSubmit").mockImplementationOnce(
+    () =>
+      new Promise<never>((_, reject) => {
+        fail = () => reject(new Error("合成保存失败"));
+      }),
+  );
+  await act(async () => fireEvent.click(button("作品标签")));
+  fireEvent.click(screen.getByRole("button", { name: /作品自带标签/u }));
+  fireEvent.click(button("添加 旅行"));
+  expect(write).toHaveBeenCalledOnce();
+  fireEvent.click(button("关闭标签"));
+  const saved = finishWrites();
+  await act(async () => press("ArrowRight"));
+  expectPage(5);
+  fail();
+  await expect(saved).rejects.toThrow("合成保存失败");
+  expect(screen.queryByRole("dialog", { name: "作品标签" })).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledOnce();
+});
+
+async function pendingReaderTag() {
+  const { onClose } = await open();
+  vi.spyOn(desktop, "boundLibrary").mockReturnValue({
+    ...desktop.boundLibrary(),
+  });
+  const snapshot = await commands.readingTagsGet({ workId: 71 });
+  const saved = {
+    snapshot: {
+      ...snapshot,
+      revision: "saved",
+      formal: [
+        ...snapshot.formal,
+        {
+          id: 11,
+          name: "旅行",
+          namespace: "content" as const,
+          source: "manual",
+          confirmed: true,
+        },
+      ],
+      remaining: 0,
+      counts: {},
+      candidates: [],
+    },
+    applied: "committed" as const,
+    prompts: [],
+  };
+  let fail!: () => void;
+  let succeed!: () => void;
+  const write = vi
+    .spyOn(commands, "readingTagsSubmit")
+    .mockImplementationOnce(
+      () =>
+        new Promise<typeof saved>((resolve, reject) => {
+          fail = () =>
+            reject({
+              code: "timeout",
+              retryable: true,
+              message: "合成写入超时",
+              detail: null,
+            } satisfies IpcError);
+          succeed = () => resolve(saved);
+        }),
+    )
+    .mockResolvedValue(saved);
+  await act(async () => fireEvent.click(button("作品标签")));
+  fireEvent.click(screen.getByRole("button", { name: /作品自带标签/u }));
+  fireEvent.click(button("添加 旅行"));
+  expect(write).toHaveBeenCalledOnce();
+  fireEvent.click(button("关闭标签"));
+  await act(async () => press("ArrowRight"));
+  expectPage(5);
+  expect(onClose).not.toHaveBeenCalled();
+  return { write, fail, succeed, snapshot };
+}
+
+test("关闭面板后保存失败在阅读器提示，重开同作由用户按原操作号重试", async () => {
+  const { write, fail } = await pendingReaderTag();
+  const original = structuredClone(write.mock.calls[0][0]);
+  expect(original.operationId).toBeTruthy();
+  await act(async () => fail());
+  const reader = screen.getByRole("dialog", { name: "查看器" });
+  const notices = within(reader).getByLabelText("通知");
+  expect(within(notices).getByRole("status").textContent).toContain(
+    "标签未能保存",
+  );
+  expectPage(5);
+  await act(async () => fireEvent.click(button("作品标签")));
+  expect(write).toHaveBeenCalledOnce();
+  const panel = within(screen.getByRole("dialog", { name: "作品标签" }));
+  expect(panel.getByRole("alert").textContent).toContain("上次标签保存未确认");
+  await act(async () => fireEvent.click(button("重试保存")));
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write.mock.calls[1][0]).toEqual(original);
+  expect(screen.queryByRole("button", { name: "重试保存" })).toBeNull();
+  expect(
+    within(panel.getByLabelText("通知")).getByText(/已添加到本作/u),
+  ).toBeTruthy();
+  expect(panel.getAllByText(/已添加到本作/u)).toHaveLength(1);
+  expect(panel.queryByRole("region", { name: "作品自带标签" })).toBeNull();
+  fireEvent.click(button("关闭标签"));
+  expectPage(5);
+});
+
+test("同作保存未决时重开，显示保存中并阻止重复自动提交", async () => {
+  const { write, succeed, snapshot } = await pendingReaderTag();
+  vi.spyOn(commands, "readingTagsGet").mockResolvedValue({
+    ...snapshot,
+    mode: "learning",
+    canAutomatic: true,
+  });
+  await act(async () => fireEvent.click(button("作品标签")));
+  expect(screen.getByText(/正在保存标签/u)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "重试保存" })).toBeNull();
+  expect(write).toHaveBeenCalledOnce();
+  await act(async () => succeed());
+  expect(screen.queryByText(/正在保存标签/u)).toBeNull();
+  expect(write).toHaveBeenCalledOnce();
+  fireEvent.click(button("关闭标签"));
+  expectPage(5);
+});
+
+test("侧键翻页模式下标签抽屉优先处理返回，点击关闭也不会翻页", async () => {
+  writeUiPref("reader.sideButtons", "page");
+  const { onClose } = await open();
+  await act(async () => fireEvent.click(button("作品标签")));
+  sideButton(4);
+  const close = button("关闭标签");
+  fireEvent.click(screen.getByRole("button", { name: /作品自带标签/u }));
+  fireEvent.click(screen.getByRole("button", { name: /更多操作.*旅行/u }));
+  const menu = screen.getByRole("menu", { name: "标签操作" });
+  expect(menu.closest("dialog")?.getAttribute("aria-label")).toBe("作品标签");
+  sideButton(3);
+  expect(menu.isConnected).toBe(false);
+  expect(document.activeElement).toBe(button("更多操作 · 旅行"));
+  fireEvent.click(button("批量选择"));
+  close.focus();
+  sideButton(3);
+  expect(button("批量选择")).toBeTruthy();
+  expect(close.isConnected).toBe(true);
+  sideButton(3);
+  expect(close.isConnected).toBe(false);
+  expectPage(4);
+  await act(async () => fireEvent.click(button("作品标签")));
+  fireEvent.click(button("关闭标签"));
+  expect(document.activeElement).toBe(viewport());
+  expectPage(4);
+  expect(onClose).not.toHaveBeenCalled();
+  sideButton(4);
+  expectPage(5);
 });
 
 test("工具栏立即保存作品评分，摘要同步显示，Esc 逐层关闭", async () => {
@@ -1624,6 +1950,125 @@ test("右键菜单完整、组合键分开显示、键盘选择与执行", async
   fireEvent.click(context().getByRole("menuitem", { name: "关闭阅读器" }));
   expect(onClose).toHaveBeenCalledOnce();
 });
+
+async function openWindowPromptReader(mode: "back" | "page") {
+  writeUiPref("reader.sideButtons", mode);
+  writeUiPref("closeAction", "ask");
+  mockIPC(createLibraryMock(24), { shouldMockEvents: true });
+  const local = await commands.localImportStatus();
+  await commands.localImportSave({
+    libraryUid: local.libraryUid,
+    enabled: true,
+    onScan: false,
+    confirmAuto: false,
+    rules: { ...local.rules, content: "pending" },
+  });
+  const close = vi.spyOn(commands, "appWindowClose");
+  render(<App preview={previewCover} />);
+  fireEvent.click(button("资料库"));
+  fireEvent.click(await screen.findByText("サンプル作品 00001"));
+  fireEvent.click(await screen.findByRole("button", { name: "阅读" }));
+  const reader = await screen.findByRole("dialog", { name: "查看器" });
+  const progress = await within(reader).findByRole<HTMLInputElement>("slider", {
+    name: "阅读进度",
+  });
+  const save = vi.spyOn(commands, "progressSet");
+  const ask = async () => {
+    await act(() => emitMockEvent(EVENTS.appCloseRequested, null));
+    return screen.findByRole("dialog", { name: "关闭窗口时" });
+  };
+  return { reader, progress, save, close, ask };
+}
+
+test.each(["back", "page"] as const)(
+  "关窗询问遮住阅读器，%s 侧键不翻页、不退出、不写进度",
+  async (mode) => {
+    const { reader, progress, save, close, ask } =
+      await openWindowPromptReader(mode);
+    const page = progress.value;
+    const prompt = await ask();
+    const cancel = within(prompt).getByRole("button", { name: "取消" });
+    cancel.focus();
+    cancel.blur();
+    sideButton(4);
+    expect(progress.value).toBe(page);
+    expect(close).not.toHaveBeenCalled();
+    sideButton(3);
+    await act(async () => {});
+    expect(reader.isConnected).toBe(true);
+    expect(progress.value).toBe(page);
+    expect(save).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledExactlyOnceWith({ action: "cancel" });
+    expect(prompt.isConnected).toBe(false);
+  },
+);
+
+test("关窗询问遮住原词编辑与内层确认，侧键逐层返回保留输入", async () => {
+  const { reader, ask, close } = await openWindowPromptReader("page");
+  const save = vi.spyOn(commands, "localMappingSave");
+  fireEvent.click(within(reader).getByRole("button", { name: "作品标签" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "作品自带标签（4）" }),
+  );
+  fireEvent.click(button("更多操作 · 旅行"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "识别为…" }));
+  const map = within(
+    await screen.findByRole("dialog", { name: "修改次级 Tag" }),
+  );
+  fireEvent.change(await map.findByLabelText("请选择分类"), {
+    target: { value: "content" },
+  });
+  const field = await map.findByLabelText<HTMLInputElement>("Tag 名称");
+  fireEvent.change(field, { target: { value: "远行" } });
+  field.focus();
+  fireEvent.click(button("保存次级 Tag"));
+  const confirm = await screen.findByRole("dialog", { name: "保存次级 Tag" });
+  const prompt = await ask();
+  await act(async () => sideButton(3));
+  expect(confirm.isConnected).toBe(true);
+  expect(prompt.isConnected).toBe(false);
+  sideButton(3);
+  expect(confirm.isConnected).toBe(false);
+  expect(field.isConnected).toBe(true);
+  await ask();
+  sideButton(4);
+  sideButton(3);
+  expect(field.isConnected).toBe(true);
+  expect(field.value).toBe("远行");
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(save).not.toHaveBeenCalled();
+});
+
+test.each(["标签", "切库"])(
+  "关窗询问遮住%s菜单，点击取消只关闭顶层",
+  async (kind) => {
+    const { reader, ask, close } = await openWindowPromptReader("page");
+    const library = within(reader).getByRole("button", { name: "切换资料库" });
+    if (kind === "标签") {
+      fireEvent.click(within(reader).getByRole("button", { name: "作品标签" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "作品自带标签（4）" }),
+      );
+      fireEvent.click(button("更多操作 · 旅行"));
+    } else fireEvent.click(library);
+    const menu = await screen.findByRole("menu");
+    const prompt = await ask();
+    const cancel = within(prompt).getByRole("button", { name: "取消" });
+    cancel.focus();
+    fireEvent.pointerDown(cancel, { button: 0 });
+    fireEvent.click(cancel);
+    expect(close).toHaveBeenCalledExactlyOnceWith({ action: "cancel" });
+    expect(menu.isConnected).toBe(true);
+    fireEvent.pointerDown(reader, { button: 4 });
+    sideButton(4);
+    expect(menu.isConnected).toBe(true);
+    sideButton(3);
+    expect(menu.isConnected).toBe(false);
+    if (kind === "切库") expect(document.activeElement === library).toBe(true);
+    expect(reader.isConnected).toBe(true);
+  },
+);
+
 function sideButton(button: number) {
   for (const type of ["mousedown", "mouseup", "auxclick"]) {
     const event = new MouseEvent(type, {

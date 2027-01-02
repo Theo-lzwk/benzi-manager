@@ -1,8 +1,12 @@
 use crate::{
     dto,
     error::{database, error, io as io_error, job, with_cause},
-    events::{Event, Events},
-    jobs, logging, paths,
+    events::{Delivery, Event, Events},
+    jobs,
+    libraries::{Opened, RuntimePool, Shutdown},
+    logging, paths,
+    registry::{Catalog, Record},
+    selection::{Context, WindowSelection, WriteBarrier, MAIN},
     watch::{self, Check, Watchers},
 };
 use benzi_core::{
@@ -35,6 +39,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(test)]
+#[path = "selection/tests.rs"]
+pub(crate) mod selection_tests;
+
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -47,7 +55,13 @@ pub(crate) struct AppState {
     pub(crate) logs_opener: logging::LogsOpener,
     pub(crate) data_dir_opener: fn(&Path) -> Result<(), IpcError>,
     pub(crate) explorer_launcher: Option<crate::reveal::Launcher>,
-    service: Result<Arc<Service>, IpcError>,
+    // 仅供旧测试比较启动对象，生产入口一律通过窗口请求或固定的旧共享归属。
+    #[cfg(test)]
+    service: Result<std::sync::Weak<Service>, IpcError>,
+    pool: Arc<RuntimePool>,
+    management: Mutex<()>,
+    desktop: Result<WindowSelection, IpcError>,
+    pub(crate) catalog: Option<Arc<crate::registry::Catalog>>,
     lock: Option<File>,
     window_fault: OnceLock<IpcError>,
 }
@@ -56,7 +70,7 @@ impl AppState {
     pub(crate) fn open_logged(
         info: Result<AppInfo, benzi_core::config::ConfigError>,
         started: Instant,
-        sink: impl Fn(Event) + Send + 'static,
+        sink: impl Fn(Delivery) + Send + 'static,
     ) -> Self {
         let info = match info {
             Ok(info) => info,
@@ -76,16 +90,18 @@ impl AppState {
                 );
             }
         };
-        Self::open_for_window(
-            info,
+        Self::open_inner(
+            info.clone(),
             sink,
             Arc::new(PlatformVolumeProbe),
             started,
             logging::install,
             logging::startup_error,
         )
+        .unwrap_or_else(|error| Self::fault(info, 0, error))
     }
 
+    #[cfg(test)]
     pub(crate) fn open_for_window(
         info: AppInfo,
         sink: impl Fn(Event) + Send + 'static,
@@ -94,8 +110,15 @@ impl AppState {
         data_ready: impl FnOnce(&Path),
         report_error: impl Fn(&str, &IpcError),
     ) -> Self {
-        Self::open_inner(info.clone(), sink, probe, started, data_ready, report_error)
-            .unwrap_or_else(|error| Self::fault(info, 0, error))
+        Self::open_inner(
+            info.clone(),
+            move |d| sink(d.event),
+            probe,
+            started,
+            data_ready,
+            report_error,
+        )
+        .unwrap_or_else(|error| Self::fault(info, 0, error))
     }
 
     fn fault(info: AppInfo, schema_version: u32, error: IpcError) -> Self {
@@ -105,7 +128,12 @@ impl AppState {
             logs_opener: logging::open_logs,
             data_dir_opener: crate::reveal::data_dir,
             explorer_launcher: crate::reveal::LAUNCHER,
+            desktop: Err(error.clone()),
+            pool: Arc::default(),
+            management: Mutex::new(()),
+            #[cfg(test)]
             service: Err(error),
+            catalog: None,
             lock: None,
             window_fault: OnceLock::new(),
         }
@@ -125,107 +153,149 @@ impl AppState {
         sink: impl Fn(Event) + Send + 'static,
         probe: Arc<dyn VolumeProbe>,
     ) -> Result<Self, IpcError> {
-        Self::open_inner(info, sink, probe, Instant::now(), |_| {}, |_, _| {})
+        // 旧服务测试使用一个预建的单库夹具。新装生产入口由 open_for_window 独立覆盖。
+        Self::open_inner(
+            info,
+            move |d| sink(d.event),
+            probe,
+            Instant::now(),
+            |data| {
+                if !data.join("registry.json").exists()
+                    && !crate::libraries::has_legacy_assets(data).unwrap()
+                {
+                    drop(LibraryDb::open(data).unwrap());
+                }
+            },
+            |_, _| {},
+        )
     }
 
     fn open_inner(
         mut info: AppInfo,
-        sink: impl Fn(Event) + Send + 'static,
+        sink: impl Fn(Delivery) + Send + 'static,
         probe: Arc<dyn VolumeProbe>,
         started: Instant,
         data_ready: impl FnOnce(&Path),
         report_error: impl Fn(&str, &IpcError),
     ) -> Result<Self, IpcError> {
-        info.data_dir = paths::resolve(&info.data_dir)
+        let absolute = std::path::absolute(&info.data_dir).map_err(io_error)?;
+        paths::check_directory(&absolute)?;
+        info.data_dir = paths::resolve(&absolute)
             .map_err(io_error)
             .inspect_err(|e| report_error("规范化数据目录", e))?;
-        let mut entries =
-            match paths::check_data_dir(&info.data_dir, info.library.as_deref(), probe.as_ref())
-                .inspect_err(|e| report_error("主库与根目录清单预检", e))?
-            {
-                paths::DataPreflight::Verified(entries) => entries,
-                paths::DataPreflight::DatabaseFault {
-                    schema_version,
-                    error,
-                } => {
-                    report_error("主库与根目录清单预检", &error);
-                    return Ok(Self::fault(info, schema_version, error));
-                }
-            };
+        if let paths::DataPreflight::DatabaseFault {
+            schema_version,
+            error,
+        } = paths::check_data_dir(&info.data_dir, info.library.as_deref(), probe.as_ref())
+            .inspect_err(|e| report_error("主库与根目录清单预检", e))?
+        {
+            report_error("主库与根目录清单预检", &error);
+            return Ok(Self::fault(info, schema_version, error));
+        }
+        let initial = match crate::libraries::preflight(&info.data_dir, probe.as_ref()) {
+            Ok(index) => index,
+            Err(error) => {
+                report_error("资料库登记预检", &error);
+                return Ok(Self::fault(info, 0, error));
+            }
+        };
         fs::create_dir_all(&info.data_dir)
             .map_err(io_error)
             .inspect_err(|e| report_error("创建数据目录", e))?;
-        data_ready(&info.data_dir);
         let lock = paths::lock(&info.data_dir).inspect_err(|e| report_error("锁定数据目录", e))?;
-        let restore_failed = match crate::backup::apply_pending(&info.data_dir, probe.as_ref()) {
-            crate::backup::Restore::Done(restored) => {
-                entries = restored;
-                false
-            }
-            crate::backup::Restore::Nothing => false,
-            crate::backup::Restore::Failed(e) => {
-                report_error("恢复备份", &e);
-                true
-            }
-            crate::backup::Restore::Fatal(e) => {
-                // 数据目录不可信：不打开主库，避免新建空库或继续写入。
-                report_error("恢复备份", &e);
-                drop(lock);
-                let schema_version = paths::read_existing_db(&info.data_dir.join("library.db"))
-                    .ok()
-                    .and_then(|db| paths::schema_version(&db).ok())
-                    .unwrap_or_default();
-                return Ok(Self::fault(info, schema_version, e));
-            }
+        let index = crate::libraries::preflight(&info.data_dir, probe.as_ref())?;
+        if index != initial {
+            return Err(error(ErrorCode::Conflict));
+        }
+        let index = crate::partition::startup(
+            &info.data_dir,
+            info.library.as_deref(),
+            probe.as_ref(),
+            index,
+        )
+        .inspect_err(|e| report_error("核验资料库拆分和恢复", e))?;
+        data_ready(&info.data_dir);
+        let (index, opened) =
+            match crate::libraries::open(&info.data_dir, index, probe.as_ref(), &report_error) {
+                Ok(result) => result,
+                Err(e) => {
+                    report_error("打开或迁移主库", &e);
+                    let schema_version = paths::read_existing_db(&info.data_dir.join("library.db"))
+                        .ok()
+                        .and_then(|db| paths::schema_version(&db).ok())
+                        .unwrap_or_default();
+                    let mut state = Self::fault(info, schema_version, e);
+                    state.lock = Some(lock);
+                    return Ok(state);
+                }
+            };
+        let catalog = Arc::new(Catalog::new(
+            info.data_dir.clone(),
+            index,
+            probe.clone(),
+            lock,
+            info.library.clone(),
+        ));
+        let Some(opened) = opened else {
+            let mut state = Self::fault(
+                info,
+                0,
+                error(ErrorCode::NotFound).with_detail("请选择或新建资料库"),
+            );
+            state
+                .pool
+                .remote
+                .initialize(&state.pool, &catalog, None, &report_error);
+            state.pool.events.install(sink);
+            let mut window = WindowSelection::empty(MAIN, catalog.clone(), state.shutdown_signal());
+            window.attach(state.pool.events.clone());
+            state.desktop = Ok(window);
+            state.catalog = Some(catalog);
+            return Ok(state);
         };
-        let library = LibraryDb::open(&info.data_dir)
-            .map(Arc::new)
-            .map_err(database)
-            .inspect_err(|e| report_error("打开或迁移主库", e));
-        let schema_version = library
-            .as_ref()
-            .ok()
-            .and_then(|db| db.read(paths::schema_version).ok())
-            .or_else(|| {
-                paths::read_existing_db(&info.data_dir.join("library.db"))
-                    .ok()
-                    .and_then(|db| paths::schema_version(&db).ok())
-            })
-            .unwrap_or_default();
-        let service = library.and_then(|library| {
-            library.write(resume_index_decisions).map_err(database)?;
-            let mut manifest = paths::RootsManifest::new(entries);
-            manifest
-                .try_sync(&library, &info.data_dir, probe.as_ref())
-                .inspect_err(|e| report_error("同步根目录清单", e))?;
-            let thumbs = ThumbsDb::open(&info.data_dir)
-                .map(Arc::new)
-                .map_err(database)
-                .inspect_err(|e| report_error("打开或迁移缩略图库", e))?;
-            let events = Events::start(sink)
-                .map_err(io_error)
-                .inspect_err(|e| report_error("启动事件服务", e))?;
-            let service = Service::new(library, thumbs, &info, events, probe, manifest, started);
-            service
-                .backups
-                .failed
-                .store(restore_failed, Ordering::Release);
-            Ok(service)
+        let scoped = opened.info(&info);
+        info.library.clone_from(&scoped.library);
+        info.library_readable = scoped.library_readable;
+        let schema_version = opened.db.read(paths::schema_version).map_err(database)?;
+        let record = opened.record.clone();
+        let mut state = Self::fault(info, schema_version, error(ErrorCode::NotFound));
+        state.catalog = Some(catalog.clone());
+        state.pool.events.install(sink);
+        state
+            .pool
+            .remote
+            .initialize(&state.pool, &catalog, Some(&opened), &report_error);
+        let service = Service::build(opened, catalog.clone(), &state.pool, started, &report_error);
+        let result = service.and_then(|service| {
+            state.pool.insert_initial(service.clone());
+            let desktop = WindowSelection::initial(MAIN, &state, &record.library_uid)
+                .inspect_err(|e| report_error("绑定主窗口资料库", e))?;
+            Ok((service, desktop))
         });
-        Ok(Self {
-            info,
-            schema_version,
-            logs_opener: logging::open_logs,
-            data_dir_opener: crate::reveal::data_dir,
-            explorer_launcher: crate::reveal::LAUNCHER,
-            service,
-            lock: Some(lock),
-            window_fault: OnceLock::new(),
-        })
+        match result {
+            Ok((_service, mut desktop)) => {
+                #[cfg(test)]
+                {
+                    state.service = Ok(Arc::downgrade(&_service));
+                }
+                desktop.attach(state.pool.events.clone());
+                state.desktop = Ok(desktop);
+            }
+            Err(e) => {
+                state.pool.shutdown();
+                catalog.released(&record);
+                #[cfg(test)]
+                {
+                    state.service = Err(e.clone());
+                }
+                state.desktop = Err(e);
+            }
+        }
+        Ok(state)
     }
 
     pub(crate) fn verified_data_dir(&self) -> Option<&Path> {
-        self.lock.as_ref().map(|_| self.info.data_dir.as_path())
+        (self.catalog.is_some() || self.lock.is_some()).then_some(self.info.data_dir.as_path())
     }
 
     pub(crate) fn webview_data_dir(&self) -> Option<PathBuf> {
@@ -233,39 +303,168 @@ impl AppState {
     }
 
     pub(crate) fn set_window_fault(&self, error: IpcError) {
+        self.pool.events.select(None);
         let _ = self.window_fault.set(error);
     }
 
-    pub(crate) fn services_status(&self) -> ServicesStatus {
-        if let Some(error) = self.window_fault.get() {
-            return failed_services(error.clone());
+    /// 只信宿主收到的主文档加载开始事件。读取启动信息和迟到的加载完成都不改变选择。
+    pub(crate) fn page_load(&self, label: &str, event: tauri::webview::PageLoadEvent) {
+        if label != MAIN || event != tauri::webview::PageLoadEvent::Started {
+            return;
         }
-        match &self.service {
-            Ok(service) => service.services.get().cloned().unwrap_or(ServicesStatus {
-                state: ServicesState::Starting,
-                error: None,
-            }),
-            Err(error) => failed_services(error.clone()),
+        let Ok(window) = self.desktop() else { return };
+        if let Err(e) = window.document_started(label) {
+            logging::startup_error("重新绑定窗口资料库", &e);
+            self.set_window_fault(e);
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn services_status(&self) -> ServicesStatus {
+        match self.service() {
+            Ok(service) => service.services_status(),
+            Err(error) => failed_services(error),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn service(&self) -> Result<Arc<Service>, IpcError> {
         if let Some(error) = self.window_fault.get() {
             return Err(error.clone());
         }
-        self.service.clone()
+        self.service
+            .as_ref()
+            .map_err(Clone::clone)?
+            .upgrade()
+            .filter(|s| !s.is_stopping())
+            .ok_or_else(|| error(ErrorCode::Cancelled))
     }
 
-    pub(crate) fn start(&self) {
-        if let Ok(service) = self.service() {
-            service.start();
+    pub(crate) fn management_guard(&self) -> Result<std::sync::MutexGuard<'_, ()>, IpcError> {
+        let guard = self
+            .management
+            .lock()
+            .map_err(|_| error(ErrorCode::Internal))?;
+        self.pool.shutdown.check()?;
+        Ok(guard)
+    }
+
+    pub(crate) fn running_library(&self, uid: &str) -> Result<Option<Arc<Service>>, IpcError> {
+        self.desktop()?;
+        self.pool.running(uid)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn legacy_service(&self) -> Result<Arc<Service>, IpcError> {
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| error(ErrorCode::NotFound))?;
+        let uid = catalog
+            .guard()?
+            .legacy()
+            .ok_or_else(|| error(ErrorCode::NotFound))?
+            .library_uid
+            .clone();
+        self.running_library(&uid)?
+            .filter(|s| s.record.layout == crate::registry::Layout::Legacy)
+            .ok_or_else(|| error(ErrorCode::NotFound))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detach_library(
+        &self,
+        label: &str,
+        expected: Option<&Context>,
+        revision: u64,
+        uid: &str,
+    ) -> Result<(), IpcError> {
+        self.detach_library_checked(label, expected, revision, uid, None)
+    }
+
+    /// 管理入口已串行化。停服期间不持有窗口锁、池锁、登记锁或数据库连接。
+    pub(crate) fn detach_library_checked(
+        &self,
+        label: &str,
+        expected: Option<&Context>,
+        revision: u64,
+        uid: &str,
+        shared_sessions: Option<&[i64]>,
+    ) -> Result<(), IpcError> {
+        let window = self.desktop()?;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| error(ErrorCode::NotFound))?;
+        if window.context(label)?.as_ref() != expected {
+            return Err(error(ErrorCode::Conflict));
         }
+        self.pool
+            .detach(catalog, revision, uid, shared_sessions, || {
+                window.retire(label, uid)
+            })
+    }
+
+    /// 同进程下的空窗口、已选窗口和在途准备共享同一只读关停标志。
+    pub(crate) fn shutdown_signal(&self) -> Shutdown {
+        self.pool.shutdown.clone()
+    }
+
+    /// 按已登记的 UID 准备，预开库不接管任何进程级设置和监听。
+    pub(crate) fn open_library(&self, uid: &str) -> Result<Arc<Service>, IpcError> {
+        if let Some(error) = self.window_fault.get() {
+            return Err(error.clone());
+        }
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| error(ErrorCode::NotFound))?;
+        self.pool.open(catalog, uid)
+    }
+
+    /// 主动释放与后台空闲回收走同一条路径。
+    pub(crate) fn release_idle(&self, uid: &str) -> Result<bool, IpcError> {
+        self.pool.release_idle(uid)
+    }
+
+    /// 仅由宿主提供调用窗口，未选库与启动失败分别返回空状态和原错误。
+    pub(crate) fn desktop(&self) -> Result<&WindowSelection, IpcError> {
+        if let Some(error) = self.window_fault.get() {
+            return Err(error.clone());
+        }
+        self.desktop.as_ref().map_err(Clone::clone)
+    }
+
+    pub(crate) fn attach_updater(&self, app: std::sync::Weak<tauri::AppHandle>) {
+        self.pool.attach_updater(app);
+    }
+
+    pub(crate) fn start_for_window(&self, label: &str) {
+        let Ok(desktop) = self.desktop() else { return };
+        let current = desktop.context(label).and_then(|context| {
+            context
+                .map(|c| desktop.request(label, &c, false))
+                .transpose()
+        });
+        match current {
+            Ok(Some(request)) => request.run(|s| s.start(None)),
+            Ok(None) => {}
+            Err(e) => return self.set_window_fault(e),
+        }
+        self.pool.remote.start();
+    }
+
+    pub(crate) fn remote(&self) -> &crate::remote::Remote {
+        &self.pool.remote
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start(&self) {
+        self.start_for_window(MAIN);
     }
 
     pub(crate) fn shutdown(&self) {
-        if let Ok(service) = &self.service {
-            service.shutdown();
-        }
+        self.pool.shutdown();
     }
 }
 
@@ -277,22 +476,27 @@ fn failed_services(error: IpcError) -> ServicesStatus {
 }
 
 pub(crate) struct Service {
-    pub(crate) remote: Mutex<crate::remote::RemoteServerManager>,
+    pub(crate) catalog: Arc<Catalog>,
+    pub(crate) record: Record,
+    pub(crate) writes: WriteBarrier,
+    pub(crate) remote: Arc<crate::remote::Remote>,
     pub(crate) gloss: crate::gloss::Translator,
     pub(crate) backups: crate::backup::Backups,
     pub(crate) import_session: crate::local_import::ImportSession,
-    pub(crate) vocabulary: Mutex<crate::online::Vocabulary>,
+    pub(crate) vocabulary: Arc<crate::online::Vocabulary>,
     pub(crate) copies: crate::index_copies::Copies,
     pub(crate) db: Arc<LibraryDb>,
     pub(crate) page_thumbs: benzi_core::thumbs::PageThumbCache,
     pub(crate) catalogs: Arc<benzi_core::pages::CatalogCache>,
     pub(crate) thumbs: Arc<ThumbsDb>,
     pub(crate) data_dir: PathBuf,
-    pub(crate) library_dir: Option<PathBuf>,
     pub(crate) events: Events,
     pub(crate) probe: Arc<dyn VolumeProbe>,
     pub(crate) roots_gate: Mutex<paths::RootsManifest>,
     pub(crate) removing_roots: Arc<Mutex<HashSet<RootId>>>,
+    pub(crate) removing_editions: Mutex<HashSet<i64>>,
+    pub(crate) offline_pack_change: Mutex<()>,
+    log_level: Mutex<Option<settings::LogLevel>>,
     started: Instant,
     services: OnceLock<ServicesStatus>,
     monitor: OnceLock<Result<Arc<VolumeMonitor>, IpcError>>,
@@ -301,6 +505,9 @@ pub(crate) struct Service {
     receiver: Mutex<Option<Receiver<Note>>>,
     watchers: Mutex<Watchers<RealWatchFactory>>,
     stopping: AtomicBool,
+    process_shutdown: Shutdown,
+    stopped: OnceLock<()>,
+    supervisor: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 pub(crate) struct RootRemoval<'a> {
@@ -372,22 +579,60 @@ impl watch::Factory for RealWatchFactory {
 }
 
 impl Service {
-    fn new(
-        db: Arc<LibraryDb>,
-        thumbs: Arc<ThumbsDb>,
-        info: &AppInfo,
-        events: Events,
-        probe: Arc<dyn VolumeProbe>,
-        manifest: paths::RootsManifest,
+    /// 启动库和后来按需打开的库共用同一套数据库、缓存、监控初始化。
+    pub(crate) fn build(
+        opened: Opened,
+        catalog: Arc<Catalog>,
+        pool: &RuntimePool,
         started: Instant,
-    ) -> Arc<Self> {
+        report_error: &impl Fn(&str, &IpcError),
+    ) -> Result<Arc<Self>, IpcError> {
+        let db = Arc::new(opened.db);
+        if pool.remote.initialized() && crate::remote::revoking(&catalog.data, &opened.record)? {
+            crate::remote::revoke_access(&catalog.data, &opened.record, &db)?;
+        }
+        // 已取得目录独占锁和唯一运行对象。此时尚无调度器、自动增量或监控。
+        // 扫描开始和结束分开提交，强退遗留的历史不会由下一次扫描复用。
+        // 保留调度器作业，由原有恢复流程完成或重试。
+        db.write(|tx| {
+            tx.execute(
+                "UPDATE scan_runs SET status='cancelled',finished_at=?1 WHERE status='running'",
+                [now_ms()],
+            )?;
+            resume_index_decisions(tx)
+        })
+        .map_err(database)?;
+        let mut manifest = paths::RootsManifest::new(opened.roots.clone());
+        manifest
+            .try_sync(&db, &opened.dir, catalog.probe.as_ref())
+            .inspect_err(|e| report_error("同步根目录清单", e))?;
+        let thumbs = ThumbsDb::open(&opened.dir)
+            .map(Arc::new)
+            .map_err(database)
+            .inspect_err(|e| report_error("打开或迁移缩略图库", e))?;
+        let log_level = db
+            .read(|conn| {
+                Ok(settings::log_level_configured(conn)?
+                    .then(|| settings::get(conn))
+                    .transpose()?
+                    .map(|s| s.log_level))
+            })
+            .map_err(database)?;
+        let events = Events::scoped(&opened.record, pool.events.clone())
+            .map_err(io_error)
+            .inspect_err(|e| report_error("启动事件服务", e))?;
+        catalog.publish(&opened.record, &opened.roots)?;
         let (notes, receiver) = mpsc::channel();
         let service = Arc::new(Self {
-            remote: Default::default(),
+            probe: catalog.probe.clone(),
+            catalog,
+            record: opened.record,
+            writes: WriteBarrier::default(),
+            remote: pool.remote.clone(),
             gloss: Default::default(),
             backups: Default::default(),
             import_session: Default::default(),
-            vocabulary: Default::default(),
+            vocabulary: pool.vocabulary.clone(),
             copies: Default::default(),
             watchers: Mutex::new(Watchers::new(RealWatchFactory {
                 db: db.clone(),
@@ -397,12 +642,13 @@ impl Service {
             page_thumbs: Default::default(),
             catalogs: Arc::default(),
             thumbs,
-            data_dir: info.data_dir.clone(),
-            library_dir: info.library.clone(),
+            data_dir: opened.dir,
             events,
-            probe,
             roots_gate: Mutex::new(manifest),
             removing_roots: Arc::new(Mutex::new(HashSet::new())),
+            removing_editions: Mutex::default(),
+            offline_pack_change: Mutex::new(()),
+            log_level: Mutex::new(log_level),
             services: OnceLock::new(),
             started,
             monitor: OnceLock::new(),
@@ -410,27 +656,66 @@ impl Service {
             notes,
             receiver: Mutex::new(Some(receiver)),
             stopping: AtomicBool::new(false),
+            process_shutdown: pool.shutdown.clone(),
+            stopped: OnceLock::new(),
+            supervisor: Mutex::default(),
         });
-        // 首次从书架或手机搜索时也可用本地译名。缺失、损坏或路径受限均不阻断启动。
-        if service.data_dir.join("ehtag").exists() {
-            let _ = service.local_dictionary();
-        }
         service
+            .backups
+            .failed
+            .store(opened.restore_failed, Ordering::Release);
+        // 首次从书架或手机搜索时也可用本地译名。缺失、损坏或路径受限均不阻断启动。
+        service.register_dictionary();
+        Ok(service)
     }
 
-    fn start(self: &Arc<Self>) {
+    pub(crate) fn services_status(&self) -> ServicesStatus {
+        self.services.get().cloned().unwrap_or(ServicesStatus {
+            state: ServicesState::Starting,
+            error: None,
+        })
+    }
+
+    /// 设置属于本库，进程仅采用已提交的主窗口所选库。预开、失败和后台保存不覆盖当前值。
+    pub(crate) fn update_log_level(&self, level: settings::LogLevel) {
+        let mut current = self.log_level.lock().unwrap_or_else(|e| e.into_inner());
+        *current = Some(level);
+        self.events.apply_log_level(*current);
+    }
+
+    pub(crate) fn activate(self: &Arc<Self>) {
+        let level = self.log_level.lock().unwrap_or_else(|e| e.into_inner());
+        self.events.apply_log_level(*level);
+        drop(level);
+    }
+
+    /// 非启动库准备完成前不交给窗口，且不接管全局日志或跨端监听。
+    pub(crate) fn start_scoped(self: &Arc<Self>) -> Result<(), IpcError> {
+        let (send, recv) = mpsc::channel();
+        self.start(Some(send));
+        recv.recv().map_err(|_| error(ErrorCode::Internal))?
+    }
+
+    fn start(self: &Arc<Self>, ready: Option<Sender<Result<(), IpcError>>>) {
+        let mut supervisor = self.supervisor.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_stopping() {
+            return;
+        }
         let Some(receiver) = self.receiver.lock().ok().and_then(|mut r| r.take()) else {
             return;
         };
         let service = self.clone();
-        if let Err(e) = thread::Builder::new()
+        match thread::Builder::new()
             .name("benzi-supervisor".into())
-            .spawn(move || service.supervise(receiver))
+            .spawn(move || service.supervise(receiver, ready))
         {
-            let error = with_cause(ErrorCode::Internal, &e);
-            let _ = self.monitor.set(Err(error.clone()));
-            let _ = self.scheduler.set(Err(error.clone()));
-            self.publish_services(Err(error));
+            Ok(worker) => *supervisor = Some(worker),
+            Err(e) => {
+                let error = with_cause(ErrorCode::Internal, &e);
+                let _ = self.monitor.set(Err(error.clone()));
+                let _ = self.scheduler.set(Err(error.clone()));
+                self.publish_services(Err(error));
+            }
         }
     }
 
@@ -456,7 +741,12 @@ impl Service {
         }
     }
 
-    fn supervise(self: Arc<Self>, receiver: Receiver<Note>) {
+    fn supervise(
+        self: Arc<Self>,
+        receiver: Receiver<Note>,
+        ready: Option<Sender<Result<(), IpcError>>>,
+    ) {
+        let primary = ready.is_none();
         let notes = self.notes.clone();
         let monitor = VolumeMonitor::start(
             self.db.clone(),
@@ -475,7 +765,7 @@ impl Service {
         let _ = self.monitor.set(monitor.clone());
         let gate = self.roots_gate.lock();
         let scheduler = monitor.and_then(|monitor| {
-            if self.stopping.load(Ordering::Acquire) {
+            if self.is_stopping() {
                 return Err(error(ErrorCode::Cancelled));
             }
             if gate.is_err() {
@@ -500,19 +790,7 @@ impl Service {
                     Ok(())
                 })
                 .map_err(database)?;
-            let (opts, log_level_configured) = self
-                .db
-                .read(|conn| {
-                    let view = conn.unchecked_transaction()?;
-                    Ok((
-                        settings::get(&view)?,
-                        settings::log_level_configured(&view)?,
-                    ))
-                })
-                .map_err(database)?;
-            if log_level_configured {
-                logging::set_level(opts.log_level);
-            }
+            let opts = self.db.read(settings::get).map_err(database)?;
             let events = self.events.clone();
             Scheduler::start(
                 self.db.clone(),
@@ -528,40 +806,60 @@ impl Service {
             .map_err(job)
         });
         let _ = self.scheduler.set(scheduler.clone());
-        crate::index_copies::Copies::start(&self);
-        drop(gate);
         if scheduler.is_ok() {
-            self.start_remote();
+            crate::index_copies::Copies::start(&self);
         }
-        self.publish_services(scheduler.map(drop));
+        drop(gate);
+        let status = scheduler.map(drop);
+        if primary && status.is_ok() {
+            let level = self.log_level.lock().unwrap_or_else(|e| e.into_inner());
+            self.events.apply_log_level(*level);
+            drop(level);
+        }
+        self.publish_services(status.clone());
+        // 空闲时只由运行对象池保留服务。睡眠中的监控线程不得长期持有自己的运行对象。
+        let weak = Arc::downgrade(&self);
+        drop(self);
+        if let Some(ready) = ready {
+            let failed = status.is_err();
+            let _ = ready.send(status);
+            if failed {
+                return;
+            }
+        }
         let mut next_backup = Instant::now();
-        while !self.stopping.load(Ordering::Acquire) {
+        while let Some(service) = weak.upgrade() {
+            if service.is_stopping() {
+                break;
+            }
             if Instant::now() >= next_backup {
-                if self.schedule_backup().is_err() {
+                if service.schedule_backup().is_err() {
                     log::warn!("检查自动备份失败");
                 }
                 next_backup = Instant::now() + Duration::from_secs(3600);
             }
-            let deadline = self
+            let deadline = service
                 .watchers
                 .lock()
                 .ok()
                 .and_then(|w| w.deadline())
                 .map_or(next_backup, |d| d.min(next_backup));
+            drop(service);
             let result = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-            if self.stopping.load(Ordering::Acquire) {
+            let Some(service) = weak.upgrade() else { break };
+            if service.is_stopping() {
                 break;
             }
             let response = match result {
-                Ok(Note::Volume(event)) => self.handle_volume(event),
+                Ok(Note::Volume(event)) => service.handle_volume(event),
                 Ok(Note::Watch(batch, generation)) => {
-                    self.watch_update(|w| w.batch(batch, generation, Instant::now()))
+                    service.watch_update(|w| w.batch(batch, generation, Instant::now()))
                 }
                 Ok(Note::Changed) => Ok(()),
                 Ok(Note::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => Ok(()),
             };
-            let retry = self.watch_update(|w| w.retry_due(Instant::now()));
+            let retry = service.watch_update(|w| w.retry_due(Instant::now()));
             if let Err(e) = response.and(retry) {
                 log::warn!(
                     "后台状态更新失败 code={}",
@@ -569,18 +867,36 @@ impl Service {
                 );
             }
         }
-        self.stop_workers();
+    }
+
+    /// 先拒绝新请求，再由 shutdown 等待各窗口写入结束。
+    pub(crate) fn begin_stop(&self) {
+        self.stopping.store(true, Ordering::Release);
     }
 
     pub(crate) fn shutdown(&self) {
-        if !self.stopping.swap(true, Ordering::AcqRel) {
-            self.stop_remote();
+        self.begin_stop();
+        self.stopped.get_or_init(|| {
+            self.writes.drain();
             self.gloss.stop();
+            let _ = self.notes.send(Note::Stop);
+            let supervisor = self
+                .supervisor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(worker) = supervisor {
+                let _ = worker.join();
+            }
             self.stop_workers();
             self.copies.shutdown();
-            let _ = self.notes.send(Note::Stop);
             self.events.stop();
-        }
+        });
+    }
+
+    /// 已开始关停的运行对象不能再被窗口选中。
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire) || self.process_shutdown.is_set()
     }
 
     fn stop_workers(&self) {
@@ -640,7 +956,7 @@ impl Service {
     }
 
     pub(crate) fn watch_online(&self, root: RootId, volume: VolumeId, path: PathBuf) {
-        if !self.stopping.load(Ordering::Acquire) {
+        if !self.is_stopping() {
             if let Ok(mut watchers) = self.watchers.lock() {
                 watchers.online(root, volume, path, Instant::now(), false);
             }
@@ -665,7 +981,7 @@ impl Service {
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
-        if self.stopping.load(Ordering::Acquire) {
+        if self.is_stopping() {
             return Ok(());
         }
         let checks = {
@@ -746,7 +1062,7 @@ impl Service {
             .roots_gate
             .lock()
             .map_err(|_| error(ErrorCode::Internal))?;
-        if self.stopping.load(Ordering::Acquire) {
+        if self.is_stopping() {
             return Ok(());
         }
         let enabled = self
@@ -856,19 +1172,23 @@ impl Service {
         rel: &str,
     ) -> Result<PathBuf, ErrorCode> {
         let mount = self.fresh_mount(volume)?.ok_or(ErrorCode::LibraryOffline)?;
-        let root =
-            benzi_platform::volume_path(&mount, rel).map_err(|_| ErrorCode::PathNotAllowed)?;
-        let resolved_mount = mount
-            .canonicalize()
-            .map_err(|_| ErrorCode::LibraryOffline)?;
-        let root = root.canonicalize().map_err(root_access_error)?;
-        if !paths::within(&root, &resolved_mount) {
-            log::warn!("拒绝访问卷挂载点之外的资料根目录");
-            return Err(ErrorCode::PathNotAllowed);
-        }
-        paths::listable(&root).map_err(root_access_error)?;
-        Ok(mount)
+        checked_mount(mount, rel)
     }
+}
+
+/// 热库和请求级只读挂载使用同一条目录边界检查。
+pub(crate) fn checked_mount(mount: PathBuf, rel: &str) -> Result<PathBuf, ErrorCode> {
+    let root = benzi_platform::volume_path(&mount, rel).map_err(|_| ErrorCode::PathNotAllowed)?;
+    let resolved_mount = mount
+        .canonicalize()
+        .map_err(|_| ErrorCode::LibraryOffline)?;
+    let root = root.canonicalize().map_err(root_access_error)?;
+    if !paths::within(&root, &resolved_mount) {
+        log::warn!("拒绝访问卷挂载点之外的资料根目录");
+        return Err(ErrorCode::PathNotAllowed);
+    }
+    paths::listable(&root).map_err(root_access_error)?;
+    Ok(mount)
 }
 
 fn root_access_error(error: std::io::Error) -> ErrorCode {

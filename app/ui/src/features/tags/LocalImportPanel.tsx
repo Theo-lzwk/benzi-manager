@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Icon } from "../../components/Icon";
 import { ConfirmDialog } from "../../components/Feedback";
 import { SettingsSwitch } from "../../components/SettingsCards";
 import {
@@ -12,6 +13,7 @@ import {
   type LocalImportStatus,
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
+import { scheduleRuleRead } from "./ReadingBlockActions";
 import { useResource } from "../../state/useResource";
 import { normalizeTag } from "../detail/tagNames";
 import { BatchRow } from "./LocalImportResults";
@@ -26,6 +28,7 @@ import {
   previewStamp,
   type Preview,
 } from "./PreviewSession";
+import { useTagInputGuard } from "./useTagInputGuard";
 import "./localImport.css";
 
 // 后端用同一 blocked 动作表达原词规则、别名忽略、单部否决。
@@ -95,6 +98,7 @@ const active = (state: string) => state === "queued" || state === "running";
 
 type Props = {
   initialQuery?: string;
+  rawRevision?: number;
   revision: number;
   changed: () => void;
   selected?: WorkId[];
@@ -104,16 +108,41 @@ type Props = {
   refreshSuggestions?: () => void;
 };
 export function LocalImportPanel(props: Props) {
-  const status = useResource(commands.localImportStatus);
+  // 分类规则、导入确认和预览是兄弟层。保护跨越重算和关窗，批次页不发起。
+  const guard = useTagInputGuard(
+    ".import-preview, .import-rules, [data-preview-confirm]",
+  );
+  // 首读尚未完成时随原词提交重新读取。进入编辑器后交由它核对，
+  // 避免重挂弹窗或重复发出导入操作。
+  const [openedAt, setOpenedAt] = useState<number>();
+  const initialRevision = openedAt ?? props.rawRevision ?? 0;
+  const status = useResource(
+    useCallback(
+      async () => ({
+        value: await commands.localImportStatus(),
+        initialRevision,
+      }),
+      [initialRevision],
+    ),
+    0,
+    scheduleRuleRead,
+  );
+  const initial =
+    status.value?.initialRevision === initialRevision
+      ? status.value.value
+      : undefined;
+  if (initial && openedAt === undefined) setOpenedAt(initialRevision);
   return (
     <section
       className="tag-settings-panel local-import"
       aria-label="本地元数据"
+      {...guard}
     >
-      {status.value ? (
+      {initial ? (
         <Editor
-          key={JSON.stringify([status.value.libraryUid, props.selected])}
-          initial={status.value}
+          key={JSON.stringify([initial.libraryUid, props.selected])}
+          initial={initial}
+          initialRevision={initialRevision}
           {...props}
         />
       ) : status.error ? (
@@ -130,6 +159,8 @@ export function LocalImportPanel(props: Props) {
 function Editor({
   initialQuery,
   initial,
+  initialRevision,
+  rawRevision = 0,
   revision,
   changed,
   selected = [],
@@ -137,7 +168,7 @@ function Editor({
   showDictionary,
   showRecords,
   refreshSuggestions = () => {},
-}: Props & { initial: LocalImportStatus }) {
+}: Props & { initial: LocalImportStatus; initialRevision?: number }) {
   const [saved, setSaved] = useState(initial);
   const { libraryUid, batches } = saved;
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -149,6 +180,7 @@ function Editor({
     scope,
     check: job,
     checking,
+    invalidated,
     replacePreview,
   } = usePreviewSession(saved, selected);
   const [opened, setOpened] = useState(false);
@@ -180,7 +212,34 @@ function Editor({
       )
       .map((b) => b.id);
   const unfinished = cancellable.length > 0;
-  const locked = checking || !!busy || !!confirm;
+  // 免确认原词写入未决时可以先来查看任务。回执可能改变规则和批次，
+  // 核对须在原来的操作结束后进行，不打断确认，也不沿用旧轮询或初读。
+  const [verified, setVerified] = useState(initialRevision);
+  const [failed, setFailed] = useState(false);
+  const checkingRules = verified !== rawRevision;
+  const occupied = checking || !!busy || !!confirm;
+  const locked = occupied || checkingRules;
+  useEffect(() => {
+    if (!checkingRules || occupied || failed) return;
+    let current = true;
+    void commands
+      .localImportStatus()
+      .then((next) => {
+        if (!current) return;
+        if (next.libraryUid !== libraryUid)
+          throw Error("资料库已切换，请重新打开 Tag 管理。");
+        setSaved(next);
+        setVerified(rawRevision);
+      })
+      .catch((error) => {
+        if (!current) return;
+        setFailed(true);
+        report(error);
+      });
+    return () => {
+      current = false;
+    };
+  }, [checkingRules, occupied, failed, libraryUid, rawRevision, report]);
   const pending = useRef(false);
 
   // 状态请求只在本面板打开且有作业时轮询，写命令期间丢弃上一次轮询结果。
@@ -506,7 +565,10 @@ function Editor({
         <div className="tag-settings-buttons">
           <Checking label="检查" checkId={job.id} />
           <span className="tag-settings-hint">
-            {job.description} · 可切换页面，完成后继续预览。
+            {job.description} ·{" "}
+            {invalidated
+              ? "本轮结果已失效，结束后可重新检查。"
+              : "可切换页面，完成后继续预览。"}
           </span>
           <button
             disabled={job.phase === "cancelling"}
@@ -521,7 +583,15 @@ function Editor({
           {job.message}
         </p>
       )}
-      {!records ? (
+      {checkingRules && !occupied ? (
+        failed ? (
+          <button onClick={() => setFailed(false)}>
+            重试核对原词规则与批次
+          </button>
+        ) : (
+          <p role="status">正在核对原词规则与批次…</p>
+        )
+      ) : !records ? (
         <>
           <div className="tag-settings-heading">
             <h3>本地元数据</h3>
@@ -656,15 +726,20 @@ function Editor({
         </>
       )}
       {confirm && (
-        <ConfirmDialog
-          {...confirm}
-          actionClass={confirm.danger ? "danger" : "primary"}
-          onCancel={() => setConfirm(undefined)}
-          onConfirm={() => {
-            setConfirm(undefined);
-            void run(confirm.importing ? "导入" : "确认", confirm.run);
-          }}
-        />
+        <div
+          style={{ display: "contents" }}
+          data-preview-confirm={confirm.importing || rulesOpen || undefined}
+        >
+          <ConfirmDialog
+            {...confirm}
+            actionClass={confirm.danger ? "danger" : "primary"}
+            onCancel={() => setConfirm(undefined)}
+            onConfirm={() => {
+              setConfirm(undefined);
+              void run(confirm.importing ? "导入" : "确认", confirm.run);
+            }}
+          />
+        </div>
       )}
     </>
   );
@@ -685,7 +760,8 @@ function VocabularyHint({
         尚未下载中文词表，部分词会保留原文。
       </span>
       <button disabled={disabled} onClick={open}>
-        词库与规则 → 中文词表
+        <Icon name="article" />
+        查看中文词表
       </button>
     </div>
   );

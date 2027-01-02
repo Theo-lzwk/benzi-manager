@@ -107,6 +107,9 @@ export function ImportRules({
             </p>
           )}
           <h3>分类规则</h3>
+          <p className="tag-settings-hint">
+            修改分类或压缩包范围会影响后续导入，并清除本库的阅读自动采纳授权。需要时请在「阅读中标签」重新确认。
+          </p>
           <div className="tag-presets">
             {presets.map((p) => (
               <button

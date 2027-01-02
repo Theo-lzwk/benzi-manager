@@ -1,7 +1,9 @@
 import {
+  Fragment,
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -10,8 +12,9 @@ import {
   commands,
   type TagNamespace,
   type TagUsageDto,
-  type TagUsagePage,
+  type TagCandidate,
 } from "../../ipc";
+import { tagRuleError } from "./tagRuleErrors";
 import { usePageState } from "../../state/pageMemory";
 import { Icon } from "../../components/Icon";
 import { useFeedback } from "../../state/feedback";
@@ -19,37 +22,70 @@ import { NamespaceSelect } from "./NamespaceSelect";
 
 const limit = 50;
 
-function TagPages({
+export function TagPages({
+  picker = false,
   namespace,
   query,
   exclude,
   render,
+  expandedRow,
 }: {
+  picker?: boolean;
   namespace: TagNamespace | null;
   query: string | null;
   exclude?: number;
-  render: (row: TagUsageDto) => ReactNode;
+  render: (row: TagUsageDto, candidate?: TagCandidate) => ReactNode;
+  expandedRow?: (candidate: TagCandidate) => ReactNode;
 }) {
   const { report } = useFeedback();
-  const [page, setPage] = useState<TagUsagePage>();
+  const pageId = useId();
+  const management = !picker && exclude === undefined;
+  const [page, setPage] = useState<{
+    items: { usage: TagUsageDto; candidate?: TagCandidate }[];
+    next: number | null;
+  }>();
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const request = useRef<AbortController>(null);
   const tail = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const resume = useRef<number | undefined>(undefined);
 
-  async function load(cursor: number | null) {
+  // 键盘翻页后原按钮会被禁用或移除。只在焦点没有移去别处时接到新行或重试。
+  useLayoutEffect(() => {
+    if (loading || resume.current === undefined) return;
+    const index = resume.current;
+    resume.current = undefined;
+    const active = document.activeElement;
+    if (active && active !== document.body && !tail.current?.contains(active))
+      return;
+    const first = list.current?.children[index]?.querySelector("button");
+    (first ?? tail.current?.querySelector("button"))?.focus();
+  }, [loading, failed, page]);
+
+  async function load(cursor: number | null, trigger?: HTMLButtonElement) {
     if (request.current) return;
+    if (picker && trigger === document.activeElement)
+      resume.current = page?.items.length ?? 0;
     const current = new AbortController();
     request.current = current;
     setLoading(true);
     setFailed(false);
     try {
-      const result = await commands.tagsUsage({
-        namespace,
-        query,
-        cursor,
-        limit,
-      });
+      const args = { namespace, query, cursor, limit };
+      // 只有管理主表需要原词和本次选择凭据，合并和别名选择仍走原分页。
+      const result = management
+        ? await commands.tagsCandidates(args).then(({ items, next }) => ({
+            items: items.map((candidate) => ({
+              usage: candidate.usage,
+              candidate,
+            })),
+            next,
+          }))
+        : await commands.tagsUsage(args).then(({ items, next }) => ({
+            items: items.map((usage) => ({ usage })),
+            next,
+          }));
       if (!current.signal.aborted)
         setPage((prior) =>
           cursor === null
@@ -61,7 +97,7 @@ function TagPages({
         );
     } catch (error) {
       if (!current.signal.aborted) {
-        report(error);
+        report(tagRuleError(error));
         setFailed(true);
       }
     } finally {
@@ -91,6 +127,7 @@ function TagPages({
   const cursor = page?.next;
   useEffect(() => {
     if (
+      picker ||
       loading ||
       failed ||
       cursor == null ||
@@ -103,13 +140,14 @@ function TagPages({
     });
     observer.observe(tail.current);
     return () => observer.disconnect();
-  }, [cursor, failed, loading]);
+  }, [cursor, failed, loading, picker]);
 
-  const items = page?.items.filter(({ tag }) => tag.id !== exclude) ?? [];
+  const items =
+    page?.items.filter(({ usage }) => usage.tag.id !== exclude) ?? [];
   return (
     <>
       {items.length > 0 &&
-        (exclude === undefined ? (
+        (management ? (
           <table className="tag-table existing-tags" aria-label="已有 Tag">
             <thead>
               <tr>
@@ -120,16 +158,22 @@ function TagPages({
               </tr>
             </thead>
             <tbody>
-              {items.map((item) => (
-                <tr key={item.tag.id} data-scroll-anchor={"tag-" + item.tag.id}>
-                  {render(item)}
-                </tr>
+              {items.map(({ usage: item, candidate }) => (
+                <Fragment key={candidate?.selection.token ?? item.tag.id}>
+                  <tr data-scroll-anchor={"tag-" + item.tag.id}>
+                    {render(item, candidate)}
+                  </tr>
+                  {candidate && expandedRow?.(candidate)}
+                </Fragment>
               ))}
             </tbody>
           </table>
         ) : (
-          <ul className="tag-settings-list">
-            {items.map((item) => (
+          <ul
+            ref={list}
+            className={picker ? "existing-tag-options" : "tag-settings-list"}
+          >
+            {items.map(({ usage: item }) => (
               <li key={item.tag.id}>{render(item)}</li>
             ))}
           </ul>
@@ -139,16 +183,35 @@ function TagPages({
         <p className="tag-settings-hint">没有符合条件的 Tag</p>
       )}
       {failed ? (
-        <button type="button" onClick={() => void load(cursor ?? null)}>
-          重试
-        </button>
+        <div className="tag-results-tail" ref={tail}>
+          {(picker || management) && (
+            <span>
+              {management
+                ? "无法继续读取标签，请从首页重新加载。"
+                : "读取标签失败"}
+            </span>
+          )}
+          <button
+            type="button"
+            data-tag-page={pageId}
+            onClick={(event) =>
+              void load(
+                management ? null : (cursor ?? null),
+                event.currentTarget,
+              )
+            }
+          >
+            重试
+          </button>
+        </div>
       ) : (
         cursor != null && (
           <div className="tag-results-tail" ref={tail}>
             <button
               type="button"
               disabled={loading}
-              onClick={() => void load(cursor)}
+              data-tag-page={pageId}
+              onClick={(event) => void load(cursor, event.currentTarget)}
             >
               <Icon name="arrowDown" />
               加载更多
@@ -161,15 +224,19 @@ function TagPages({
 }
 
 export function TagResults({
+  secondary,
   revision = 0,
   initialQuery = "",
   exclude,
   render,
+  expandedRow,
 }: {
+  secondary?: ReactNode;
   revision?: number;
   initialQuery?: string;
   exclude?: number;
-  render: (row: TagUsageDto) => ReactNode;
+  render: (row: TagUsageDto, candidate?: TagCandidate) => ReactNode;
+  expandedRow?: (candidate: TagCandidate) => ReactNode;
 }) {
   const [namespace, setNamespace] = usePageState(
     "tagNamespace",
@@ -182,7 +249,10 @@ export function TagResults({
     exclude === undefined,
   );
   const id = useId();
-  const search = query.trim();
+  const search =
+    exclude === undefined
+      ? query.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+      : query.trim();
   return (
     <>
       <div className="tag-settings-filters">
@@ -190,10 +260,16 @@ export function TagResults({
         <label htmlFor={id}>搜索 Tag</label>
         <input
           id={id}
+          placeholder={
+            exclude === undefined
+              ? "正式标签、模糊关键词、原词或译名"
+              : undefined
+          }
           type="search"
           value={query}
           onChange={({ currentTarget }) => setQuery(currentTarget.value)}
         />
+        {secondary}
       </div>
       <TagPages
         key={JSON.stringify([revision, namespace, search])}
@@ -201,6 +277,7 @@ export function TagResults({
         query={search || null}
         exclude={exclude}
         render={render}
+        expandedRow={expandedRow}
       />
     </>
   );

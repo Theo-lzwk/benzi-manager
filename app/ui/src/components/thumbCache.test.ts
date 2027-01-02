@@ -17,6 +17,7 @@ vi.mock("../ipc", () => ({
   },
 }));
 import {
+  startThumbCache,
   setThumbLoadingPaused,
   acquireThumb,
   invalidateThumbs,
@@ -56,6 +57,9 @@ test("超过 800 张按最近使用顺序淘汰并释放 URL", async () => {
 });
 
 test("资料库更新和移除只清理对应作品，重置清空全部", async () => {
+  vi.stubGlobal("isTauri", true);
+  await startThumbCache();
+  vi.stubGlobal("isTauri", false);
   const notify = events.notify!;
   const empty = { added: [], updated: [], removed: [], reset: false };
   for (const id of [1, 2, 3]) await acquireThumb(page(0, id)).result;

@@ -1,6 +1,6 @@
 import { mediaName, tagLabel } from "../tags";
 import type { Detail } from "../api";
-import type { Target } from "../shared";
+import type { ReaderTarget } from "../navigation";
 import { Title } from "../shared";
 import { FoldComicReader } from "../FoldComicReader";
 export function MediaViewerRouter({
@@ -9,7 +9,7 @@ export function MediaViewerRouter({
   exit,
 }: {
   work: Detail;
-  target: Target;
+  target: ReaderTarget;
   exit: () => void;
 }) {
   const id = target.editionId ?? work.editions.find((v) => v.available)?.id;
@@ -20,6 +20,8 @@ export function MediaViewerRouter({
       <FoldComicReader
         editionId={id}
         start={target.page}
+        takeStart={target.takeStart}
+        work={work}
         initialRating={work.rating}
         exit={exit}
       />

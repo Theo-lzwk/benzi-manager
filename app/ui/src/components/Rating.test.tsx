@@ -1,3 +1,7 @@
+import { QuickRating } from "./WorkTile";
+import { Modal } from "./Feedback";
+import { createLibraryMock } from "../mocks/libraryMock";
+import type { WorkDetail } from "../ipc";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -119,7 +123,45 @@ test("覆盖未评/1/2/9/10/清除契约，第 9 半格渲染四颗半满心且�
     ),
   ).toEqual([24, 24, 24, 24, 24]);
 
-  fireEvent.click(screen.getByRole("button", { name: "重置评分" })); // null
+  const clearRating = screen.getByRole("button", { name: "重置评分" });
+  expect(clearRating.querySelector("svg")?.dataset.icon).toBe("eraser");
+  fireEvent.click(clearRating); // null
   expect(screen.getByLabelText("当前评分").textContent).toBe("未评分");
   expect(submitted).toEqual([1, 2, 9, 10, null]);
+});
+
+test("笔记弹窗遮住快捷评分时，Esc 和取消按钮只交给弹窗", async () => {
+  const mock = createLibraryMock(1);
+  const { card } = (await mock("work_get", {
+    args: { workId: 1 },
+  })) as WorkDetail;
+  const close = vi.fn();
+  const cancel = vi.fn();
+  const trigger = document.createElement("button");
+  const quick = (
+    <QuickRating
+      quick={{ card, trigger }}
+      close={close}
+      saved={vi.fn()}
+      pending={{ current: new Set() }}
+    />
+  );
+  const view = render(
+    <>
+      {quick}
+      <Modal title="保存作品笔记？" onClose={cancel}>
+        <button onClick={cancel}>取消</button>
+      </Modal>
+    </>,
+  );
+  const button = screen.getByRole("button", { name: "取消" });
+  fireEvent.keyDown(button, { key: "Escape" });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.pointerDown(button, { button: 0 });
+  fireEvent.click(button);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  view.rerender(<>{quick}</>);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
 });

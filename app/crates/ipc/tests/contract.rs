@@ -17,6 +17,142 @@ fn bindings_up_to_date() {
     assert!(!generated.contains("bigint"));
 }
 
+#[test]
+fn command_scopes_match_the_registration_callback() {
+    // 与宿主相同的旧回调格式。取实际注册名，不从生成的映射反推。
+    macro_rules! registered {
+        ($($kind:ident $name:ident($($args:ty)?) -> $returns:ty;)+) => {
+            const REGISTERED: &[&str] = &[$(stringify!($name)),+];
+        };
+    }
+    ipc_commands!(registered);
+    assert_eq!(
+        REGISTERED,
+        COMMANDS.iter().map(|c| c.name).collect::<Vec<_>>()
+    );
+    for &name in REGISTERED {
+        let expected = match name {
+            "app_log" | "app_open_logs" | "app_open_data_dir" => IpcScope::Process,
+            "app_window_close"
+            | "window_bootstrap"
+            | "libraries_list"
+            | "libraries_manage"
+            | "library_prepare"
+            | "library_commit"
+            | "library_cancel"
+            | "library_release"
+            | "library_detach_preview"
+            | "library_detach"
+            | "partition_preview"
+            | "partition_confirm"
+            | "partition_status"
+            | "partition_restart"
+            | "app_window_decorations"
+            | "window_set_fullscreen"
+            | "window_is_fullscreen" => IpcScope::Window,
+            // 包含 app_info、更新网络配置、远程授权及备份等混合操作。
+            _ => IpcScope::Library,
+        };
+        assert_eq!(command_scope(name), Some(expected), "{name}");
+    }
+    assert_eq!(MANUAL_COMMAND_SCOPES.len(), 2);
+    for name in ["sync_caption", "plugin:dialog|open"] {
+        assert!(!REGISTERED.contains(&name));
+        assert_eq!(command_scope(name), Some(IpcScope::Window));
+    }
+    for name in [
+        "",
+        "app_unknown",
+        "appInfo",
+        "plugin:event|emit",
+        "sync_caption ",
+    ] {
+        assert_eq!(command_scope(name), None);
+    }
+}
+
+#[test]
+fn events_and_protocols_are_separate_and_require_exact_names() {
+    for event in EVENTS {
+        let expected = match event.name {
+            "update:progress" => IpcScope::Process,
+            "app:close-requested" => IpcScope::Window,
+            _ => IpcScope::Library,
+        };
+        assert_eq!(event_scope(event.name), Some(expected), "{}", event.name);
+        assert_eq!(command_scope(event.name), None);
+    }
+    assert_eq!(PROTOCOL_SCOPES.len(), 3);
+    for route in ["cover", "page", "thumb"] {
+        assert_eq!(protocol_scope(route), Some(IpcScope::Library));
+        assert_eq!(command_scope(route), None);
+    }
+    for name in ["", "app:unknown", "app_info", "page/1/0", "thumb:unknown"] {
+        assert_eq!(event_scope(name), None);
+        assert_eq!(protocol_scope(name), None);
+    }
+}
+
+fn matches_scope_map(
+    generated: &str,
+    name: &str,
+    mut entries: impl Iterator<Item = (&'static str, IpcScope)>,
+) -> bool {
+    let start = format!("export const {name} = Object.freeze({{\n");
+    let Some((_, rest)) = generated.split_once(&start) else {
+        return false;
+    };
+    let Some((rows, _)) = rest.split_once("} as const satisfies Record<string, IpcScope>);") else {
+        return false;
+    };
+    let mut seen = HashSet::new();
+    let mut lines = rows.lines();
+    entries.all(|(wire, scope)| {
+        let value = match scope {
+            IpcScope::Process => "process",
+            IpcScope::Window => "window",
+            IpcScope::Library => "library",
+        };
+        let row = format!("  \"{wire}\": \"{value}\",");
+        seen.insert(wire) && lines.next() == Some(row.as_str())
+    }) && lines.next().is_none()
+}
+
+#[test]
+fn generated_scope_maps_reject_missing_duplicate_or_changed_entries() {
+    let source = bindings().unwrap();
+    let commands_match = |text: &str| {
+        matches_scope_map(
+            text,
+            "COMMAND_SCOPES",
+            COMMANDS.iter().map(|c| (c.name, c.scope)),
+        )
+    };
+    assert!(commands_match(&source));
+    assert!(matches_scope_map(
+        &source,
+        "EVENT_SCOPES",
+        EVENTS.iter().map(|e| (e.name, e.scope))
+    ));
+    assert!(matches_scope_map(
+        &source,
+        "MANUAL_COMMAND_SCOPES",
+        MANUAL_COMMAND_SCOPES.iter().copied()
+    ));
+    assert!(matches_scope_map(
+        &source,
+        "PROTOCOL_SCOPES",
+        PROTOCOL_SCOPES.iter().copied()
+    ));
+
+    let row = "  \"remote_settings_set\": \"library\",\n";
+    assert!(!commands_match(&source.replace(row, "")));
+    assert!(!commands_match(&source.replace(row, &row.repeat(2))));
+    assert!(!commands_match(
+        &source.replace(row, &row.replace("library", "process"))
+    ));
+}
+
 fn round_trip<T: Debug + PartialEq + DeserializeOwned + Serialize>(name: &str, expected: &Value) {
     let decoded: T =
         serde_json::from_value(expected.clone()).unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -27,6 +163,25 @@ fn round_trip<T: Debug + PartialEq + DeserializeOwned + Serialize>(name: &str, e
 
 #[test]
 fn dto_json_round_trips_match_wire_fixtures() {
+    let uid = "00000000000000000000000000000001";
+    let mut context = json!({"libraryUid":uid,"dataGeneration":"9007199254740993","selectionEpoch":"18446744073709551615"});
+    round_trip::<LibraryContext>("LibraryContext", &context);
+    context["window"] = json!("main");
+    assert!(serde_json::from_value::<LibraryContext>(context).is_err());
+    round_trip::<LibraryManagement>(
+        "LibraryManagement",
+        &json!({
+            "revision":"9007199254740993", "operation":{"update":{"libraryUid":uid,
+            "appearance":{"displayName":"合成库","preset":"manga","icon":"book","theme":null}}}
+        }),
+    );
+    round_trip::<DesktopBootstrap>(
+        "DesktopBootstrap",
+        &json!({
+            "version":"test","context":null,"legacy":false,"theme":null,"fault":null,
+            "updateUnavailable":"尚未选择资料库"
+        }),
+    );
     round_trip::<WindowDecorationsArgs>(
         "WindowDecorationsArgs",
         &serde_json::json!({"decorated": false}),
@@ -148,6 +303,13 @@ fn dto_json_round_trips_match_wire_fixtures() {
         TagsUsageArgs,
         TagUsageDto,
         TagUsagePage,
+        TagSelection,
+        TagCandidate,
+        TagCandidatePage,
+        AddExistingTagArgs,
+        WorksExistingTagArgs,
+        TagDeletePreview,
+        TagDeleteArgs,
         TagsMergeArgs,
         TagsChangeArgs,
         TagsRenameArgs,
@@ -198,6 +360,25 @@ fn dto_json_round_trips_match_wire_fixtures() {
     for name in ["PageProbeSuccess", "PageProbeFailure"] {
         round_trip::<Option<ErrorCode>>(name, &fixtures[name]);
     }
+}
+
+#[test]
+fn partition_confirmation_requires_explicit_target_and_loss_acknowledgement() {
+    let mut request = json!({"mode":"copy","name":"另存","path":"sample.bzbak","roots":[]});
+    assert!(serde_json::from_value::<PartitionRequest>(request.clone()).is_ok());
+    request["operationId"] = json!("client-selected");
+    assert!(serde_json::from_value::<PartitionRequest>(request).is_err());
+
+    let mut value = json!({"token":"preview","confirmed":true,"targetUid":null,"claimLegacy":true,
+        "decisions":[{"key":"history:scope","choice":"acknowledgeLoss"}]});
+    let decoded: PartitionConfirmation = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        decoded.decisions[0].choice,
+        PartitionChoice::AcknowledgeLoss
+    );
+    assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+    value.as_object_mut().unwrap().remove("targetUid");
+    assert!(serde_json::from_value::<PartitionConfirmation>(value).is_err());
 }
 
 #[test]
@@ -293,8 +474,68 @@ fn error_shape_and_retryability_match_the_contract() {
 }
 
 #[test]
+fn remote_permissions_require_explicit_target_and_versioned_grants() {
+    for name in ["remote_permissions_get", "remote_permissions_set"] {
+        assert_eq!(command_scope(name), Some(IpcScope::Library));
+    }
+    let grant = json!({"libraryUid":"example","dataGeneration":"1","role":"reader"});
+    let mut v = json!({"revision":"r","sessionId":null,"grants":[grant]});
+    for id in [Value::Null, json!(4)] {
+        v["sessionId"] = id;
+        let args: RemotePermissionsArgs = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(args).unwrap(), v);
+    }
+    for bad in [
+        json!({"revision":"r","grants":[]}),
+        json!({"sessionId":null,"grants":[]}),
+        json!({"revision":"r","sessionId":null,"grants":[{"libraryUid":"example","role":"reader"}]}),
+        json!({"revision":"r","sessionId":null,"grants":[{"libraryUid":"example","dataGeneration":"1","role":"owner"}]}),
+    ] {
+        assert!(serde_json::from_value::<RemotePermissionsArgs>(bad).is_err());
+    }
+}
+
+#[test]
+fn reading_operations_reject_extra_evidence_and_unbound_answers() {
+    let parse = |action: Value| {
+        serde_json::from_value::<ReadingSubmitArgs>(json!({
+            "workId": 1, "revision": "revision", "operationId": "once", "action": action
+        }))
+    };
+    assert!(parse(json!({"kind":"automatic"})).is_ok());
+    assert!(parse(json!({"kind":"automatic","ids":["fake"]})).is_err());
+    assert!(parse(json!({"kind":"select","ids":["fake"],"action":"add","targetId":1})).is_err());
+    assert!(parse(json!({"kind":"respond","answer":"favorite","tag":1})).is_err());
+    assert!(serde_json::from_value::<ReadingConfigureArgs>(json!({
+        "operationId":"test", "revision":"revision","command":{"kind":"never","tag":1}
+    }))
+    .is_err());
+}
+
+#[test]
+fn existing_tags_require_exact_selection_and_explicit_single_confirmation() {
+    let fixtures: Value = serde_json::from_str(include_str!("wire-fixtures.json")).unwrap();
+    let mut add = fixtures["AddExistingTagArgs"].clone();
+    add["name"] = json!("不能后退到创建");
+    assert!(serde_json::from_value::<AddExistingTagArgs>(add).is_err());
+    let mut bulk = fixtures["WorksExistingTagArgs"].clone();
+    bulk["selection"]["identity"] = json!("伪造");
+    assert!(serde_json::from_value::<WorksExistingTagArgs>(bulk).is_err());
+    for missing in ["token", "confirmed", "selection"] {
+        let mut args = fixtures["TagDeleteArgs"].clone();
+        args.as_object_mut().unwrap().remove(missing);
+        assert!(serde_json::from_value::<TagDeleteArgs>(args).is_err());
+    }
+    for extra in ["cascade", "tagIds", "force"] {
+        let mut args = fixtures["TagDeleteArgs"].clone();
+        args[extra] = json!(true);
+        assert!(serde_json::from_value::<TagDeleteArgs>(args).is_err());
+    }
+}
+
+#[test]
 fn command_and_event_names_are_unique() {
-    assert_eq!(COMMANDS.len(), 152);
+    assert_eq!(COMMANDS.len(), 177);
     assert_eq!(EVENTS.len(), 12);
     let mut names = HashSet::new();
     for command in COMMANDS {
@@ -329,6 +570,11 @@ fn command_and_event_names_are_unique() {
         "collections_move",
         "library_facets",
         "works_add_tag",
+        "work_add_existing_tag",
+        "works_add_existing_tag",
+        "tags_candidates",
+        "tags_delete_preview",
+        "tags_delete",
         "works_remove_tag",
         "work_set_notes",
         "works_set_rating",
@@ -349,6 +595,10 @@ fn command_and_event_names_are_unique() {
         "local_vocabulary",
         "local_mapping_list",
         "local_mapping_save",
+        "reading_tags_get",
+        "reading_tags_submit",
+        "reading_tags_management",
+        "reading_tags_configure",
         "online_tags_map_list",
         "metadata_refs_list",
         "metadata_search",

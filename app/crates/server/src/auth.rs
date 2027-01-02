@@ -115,7 +115,7 @@ fn header(h: &HeaderMap, key: &str) -> Option<String> {
 fn digest(s: &str) -> [u8; 32] {
     Sha256::digest(s.as_bytes()).into()
 }
-pub(super) fn session(app: &App, h: &HeaderMap) -> Result<remote::Session, ApiError> {
+pub(super) fn session_hash(h: &HeaderMap) -> Result<[u8; 32], ApiError> {
     let token = if let Some(auth) = h.get(header::AUTHORIZATION) {
         auth.to_str().ok().and_then(|a| a.strip_prefix("Bearer "))
     } else {
@@ -128,10 +128,17 @@ pub(super) fn session(app: &App, h: &HeaderMap) -> Result<remote::Session, ApiEr
     }
     .filter(|t| t.len() == 43)
     .ok_or(ApiError::Unauthorized)?;
-    let db = app.backend.db();
+    Ok(digest(token))
+}
+pub(super) fn single_session(
+    app: &App,
+    backend: &dyn ServerBackend,
+    hash: [u8; 32],
+) -> Result<remote::Session, ApiError> {
+    let db = backend.db();
     let t = now();
     let mut s = db
-        .read(|c| remote::lookup(c, digest(token), t))?
+        .read(|c| remote::lookup(c, hash, t))?
         .ok_or(ApiError::Unauthorized)?;
     if s.role == "reader" && !app.cfg.guest_enabled {
         return Err(ApiError::Unauthorized);
@@ -166,6 +173,12 @@ pub(super) fn login(
     // 从限流检查到认证结果提交保持串行，避免并发请求绕过锁定。
     let mut limits = app.limits.lock().map_err(|_| ApiError::Internal)?;
     limits.check(ip, now(), false)?;
+    // 配对时按权限锁→配对槽顺序取锁。密码慢哈希不占用业务权限锁。
+    let gate = || match &app.source {
+        Source::Hosted(_, access) => access.gate().map(Some).map_err(|_| ApiError::Internal),
+        Source::Single(_) => Ok(None),
+    };
+    let pairing_guard = if pair { gate()? } else { None };
     let mut pairing = if pair {
         Some(app.pair.lock().map_err(|_| ApiError::Internal)?)
     } else {
@@ -173,16 +186,19 @@ pub(super) fn login(
     };
     let mut reader = false;
     let valid = if let Some(slot) = pairing.as_mut() {
+        let revision = pairing_guard.as_ref().map(|g| g.revision()).transpose()?;
+        if slot
+            .as_ref()
+            .is_some_and(|p| p.revision != revision || p.pairing.expires_at <= now())
+        {
+            **slot = None;
+        }
         let supplied = data["pairToken"].as_str().unwrap_or_default();
         reader = slot.as_ref().is_some_and(|p| p.reader);
-        let good = slot.as_ref().is_some_and(|p| {
+        slot.as_ref().is_some_and(|p| {
             p.pairing.expires_at > now()
                 && bool::from(p.token.as_bytes().ct_eq(supplied.as_bytes()))
-        });
-        if slot.as_ref().is_some_and(|p| p.pairing.expires_at <= now()) {
-            **slot = None
-        }
-        good
+        })
     } else {
         let password = data["password"].as_str().unwrap_or_default();
         if verify(
@@ -223,21 +239,34 @@ pub(super) fn login(
     let agent: String = ua.chars().take(512).collect();
     let token = token().map_err(|_| ApiError::Internal)?;
     let hash = digest(&token);
-    let state = app.clone();
-    let s = app.backend.db().write(move |tx| {
-        if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(benzi_core::error::DbError::InvalidArgument("remote"));
+    let role = if reader { "reader" } else { "admin" };
+    let guard = if pair { pairing_guard } else { gate()? };
+    if app.closing.load(Ordering::Acquire) {
+        return Err(ApiError::Bad);
+    }
+    let s = match (&app.source, guard.as_ref()) {
+        (Source::Hosted(..), Some(g)) => {
+            g.create_role_session(hash, &name, &agent, device_id.as_deref(), now(), role)?
         }
-        remote::create_role_session(
-            tx,
-            hash,
-            &name,
-            &agent,
-            device_id.as_deref(),
-            now(),
-            if reader { "reader" } else { "admin" },
-        )
-    })?;
+        (Source::Single(backend), None) => {
+            let state = app.clone();
+            backend.db().write(move |tx| {
+                if state.closing.load(Ordering::Acquire) {
+                    return Err(benzi_core::error::DbError::InvalidArgument("remote"));
+                }
+                remote::create_role_session(
+                    tx,
+                    hash,
+                    &name,
+                    &agent,
+                    device_id.as_deref(),
+                    now(),
+                    role,
+                )
+            })?
+        }
+        _ => return Err(ApiError::Internal),
+    };
     if let Some(slot) = pairing.as_mut() {
         **slot = None;
     }

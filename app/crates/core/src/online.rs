@@ -165,6 +165,13 @@ impl Dictionary {
         }
         Ok(dict)
     }
+    /// 供桌面单标签删除核对同一份已发布词表。空译名、来源和派生的歧义也属于内容。
+    pub fn same_contents(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.entries == other.entries
+            && self.local_names == other.local_names
+    }
+
     /// 查找非空中文名。
     pub fn zh(&self, ns: &str, raw: &str) -> Option<&str> {
         self.entries
@@ -530,7 +537,12 @@ impl Gallery {
 pub fn remembered(conn: &Connection, work: WorkId) -> Result<Option<Gallery>, DbError> {
     Ok(conn
         .query_row(
-            "SELECT CAST(external_id AS INTEGER),json_extract(extra_json,'$.token') FROM work_online_refs WHERE work_id=?1 AND provider='eh' ORDER BY fetched_at DESC,external_id LIMIT 1",
+            "SELECT CAST(external_id AS INTEGER),json_extract(extra_json,'$.token')
+             FROM work_online_refs WHERE work_id=?1 AND provider='eh'
+               AND CASE WHEN json_valid(extra_json) THEN json_type(extra_json,'$.token')='text'
+                AND length(json_extract(extra_json,'$.token'))=10
+                AND json_extract(extra_json,'$.token') NOT GLOB '*[^0-9a-fA-F]*' END
+             ORDER BY fetched_at DESC,external_id LIMIT 1",
             [work],
             |r| {
                 Ok(Gallery {
@@ -624,6 +636,30 @@ pub(crate) enum Policy<'a> {
     Online(bool),
 }
 
+/// 按预览排序后的唯一位置计数，已有、拒绝和待选也占用本地导入额度。
+#[derive(Default)]
+pub(crate) struct TagPositions {
+    characters: usize,
+    content: usize,
+}
+
+impl TagPositions {
+    pub(crate) fn advance(&mut self, n: Ns, opts: &Settings) -> &'static str {
+        self.characters += usize::from(n == Ns::Character);
+        self.content += usize::from(n == Ns::Content);
+        if n == Ns::Character && self.characters > 10 {
+            "超出角色标签上限"
+        } else if n == Ns::Content
+            && opts.content_limit > 0
+            && self.content > usize::from(opts.content_limit)
+        {
+            "超出内容标签上限"
+        } else {
+            ""
+        }
+    }
+}
+
 pub(crate) fn preview_with_limits(
     conn: &Connection,
     work: WorkId,
@@ -634,8 +670,19 @@ pub(crate) fn preview_with_limits(
 ) -> Result<Vec<TagDiff>, DbError> {
     let count_blocked = !matches!(policy, Policy::Online(false));
     let opts = settings(conn)?;
-    let classifier = Classifier::load(conn, dict)?;
-    let aliases = tag_aliases::Aliases::load(conn)?;
+    let (classifier, aliases) = if matches!(&policy,Policy::Local(history) if history.scoped()) {
+        let rows = tag_aliases::list(conn)?;
+        let aliases = tag_aliases::Aliases::from_list(&rows);
+        (
+            Classifier::for_reading(conn, dict, raw_tags, &rows, &aliases)?,
+            aliases,
+        )
+    } else {
+        (
+            Classifier::load(conn, dict)?,
+            tag_aliases::Aliases::load(conn)?,
+        )
+    };
     let local = match policy {
         Policy::Local(history) => Some((
             local::Resolver::load(conn, &classifier, &aliases, raw_tags)?,
@@ -761,7 +808,7 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
         ranked.push((rank, target, name, alias, tag));
     }
     ranked.sort_by_key(|x| x.0);
-    let (mut chars, mut content) = (0, 0usize);
+    let mut positions = TagPositions::default();
     for (_, n, name, alias, tag) in ranked {
         let key = key_for(n, &name);
         if !seen.insert((n, key.clone())) {
@@ -789,27 +836,26 @@ UNION ALL SELECT namespace,name,state FROM tag_suggestions WHERE work_id=?1")?;
             })
             .map(String::as_str);
         // 旧批量上限按候选位置计算，避免重试时逐次导入上限之后的标签。
-        if count_blocked || state.is_none() {
-            chars += usize::from(n == Ns::Character);
-            content += usize::from(n == Ns::Content);
+        let limit = if count_blocked || state.is_none() {
+            positions.advance(n, &opts)
+        } else {
+            ""
+        };
+        let raw = crate::local_metadata::mapping::key(tag);
+        let mut keys = crate::reading_tags::policy::name_keys(&aliases, n, &name);
+        if let Some(source) = namespace(&raw.0, &raw.1) {
+            keys.extend(crate::reading_tags::policy::name_keys(
+                &aliases, source, &raw.1,
+            ));
         }
+        keys.push(raw);
+        let denied = crate::reading_tags::policy::protected(conn, work.0, &keys, None)?;
         let (status, reason) = match state {
+            _ if denied && state != Some("existing") => ("rejected", "曾被拒绝或手动移除"),
             Some("existing") => ("existing", "已有标签"),
             Some("pending") => ("pending", "已在待确认"),
             Some(_) => ("rejected", "曾被拒绝或手动移除"),
-            None => {
-                let reason = if n == Ns::Character && chars > 10 {
-                    "超出角色标签上限"
-                } else if n == Ns::Content
-                    && opts.content_limit > 0
-                    && content > usize::from(opts.content_limit)
-                {
-                    "超出内容标签上限"
-                } else {
-                    ""
-                };
-                ("new", reason)
-            }
+            None => ("new", limit),
         };
         result.push(TagDiff {
             provider: provider.into(),

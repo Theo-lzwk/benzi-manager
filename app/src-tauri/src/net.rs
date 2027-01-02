@@ -207,7 +207,7 @@ impl Throttle {
         })
     }
 }
-type ResponseKey = (Option<String>, String, Option<String>);
+type ResponseKey = (String, u64, Option<String>, String, Option<String>);
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 1024;
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -270,6 +270,7 @@ impl Limits {
 pub(super) static LIMITS: LazyLock<Limits> = LazyLock::new(Limits::new);
 
 pub(super) struct NetGuard<'a> {
+    pub binding: (&'a str, u64),
     pub http: &'a dyn HostTransport,
     pub settings: &'a dyn Fn() -> Result<(bool, Config), E>,
     pub limits: &'a Limits,
@@ -349,7 +350,13 @@ impl NetGuard<'_> {
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("range"))
                 .map(|(_, value)| value.clone());
-            (config.proxy_url.clone(), request.url.clone(), range)
+            (
+                self.binding.0.to_owned(),
+                self.binding.1,
+                config.proxy_url.clone(),
+                request.url.clone(),
+                range,
+            )
         });
         if let Some(key) = &key {
             if let Some(body) = self.limits.cache.lock().map_err(|_| E::Network)?.get(key) {
@@ -399,6 +406,7 @@ impl super::Service {
     }
     fn with_plugin_guard<T>(&self, run: impl FnOnce(NetGuard<'_>) -> Result<T, E>) -> Result<T, E> {
         run(NetGuard {
+            binding: (&self.record.library_uid, self.record.data_generation),
             http: &Web,
             settings: &|| self.plugin_settings().map_err(|_| E::Network),
             limits: &LIMITS,
@@ -439,6 +447,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let enabled = AtomicBool::new(false);
         let guard = NetGuard {
+            binding: ("synthetic", 1),
             http: &http,
             limits: &limits,
             settings: &|| {
@@ -524,6 +533,7 @@ mod tests {
                 Ok((status, "data".into()))
             });
             let guard = NetGuard {
+                binding: ("synthetic", 1),
                 http: &http,
                 limits: &Limits::new(),
                 settings: &|| Ok((true, Config::default())),
@@ -555,6 +565,7 @@ mod tests {
             Ok((200, "data".into()))
         });
         let guard = NetGuard {
+            binding: ("synthetic", 1),
             http: &http,
             limits: &Limits::new(),
             settings: &|| {
@@ -589,12 +600,23 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(calls.get(), 4);
+        for binding in [
+            ("other", 1),
+            ("synthetic", 2),
+            ("other", 1),
+            ("synthetic", 1),
+        ] {
+            NetGuard { binding, ..guard }
+                .execute(p, req(), &cancel)
+                .unwrap();
+        }
+        assert_eq!(calls.get(), 6);
     }
 
     #[test]
     fn cache_expires_and_evicts_oldest_by_count_and_bytes() {
         let mut cache = ResponseCache::default();
-        let key = |i: usize| (None, i.to_string(), None);
+        let key = |i: usize| ("synthetic".into(), 1, None, i.to_string(), None);
         for i in 0..=CACHE_ENTRIES {
             cache.insert(key(i), &[1]);
         }
@@ -627,6 +649,7 @@ mod tests {
             source.enabled = source.id == "hitomi";
         }
         let guard = NetGuard {
+            binding: ("synthetic", 1),
             http: &http,
             limits: &limits,
             settings: &|| Ok((true, config.clone())),
@@ -689,6 +712,7 @@ mod tests {
                         }
                     });
                     NetGuard {
+                        binding: ("synthetic", 1),
                         http: &http,
                         settings: &settings,
                         limits,
@@ -704,6 +728,7 @@ mod tests {
                 });
                 let p = plugin("chaika");
                 let body = NetGuard {
+                    binding: ("synthetic", 1),
                     http: &http,
                     settings: &settings,
                     limits,
@@ -725,6 +750,7 @@ mod tests {
             Ok((200, String::new()))
         });
         let guard = NetGuard {
+            binding: ("synthetic", 1),
             http: &http,
             limits: &Limits::new(),
             settings: &|| Ok((enabled.swap(false, Ordering::Relaxed), Config::default())),
@@ -745,6 +771,7 @@ mod tests {
         let http = Fake(&|_, _| Ok((200, String::new())));
         let enabled = AtomicBool::new(true);
         let guard = NetGuard {
+            binding: ("synthetic", 1),
             http: &http,
             limits: &limits,
             settings: &|| Ok((enabled.swap(false, Ordering::Relaxed), Config::default())),

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Feedback";
 import {
   commands,
@@ -8,6 +8,7 @@ import {
 } from "../../ipc";
 import { useFeedback } from "../../state/feedback";
 import { tagNames } from "../detail/tagNames";
+import { tagRuleError } from "./tagRuleErrors";
 import { invalidatePreview } from "./PreviewSession";
 
 type Plan = { request: TagsChangeArgs; impact: TagsChange };
@@ -16,16 +17,35 @@ type Plan = { request: TagsChangeArgs; impact: TagsChange };
 export function useTagChange(
   libraryUid: string | undefined,
   changed: () => void,
+  { alwaysConfirm = false } = {},
 ) {
   const { report, notify } = useFeedback();
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<Plan>();
+  const [scope, setScope] = useState(libraryUid);
+  const pending = useRef<TagsChangeArgs>(null);
+  const active = useRef(libraryUid);
+
+  // 预检与令牌只属于发起它的弹窗和资料库。离开后不允许迟到的预检继续写入。
+  useLayoutEffect(() => {
+    active.current = libraryUid;
+    return () => {
+      active.current = undefined;
+      pending.current = null;
+    };
+  }, [libraryUid]);
+  if (scope !== libraryUid) {
+    setScope(libraryUid);
+    setBusy(false);
+    setPlan(undefined);
+  }
 
   async function commit({ request, impact }: Plan) {
     const result = await commands.tagsChange({
       ...request,
       token: impact.token,
     });
+    if (pending.current !== request) return;
     invalidatePreview();
     window.dispatchEvent(
       new CustomEvent("benzi:tag-changed", {
@@ -42,7 +62,14 @@ export function useTagChange(
     target: Pick<TagDto, "namespace" | "name">,
     mergeId?: number,
   ) {
-    if (!libraryUid || busy || plan) return;
+    if (
+      !libraryUid ||
+      active.current !== libraryUid ||
+      busy ||
+      plan ||
+      pending.current
+    )
+      return;
     const request = {
       libraryUid,
       tagId: source.id,
@@ -52,15 +79,22 @@ export function useTagChange(
       name: target.name.trim(),
       token: null,
     };
+    pending.current = request;
     setBusy(true);
     try {
       const impact = await commands.tagsChange(request);
+      if (pending.current !== request) return;
+      if (!impact.token?.trim()) {
+        notify("未取得有效的改名确认，请重新核对。");
+        return;
+      }
       if (mergeId !== undefined && impact.conflict?.id !== mergeId) {
         notify("合并目标已变化，请重新选择。");
         return;
       }
       const next = { request, impact };
       if (
+        alwaysConfirm ||
         impact.conflict ||
         impact.historyWorks ||
         impact.uncertain.length ||
@@ -72,21 +106,34 @@ export function useTagChange(
         await commit(next);
       }
     } catch (error) {
-      report(error);
+      if (pending.current === request) report(tagRuleError(error));
     } finally {
-      setBusy(false);
+      if (pending.current === request) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   }
   async function confirm() {
-    if (!plan || busy) return;
+    if (
+      !plan ||
+      busy ||
+      pending.current ||
+      plan.request.libraryUid !== active.current
+    )
+      return;
+    pending.current = plan.request;
     setBusy(true);
     try {
       await commit(plan);
     } catch (error) {
-      report(error);
+      if (pending.current === plan.request) report(tagRuleError(error));
     } finally {
-      setPlan(undefined);
-      setBusy(false);
+      if (pending.current === plan.request) {
+        pending.current = null;
+        setPlan(undefined);
+        setBusy(false);
+      }
     }
   }
   return {

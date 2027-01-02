@@ -1,0 +1,183 @@
+.library-transfer,
+.library-transfer fieldset {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-12);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.library-transfer fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+@media (max-height: 680px) {
+  .catalog-body:has(.library-transfer) {
+    padding-block: 12px 16px;
+  }
+  .catalog-body .library-transfer fieldset {
+    gap: var(--space-8);
+  }
+}
+.library-transfer .transfer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+.library-transfer .transfer-actions > input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.library-transfer label {
+  cursor: pointer;
+}
+.library-transfer input:is([type="radio"], [type="checkbox"]) {
+  vertical-align: middle;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0 4px 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.library-transfer button[aria-pressed="true"] {
+  color: var(--accent-text);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+}
+.transfer-intro,
+.transfer-guidance {
+  display: grid;
+  gap: var(--space-4);
+}
+.transfer-guidance button {
+  margin-top: var(--space-4);
+  justify-self: start;
+}
+.transfer-step {
+  display: inline-grid;
+  place-items: center;
+  width: 1.55em;
+  height: 1.55em;
+  margin-inline-end: var(--space-8);
+  border-radius: 50%;
+  color: var(--accent-text);
+  background: var(--selected-bg);
+}
+.transfer-name {
+  display: grid;
+  gap: var(--space-6);
+}
+@media (min-width: 600px) {
+  .transfer-name {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-12);
+  }
+}
+.transfer-directories {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  gap: var(--space-8);
+}
+.transfer-preview-heading {
+  scroll-margin-top: var(--space-12);
+}
+.transfer-folders {
+  justify-content: space-between;
+}
+.transfer-folders button {
+  min-height: 30px;
+  font-size: 13px;
+  padding-inline: 10px;
+}
+.library-transfer .transfer-folder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding-block: 8px;
+}
+.transfer-folder > svg {
+  flex: none;
+  color: var(--accent-icon);
+}
+.transfer-folder:has(input:checked) {
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+}
+.library-transfer .transfer-folder:has(input:disabled) {
+  cursor: default;
+}
+.transfer-footer {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-12);
+  justify-content: flex-end;
+}
+.transfer-footer > span {
+  margin-inline-end: auto;
+}
+.library-transfer .transfer-counts {
+  display: grid;
+  gap: var(--space-8);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+}
+.transfer-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.transfer-card .transfer-actions {
+  margin-top: var(--space-6);
+}
+.transfer-result {
+  position: fixed;
+  z-index: 100;
+  inset: auto 18px 40px auto;
+  width: min(380px, 90vw);
+  max-height: 70vh;
+  overflow: auto;
+  padding: var(--space-16);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--glass-shadow);
+  user-select: text;
+}
+dialog.transfer-dialog {
+  width: 560px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.transfer-dialog h2 {
+  margin: 0 0 12px;
+  font-size: 17px;
+}
+.library-transfer label.transfer-card {
+  white-space: normal;
+  min-width: 0;
+}
+.transfer-root {
+  display: block;
+}
+.library-transfer summary {
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.library-transfer :is([role="alert"], details) {
+  user-select: text;
+}
+.transfer-next {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.library-transfer details.transfer-card {
+  padding-block: 6px;
+}
+.library-transfer .transfer-counts .muted {
+  font-size: 13px;
+}

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { commands, isIpcError, toIpcError, type IpcError } from "../ipc";
 import { useFeedback } from "../state/feedback";
 import { Icon } from "./Icon";
@@ -55,6 +61,7 @@ export function reportFailure(
 export interface Notice {
   id: number;
   message: string;
+  source?: object;
   error?: IpcError;
 }
 
@@ -68,8 +75,27 @@ export function Toasts({
   notices: Notice[];
   dismiss: (id: number) => void;
 }) {
+  const host = useRef<HTMLDivElement>(null);
+  const visible = notices.length > 0;
+  useLayoutEffect(() => {
+    const node = host.current;
+    // 毛玻璃 dialog 会让 fixed 跟着其内容滚动。仍挂在最上层 dialog 内，
+    // 仅在有通知时进入浏览器顶层，避免长抽屉把提示卷出视口。
+    // 首条回执和关闭弹窗可能在同次提交发生，Portal 尚指向已移除的宿主。
+    // 通知保留在 AppFrame，Modal 注销后会交给下一层或普通页面。
+    if (
+      !visible ||
+      !node?.isConnected ||
+      !node.closest("dialog[open]") ||
+      !node.showPopover
+    )
+      return;
+    node.popover = "manual";
+    node.showPopover();
+    return () => node.removeAttribute("popover");
+  }, [visible]);
   return (
-    <div className="toasts" aria-label="通知">
+    <div className="toasts" aria-label="通知" ref={host}>
       {notices.map((notice) => (
         <Toast key={notice.id} notice={notice} dismiss={dismiss} />
       ))}
@@ -102,11 +128,12 @@ function Toast({
       </div>
       <button
         type="button"
-        className="icon-button"
+        className="icon-action"
+        title="关闭通知"
         aria-label="关闭通知"
         onClick={() => dismiss(id)}
       >
-        <Icon name="close" />
+        <Icon name="close" width={16} height={16} />
       </button>
       {error && (error.detail || error.message !== message) && (
         <details>

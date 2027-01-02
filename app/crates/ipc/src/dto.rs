@@ -23,6 +23,13 @@ use crate::IpcError;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+mod desktop;
+mod partition;
+mod reading;
+pub use desktop::*;
+pub use partition::*;
+pub use reading::*;
+
 /// 用户决定的关窗动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -130,6 +137,41 @@ pub struct PruneMissingResult {
     pub works_removed: u64,
 }
 
+/// 只允许从原候选行原样传回。短期凭据不暴露库内阅读身份。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TagSelection {
+    pub tag_id: TagId,
+    pub namespace: TagNamespace,
+    pub name: String,
+    pub token: String,
+}
+
+/// 仅关联已选条目，禁止附带新建参数。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddExistingTagArgs {
+    pub work_id: WorkId,
+    pub selection: TagSelection,
+}
+
+/// 一个目标标签，全部作品在同一事务中核验和添加。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorksExistingTagArgs {
+    pub work_ids: Vec<WorkId>,
+    pub selection: TagSelection,
+}
+
+/// 单个标签的预检凭据须由用户明确确认，拒绝附带批量或级联选项。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TagDeleteArgs {
+    pub selection: TagSelection,
+    pub token: String,
+    pub confirmed: bool,
+}
+
 macro_rules! wire_structs {
     ($($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),+ $(,)? })+) => {$(
         #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
@@ -156,6 +198,11 @@ wire_structs! {
     RemotePairingDto {pair_url:String,#[ts(type="number")] expires_at:i64,ttl_secs:u32,qr:QrMatrixDto}
     QrMatrixDto {size:u32,modules:String}
     RemoteRevokeArgs {#[ts(type="number | null")] session_id:Option<i64>}
+    RemoteLibraryDto {library_uid:String,data_generation:String,name:String}
+    RemoteGrantDto {library_uid:String,data_generation:String,role:RemoteRole}
+    RemoteSessionGrantsDto {#[ts(type="number")] session_id:i64,grants:Vec<RemoteGrantDto>}
+    RemotePermissionsDto {revision:String,libraries:Vec<RemoteLibraryDto>,defaults:Vec<RemoteGrantDto>,sessions:Vec<RemoteSessionGrantsDto>}
+    RemotePermissionsArgs {revision:String,#[serde(deserialize_with="serde::Deserialize::deserialize")] #[ts(type="number | null")] session_id:Option<i64>,grants:Vec<RemoteGrantDto>}
     RemoteSessionDto {role:RemoteRole,online:bool,permanent:bool,device_id:Option<String>,#[ts(type="number")] id:i64,device_name:String,user_agent:String,#[ts(type="number")] created_at:i64,#[ts(type="number")] last_seen_at:i64,#[ts(type="number")] expires_at:i64}
     UpdateCheckResult {
         status: UpdateStatus, current_version: String, version: Option<String>, date: Option<String>, body: Option<String>, install_mode: InstallMode,
@@ -892,6 +939,22 @@ wire_structs! {
         #[ts(type = "number | null")]
         next: Option<i64>,
     }
+    TagCandidate {
+        usage: TagUsageDto,
+        raw_tags: Vec<String>,
+        matched_name: bool,
+        matched_exact_name: bool,
+        matched_aliases: Vec<String>,
+        matched_raw_tags: Vec<String>,
+        matched_translations: Vec<String>,
+        selection: TagSelection,
+    }
+    TagCandidatePage {
+        items: Vec<TagCandidate>,
+        #[ts(type = "number | null")]
+        next: Option<i64>,
+    }
+    TagDeletePreview { selection: TagSelection, token: String }
     TagsMergeArgs { from_tag_id: TagId, to_tag_id: TagId }
     TagsRenameArgs { tag_id: TagId, name: String }
     TagAliasDto {

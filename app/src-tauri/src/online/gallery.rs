@@ -120,6 +120,7 @@ mod tests {
         }
         .map_err(ipc_error)?;
         NetGuard {
+            binding: ("synthetic", 1),
             http,
             settings: &|| Ok((enabled().is_ok(), Config::default())),
             limits,

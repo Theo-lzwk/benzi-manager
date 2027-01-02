@@ -176,6 +176,25 @@
   max-width: 100%;
 }
 
+.vocabulary-status,
+.vocabulary-panel .settings-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  overflow-wrap: anywhere;
+}
+.vocabulary-panel .settings-field {
+  justify-content: space-between;
+}
+.vocabulary-panel .settings-field-copy p,
+.vocabulary-status span {
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.vocabulary-panel .settings-field-copy p {
+  margin-top: 4px;
+}
 :where(.settings-page) .pref-options {
   display: flex;
   flex-wrap: wrap;
@@ -382,7 +401,7 @@
   font-size: 13px;
 }
 .update-row > [role="alert"] {
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .update-card,
 .update-progress {

@@ -1,3 +1,10 @@
+import { LibraryRecovery } from "./MobileLibraries";
+import {
+  clearDraft,
+  restoredDraft,
+  registerLeave,
+  writable,
+} from "./media/leave";
 import { PageHeader } from "./MobileParts";
 import {
   useMemo,
@@ -10,10 +17,18 @@ import {
 } from "react";
 import { screenAt, pageLabel, pagesIn } from "../features/viewer/spread";
 import { cleanWorkTitle } from "../components/cleanTitle";
-import { type Comic, type Api } from "./api";
-import { Route } from "./navigation";
+import { type Comic, type Api, type Detail } from "./api";
+import { Route, readingStart, type ReaderTarget } from "./navigation";
 import { useContext } from "react";
-import { Resource, useMobile, useBackLayer } from "./shared";
+import { ReadingTagsPanel, ReadingTagsNotice } from "./ReadingTagsPanel";
+import { useReadingTagsSupported } from "./readingTags";
+import {
+  Context,
+  type BackLayer,
+  Resource,
+  useMobile,
+  useBackLayer,
+} from "./shared";
 import {
   getFoldState,
   subscribeFoldState,
@@ -29,22 +44,39 @@ import { usePagePreloader, useSpreadDecode } from "./usePagePreloader";
 import { useGestures } from "./useGestures";
 
 type Props = {
+  work?: Detail;
   editionId: number;
   start?: number;
+  takeStart?: ReaderTarget["takeStart"];
   initialRating?: number | null;
   exit: () => void;
 };
 export function FoldComicReader(props: Props) {
-  const { api } = useMobile();
+  const { api, identity } = useMobile();
   return (
     <Resource
       key={props.editionId}
-      missing={props.exit}
-      load={() => api.comicPages(props.editionId)}
+      recovery={<LibraryRecovery />}
+      missing={() => {
+        clearDraft(api, "progress");
+        props.exit();
+      }}
+      load={async () => {
+        const openedAt = props.takeStart?.();
+        const preview =
+          openedAt == null ||
+          !writable(api, identity) ||
+          !!restoredDraft(api)?.progress;
+        const comic = await api.comicPages(props.editionId, preview);
+        return {
+          comic,
+          takeStart: preview ? undefined : readingStart(openedAt),
+        };
+      }}
     >
-      {(comic) =>
+      {({ comic, takeStart }) =>
         comic.pageCount ? (
-          <ReadableComic {...props} comic={comic} />
+          <ReadableComic {...props} comic={comic} takeStart={takeStart} />
         ) : (
           <p>没有可读页面</p>
         )
@@ -71,7 +103,12 @@ function ReadableComic(props: Props & { comic: Comic }) {
     );
   return <Reader {...props} reveal={reveal} setReveal={setReveal} />;
 }
-function useProgress(api: Api, comic: Comic, page: number) {
+function useProgress(
+  api: Api,
+  comic: Comic,
+  page: number,
+  takeStart: Props["takeStart"],
+) {
   const route = useContext(Route);
   const nav = route?.nav;
   const session = nav?.session();
@@ -85,55 +122,155 @@ function useProgress(api: Api, comic: Comic, page: number) {
     }
   }, [route, page, comic.editionId]);
 
+  // 视觉锚点可能因隐藏广告或版式调整而变化，不能通过它推断用户翻了页。
+  const [firstPage] = useState(page);
+  const [turn, setTurn] = useState<{ page: number; at: number }>();
   const [warning, warn] = useState("");
-  const pending = useRef<(() => void) | undefined>(undefined);
+  const initial = useRef(restoredDraft(api)?.progress);
+  const manual = useRef(false);
+  const timestamp = useRef(0);
+  const currentPage = useRef(page);
+  const { identity } = useMobile();
+  const admin = writable(api, identity);
   const latest = useRef<(() => void) | undefined>(undefined);
+  const [inFlight] = useState(() => new Set<Promise<void>>());
   useLayoutEffect(() => {
+    if (!admin) return;
+    const page = turn?.page ?? firstPage;
+    currentPage.current = page;
+    const restored = turn ? undefined : initial.current;
+    manual.current = false;
+    latest.current = undefined;
+    if (restored) {
+      // 重挂不是一次新翻页。先核对新清单，放弃已确认写入或失效的旧页。
+      if (
+        restored.workId !== comic.workId ||
+        restored.editionId !== comic.editionId ||
+        restored.page !== page ||
+        restored.pageCount !== comic.pageCount ||
+        restored.rev !== comic.rev
+      )
+        return;
+      timestamp.current = restored.clientUpdatedAt;
+      if (
+        !restored.dirty ||
+        (comic.currentPage === page &&
+          comic.progressUpdatedAt != null &&
+          comic.progressUpdatedAt >= timestamp.current)
+      )
+        return;
+      manual.current = true;
+      warn("阅读进度未确认，离开时可重试");
+    } else {
+      const at = turn?.at ?? takeStart?.();
+      if (at == null) return;
+      timestamp.current = at;
+    }
     const body = {
       page,
       pageCount: comic.pageCount,
-      clientUpdatedAt: Date.now(),
+      clientUpdatedAt: timestamp.current,
     };
+    let running = false;
     const send = () => {
-      if (pending.current !== send || (nav && nav.session() !== session))
+      if (
+        running ||
+        latest.current !== send ||
+        !api.canWrite() ||
+        !api.isCurrent() ||
+        (nav && nav.session() !== session)
+      )
         return;
-      pending.current = undefined;
-      api.comicSetProgress(comic.editionId, body, comic.workId).then(
-        (result) => {
-          if (latest.current === send)
-            warn(result.applied ? "" : "电脑端进度更新，未覆盖");
-        },
-        () => {
-          if (latest.current !== send) return;
-          warn("进度同步失败");
-          pending.current = send;
-        },
-      );
+      running = true;
+      const job = api
+        .comicSetProgress(comic.editionId, body, comic.workId)
+        .then(
+          (result) => {
+            if (latest.current === send) {
+              latest.current = undefined;
+              warn(result.applied ? "" : "电脑端进度更新，未覆盖");
+            }
+          },
+          () => {
+            if (latest.current === send) {
+              manual.current = true;
+              warn("进度同步失败");
+            }
+          },
+        )
+        .finally(() => {
+          inFlight.delete(job);
+          running = false;
+        });
+      inFlight.add(job);
     };
     latest.current = send;
-    pending.current = send;
-    const timer = setTimeout(send, 600);
-    return () => clearTimeout(timer);
-  }, [api, comic, page, nav, session]);
-  useEffect(() => {
-    const flush = () => pending.current?.();
+    if (restored) return;
+    const timer = setTimeout(() => {
+      if (!manual.current) send();
+    }, 600);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [api, admin, comic, firstPage, turn, takeStart, nav, session, inFlight]);
+  useLayoutEffect(() => {
+    if (!admin) return;
+    const flush = () => {
+      if (!manual.current) latest.current?.();
+    };
     const hidden = () => {
       if (document.hidden) flush();
     };
+    const unregister = registerLeave(api, {
+      kind: "阅读进度",
+      dirty: () => !!latest.current || !!inFlight.size,
+      confirm: () => manual.current && !inFlight.size,
+      snapshot: () => ({
+        progress: {
+          workId: comic.workId,
+          editionId: comic.editionId,
+          page: currentPage.current,
+          pageCount: comic.pageCount,
+          rev: comic.rev,
+          clientUpdatedAt: timestamp.current,
+          dirty: !!latest.current,
+        },
+      }),
+      async save() {
+        latest.current?.();
+        await Promise.all(inFlight);
+        return !latest.current;
+      },
+      discard() {
+        latest.current = undefined;
+      },
+    });
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", hidden);
     return () => {
+      unregister();
+      // 独立阅读视图也可能直接卸载。已完成、放弃或撤权的请求不会再次发送。
+      flush();
+      latest.current = undefined;
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", hidden);
-      flush();
     };
-  }, []);
-  return warning;
+  }, [api, admin, inFlight, comic]);
+  return {
+    warning,
+    recordTurn: (page: number) => {
+      if (!admin) return;
+      warn("");
+      setTurn({ page, at: Date.now() });
+    },
+  };
 }
 function Reader({
+  work,
   comic,
   editionId,
   start,
+  takeStart,
   initialRating,
   exit,
   reveal,
@@ -143,20 +280,26 @@ function Reader({
   reveal: boolean;
   setReveal: (value: boolean) => void;
 }) {
-  const {
-    api,
-    settings: s,
-    update,
-    clean,
-    identity,
-    resolvedTheme,
-  } = useMobile();
+  const mobile = useMobile();
+  const { api, settings: s, update, clean, identity, resolvedTheme } = mobile;
+  const admin = writable(api, identity);
   const dark = (resolvedTheme ?? s.theme) === "dark";
   const [fold, setFold] = useState(getFoldState);
-  const [hud, show] = useState(false);
-  type Menu = "目录" | "评分" | "设置";
+  const [hud, show] = useState(() => !!restoredDraft(api)?.progress?.dirty);
+  type Menu = "目录" | "评分" | "设置" | "标签";
   const [menu, toggle] = useState<Menu>();
-  useBackLayer("menu", menu ? () => toggle(undefined) : undefined);
+  const supported = useReadingTagsSupported();
+  const tags = supported && work?.workId === comic.workId ? work : undefined;
+  const tagsOpen = menu === "标签" && !!tags;
+  if (menu === "标签" && !tags) toggle(undefined);
+  // 只消费抽屉自己的返回层，避免点到后方书架、详情仍挂载的菜单。
+  const [tagLayers] = useState(() => new Map<BackLayer, Set<() => void>>());
+  function closeLayer() {
+    const inner = tagsOpen && Array.from(tagLayers.get("drawer") ?? []).at(-1);
+    if (inner) inner();
+    else toggle(undefined);
+  }
+  useBackLayer("menu", menu ? closeLayer : undefined);
   const [favorites, setFavorites] = useState(comic.favoritePages);
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
@@ -200,7 +343,7 @@ function Reader({
   );
   const screen = screenAt(index, visible.length, double, s.coverAlone, mapped);
   const group = pagesIn(screen).map((i) => visible[i]);
-  const warning = useProgress(api, comic, anchor);
+  const { warning, recordTurn } = useProgress(api, comic, anchor, takeStart);
   const url = useCallback(
     (p: number) => api.comicPageUrl(editionId, p, comic.rev, s.quality),
     [api, editionId, comic.rev, s.quality],
@@ -227,9 +370,20 @@ function Reader({
     setVolumePageTurn(s.volume);
   }, [s.volume]);
   const roll = useRef<HTMLDivElement>(null);
+  // 只在用户滚动期间跟踪长图页码，排除自动定位、方向变化和图片重排。
+  const scrolling = useRef(false);
+  useLayoutEffect(() => {
+    scrolling.current = false;
+  }, [fold, s, hidden, tagsOpen]);
+  function moveTo(target: number) {
+    if (tagsOpen || target === anchor) return;
+    recordTurn(target);
+    go(target);
+  }
   function jump(p: number) {
     const target = visible.find((i) => i >= p) ?? visible[visible.length - 1];
-    go(target);
+    scrolling.current = false;
+    moveTo(target);
     if (strip)
       roll.current?.children[visible.indexOf(target)]?.scrollIntoView({
         block: "start",
@@ -240,10 +394,12 @@ function Reader({
     if (next !== undefined) jump(next);
   }
   useEffect(() => {
-    if (s.volume) return subscribeVolumeKey((d) => turn(d === "down"));
+    if (s.volume && !tagsOpen)
+      return subscribeVolumeKey((d) => turn(d === "down"));
   });
   const fav = favorites.find((f) => f.pageIndex === anchor);
   async function favorite() {
+    if (!writable(api, identity) || busy) return;
     setBusy(true);
     report("");
     try {
@@ -283,15 +439,18 @@ function Reader({
       style={{ "--benzi-hinge-gap": fold.hingeWidthPx + "px" } as CSSProperties}
     >
       <Canvas
+        blocked={tagsOpen}
         cache={cache}
         landscape={landscape}
         target={target}
         onDecoded={imageDecoded}
         swipe={(right) => {
+          if (tagsOpen) return;
           if (menu) toggle(undefined);
           else turn(right === s.rtl);
         }}
         tap={(x) => {
+          if (tagsOpen) return;
           if (menu) {
             toggle(undefined);
             return;
@@ -303,8 +462,9 @@ function Reader({
         strip={strip}
         hidden={hidden}
         roll={roll}
+        scrollingRef={scrolling}
         index={index}
-        onScrollPage={(i) => go(visible[i])}
+        onScrollPage={(i) => moveTo(visible[i])}
       >
         {strip &&
           visible.map((p) => (
@@ -324,14 +484,24 @@ function Reader({
             />
           ))}
       </Canvas>
-      {menu && (
+      {tagsOpen && tags && (
+        <Context.Provider value={{ ...mobile, backLayers: tagLayers }}>
+          <ReaderTagDrawer
+            work={tags}
+            back={closeLayer}
+            close={() => toggle(undefined)}
+          />
+        </Context.Provider>
+      )}
+      {tags && !tagsOpen && <ReadingTagsNotice workId={tags.workId} />}
+      {menu && !tagsOpen && (
         <button
           className="dismiss"
           aria-label="关闭菜单"
           onClick={() => toggle(undefined)}
         />
       )}
-      {hud && (
+      {hud && !tagsOpen && (
         <>
           <PageHeader
             className="line readerTopBar"
@@ -368,17 +538,13 @@ function Reader({
                 <MobileRating
                   value={workRating}
                   hideReset
-                  disabled={ratingBusy || identity?.role === "reader"}
+                  disabled={ratingBusy || !admin}
                   onChange={saveRating}
                 />
                 <IconButton
                   icon="重置"
                   label="重置评分"
-                  disabled={
-                    ratingBusy ||
-                    identity?.role === "reader" ||
-                    workRating === null
-                  }
+                  disabled={ratingBusy || !admin || workRating === null}
                   onClick={() => void saveRating(null)}
                 />
               </div>
@@ -415,7 +581,7 @@ function Reader({
                 icon="收藏"
                 className="icon readerFavBtn"
                 label={fav ? "取消收藏" : "收藏"}
-                disabled={busy}
+                disabled={!admin || busy}
                 aria-pressed={!!fav}
                 onClick={favorite}
               />
@@ -427,6 +593,13 @@ function Reader({
                 aria-expanded={menu === "评分"}
                 onClick={() => toggle(menu === "评分" ? undefined : "评分")}
               />
+              {tags && (
+                <IconButton
+                  icon="标签"
+                  aria-haspopup="dialog"
+                  onClick={() => toggle("标签")}
+                />
+              )}
               <IconButton
                 icon={dark ? "背景浅" : "背景"}
                 label={dark ? "切换白底背景" : "切换黑底背景"}
@@ -502,7 +675,54 @@ function Reader({
     </div>
   );
 }
+function ReaderTagDrawer({
+  work,
+  close,
+  back,
+}: {
+  work: Detail;
+  close: () => void;
+  back: () => void;
+}) {
+  const drawer = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    drawer.current?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <div
+      className="readerTagBackdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) back();
+      }}
+    >
+      <section
+        ref={drawer}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="阅读标签"
+        className="readerTagDrawer"
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.defaultPrevented) {
+            e.preventDefault();
+            back();
+          }
+        }}
+      >
+        <div className="readerSettingsHeader">
+          <h3>阅读标签</h3>
+          <IconButton icon="关闭" label="关闭标签面板" onClick={close} />
+        </div>
+        <div className="readerTagBody">
+          <ReadingTagsPanel work={work} />
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function Canvas({
+  blocked,
   cache,
   landscape,
   target,
@@ -513,9 +733,11 @@ function Canvas({
   strip,
   hidden,
   roll,
+  scrollingRef,
   index,
   onScrollPage,
 }: {
+  blocked: boolean;
   cache: ReturnType<typeof usePagePreloader>;
   landscape: (page: number) => void;
   target?: { page: number; url: string }[];
@@ -526,6 +748,7 @@ function Canvas({
   strip: boolean;
   hidden: boolean;
   roll: React.RefObject<HTMLDivElement | null>;
+  scrollingRef: React.RefObject<boolean>;
   index: number;
   onScrollPage: (i: number) => void;
 }) {
@@ -600,7 +823,11 @@ function Canvas({
     previousLayout.current = { strip, hidden };
   }, [strip, hidden, roll, index, resetView]);
   return (
-    <div className={strip ? "canvas strip" : "canvas"} {...handlers}>
+    <div
+      className={strip ? "canvas strip" : "canvas"}
+      inert={blocked}
+      {...(blocked ? {} : handlers)}
+    >
       {!strip && (
         <>
           <div ref={front} className="pages" style={style} />
@@ -612,8 +839,35 @@ function Canvas({
           className="pages"
           ref={roll}
           style={style}
+          onWheel={(e) => {
+            if (e.deltaY) scrollingRef.current = true;
+          }}
+          onTouchMove={(e) => {
+            scrollingRef.current = e.touches.length === 1;
+          }}
+          onPointerMove={(e) => {
+            if (e.pointerType === "mouse" && e.buttons === 1)
+              scrollingRef.current = true;
+          }}
+          onKeyDown={(e) => {
+            if (
+              [
+                "ArrowUp",
+                "ArrowDown",
+                "PageUp",
+                "PageDown",
+                "Home",
+                "End",
+                " ",
+              ].includes(e.key)
+            )
+              scrollingRef.current = true;
+          }}
+          onScrollEnd={() => {
+            scrollingRef.current = false;
+          }}
           onScroll={(e) => {
-            if (!strip) return;
+            if (blocked || !strip || !scrollingRef.current) return;
             const el = e.currentTarget;
             const pos = el.scrollTop + el.clientHeight * 0.35;
             let i = 0;

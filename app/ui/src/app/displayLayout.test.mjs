@@ -27,7 +27,7 @@ test("开关仅移动滑块，减少动态效果时关闭过渡", () => {
   );
 });
 
-test("深浅主题的单选、复选与开关共用强调色，开启时圆钮为白色", () => {
+test("深浅主题的单选、复选与开关共用强调色，关闭时滑块为白色", () => {
   const { document, getComputedStyle } = globalThis;
   const sheet = document.createElement("style");
   sheet.textContent = styles;
@@ -48,7 +48,6 @@ test("深浅主题的单选、复选与开关共用强调色，开启时圆钮�
           accent,
         );
       }
-      expect(styles).toContain("var(--accent) 48%");
     }
     expect(styles).toMatch(
       /\.settings-switch\[aria-checked="true"\] \.settings-switch-track::before \{[^}]*background: var\(--accent\)/,
@@ -138,6 +137,162 @@ function checkStyles(html, check, stylesheet = styles) {
     sheet.remove();
   }
 }
+
+test("次级 Tag 与模糊关键词的色带铺满面板，文字对齐，模糊关键词长词在第二和第四列换行", () => {
+  checkStyles(
+    `<div class="tag-settings-page">
+      <section class="name-table">
+        <div class="tag-settings-filters"></div>
+        <table class="tag-table">
+          <thead><tr><th>原词</th><th>操作</th></tr></thead>
+          <tbody><tr><td>原词样例</td><td>编辑</td></tr></tbody>
+        </table>
+      </section>
+      <section class="tag-list-panel">
+        <div class="tag-settings-heading"></div>
+        <table class="tag-table tag-aliases">
+          <thead><tr><th>分类</th><th>模糊关键词</th><th>→</th><th>显示名称</th><th>操作</th></tr></thead>
+          <tbody><tr><td>IP</td><td>超长原文</td><td>→</td><td>超长显示名</td><td>编辑</td></tr></tbody>
+        </table>
+      </section>
+    </div>`,
+    (style) => {
+      for (const [selector, toolbar] of [
+        [".name-table", ".tag-settings-filters"],
+        [".tag-list-panel", ".tag-settings-heading"],
+      ]) {
+        const panel = style(selector);
+        const bar = style(`${selector} ${toolbar}`);
+        // 测试 DOM 未设置的外层内距为空，逻辑属性单独读取。
+        for (const inset of [
+          panel.paddingInline,
+          panel.paddingLeft,
+          panel.paddingRight,
+          panel.paddingInlineStart,
+          panel.paddingInlineEnd,
+          bar.marginLeft,
+          bar.marginRight,
+          bar.marginInline,
+        ]) {
+          expect(["", "0", "0px"]).toContain(inset);
+        }
+        expect(bar.paddingLeft).toBe("14px");
+        expect(bar.paddingRight).toBe("14px");
+        for (const cell of ["th", "td"]) {
+          expect(
+            style(`${selector} ${cell}:first-child`).paddingInlineStart,
+          ).toBe(bar.paddingLeft);
+          expect(style(`${selector} ${cell}:last-child`).paddingInlineEnd).toBe(
+            bar.paddingRight,
+          );
+        }
+      }
+      expect(style(".tag-aliases").tableLayout).toBe("fixed");
+      expect(style(".tag-aliases th:first-child").width).toBe("80px");
+      expect(style(".tag-aliases td:nth-child(3)").textAlign).toBe("center");
+      for (const column of [2, 4]) {
+        expect(style(`.tag-aliases td:nth-child(${column})`).overflowWrap).toBe(
+          "anywhere",
+        );
+      }
+    },
+  );
+});
+
+test("当前条件透出页面背景，两组条件共享换行区域，清空与合集图标留在滚动区外", () => {
+  checkStyles(
+    `<div class="library-page">
+      <div class="library-toolbar"></div>
+      <div class="filter-chips active-filters" style="--glyph-eraser: eraser; --glyph-save: save; --glyph-edit: edit">
+        <div class="condition-scroll">
+          <div class="filter-chips"><span class="condition-label">正在筛选</span><span class="filter-chip">标签</span></div>
+          <div class="filter-chips"><span class="filter-chip">搜索</span></div>
+        </div>
+        <button class="clear-conditions" title="删除全部"></button>
+        <div class="collection-actions">
+          <button class="save-collection" title="保存为合集"></button>
+          <button class="update-collection" title="更新指定合集"></button>
+        </div>
+      </div>
+    </div>`,
+    (style) => {
+      const bar = style(".active-filters");
+      expect(["", "rgba(0, 0, 0, 0)"]).toContain(bar.backgroundColor);
+      expect(bar.marginBottom).toBe("4px");
+      expect(style(".library-toolbar").marginBottom).toBe("4px");
+      for (const [selector, glyph] of [
+        [".clear-conditions", "eraser"],
+        [".save-collection", "save"],
+        [".update-collection", "edit"],
+      ]) {
+        const action = style(selector);
+        expect(action.width).toBe("28px");
+        expect(action.backgroundColor).toBe("transparent");
+        expect(action.borderTopStyle).toBe("none");
+        expect(action.getPropertyValue("--glyph")).toBe(glyph);
+        expect(action.minHeight).toBe("28px");
+        expect(action.flexShrink).toBe("0");
+      }
+      expect(style(".clear-conditions").alignSelf).toBe("flex-start");
+      expect(style(".collection-actions").alignSelf).toBe("flex-start");
+      const conditions = style(".condition-scroll");
+      expect(conditions.flexWrap).toBe("wrap");
+      expect(conditions.minHeight).toBe("28px");
+      expect(conditions.maxHeight).toBe("calc(2 * 28px + 4px)");
+      expect(conditions.overflowY).toBe("auto");
+      expect(conditions.scrollSnapType).toBe("y mandatory");
+      expect(style(".condition-label").scrollSnapAlign).toBe("start");
+      expect(style(".condition-scroll .filter-chips").display).toBe("contents");
+    },
+    styles + loadCss(new FileURL("../styles/desktop.css", import.meta.url)),
+  );
+});
+
+test("强制色仅用系统色绘制当前条件的清空及合集图标，忙态保留灰色", () => {
+  const desktop = loadCss(
+    new FileURL("../styles/desktop.css", import.meta.url),
+  );
+  checkStyles(
+    `<div class="library-page">
+      <div class="filter-chips active-filters">
+        <button class="clear-conditions"><i></i></button>
+        <div class="collection-actions">
+          <button class="save-collection"><i></i></button>
+          <button class="update-collection" disabled><i></i></button>
+        </div>
+        <button class="reset"><i></i></button>
+      </div>
+    </div>`,
+    (style) => {
+      for (const action of [
+        ".clear-conditions",
+        ".save-collection",
+        ".update-collection",
+      ]) {
+        const icon = style(action + " i");
+        expect(icon.getPropertyValue("forced-color-adjust")).toBe("none");
+        expect(icon.getPropertyValue("--test-ink")).toBe(
+          action === ".update-collection" ? "GrayText" : "ButtonText",
+        );
+      }
+      for (const selector of [
+        ".clear-conditions",
+        ".save-collection",
+        ".update-collection",
+        ".reset i",
+      ])
+        expect(
+          style(selector).getPropertyValue("forced-color-adjust"),
+        ).not.toBe("none");
+    },
+    desktop
+      .replace("@media (forced-colors: active)", "@media all")
+      // happy-dom 无法模拟强制配色，用普通子节点和自定义属性核对伪元素收到的系统色。
+      .replace(/color: (ButtonText|GrayText);/g, "$& --test-ink: $1;")
+      .replaceAll(":disabled", "[disabled]")
+      .replaceAll("::before", " > i"),
+  );
+});
 
 test("正在筛选与热门标签共用小圆角，移除按钮独占固定宽度", () => {
   checkStyles(
@@ -995,5 +1150,208 @@ test("渐变详情栏还原上沿与左侧底色，中部透出模糊内容，�
       "@media (prefers-reduced-transparency: reduce)",
       "@media all",
     ),
+  );
+});
+test.each(["light", "dark"])(
+  "桌面 %s 普通控件、搜索展开与备注共用面板色",
+  (theme) => {
+    const { document, getComputedStyle } = globalThis;
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    root.dataset.surface = "solid";
+    try {
+      checkStyles(
+        `<main class="app-frame">
+        <section class="settings-page"><button>浏览</button><select><option>默认</option></select></section>
+        <section class="detail-notes"><textarea></textarea></section>
+        <section class="library-page"><div class="search-box"><div class="tag-suggestions"></div></div></section>
+        <button class="primary"></button><button class="danger"></button>
+      </main>`,
+        (style) => {
+          const token = (name) =>
+            getComputedStyle(root).getPropertyValue(name).trim();
+          const panel = token("--panel");
+          expect(panel).toBe(theme === "light" ? "#fff" : "#30343c");
+          for (const selector of [
+            ".settings-page button",
+            "select",
+            "textarea",
+            ".tag-suggestions",
+          ]) {
+            expect(style(selector).backgroundColor).toBe(panel);
+          }
+          expect(style(".primary").background).toBe(token("--accent"));
+          expect(style(".danger").color).toBe(token("--warn-ink"));
+          expect(style(".danger").color).not.toBe(token("--text"));
+        },
+      );
+    } finally {
+      delete root.dataset.theme;
+      delete root.dataset.surface;
+    }
+  },
+);
+
+test("收藏空态和两组封面标题留白，自动单独加宽，普通密度与其他空态不变", () => {
+  checkStyles(
+    `<section class="favorites-page"><div class="empty-state"></div></section>
+    <div class="other empty-state"></div>
+    <div class="display-options"><fieldset><legend>封面密度</legend>
+      <div class="density-options"><label data-density="auto"></label><label data-density="8"></label></div>
+    </fieldset><fieldset><legend>封面显示</legend><label>裁切填满</label></fieldset></div>`,
+    (style) => {
+      expect(style(".favorites-page .empty-state").marginTop).toBe("8px");
+      expect(style(".other").marginTop).not.toBe("8px");
+      for (const group of ["first", "last"]) {
+        expect(style(`fieldset:${group}-child legend`).marginBottom).toBe(
+          "4px",
+        );
+      }
+      expect(style('[data-density="auto"]').paddingInline).toBe("8px");
+      expect(style('[data-density="8"]').padding).toBe("4px");
+      expect(style("fieldset > label").minHeight).toBe("30px");
+    },
+    styles +
+      loadCss(
+        new FileURL("../features/favorites/favorites.css", import.meta.url),
+      ),
+  );
+});
+
+test.each(["light", "dark"])(
+  "桌面 %s 排序和相邻文字悬停使用正文强调色，单选中心与内圈分开",
+  (theme) => {
+    const { document, getComputedStyle } = globalThis;
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    // happy-dom 不触发真实悬停或可靠匹配 :enabled，映射到本例的普通按钮并镜像背景取色。
+    const sheet = (
+      styles +
+      loadCss(
+        new FileURL("../features/tags/existingTagPicker.css", import.meta.url),
+      )
+    )
+      .replaceAll(":hover", ".hover")
+      .replaceAll(":focus-visible", ".keyboard-focus")
+      .replaceAll(":enabled", ":not([disabled])")
+      .replace(/(\s)background: ([^;{}]+);/g, "$& --test-bg: $2;");
+    try {
+      for (const sharp of ["false", "true"]) {
+        root.dataset.sharpCorners = sharp;
+        checkStyles(
+          `<section class="library-page">
+            <div class="work-head"><div aria-sort="ascending"><button class="hover">排序</button></div></div>
+            <button class="library-link hover">系列</button>
+            <div class="detail-drawer"><div class="summary-tags"><button class="tag tag-readonly hover">属性</button></div></div>
+            <div class="detail-page"><div class="detail-tags tag-group"><ul><li class="tag"><button class="tag-filter-link hover">标签</button></li></ul></div></div>
+            <div class="preview-grid"><button class="page-thumbnail hover"><strong>广告</strong></button></div>
+            <div class="existing-tag-options"><button class="existing-tag-option hover"><span>增加模糊关键词</span></button><button>改名</button></div>
+            <input type="radio" class="keyboard-focus" checked>
+          </section>`,
+          (style) => {
+            const token = (key) =>
+              getComputedStyle(root).getPropertyValue(key).trim();
+            for (const selector of [
+              ".work-head button",
+              ".library-link",
+              ".tag-readonly",
+              ".tag-filter-link",
+              ".page-thumbnail strong",
+              ".existing-tag-option span",
+            ]) {
+              expect(style(selector).color, selector).toBe(
+                token("--accent-text"),
+              );
+            }
+            const input = style("input");
+            expect(input.outlineColor).toBe(token("--focus-ring"));
+            expect(input.outlineWidth).toBe("2px");
+            const fill = input.getPropertyValue("--test-bg");
+            expect(fill).toContain(token("--accent-icon"));
+            expect(sharp === "true" ? input.boxShadow : fill).toContain(
+              token("--panel"),
+            );
+          },
+          sheet,
+        );
+      }
+    } finally {
+      delete root.dataset.theme;
+      delete root.dataset.sharpCorners;
+    }
+  },
+);
+
+test("系统强制色只接管已选单选标记，内圈、焦点和禁用态均使用系统颜色", () => {
+  checkStyles(
+    '<input type="radio"><input type="radio" checked><input type="radio" checked disabled>',
+    (style) => {
+      expect(
+        style("input:first-child").getPropertyValue("forced-color-adjust"),
+      ).not.toBe("none");
+      const checked = style("input:checked");
+      expect(checked.getPropertyValue("forced-color-adjust")).toBe("none");
+      expect(checked.getPropertyValue("--accent-icon")).toBe("CanvasText");
+      expect(checked.getPropertyValue("--panel")).toBe("Canvas");
+      expect(checked.getPropertyValue("--focus-ring")).toBe("CanvasText");
+      expect(style("input[disabled]").getPropertyValue("--accent-icon")).toBe(
+        "GrayText",
+      );
+    },
+    styles
+      .replace("@media (forced-colors: active)", "@media all")
+      .replaceAll(":disabled", "[disabled]"),
+  );
+});
+
+test("普通配色的开关轨道透出底色，滑块仅保留投影", () => {
+  const track = styles.match(/^\.settings-switch-track \{[^}]*\}/m)?.[0];
+  expect(track).toContain(
+    "background: color-mix(in srgb, var(--text-dim) 45%, transparent)",
+  );
+  expect(track).not.toContain("box-shadow");
+  expect(track).toContain("border: 0;");
+  const checkedTrack = styles.match(
+    /\.settings-switch\[aria-checked="true"\] \.settings-switch-track \{[^}]*\}/,
+  )?.[0];
+  expect(checkedTrack).toContain(
+    "background: color-mix(in srgb, var(--accent) 48%, transparent)",
+  );
+  expect(checkedTrack).not.toContain("box-shadow");
+  expect(checkedTrack).not.toMatch(/\bborder:/);
+  const knob = styles.match(/\.settings-switch-track::before \{[^}]*\}/)?.[0];
+  expect(knob).toContain("box-shadow: 0 1px 4px #0005;");
+  expect(knob).not.toContain("inset");
+  expect(knob).not.toMatch(/\bborder:/);
+});
+
+test("强制色开关用系统前景表示滑块和轨道边缘，禁用态用灰色", () => {
+  checkStyles(
+    '<button class="settings-switch" aria-checked="true"><span class="settings-switch-track"><i></i></span></button>' +
+      '<button class="settings-switch" aria-checked="false" disabled><span class="settings-switch-track"><i></i></span></button>',
+    (style) => {
+      expect(style("span").getPropertyValue("forced-color-adjust")).toBe(
+        "none",
+      );
+      expect(style("span").getPropertyValue("--test-system")).toBe(
+        "CanvasText",
+      );
+      expect(style("[disabled] span").getPropertyValue("--test-system")).toBe(
+        "GrayText",
+      );
+      for (const state of ["true", "false"]) {
+        expect(style('[aria-checked="' + state + '"] i').backgroundColor).toBe(
+          "currentcolor",
+        );
+      }
+    },
+    styles
+      .replace("@media (forced-colors: active)", "@media all")
+      .replace(/color: (CanvasText|GrayText);/g, "$& --test-system: $1;")
+      .replaceAll(":disabled", "[disabled]")
+      .replaceAll(
+        ".settings-switch-track::before",
+        ".settings-switch-track > i",
+      ),
   );
 });

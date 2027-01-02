@@ -6,7 +6,7 @@ use crate::{
     scan::{linked, valid_relative},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
@@ -83,8 +83,82 @@ impl Candidates {
     }
 }
 
-fn folder(path: &Path) -> Check<Candidates> {
+// 目录枚举顺序随文件系统而变。名称只进本地摘要，绝不向外返回。
+fn stamp(original: &mut XxHash3_128, meta: &fs::Metadata) -> Check<()> {
+    original.write(&meta.len().to_le_bytes());
+    original.write(&pages::mtime(meta).map_err(|_| IO)?.to_le_bytes());
+    Ok(())
+}
+
+type FileKey = (u64, i64);
+
+fn key(meta: &fs::Metadata) -> Check<FileKey> {
+    Ok((meta.len(), pages::mtime(meta).map_err(|_| IO)?))
+}
+
+// 只存目录内已识别的旁文件名和文件状态。不能用父目录时间代替旁文件时间。
+#[derive(Default)]
+pub(crate) struct FileStamp {
+    version: Option<FileKey>,
+    files: Vec<(String, FileKey)>,
+}
+
+impl FileStamp {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.files.iter().fold(
+            self.files
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, FileKey)>()),
+            |n, (name, _)| n.saturating_add(name.capacity()).saturating_add(16),
+        )
+    }
+
+    pub(crate) fn current(&self, version: &Version, root: &Path) -> bool {
+        let Some(expected) = self.version else {
+            return false;
+        };
+        // root 由本次挂载快照重新规范化，版本路径已在首次读取时验证。
+        // 沿途仍逐段拒绝重解析点，真正重读前再走完整的 checked_path。
+        let mut path = root.to_owned();
+        let mut seen = None;
+        for part in version
+            .source
+            .edition_rel_path
+            .split('/')
+            .filter(|p| !p.is_empty())
+        {
+            path.push(part);
+            let Ok(meta) = path.symlink_metadata() else {
+                return false;
+            };
+            if linked(&meta) {
+                return false;
+            }
+            seen = key(&meta).ok();
+        }
+        if path == root {
+            seen = path
+                .symlink_metadata()
+                .ok()
+                .filter(|m| !linked(m))
+                .and_then(|m| key(&m).ok())
+        }
+        seen == Some(expected)
+            && self.files.iter().all(|(name, stamp)| {
+                path.join(name).symlink_metadata().is_ok_and(|meta| {
+                    meta.is_file() && !linked(&meta) && key(&meta).ok() == Some(*stamp)
+                })
+            })
+    }
+}
+
+fn folder(
+    path: &Path,
+    original: Option<&mut XxHash3_128>,
+    mut observed: Option<&mut FileStamp>,
+) -> Check<Candidates> {
     let mut found = Candidates::default();
+    let mut pages = BTreeMap::new();
     for (n, item) in fs::read_dir(path).map_err(|_| IO)?.enumerate() {
         if n >= 20_000 {
             return Err(LIMIT);
@@ -101,6 +175,9 @@ fn folder(path: &Path) -> Check<Candidates> {
             {
                 return Err(UNSAFE);
             }
+            if let Some(observed) = observed.as_deref_mut() {
+                observed.files.push((name, key(&metadata)?));
+            }
             found.reserve(metadata.len())?;
             let file = File::open(item.path()).map_err(|_| IO)?;
             let mut bytes = Vec::new();
@@ -115,14 +192,27 @@ fn folder(path: &Path) -> Check<Candidates> {
             let metadata = item.path().symlink_metadata().map_err(|_| IO)?;
             if metadata.is_file() && !linked(&metadata) {
                 found.pages += 1;
+                if original.is_some() {
+                    pages.insert(name, metadata);
+                }
             }
+        }
+    }
+    if let Some(hash) = original {
+        for (name, meta) in pages {
+            hash.write(&(name.len() as u64).to_le_bytes());
+            hash.write(name.as_bytes());
+            stamp(hash, &meta)?;
         }
     }
     Ok(found)
 }
 
-fn archive(path: &Path) -> Check<Candidates> {
+fn archive(path: &Path, original: Option<&mut XxHash3_128>) -> Check<Candidates> {
     let mut file = File::open(path).map_err(|_| IO)?;
+    if let Some(hash) = original {
+        stamp(hash, &file.metadata().map_err(|_| IO)?)?;
+    }
     let index = pages::metadata_index(&mut file).map_err(|_| ZIP)?;
     let mut found = Candidates {
         pages: index.pages.len() as i64,
@@ -173,8 +263,7 @@ fn archive(path: &Path) -> Check<Candidates> {
     Ok(found)
 }
 
-pub(super) fn check(version: &Version, mount: Option<PathBuf>, result: &mut Evidence) -> Check<()> {
-    let mount = mount.ok_or(Issue::Failed("offline"))?;
+fn checked_path(version: &Version, mount: &Path) -> Check<PathBuf> {
     let source = &version.source;
     source.validate().map_err(|_| UNSAFE)?;
     let mut path = mount.canonicalize().map_err(|_| IO)?;
@@ -187,13 +276,41 @@ pub(super) fn check(version: &Version, mount: Option<PathBuf>, result: &mut Evid
             }
         }
     }
-    let resolved = source.resolve(&mount).map_err(|_| UNSAFE)?;
+    let resolved = source.resolve(mount).map_err(|_| UNSAFE)?;
     if resolved.path != path {
         return Err(UNSAFE);
     }
-    let found = match source.format {
-        EditionFormat::Folder => folder(&path)?,
-        EditionFormat::Zip | EditionFormat::Cbz => archive(&path)?,
+    Ok(path)
+}
+
+pub(crate) fn root_available(version: &Version, mount: &Path) -> Option<PathBuf> {
+    let mut root = version.clone();
+    root.source.edition_rel_path.clear();
+    root.source.format = EditionFormat::Folder;
+    checked_path(&root, mount)
+        .ok()
+        .filter(|path| fs::read_dir(path).is_ok())
+}
+
+pub(super) fn check(
+    version: &Version,
+    mount: Option<PathBuf>,
+    result: &mut Evidence,
+    originals: Option<&mut BTreeMap<i64, String>>,
+    mut observed: Option<&mut FileStamp>,
+) -> Check<()> {
+    let mount = mount.ok_or(Issue::Failed("offline"))?;
+    let path = checked_path(version, &mount)?;
+    if let Some(state) = observed.as_deref_mut() {
+        state.version = Some(key(&path.symlink_metadata().map_err(|_| IO)?)?);
+    }
+    let mut original = originals.as_ref().map(|_| XxHash3_128::new());
+    let found = match version.source.format {
+        EditionFormat::Folder => folder(&path, original.as_mut(), observed)?,
+        EditionFormat::Zip | EditionFormat::Cbz => archive(&path, original.as_mut())?,
     };
+    if let (Some(output), Some(hash)) = (originals, original) {
+        output.insert(version.id, format!("{:032x}", hash.finish_128()));
+    }
     found.extract(version.pages, result)
 }

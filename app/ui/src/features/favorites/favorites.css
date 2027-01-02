@@ -3,6 +3,9 @@
   overflow: auto;
   padding: 24px clamp(16px, 3vw, 40px);
 }
+.favorites-page > .empty-state {
+  margin-top: var(--space-8);
+}
 .favorite-group + .favorite-group {
   margin-top: 24px;
 }

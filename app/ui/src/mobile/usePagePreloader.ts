@@ -1,19 +1,33 @@
-import { useState, useEffect, useLayoutEffect, type RefObject } from "react";
+import {
+  useContext,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  type RefObject,
+} from "react";
+import { Context } from "./shared";
 // 保留仍在相邻窗口内的解码结果，避免每翻一页就重新请求整组图片。
 export function usePagePreloader(urls: string[]) {
+  const signal = useContext(Context)?.api.accessSignal;
   const [cache] = useState(() => ({
     decoded: new Set<string>(),
     images: new Map<string, HTMLImageElement>(),
   }));
   const { decoded, images } = cache;
-  useEffect(() => {
-    return () => {
+  useLayoutEffect(() => {
+    const clear = () => {
       images.forEach((img) => img.removeAttribute("src"));
       images.clear();
       decoded.clear();
     };
-  }, [decoded, images]);
+    signal?.addEventListener("abort", clear);
+    return () => {
+      signal?.removeEventListener("abort", clear);
+      clear();
+    };
+  }, [decoded, images, signal]);
   useEffect(() => {
+    if (signal?.aborted) return;
     for (const [url, img] of images) {
       if (!urls.includes(url)) {
         if (!img.isConnected) img.removeAttribute("src");
@@ -22,7 +36,7 @@ export function usePagePreloader(urls: string[]) {
       }
     }
     for (const url of urls) {
-      if (images.has(url)) continue;
+      if (!url || images.has(url)) continue;
       const img = new Image();
       images.set(url, img);
       img.src = url;
@@ -38,7 +52,7 @@ export function usePagePreloader(urls: string[]) {
           }
         });
     }
-  }, [urls, decoded, images]);
+  }, [urls, decoded, images, signal]);
   return cache;
 }
 
@@ -49,9 +63,10 @@ export function useSpreadDecode(
   onDecoded: (success: boolean) => void,
   decoded?: Set<string>,
 ) {
+  const signal = useContext(Context)?.api.accessSignal;
   useLayoutEffect(() => {
     const pages = roll.current;
-    if (!pair || !pages) return;
+    if (signal?.aborted || !pair || !pages) return;
     let active = true;
     const listeners: (() => void)[] = [];
     const images = Array.from(pages.querySelectorAll("img"));
@@ -91,18 +106,18 @@ export function useSpreadDecode(
       );
     void Promise.all(ready).then(
       () => {
-        if (active) {
+        if (active && !signal?.aborted) {
           images.forEach((img) => decoded?.add(img.getAttribute("src") ?? ""));
           onDecoded(true);
         }
       },
       () => {
-        if (active) onDecoded(false);
+        if (active && !signal?.aborted) onDecoded(false);
       },
     );
     return () => {
       active = false;
       listeners.forEach((finish) => finish());
     };
-  }, [roll, pair, onDecoded, decoded]);
+  }, [roll, pair, onDecoded, decoded, signal]);
 }

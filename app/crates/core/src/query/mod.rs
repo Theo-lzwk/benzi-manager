@@ -6,6 +6,8 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension};
 mod assist;
+mod desktop;
+pub use desktop::{DesktopIndex, DesktopView};
 pub(crate) mod mapped;
 pub use assist::{search_assist, SearchAssist, SearchSuggestion};
 mod library;

@@ -756,7 +756,7 @@ fn remote_refresh_no_online_roots_partial_offline_failure_and_shutdown_guard() {
 
     // 4) 停服保护：active=false 时即使持有 Service::remote 锁也能立刻返 503，不死锁
     active.store(false, Ordering::Release);
-    let _remote_guard = service.remote.lock().unwrap();
+    let _remote_guard = service.remote.manager.lock().unwrap();
     let shutting_down = client
         .post(format!("{base}/api/v1/library/refresh"))
         .bearer_auth(&admin_token)

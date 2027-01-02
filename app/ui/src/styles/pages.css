@@ -506,7 +506,7 @@
   color: var(--text);
 }
 :where(.history-page) .history-row .history-delete {
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 :where(.history-page) .history-row .history-delete:hover:enabled {
   text-decoration: underline;
@@ -622,6 +622,16 @@
   margin: 6px 0;
   font-size: 12px;
 }
+.home-queue {
+  margin-top: var(--space-16);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-12);
+}
+.home-queue h2 {
+  margin: 0;
+  font-size: 18px;
+}
 .home-page .page-heading {
   display: flex;
   justify-content: space-between;
@@ -700,15 +710,14 @@ select.tag-category {
   width: 94px;
 }
 .name-table th:nth-child(3),
-.existing-tags th:nth-child(2),
-.tag-aliases th:nth-child(3) {
+.existing-tags th:nth-child(2) {
   width: 80px;
 }
 .name-table th:nth-child(4) {
   width: 25%;
 }
 .name-table th:nth-child(6) {
-  width: 126px;
+  width: 116px;
   text-align: center;
 }
 .term-actions,
@@ -812,9 +821,9 @@ select.tag-category {
     align-items: center;
     gap: 4px 8px;
     border-bottom: 1px solid var(--border);
-    padding: 10px 4px;
+    padding: 10px var(--table-inset);
   }
-  .name-table tr td:nth-child(n) {
+  .tag-settings-page .name-table tr td:nth-child(n) {
     border: 0;
     padding: 0;
     width: auto;
@@ -848,4 +857,38 @@ select.tag-category {
   .name-table tr.term-selected {
     border: 0;
   }
+}
+
+.collections-page .collage-wall article {
+  position: relative;
+}
+.collections-page .collage-wall .tile-label {
+  padding-inline-end: 42px;
+}
+.collections-page .collection-menu {
+  position: absolute;
+  inset-inline-end: var(--space-6);
+  bottom: var(--space-8);
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+}
+.collection-dialog :is(select, label, .collection-summary) {
+  min-width: 0;
+  max-width: 100%;
+}
+.collection-dialog :is(p, .collection-summary) {
+  overflow-wrap: anywhere;
+}
+.collection-dialog form > p {
+  margin-block: var(--space-12);
+  line-height: 1.5;
+}
+.collection-summary {
+  max-height: 35vh;
+  overflow: auto;
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  line-height: 1.7;
 }

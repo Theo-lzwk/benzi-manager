@@ -78,6 +78,13 @@ pub(crate) fn with_cause(code: CoreCode, cause: &dyn Error) -> IpcError {
 }
 
 pub(crate) fn database(cause: DbError) -> IpcError {
+    if let DbError::TagCollections(names) = &cause {
+        let message = format!(
+            "无法合并。请先在智能合集「{}」中移除来源标签的引用。",
+            names.join("」、「")
+        );
+        return IpcError::new(ErrorCode::Conflict, message);
+    }
     with_cause(cause.code(), &cause)
 }
 

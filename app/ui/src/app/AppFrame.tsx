@@ -1,4 +1,18 @@
 import { displayVersion } from "./displayVersion";
+import { desktop } from "../ipc/desktop";
+import type { StartupResult } from "../state/desktopStartup";
+import {
+  deferNoteNavigation,
+  readScene,
+  useLibraryScene,
+} from "../state/departure";
+import {
+  LibraryProvider,
+  LibraryChoices,
+  LibraryMenu,
+  useLibraryCatalog,
+} from "../features/libraries/LibraryMenu";
+import { forgetRoots, requestedRoots } from "../features/libraries/catalog";
 import { useAccent } from "../theme/accent";
 import { materialIconPaths } from "../components/materialIcons";
 import {
@@ -22,13 +36,22 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import appIcon from "../assets/app-icon.png";
+
 import type { PreviewCover } from "../components/Cover";
 import { suppressBrowserMenu } from "../components/editable";
-import { reportFailure, Toasts, type Notice } from "../components/Feedback";
+import {
+  Modal,
+  reportFailure,
+  Toasts,
+  type Notice,
+} from "../components/Feedback";
 import { Icon } from "../components/Icon";
 import { WorkCountWidth } from "../components/WorkCount";
 import { DetailPage } from "../features/detail/DetailPage";
+import {
+  createNoteSession,
+  NoteRecovery,
+} from "../features/detail/NoteRecovery";
 import { DetailDrawer } from "../features/detail/DetailDrawer";
 import { FoldersPage } from "../features/folders/FoldersPage";
 import { FavoritesPage } from "../features/favorites/FavoritesPage";
@@ -48,6 +71,7 @@ import { RootsPage } from "../features/roots/RootsPage";
 import { DuplicatesPage } from "../features/duplicates/DuplicatesPage";
 import { StatsPage } from "../features/stats/StatsPage";
 import { SuggestionsPage } from "../features/suggestions/SuggestionsPage";
+import { useBlockWrites } from "../features/tags/BlockWrites";
 import { TagSettingsPage } from "../features/tags/TagSettingsPage";
 import { setThumbLoadingPaused } from "../components/thumbCache";
 import { Viewer, type ViewerHandle } from "../features/viewer/Viewer";
@@ -55,6 +79,8 @@ import {
   commands,
   EVENTS,
   type EditionId,
+  type AppInfo,
+  type IpcError,
   type JobId,
   type JobsSummary,
   type LibraryChanged,
@@ -64,9 +90,15 @@ import {
   type WorkId,
   syncCaption,
 } from "../ipc";
-import { FeedbackContext, useFeedback } from "../state/feedback";
+import { activeLayer, dismissLayer } from "../components/activeLayer";
+import {
+  createModalStack,
+  FeedbackContext,
+  useFeedback,
+} from "../state/feedback";
 import { LibraryStore } from "../state/libraryStore";
 import {
+  defaultLibraryQuery,
   expandSettingsGroups,
   useUiPref,
   useSidebarGroup,
@@ -177,80 +209,224 @@ function activeScanJobs(summary: JobsSummary) {
   );
 }
 
-export function AppFrame({ preview }: { preview?: PreviewCover }) {
+export function AppFrame({
+  preview,
+  startup,
+}: {
+  preview?: PreviewCover;
+  startup?: StartupResult;
+}) {
   useEffect(() => {
     document.addEventListener("contextmenu", suppressBrowserMenu);
     return () =>
       document.removeEventListener("contextmenu", suppressBrowserMenu);
   }, []);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [toastHosts, setToastHosts] = useState<HTMLElement[]>([]);
-  const addNotice = useCallback((message: string, error?: Notice["error"]) => {
-    const notice = { id: ++nextNoticeId, message, error };
-    setNotices((current) => [
-      ...current
-        .filter(
-          (existing) =>
-            existing.message !== message ||
-            existing.error?.detail !== error?.detail,
-        )
-        .slice(-3),
-      notice,
-    ]);
-  }, []);
-  const dismiss = useCallback((id: number) => {
-    setNotices((current) => current.filter((item) => item.id !== id));
-  }, []);
-  const feedback = useMemo(
-    () => ({
-      report: (failure: unknown) => reportFailure(failure, addNotice),
-      notify: (message: string) => addNotice(message),
-      mountToasts: (host: HTMLElement) => {
-        setToastHosts((hosts) => [...hosts, host]);
-        return () =>
-          setToastHosts((hosts) => hosts.filter((entry) => entry !== host));
-      },
-    }),
-    [addNotice],
+  const [host, setHost] = useState<HTMLElement>();
+  const addNotice = useCallback(
+    (message: string, error?: Notice["error"], source?: object) => {
+      const notice = { id: ++nextNoticeId, message, error, source };
+      setNotices((current) => [
+        ...current
+          .filter(
+            // 指定来源的短提示只按同一请求替换，不能按文案合并不同请求。
+            (existing) =>
+              source || existing.source
+                ? source !== existing.source
+                : existing.message !== message ||
+                  existing.error?.detail !== error?.detail,
+          )
+          .slice(-3),
+        notice,
+      ]);
+    },
+    [],
   );
+  const dismiss = useCallback((id: number | object) => {
+    setNotices((current) =>
+      current.filter((item) => item.id !== id && item.source !== id),
+    );
+  }, []);
+  const feedback = useMemo(() => {
+    // 切库或退出可能再次转报同一笔显式登记过的写入失败。只认当前
+    // 反馈上下文收到的那个对象，一次性消费，其他 report 保持原样。
+    const reported = new WeakSet<object>();
+    return {
+      report: (failure: unknown) => {
+        if (failure && typeof failure === "object" && reported.delete(failure))
+          return;
+        reportFailure(failure, addNotice);
+      },
+      reportFrom: (failure: unknown, source: object) =>
+        reportFailure(failure, (message, error) => {
+          reported.add(error);
+          addNotice(message, error, source);
+        }),
+      notify: (message: string, source?: object) =>
+        addNotice(message, undefined, source),
+      dismissNotice: dismiss,
+      ...createModalStack(setHost),
+    };
+  }, [addNotice, dismiss]);
   const toasts = <Toasts notices={notices} dismiss={dismiss} />;
-  const host = toastHosts.at(-1);
+  const initial = desktop();
+  const fault = startup?.fault ?? initial.fault;
 
   return (
     <FeedbackContext.Provider value={feedback}>
-      <Workspace preview={preview} />
+      {!initial.context || fault ? (
+        <LibraryProvider fault={!!fault}>
+          <StartupPage error={fault} />
+        </LibraryProvider>
+      ) : (
+        <Workspace
+          preview={preview}
+          initial={startup?.info}
+          warning={startup?.warning}
+        />
+      )}
       {host ? createPortal(toasts, host) : toasts}
     </FeedbackContext.Provider>
   );
 }
 
-// 菜单和补全复用各自的 Escape 处理，原生对话框通过 cancel 关闭。
-function dismissLayer() {
-  const dialogs = document.querySelectorAll("dialog[open]");
-  const root = dialogs.length ? dialogs[dialogs.length - 1] : document;
-  const layer =
-    root.querySelector(".quick-rating") ??
-    Array.from(root.querySelectorAll(".context-menu")).at(-1) ??
-    root.querySelector(".tag-suggestions")?.previousElementSibling ??
-    root.querySelector('.top-status [aria-expanded="true"]') ??
-    root.querySelector('.toolbar-popover [aria-expanded="true"]');
-  if (layer) {
-    layer.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "Escape",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    return true;
-  }
-  if (root === document) {
-    const back = document.querySelector<HTMLButtonElement>(".comparison-back");
-    back?.click();
-    return !!back;
-  }
-  root.dispatchEvent(new Event("cancel", { cancelable: true }));
-  return true;
+function TitleBar({ version }: { version?: string }) {
+  return (
+    <header className="top-bar" data-tauri-drag-region="">
+      <LibraryMenu />
+      <div className="brand" data-tauri-drag-region="deep">
+        <h1>
+          本子管理器 <span className="version">{displayVersion(version)}</span>
+        </h1>
+      </div>
+      <WindowControls />
+    </header>
+  );
+}
+
+function startupTitle(
+  error: IpcError | null,
+  blocked: IpcError | undefined,
+  canChoose: boolean | undefined,
+) {
+  if (error?.code === "db_too_new") return "请升级本子管理器";
+  if (blocked) return "无法核实资料库列表";
+  if (error) return "无法打开资料库";
+  if (canChoose === undefined) return "正在读取资料库…";
+  return canChoose ? "选择资料库" : "暂无可用资料库";
+}
+
+function StartupPage({ error }: { error: IpcError | null }) {
+  const { report } = useFeedback();
+  const viewer = useRef<ViewerHandle>(null);
+  const { version, updateUnavailable, context } = desktop();
+  const choices = useLibraryCatalog();
+  const blocked = choices?.error;
+  const libraries = choices?.list?.libraries;
+  const canChoose = libraries?.some(
+    (entry) => !entry.unavailable && entry.libraryUid !== context?.libraryUid,
+  );
+  const title = startupTitle(error, blocked, canChoose);
+  return (
+    <div className="app-frame">
+      <TitleBar version={version} />
+      <div className="workspace catalog-startup">
+        <section
+          className="empty-state startup-blocked"
+          aria-label={error || blocked ? "启动错误" : title}
+        >
+          <Icon name={error || blocked ? "alert" : "folder"} />
+          <h2>{title}</h2>
+          {error && (
+            <>
+              <span role="alert">{error.message}</span>
+              {error.detail && (
+                <p
+                  style={{
+                    userSelect: "text",
+                    overflowWrap: "anywhere",
+                    whiteSpace: "pre-wrap",
+                  }}
+                >
+                  {error.detail}
+                </p>
+              )}
+            </>
+          )}
+          {blocked && (
+            <div className="startup-guide" role="alert">
+              {(blocked.message !== error?.message ||
+                blocked.detail !== error?.detail) && (
+                <div style={{ userSelect: "text", overflowWrap: "anywhere" }}>
+                  {blocked.message}
+                  {blocked.detail && <div>{blocked.detail}</div>}
+                </div>
+              )}
+              请查看日志并确认数据目录可访问。若资料库登记损坏，请先退出并保留现有文件，修复登记后再启动。
+            </div>
+          )}
+          {libraries && (
+            <>
+              {error && canChoose && <span>选择其他资料库</span>}
+              <LibraryChoices />
+            </>
+          )}
+          {updateUnavailable && (
+            <div className="startup-guide">{updateUnavailable}</div>
+          )}
+          <div className="dialog-actions">
+            {(error || blocked) && (
+              <button
+                type="button"
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(
+                      [
+                        error?.message,
+                        error?.detail,
+                        blocked?.message,
+                        blocked?.detail,
+                      ]
+                        .filter(Boolean)
+                        .join("\n"),
+                    )
+                    .catch(report)
+                }
+              >
+                复制错误详情
+              </button>
+            )}
+            {!blocked && error?.retryable && (
+              <button type="button" onClick={() => window.location.reload()}>
+                重试
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void commands.appOpenLogs().catch(report)}
+            >
+              打开日志文件夹
+            </button>
+            <button
+              type="button"
+              onClick={() => void commands.appOpenDataDir().catch(report)}
+            >
+              打开数据目录
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void commands.appWindowClose({ action: "exit" }).catch(report)
+              }
+            >
+              退出
+            </button>
+          </div>
+        </section>
+      </div>
+      <WindowClose viewer={viewer} />
+    </div>
+  );
 }
 
 // 给原有文字操作提供本地图标，路径与 Icon 共用同一份 Material 资源。
@@ -258,8 +434,8 @@ const desktopIcons = Object.fromEntries(
   (
     [
       "save",
-      "refresh",
-      "reset",
+      "edit",
+      "eraser",
       "history",
       "library",
       "filterFunnel",
@@ -277,7 +453,6 @@ type Page =
   | { workId: WorkId }
   | "home"
   | "library"
-  | "suggestions"
   | "tags"
   | "roots"
   | "folders"
@@ -289,12 +464,24 @@ type Page =
   | "stats"
   | "settings";
 
-function Workspace({ preview }: { preview?: PreviewCover }) {
-  const { report, notify } = useFeedback();
-  const info = useResource(commands.appInfo);
+function Workspace({
+  preview,
+  initial,
+  warning,
+}: {
+  preview?: PreviewCover;
+  initial?: AppInfo;
+  warning?: string | null;
+}) {
+  const { report, notify, activeModal } = useFeedback();
+  const loadInfo = useCallback(
+    () => (initial ? Promise.resolve(initial) : commands.appInfo()),
+    [initial],
+  );
+  const info = useResource(loadInfo);
   const [services, setServices] = useState<ServicesStatus>();
   const roots = useResource(commands.rootsList);
-  const filters = useLibraryFilters();
+  const filters = useLibraryFilters(notify);
   const initialJobs = useResource(commands.jobsSummary);
   const [jobs, setJobs] = useState<JobsSummary>();
   const [{ scans, idleClears }, setScanState] = useState(() => ({
@@ -303,9 +490,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     idleClears: 0,
   }));
   const [store] = useState(() => new LibraryStore(report));
+  const blockWrites = useBlockWrites();
+  const [noteSession] = useState(createNoteSession);
+  useEffect(() => store.watchSelection(), [store]);
   const pendingRatings = useRef(new Set<WorkId>());
   const [seriesId, selectSeries] = useState<number>();
-  const [page, changePage] = useState<Page>("home");
+  const [page, changePage] = useState<Page>(() =>
+    requestedRoots() ? "roots" : readScene().page,
+  );
   const [theme, setTheme] = useUiPref("theme");
   const [accent] = useUiPref("accent");
   useAccent(accent, theme);
@@ -335,10 +527,18 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [detailRefresh, setDetailRefresh] = useState(0);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [suggestionsRevision, setSuggestionsRevision] = useState(0);
-  const suggestions = useResource(
-    commands.suggestionsSummary,
-    suggestionsRevision,
+  const loadSummary = useCallback(
+    async () => ({
+      summary: await commands.suggestionsSummary(),
+      revision: suggestionsRevision,
+    }),
+    [suggestionsRevision],
   );
+  const suggestions = useResource(loadSummary);
+  const summary =
+    suggestions.value?.revision === suggestionsRevision
+      ? suggestions.value.summary
+      : undefined;
   const refreshSuggestions = useCallback(
     () => setSuggestionsRevision((revision) => revision + 1),
     [],
@@ -352,10 +552,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const duplicates = useResource(loadDuplicates);
   const duplicateCount =
     duplicates.value?.filter((group) => !group.ignored).length ?? 0;
-  const suggestionTotal = suggestions.value?.total ?? 0;
+  const suggestionTotal = summary?.total ?? 0;
 
   const [favoritesRevision, setFavoritesRevision] = useState(0);
-  const [collectionsRefresh, setCollectionsRefresh] = useState(0);
   useIpcEvent(EVENTS.glossUpdated, ({ texts }) => refreshGloss(texts));
   useIpcEvent(EVENTS.favoritesChanged, () =>
     setFavoritesRevision((n) => n + 1),
@@ -609,7 +808,9 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const [jump, setJump] = useState(0);
   const [libraryFilterCollapsed, setLibraryFilterCollapsed] = useState(false);
   const readPosition = useRef<() => LibraryPosition>(null);
-  const [restorePosition, setRestorePosition] = useState<LibraryPosition>();
+  const [restorePosition, setRestorePosition] = useState<
+    LibraryPosition | undefined
+  >(() => readScene().position);
   const [topRequest, setTopRequest] = useState(0);
   const queryKey = JSON.stringify([
     filters.request,
@@ -618,12 +819,21 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   const lastLibraryPosition = useRef<
     { queryKey: string; position: LibraryPosition } | undefined
   >(undefined);
-  const [memory, setMemory] = useState<PageMemory>({ values: {} });
+  useLibraryScene(
+    page,
+    readPosition,
+    restorePosition,
+    filters,
+    lastLibraryPosition,
+  );
+  useEffect(forgetRoots, []);
+  const [memory, setMemory] = useState<PageMemory>(() => readScene().memory);
   type Entry = {
     memory: PageMemory;
     seriesId?: number;
     page: Page;
     snapshot: typeof filters.snapshot;
+    debouncedTo?: string;
     position?: LibraryPosition;
     libraryFilterCollapsed?: boolean;
   };
@@ -633,16 +843,19 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     );
     if (scroll) captureScrollMemory(memory, scroll);
   }
-  function currentEntry(): Entry {
-    const position = readPosition.current?.();
+  function currentEntry(snapshot = filters.historySnapshot()): Entry {
+    // 尚在显示旧查询的作品时，其滚动位置不能用于新词。
+    const changed = snapshot.query.text !== filters.query.text;
+    const position = changed ? undefined : readPosition.current?.();
     captureRegularPosition();
-    if (position) lastLibraryPosition.current = { queryKey, position };
+    if (changed) lastLibraryPosition.current = undefined;
+    else if (position) lastLibraryPosition.current = { queryKey, position };
     cancelReveal();
     return {
       page,
       seriesId,
       memory,
-      snapshot: filters.snapshot,
+      snapshot,
       position,
       libraryFilterCollapsed,
     };
@@ -652,6 +865,21 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
 
   const syncChangedTag = useEffectEvent((change: TagChange) => {
     filters.syncTag(change);
+    if (!change.to) {
+      for (const history of [
+        memory,
+        ...back.current.map((entry) => entry.memory),
+        ...forward.current.map((entry) => entry.memory),
+      ]) {
+        const values = history.values;
+        if (values.nameDraft?.sourceId === change.from.id)
+          delete values.nameDraft;
+        if (values.expandedTag?.id === change.from.id)
+          delete values.expandedTag;
+        if (history.scrollAnchor?.id === "tag-" + change.from.id)
+          delete history.scrollAnchor;
+      }
+    }
     for (const entry of [...back.current, ...forward.current]) {
       entry.snapshot = syncFilterTag(entry.snapshot, change);
     }
@@ -677,15 +905,38 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
   }
 
   const [returnToTags, setReturnToTags] = useState(false);
-  function remember() {
+  function remember(
+    snapshot?: Entry["snapshot"],
+    source?: "debounce" | "exact",
+  ) {
     setReturnToTags(page === "tags");
-    back.current.push(currentEntry());
-    if (back.current.length > 20) back.current.shift();
+    const entry = currentEntry(snapshot);
     forward.current = [];
+    // 防抖已保存同一前词时，转为精确条件直接沿用那一步及其原滚动锚点。
+    // 只核对刚提交当前查找词的相邻一步，其他停顿、手动操作和页面切换各自保留。
+    const last = back.current.at(-1);
+    if (
+      source === "exact" &&
+      last &&
+      last.debouncedTo === filters.query.text &&
+      entry.snapshot.query.text !== filters.query.text &&
+      last.page === entry.page &&
+      last.memory === entry.memory &&
+      last.seriesId === entry.seriesId &&
+      last.libraryFilterCollapsed === entry.libraryFilterCollapsed &&
+      JSON.stringify(last.snapshot) === JSON.stringify(entry.snapshot)
+    )
+      return;
+    if (source === "debounce") entry.debouncedTo = filters.search;
+    back.current.push(entry);
+    if (back.current.length > 20) back.current.shift();
   }
 
   function setPage(next: Page, force = false, collapseFilterBar = false) {
+    if (filters.removing) return;
     if (next === page && !force && seriesId === undefined) return;
+    if (deferNoteNavigation(() => setPage(next, force, collapseFilterBar)))
+      return;
     remember();
     setMemory({ values: {} });
     const last = lastLibraryPosition.current;
@@ -705,8 +956,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     if (typeof page !== "object" || page.workId !== workId) setPage({ workId });
   }
 
-  function navigate(button: number) {
-    if (button === 3 && dismissLayer()) return;
+  function navigate(button: number, viaTagSidebar = false) {
+    if (filters.removing) return;
+    if (
+      button === 3 &&
+      !viaTagSidebar &&
+      dismissLayer(activeLayer(activeModal?.()))
+    )
+      return;
     if (
       button === 4 &&
       document.querySelector(
@@ -714,6 +971,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       )
     )
       return;
+    if (deferNoteNavigation(() => navigate(button, viaTagSidebar))) return;
     const [from, to] = button === 3 ? [back, forward] : [forward, back];
     const entry = from.current.pop();
     if (!entry) return;
@@ -722,7 +980,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     setMemory(entry.memory);
     setRestorePosition(entry.position);
     setDetail(undefined);
-    filters.restoreSnapshot(entry.snapshot);
+    // 侧栏切页复用 Tag 管理现场，保留资料库当前条件和未防抖的输入。
+    if (!viaTagSidebar) filters.restoreSnapshot(entry.snapshot);
     setLibraryFilterCollapsed(Boolean(entry.libraryFilterCollapsed));
     setJump((value) => value + 1);
     selectSeries(entry.seriesId);
@@ -734,11 +993,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     if (reading) return;
     function intercept(event: MouseEvent) {
       if (event.button !== 3 && event.button !== 4) return;
+      if (event.type === "pointerdown") {
+        // 不能让底层浮层把侧键当成外点。保留默认行为，后续 mousedown 才负责返回。
+        if (document.querySelector("dialog[open]")) event.stopPropagation();
+        return;
+      }
       event.preventDefault();
       // 阅读器可能在按下时卸载，松开时只屏蔽 WebView 默认导航。
       if (event.type === "mousedown") navigateFromMouse(event.button);
     }
-    const events = ["mousedown", "mouseup", "auxclick"] as const;
+    const events = ["pointerdown", "mousedown", "mouseup", "auxclick"] as const;
     for (const type of events) window.addEventListener(type, intercept, true);
     return () => {
       for (const type of events)
@@ -748,14 +1012,16 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
 
   const collections = useCollections(
     filters,
-    libraryRefresh + collectionsRefresh,
+    libraryRefresh,
     page === "library",
     page === "collections",
-    () => setPage("collections"),
-    () => {
-      setJump((value) => value + 1);
-      setDetail(undefined);
-      setPage("library", true);
+    roots.value,
+    (id) => {
+      filters.forgetCollection(id);
+      for (const entry of [...back.current, ...forward.current]) {
+        if (entry.snapshot.collectionId === id)
+          entry.snapshot = { ...entry.snapshot, collectionId: undefined };
+      }
     },
   );
   function showOnly(
@@ -766,16 +1032,14 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       !("seriesId" in target) &&
       target.namespace === "author" &&
       options?.collapseAuthorFilter !== false;
+    if (!("seriesId" in target) && !filters.allowFilter(target)) return;
     filters.showOnly(target);
     if (!collapse) writeUiPref("filterBarOpen", "true");
-    // 重新挂载以取消尚未提交的搜索及其防抖计时器。
+    // 从更新后的筛选快照重新挂载，保留标签跳转前的检索现场。
     setJump((value) => value + 1);
     setDetail(undefined);
     setPage("library", true, collapse);
   }
-  const count = suggestionTotal > 0 && (
-    <span className="sidebar-count">{suggestionTotal}</span>
-  );
   function link(
     id: Extract<Page, string>,
     label: string,
@@ -797,15 +1061,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             : undefined
         }
         aria-label={collapsed ? label : undefined}
-        aria-current={
-          page === id && !(id === "library" && collections.highlighted)
-            ? "page"
-            : undefined
-        }
+        aria-current={page === id ? "page" : undefined}
         onClick={() => {
           if (id === "roots") roots.reload();
           if (id === "tags" && page === "library" && returnToTags) {
-            navigate(3);
+            navigate(3, true);
             return;
           }
           if (id === "tags" && page !== "tags") {
@@ -816,7 +1076,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       >
         <Icon name={icon} />
         {!collapsed && label}
-        {id === "suggestions" && count}
         {id === "duplicates" && duplicateCount > 0 && (
           <span className="sidebar-count">{duplicateCount}</span>
         )}
@@ -824,23 +1083,32 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
     );
   }
 
-  return (
+  const workspace = (
     <div className="app-frame" data-narrow={collapsed} style={desktopIcons}>
+      {filters.removing && (
+        <Modal
+          title="删除正式标签"
+          className="confirm-dialog tag-settings-dialog"
+          onClose={() => {}}
+        >
+          <h2>删除正式标签</h2>
+          <p role="status">
+            正在删除，请稍候。若 30 秒内没有收到结果，将重新读取列表供核对。
+          </p>
+          <div className="dialog-actions">
+            <button disabled>取消</button>
+          </div>
+        </Modal>
+      )}
       {/* Tauri 在拖动区处理单击拖动和双击最大化，自动跳过按钮。 */}
-      <header className="top-bar" data-tauri-drag-region="">
-        <div className="brand" data-tauri-drag-region="deep">
-          <span className="brand-icon">
-            <img src={appIcon} alt="" />
-          </span>
-          <h1>
-            本子管理器{" "}
-            <span className="version">
-              {displayVersion(info.value?.version)}
-            </span>
-          </h1>
+      <TitleBar version={info.value?.version} />
+      <NoteRecovery session={noteSession} />
+      {warning && (
+        <div className="database-banner" role="alert">
+          <Icon name="alert" />
+          {warning}
         </div>
-        <WindowControls />
-      </header>
+      )}
       {databaseError && (
         <div className="database-banner" role="alert">
           <Icon name="alert" />
@@ -855,13 +1123,13 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             {link("library", "资料库", "library")}
             {link("history", "阅读历史", "history")}
             {link("series", "系列", "series")}
-            {collections.sidebar}
+            {link("collections", "合集", "collections")}
             {link("favorites", "收藏", "bookmark")}
             {link("tags", "Tag 管理", "tag")}
-            {link("suggestions", "待确认", "list")}
             {!collapsed && (
               <button
                 type="button"
+                title="文件夹"
                 aria-expanded={foldersOpen}
                 aria-current={
                   !foldersOpen && (page === "roots" || page === "folders")
@@ -994,6 +1262,40 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               {page === "home" && (
                 <div className="home-scroll">
                   <HomePage
+                    onShortcut={(target) => {
+                      if (target === "series") {
+                        setPage("series");
+                        return;
+                      }
+                      if (target === "authors" || target === "tags") {
+                        setTagSelection([]);
+                        setPage("tags");
+                        setMemory({
+                          values: {
+                            tagTab: "已有 Tag",
+                            tagNamespace:
+                              target === "authors" ? "author" : null,
+                          },
+                        });
+                        return;
+                      }
+                      filters.restoreSnapshot({
+                        query: {
+                          ...defaultLibraryQuery,
+                          expandAliases: filters.query.expandAliases,
+                          sort:
+                            target === "high"
+                              ? "rating"
+                              : target === "explore"
+                                ? "random"
+                                : "added",
+                          randomSeed: target === "explore" ? Date.now() : null,
+                        },
+                        tags: [],
+                        ready: true,
+                      });
+                      setPage("library", true);
+                    }}
                     openPage={openDetail}
                     store={store}
                     preview={preview}
@@ -1003,24 +1305,15 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                     open={setDetail}
                     openViewer={openViewer}
                   />
-                  <section className="recommend-queue" aria-label="推荐队列">
-                    <h2>
-                      <Icon name="star" />
-                      推荐队列
-                    </h2>
-                    <p className="muted">
-                      推荐功能尚未开放，未来的阅读推荐会显示在这里。
-                    </p>
-                  </section>
                 </div>
               )}
               {page === "collections" && (
                 <CollectionsPage
                   store={store}
                   preview={preview}
-                  refresh={libraryRefresh + collectionsRefresh}
-                  onChanged={() => setCollectionsRefresh((n) => n + 1)}
+                  collections={collections}
                   choose={(item) => {
+                    if (!item.tags.every(filters.allowFilter)) return;
                     filters.restoreSnapshot({
                       query: item.query,
                       aliasOverride: item.query.expandAliases,
@@ -1079,7 +1372,6 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                     }}
                   >
                     <LibraryPage
-                      backToTags={returnToTags ? () => navigate(3) : undefined}
                       autoTag={(ids) => {
                         setTagSelection(ids);
                         setPage("tags");
@@ -1103,21 +1395,33 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                       roots={roots.value}
                       filters={{
                         ...filters,
+                        commitSearch() {
+                          // 只有防抖到期回到上个提交，显式操作均回到点击时的输入。
+                          remember(filters.snapshot, "debounce");
+                          filters.commitSearch();
+                        },
                         update(fields) {
+                          // 默认不扩展时，切到「只搜原词」也改变了本次搜索的选择。
+                          const previous = {
+                            ...filters.query,
+                            expandAliases: filters.snapshot.aliasOverride,
+                          };
                           if (
                             Object.entries(fields).some(
                               ([key, value]) =>
                                 value !==
-                                filters.query[
-                                  key as keyof typeof filters.query
-                                ],
+                                previous[key as keyof typeof previous],
                             )
                           )
                             remember();
                           filters.update(fields);
                         },
                         setTag(...args) {
-                          remember();
+                          if (!filters.allowFilter(args[0])) return;
+                          remember(
+                            filters.historySnapshot(args[2]),
+                            args[2] ? "exact" : undefined,
+                          );
                           filters.setTag(...args);
                         },
                         setSeries(...args) {
@@ -1144,17 +1448,43 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
                   removed={() => changeLibrary(resetLibrary)}
                 />
               )}
-              {page === "suggestions" && (
-                <SuggestionsPage
-                  summary={suggestions.value}
-                  revision={suggestionsRevision}
-                  refresh={refreshSuggestions}
-                  openDetail={setDetail}
-                  preview={preview}
-                />
-              )}
               {page === "tags" && (
                 <TagSettingsPage
+                  writes={blockWrites}
+                  prepareRemoval={filters.prepareTagRemoval}
+                  pendingCount={suggestionTotal}
+                  pendingPage={
+                    <SuggestionsPage
+                      summary={summary}
+                      summaryFailed={!!suggestions.error}
+                      revision={suggestionsRevision}
+                      refresh={refreshSuggestions}
+                      openDetail={setDetail}
+                      preview={preview}
+                    />
+                  }
+                  key={jump}
+                  openReadingLink={(section) => {
+                    // 仅阅读页的跨区链接建历史。普通页签、筛选和表内编辑仍留在本条目。
+                    remember();
+                    setMemory({
+                      values: {
+                        tagTab: section ? "词库与规则" : "自动打 Tag",
+                        tagDictionary: section,
+                      },
+                    });
+                    setJump((value) => value + 1);
+                  }}
+                  returnToReading={() => {
+                    const previous = back.current.at(-1);
+                    if (
+                      previous?.page !== "tags" ||
+                      previous.memory.values.tagTab !== "阅读中标签"
+                    )
+                      return false;
+                    navigate(3);
+                    return true;
+                  }}
                   selected={tagSelection}
                   onFilterTag={showOnly}
                   libraryRevision={libraryRefresh}
@@ -1208,6 +1538,8 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               {typeof page === "object" && (
                 <DetailPage
                   key={page.workId}
+                  noteSession={noteSession}
+                  readingVisible={!readingActive && detail === undefined}
                   workId={page.workId}
                   store={store}
                   refresh={detailRefresh}
@@ -1230,9 +1562,10 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
               )}
               {page === "settings" && (
                 <SettingsPage
-                  onOpenTags={() => {
+                  onOpenTags={(tab) => {
                     setTagSelection([]);
                     setPage("tags");
+                    if (tab) setMemory({ values: { tagTab: tab } });
                   }}
                   updates={<UpdateView {...updates} />}
                   info={info.value}
@@ -1247,9 +1580,11 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       {detail !== undefined && (
         <DetailDrawer
           key={detail}
+          readingVisible={!readingActive}
           workId={detail}
           store={store}
           refresh={detailRefresh}
+          suggestionsRevision={suggestionsRevision}
           close={() => setDetail(undefined)}
           onFilterTag={showOnly}
           preview={preview}
@@ -1265,6 +1600,7 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
             store,
             preview,
             refresh: detailRefresh,
+            suggestionsRevision,
             openDetail,
             onFilterTag: showOnly,
 
@@ -1318,5 +1654,27 @@ function Workspace({ preview }: { preview?: PreviewCover }) {
       )}
       <WindowClose viewer={viewer} />
     </div>
+  );
+  return (
+    <LibraryProvider
+      navigate={(target) => {
+        setReading(undefined);
+        setDetail(undefined);
+        if (target === "roots") {
+          roots.reload();
+          setPage("roots");
+          return;
+        }
+        expandSettingsGroups(["backup"]);
+        setPage("settings", true);
+        requestAnimationFrame(() =>
+          document
+            .querySelector('.settings-page [data-group="backup"]')
+            ?.scrollIntoView?.({ block: "start" }),
+        );
+      }}
+    >
+      {workspace}
+    </LibraryProvider>
   );
 }

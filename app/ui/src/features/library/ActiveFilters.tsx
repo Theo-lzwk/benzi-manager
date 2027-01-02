@@ -11,44 +11,6 @@ export function labelFor(tag: TagDto | undefined, id: number) {
 
 export type Update = (fields: Partial<LibraryQuery>) => void;
 
-export function ActiveSearchCondition({
-  query,
-  clearText,
-  update,
-}: {
-  query: Pick<LibraryQuery, "text" | "sort" | "descending" | "randomSeed">;
-  clearText: () => void;
-  update: Update;
-}) {
-  if (!query.text) return null;
-  return (
-    <div className="filter-chips" role="group" aria-label="已生效条件">
-      <TagChip
-        variant="removable"
-        kind="search"
-        title={"搜索：" + query.text}
-        label={"搜索：" + query.text}
-        onActivate={clearText}
-        onRemove={clearText}
-      />
-      <button
-        type="button"
-        onClick={() => {
-          clearText();
-          update({
-            ...defaultLibraryQuery,
-            sort: query.sort,
-            descending: query.descending,
-            randomSeed: query.randomSeed,
-          });
-        }}
-      >
-        清除搜索和筛选
-      </button>
-    </div>
-  );
-}
-
 export function activeConditions(
   query: LibraryQuery,
   tags: TagDto[],
@@ -59,6 +21,7 @@ export function activeConditions(
     key: string;
     label: string;
     fields: Partial<LibraryQuery>;
+    switchMode?: { label: string; fields: Partial<LibraryQuery> };
   }[] = [];
   const add = (key: string, label: string, fields: Partial<LibraryQuery>) =>
     conditions.push({ key, label, fields });
@@ -69,17 +32,22 @@ export function activeConditions(
   if (query.unrated) add("unrated", "未评分", { unrated: false });
   for (const field of ["includeTags", "excludeTags"] as const) {
     for (const id of query[field]) {
-      add(
-        field + id,
-        (field === "includeTags" ? "包含 " : "排除 ") +
-          labelFor(
-            tags.find((tag) => tag.id === id),
-            id,
-          ),
-        {
-          [field]: query[field].filter((value) => value !== id),
-        },
+      const include = field === "includeTags";
+      const other = include ? "excludeTags" : "includeTags";
+      const label = labelFor(
+        tags.find((tag) => tag.id === id),
+        id,
       );
+      const fields = { [field]: query[field].filter((value) => value !== id) };
+      conditions.push({
+        key: "tag" + id,
+        label: (include ? "包含 " : "排除 ") + label,
+        fields,
+        switchMode: {
+          label: label + (include ? "，改为排除" : "，改为包含"),
+          fields: { ...fields, [other]: [...query[other], id] },
+        },
+      });
     }
   }
   for (const format of query.formats) {
@@ -98,57 +66,91 @@ export function activeConditions(
   return conditions;
 }
 
+export const clearedConditions: Partial<LibraryQuery> = {
+  includeTags: [],
+  excludeTags: [],
+  seriesId: null,
+  rootId: null,
+  ratingMin: null,
+  ratingMax: null,
+  unrated: false,
+  formats: [],
+  status: "all",
+};
+
 export function ActiveFilters({
   actions,
   conditions,
+  query,
   update,
   open,
 }: {
   actions?: React.ReactNode;
   conditions: ReturnType<typeof activeConditions>;
+  query: LibraryQuery;
   update: Update;
   open: () => void;
 }) {
-  if (!conditions.length)
-    return actions ? (
-      <div className="filter-chips active-filters">{actions}</div>
-    ) : null;
+  const hasConditions = conditions.length > 0 || !!query.text;
+  const clearText = () => update({ text: null });
   return (
     <div
       className="filter-chips active-filters"
       role="group"
-      aria-label="正在筛选"
+      aria-label="当前条件"
     >
-      正在筛选
-      {conditions.map(({ key, label, fields }) => (
-        <TagChip
-          key={key}
-          variant="removable"
-          kind="filter"
-          title={label}
-          label={label.replace(/^包含 /, "")}
-          onActivate={open}
-          onRemove={() => update(fields)}
-        />
-      ))}
-      <button
-        type="button"
-        onClick={() =>
-          update({
-            includeTags: [],
-            excludeTags: [],
-            seriesId: null,
-            rootId: null,
-            ratingMin: null,
-            ratingMax: null,
-            unrated: false,
-            formats: [],
-            status: "all",
-          })
-        }
+      <div
+        className="condition-scroll"
+        tabIndex={hasConditions ? 0 : undefined}
+        role="group"
+        aria-label="搜索和筛选条件"
       >
-        全部清除
-      </button>
+        {conditions.length > 0 && (
+          <div className="filter-chips" role="group" aria-label="正在筛选">
+            <span className="condition-label">正在筛选</span>
+            {conditions.map(({ key, label, fields, switchMode }) => (
+              <TagChip
+                key={key}
+                variant="removable"
+                kind="filter"
+                title={label}
+                label={label}
+                actionLabel={switchMode?.label}
+                onActivate={switchMode ? () => update(switchMode.fields) : open}
+                onRemove={() => update(fields)}
+              />
+            ))}
+          </div>
+        )}
+        {query.text && (
+          <div className="filter-chips" role="group" aria-label="已生效条件">
+            <TagChip
+              variant="removable"
+              kind="search"
+              title={"搜索：" + query.text}
+              label={"搜索：" + query.text}
+              onActivate={clearText}
+              onRemove={clearText}
+            />
+          </div>
+        )}
+      </div>
+      {hasConditions && (
+        <button
+          type="button"
+          className="clear-conditions"
+          aria-label="删除全部"
+          title="删除全部（仅清空当前搜索和筛选，保留排序）"
+          onClick={() =>
+            update({
+              ...defaultLibraryQuery,
+              sort: query.sort,
+              descending: query.descending,
+              randomSeed: query.randomSeed,
+            })
+          }
+        />
+      )}
       {actions}
     </div>
   );

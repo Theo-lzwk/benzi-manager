@@ -224,6 +224,20 @@
     "aliasOf": "合成原作"
   },
   "TagUsagePage": { "items": [], "next": null },
+  "TagSelection": { "tagId": 5, "namespace": "content", "name": "旅行", "token": "21" },
+  "TagCandidate": {
+    "usage": {
+      "ipNames": null, "aliases": [], "otherNames": ["出行"], "works": 0, "aliasOf": null,
+      "tag": { "id": 5, "namespace": "content", "name": "旅行", "workCount": 0 }
+    },
+    "rawTags": ["other:trip"], "matchedName": false, "matchedExactName": false, "matchedAliases": [], "matchedRawTags": ["other:trip"], "matchedTranslations": ["出游"],
+    "selection": { "tagId": 5, "namespace": "content", "name": "旅行", "token": "21" }
+  },
+  "TagCandidatePage": { "items": [], "next": null },
+  "AddExistingTagArgs": { "workId": 3, "selection": { "tagId": 5, "namespace": "content", "name": "旅行", "token": "21" } },
+  "WorksExistingTagArgs": { "workIds": [3, 4], "selection": { "tagId": 5, "namespace": "content", "name": "旅行", "token": "21" } },
+  "TagDeletePreview": { "selection": { "tagId": 5, "namespace": "content", "name": "旅行", "token": "21" }, "token": "20" },
+  "TagDeleteArgs": { "selection": { "tagId": 5, "namespace": "content", "name": "旅行", "token": "21" }, "token": "20", "confirmed": true },
   "TagsMergeArgs": { "fromTagId": 5, "toTagId": 6 },
   "TagsChangeArgs": { "libraryUid": "demo", "tagId": 5, "oldName": "旧名", "oldNamespace": "ip", "namespace": "author", "name": "新名", "token": null },
   "TagsRenameArgs": { "tagId": 5, "name": "合成新名" },

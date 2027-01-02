@@ -4,12 +4,12 @@ import type {
   LocalImportWork,
   LocalImportCommand,
 } from "../../ipc";
-import { tagNames } from "../detail/tagNames";
+import { displayTagName, tagNames } from "../detail/tagNames";
 
 export const actionNames: Record<string, string> = {
   existing: "已有",
   blocked: "已屏蔽",
-  alias_ignored: "别名忽略",
+  alias_ignored: "模糊关键词忽略",
   rejected: "单部否决",
   pending: "加入待选",
   auto: "自动采纳",
@@ -29,8 +29,8 @@ const sources: Record<string, string> = {
 };
 export const reasons: Record<string, string> = {
   work_limit: "作品包含的版本或 Tag 超限",
-  previous_mapping: "沿用之前的 Tag 对照",
-  mapping_changed: "Tag 对照发生变化，请核对",
+  previous_mapping: "沿用之前的次级 Tag 规则",
+  mapping_changed: "次级 Tag 规则发生变化，请核对",
   invalid_metadata: "格式或字段错误",
   field_limit: "字段或 Tag 过多",
   encoding: "不支持的编码",
@@ -51,14 +51,15 @@ export const reasons: Record<string, string> = {
   page_count: "页数不一致",
   source_conflict: "不同文件中的 Tag 不一致",
   synonym: "同义合并",
-  needs_mapping: "请手动确认对照",
+  needs_mapping: "请手动确认次级 Tag",
   unknown_namespace: "待指定分类",
   ambiguous: "存在多个匹配，请指定",
   excluded: "本次不导入",
   already_present: "已确认",
   rejected: "曾被拒绝或手动移除",
   blocked: "已设置屏蔽",
-  alias_ignored: "请到「词库与规则 → 别名」处理，或编辑此原词对照",
+  alias_ignored:
+    "请到「词库与规则 → Tag管理 → 更多规则 → 模糊关键词」处理，或修改这个次级 Tag",
   already_pending: "已在待确认列表",
   check_evidence: "请核对来源",
   tag_limit: "超过分类上限",
@@ -148,7 +149,7 @@ export function WorkDetails({ works }: { works: LocalImportWork[] }) {
                     {Object.hasOwn(tagNames, tag.namespace)
                       ? tagNames[tag.namespace as keyof typeof tagNames]
                       : tag.namespace}{" "}
-                    · {tag.name}
+                    · {displayTagName(tag.namespace, tag.name)}
                   </>
                 )}
                 {tag.reason &&

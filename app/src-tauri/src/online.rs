@@ -23,7 +23,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -35,6 +35,12 @@ const ASSETS: [&str; 2] = [
     "objects.githubusercontent.com",
 ];
 const LIMIT: u64 = 16 * 1024 * 1024;
+
+/// 更新与插件使用相同的代理和超时配置校验，不合格时不得静默回退为直连。
+pub(crate) fn validate_update_config(config: &benzi_core::plugins::Config) -> bool {
+    net::validate(config).is_ok()
+}
+
 enum Response {
     Redirect(String),
     Bytes(Vec<u8>),
@@ -175,10 +181,95 @@ fn download(
 
 #[derive(Default)]
 pub(crate) struct Vocabulary {
+    update: Mutex<()>,
+    cache: Mutex<SharedDictionary>,
+}
+
+#[derive(Default)]
+struct SharedDictionary {
     dict: Option<Arc<Dictionary>>,
     failed: bool,
+    readers: Vec<Weak<benzi_core::db::LibraryDb>>,
 }
+
+impl SharedDictionary {
+    fn publish(&mut self, dict: Arc<Dictionary>) {
+        self.readers.retain(|reader| {
+            if let Some(db) = reader.upgrade() {
+                db.set_search_dictionary(dict.clone());
+                true
+            } else {
+                false
+            }
+        });
+        self.dict = Some(dict);
+    }
+}
+
+impl Vocabulary {
+    /// 只读使用公共词表。冷库只取本次请求的快照，不将连接登记为长期订阅者。
+    pub(crate) fn attach_search(
+        &self,
+        data: &Path,
+        db: &benzi_core::db::LibraryDb,
+    ) -> Arc<Dictionary> {
+        let dir = data.join("ehtag");
+        if dir.exists() {
+            if let Ok((dict, _)) = self.load_into(&dir, db) {
+                return dict;
+            }
+        }
+        Arc::default()
+    }
+
+    fn load_into(
+        &self,
+        dir: &Path,
+        db: &benzi_core::db::LibraryDb,
+    ) -> Result<(Arc<Dictionary>, EhtagStatus), IpcError> {
+        let mut cache = self.cache.lock().map_err(|_| error(ErrorCode::Internal))?;
+        check_destination(dir)?;
+        let path = dir.join("db.text.json");
+        let dict = match &cache.dict {
+            Some(dict) => dict.clone(),
+            None => {
+                let dict = Arc::new(
+                    fs::read(&path)
+                        .ok()
+                        .and_then(|b| Dictionary::parse(&b).ok())
+                        .unwrap_or_default(),
+                );
+                cache.publish(dict.clone());
+                dict
+            }
+        };
+        db.set_search_dictionary(dict.clone());
+        let version = (dict.version != 0).then(|| dict.version.to_string());
+        let downloaded_at = fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64() * 1000.);
+        Ok((
+            dict,
+            EhtagStatus {
+                failed: cache.failed || version.is_none() && downloaded_at.is_some(),
+                version,
+                downloaded_at,
+            },
+        ))
+    }
+}
+
 impl Service {
+    /// 只共享公开词表，不共享名称对照、搜索缓存或下载授权。弱引用不妨碍空闲回收。
+    pub(crate) fn register_dictionary(&self) {
+        if let Ok(mut cache) = self.vocabulary.cache.lock() {
+            cache.readers.retain(|reader| reader.strong_count() != 0);
+            cache.readers.push(Arc::downgrade(&self.db));
+        }
+        self.vocabulary.attach_search(&self.catalog.data, &self.db);
+    }
     pub(crate) fn online_settings_get(&self) -> Result<OnlineSettings, IpcError> {
         let s = self.db.read(online::settings).map_err(database)?;
         Ok(OnlineSettings {
@@ -213,39 +304,8 @@ impl Service {
         self.local_dictionary()
     }
     pub(crate) fn local_dictionary(&self) -> Result<(Arc<Dictionary>, EhtagStatus), IpcError> {
-        let mut cache = self
-            .vocabulary
-            .lock()
-            .map_err(|_| error(ErrorCode::Internal))?;
-        let dir = self.data_dir.join("ehtag");
-        check_destination(&dir)?;
-        let path = dir.join("db.text.json");
-        let dict = cache
-            .dict
-            .get_or_insert_with(|| {
-                Arc::new(
-                    fs::read(&path)
-                        .ok()
-                        .and_then(|b| Dictionary::parse(&b).ok())
-                        .unwrap_or_default(),
-                )
-            })
-            .clone();
-        self.db.set_search_dictionary(dict.clone());
-        let version = (dict.version != 0).then(|| dict.version.to_string());
-        let downloaded_at = fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs_f64() * 1000.);
-        Ok((
-            dict,
-            EhtagStatus {
-                failed: cache.failed || version.is_none() && downloaded_at.is_some(),
-                version,
-                downloaded_at,
-            },
-        ))
+        self.vocabulary
+            .load_into(&self.catalog.data.join("ehtag"), &self.db)
     }
     pub(crate) fn ehtag_status(&self) -> Result<EhtagStatus, IpcError> {
         // 本地补标也需要词表状态。下载和在线查找仍各自验证授权。
@@ -253,17 +313,25 @@ impl Service {
     }
     pub(crate) fn ehtag_update(&self) -> Result<EhtagStatus, IpcError> {
         self.check_online()?;
-        let mut cache = self
+        self.update_dictionary(&Github(self.plugin_settings()?.1))
+    }
+
+    fn update_dictionary(&self, http: &impl Http) -> Result<EhtagStatus, IpcError> {
+        let _update = self
             .vocabulary
+            .update
             .try_lock()
             .map_err(|_| error(ErrorCode::Busy))?;
-        let result = download(
-            &self.data_dir.join("ehtag"),
-            &Github(self.plugin_settings()?.1),
-            || Ok(self.online_settings_get()?.enabled),
-        );
+        let result = download(&self.catalog.data.join("ehtag"), http, || {
+            Ok(!self.is_stopping() && self.online_settings_get()?.enabled)
+        });
+        let mut cache = self
+            .vocabulary
+            .cache
+            .lock()
+            .map_err(|_| error(ErrorCode::Internal))?;
         cache.failed = result.is_err();
-        cache.dict = Some(Arc::new(result?));
+        cache.publish(Arc::new(result?));
         drop(cache);
         self.ehtag_status()
     }
@@ -348,7 +416,7 @@ impl Service {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::Cell;
     const SAMPLE: &[u8] = include_bytes!("../../crates/core/tests/online.json");
@@ -371,6 +439,64 @@ mod tests {
             }
         }
     }
+    pub(crate) fn install_dictionary(service: &Service, bytes: &[u8]) {
+        let mut options = service.online_settings_get().unwrap();
+        options.enabled = true;
+        service.online_settings_set(options).unwrap();
+        let fake = Fake {
+            calls: Cell::new(0),
+            location: "https://release-assets.githubusercontent.com/test",
+            bytes,
+        };
+        service.update_dictionary(&fake).unwrap();
+        assert_eq!(fake.calls.get(), 2);
+    }
+    #[test]
+    fn public_dictionary_is_shared_without_copying_library_authorization() {
+        let temp = tempfile::tempdir().unwrap();
+        let (host, b) = crate::state::selection_tests::pair(temp.path());
+        let a = host.service().unwrap();
+        assert!(Arc::ptr_eq(&a.vocabulary, &b.vocabulary));
+        let mut options = a.online_settings_get().unwrap();
+        options.enabled = true;
+        a.online_settings_set(options).unwrap();
+        let fake = Fake {
+            calls: Cell::new(0),
+            location: "https://release-assets.githubusercontent.com/test",
+            bytes: SAMPLE,
+        };
+        let lock = a.vocabulary.update.lock().unwrap();
+        assert_eq!(
+            b.update_dictionary(&fake).unwrap_err().code,
+            benzi_ipc::ErrorCode::Busy
+        );
+        drop(lock);
+        assert_eq!(
+            b.update_dictionary(&fake).unwrap_err().code,
+            benzi_ipc::ErrorCode::OnlineDisabled
+        );
+        assert_eq!(fake.calls.get(), 0);
+        let initial = b.local_dictionary().unwrap().0;
+        assert_eq!(
+            a.update_dictionary(&fake).unwrap().version.as_deref(),
+            Some("6")
+        );
+        assert_eq!(fake.calls.get(), 2);
+        let first = a.local_dictionary().unwrap().0;
+        let second = b.local_dictionary().unwrap().0;
+        assert!(!Arc::ptr_eq(&initial, &second));
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(second.zh("artist", "synthetic blue"), Some("合成蓝"));
+        assert!(a.online_settings_get().unwrap().enabled);
+        assert!(!b.online_settings_get().unwrap().enabled);
+        assert_eq!(
+            fs::read(a.catalog.data.join("ehtag/db.text.json")).unwrap(),
+            SAMPLE
+        );
+        assert!(!b.data_dir.join("ehtag").exists());
+        host.shutdown();
+    }
+
     #[test]
     fn disabled_during_validation_preserves_dictionary() {
         let tmp = tempfile::tempdir().unwrap();

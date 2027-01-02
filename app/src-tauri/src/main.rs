@@ -14,17 +14,22 @@ mod gloss;
 mod index_copies;
 mod ipc;
 mod jobs;
+mod libraries;
 mod library;
 mod local_import;
 mod local_mapping;
 mod logging;
+mod management;
 mod online;
 mod page_actions;
+mod partition;
 mod paths;
 mod protocol;
+pub mod registry;
 mod remote;
 mod reveal;
 mod roots;
+mod selection;
 mod state;
 mod suggestions;
 mod updater;
@@ -36,6 +41,12 @@ use events::Event;
 use state::AppState;
 use std::time::Instant;
 use tauri::{Emitter, Manager, RunEvent, WebviewWindowBuilder};
+
+#[derive(Clone, serde::Serialize)]
+struct LibraryEvent {
+    context: benzi_ipc::LibraryContext,
+    payload: Event,
+}
 
 fn main() -> anyhow::Result<()> {
     if bench::run(std::env::args_os().skip(1))? {
@@ -50,22 +61,38 @@ fn main() -> anyhow::Result<()> {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::UpdateManager::default())
         .plugin(tauri_plugin_dialog::init());
+    // 唯一强引用随事件循环释放。后台事件与共享服务不得通过 AppHandle 持有宿主。
+    let lifetime = std::sync::Arc::new(std::sync::OnceLock::new());
+    let setup = lifetime.clone();
     let app = ipc::register(protocol::register(builder))
         .setup(move |app| {
-            let handle = app.handle().clone();
-            let state = AppState::open_logged(config::app_info(), started, move |event| {
-                let result = match event {
-                    Event::Progress(event) => handle.emit("scan:progress", event),
-                    Event::Finished(event) => handle.emit("scan:finished", event),
-                    Event::Gloss(event) => handle.emit("gloss:updated", event),
-                    Event::Favorites => handle.emit("favorites:changed", ()),
-                    Event::Library(event) => handle.emit("library:changed", event),
-                    Event::Suggestions(event) => handle.emit("suggestions:changed", event),
-                    Event::Thumbs(event) => handle.emit("thumb:ready", event),
-                    Event::Jobs(event) => handle.emit("jobs:summary", event),
-                    Event::Volume(event) => handle.emit("volume:changed", event),
-                    Event::Services(event) => handle.emit("app:services", event),
+            let handle = setup.get_or_init(|| std::sync::Arc::new(app.handle().clone()));
+            let updater = std::sync::Arc::downgrade(handle);
+            let events = updater.clone();
+            let state = AppState::open_logged(config::app_info(), started, move |delivery| {
+                let Some(handle) = events.upgrade() else {
+                    return;
                 };
+                let name = match &delivery.event {
+                    Event::Progress(_) => "scan:progress",
+                    Event::Finished(_) => "scan:finished",
+                    Event::Gloss(_) => "gloss:updated",
+                    Event::Favorites => "favorites:changed",
+                    Event::Library(_) => "library:changed",
+                    Event::Suggestions(_) => "suggestions:changed",
+                    Event::Thumbs(_) => "thumb:ready",
+                    Event::Jobs(_) => "jobs:summary",
+                    Event::Volume(_) => "volume:changed",
+                    Event::Services(_) => "app:services",
+                };
+                let result = handle.emit_to(
+                    tauri::EventTarget::webview_window(selection::MAIN),
+                    name,
+                    LibraryEvent {
+                        context: (&delivery.context).into(),
+                        payload: delivery.event,
+                    },
+                );
                 if result.is_err() {
                     log::warn!("无法发出应用事件 code=internal");
                 }
@@ -73,16 +100,19 @@ fn main() -> anyhow::Result<()> {
             let directory = state.webview_data_dir();
             app.manage(state);
             let state = app.state::<AppState>();
-            if let Ok(service) = state.service() {
-                service.attach_updater(app.handle().clone());
-            }
+            state.attach_updater(updater);
             let create_window = |directory| {
                 let window = app.config().app.windows.first().ok_or_else(|| {
                     crate::error::error(benzi_core::error::ErrorCode::Internal)
                         .with_detail("缺少主窗口配置")
                 })?;
-                let builder =
-                    WebviewWindowBuilder::from_config(app, window).map_err(window::ipc_error)?;
+                let builder = WebviewWindowBuilder::from_config(app, window)
+                    .map_err(window::ipc_error)?
+                    .on_page_load(|window, payload| {
+                        window
+                            .state::<AppState>()
+                            .page_load(window.label(), payload.event());
+                    });
                 match directory {
                     Some(directory) => builder.data_directory(directory),
                     // 错误页不触碰未通过预检或无法使用的数据目录。
@@ -122,7 +152,7 @@ fn main() -> anyhow::Result<()> {
                 state.schema_version,
                 started.elapsed().as_secs_f64(),
             );
-            state.start();
+            state.start_for_window(main_window.label());
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -141,5 +171,6 @@ fn main() -> anyhow::Result<()> {
             log::info!("应用退出 运行时长={:.3}s", started.elapsed().as_secs_f64());
         }
     });
+    drop(lifetime);
     Ok(())
 }

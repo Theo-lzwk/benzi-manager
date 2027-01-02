@@ -53,3 +53,13 @@
 :where(.suggestions-page) .suggestion-work {
   border-radius: var(--radius);
 }
+
+.tag-settings-page .suggestions-page {
+  height: auto;
+  padding: 0;
+  overflow: visible;
+}
+.tag-settings-page .suggestions-page .page-heading {
+  flex-wrap: wrap;
+  gap: 8px;
+}

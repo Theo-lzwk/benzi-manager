@@ -91,6 +91,56 @@ fn missing_fields_and_deleted_tags() {
 }
 
 #[test]
+fn merge_protects_raw_snapshots_and_allows_target_only_references() {
+    use benzi_core::db::repo::tags::{self, TagNamespace as Ns};
+    let tmp = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open(tmp.path()).unwrap();
+    db.write(|tx| {
+        let from = tags::get_or_create(tx, Ns::Content, "来源", 1)?;
+        let to = tags::get_or_create(tx, Ns::Content, "目标", 1)?;
+        let id = create(
+            tx,
+            "保留",
+            json!({"includeTags":[to.0],"excludeTags":[]}),
+            1,
+        )?;
+        let original: String = tx.query_row(
+            "SELECT query FROM smart_collections WHERE id=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        for key in ["tagNames", "deletedTags"] {
+            let query = json!({"version":2, key:{from.0.to_string():1}});
+            tx.execute(
+                "UPDATE smart_collections SET query=? WHERE id=?",
+                (query.to_string(), id),
+            )?;
+            assert!(matches!(
+                tags::merge(tx, from, to),
+                Err(DbError::TagCollections(names)) if names == ["保留"]
+            ));
+            assert_eq!(tags::get(tx, from)?.name, "来源");
+        }
+        tx.execute("UPDATE smart_collections SET query='bad' WHERE id=?", [id])?;
+        assert!(matches!(
+            tags::merge(tx, from, to),
+            Err(DbError::Conflict(_))
+        ));
+        tx.execute(
+            "UPDATE smart_collections SET query=? WHERE id=?",
+            (original, id),
+        )?;
+        tags::merge(tx, from, to)?;
+        assert_eq!(
+            list(tx)?.into_iter().find(|r| r.id == id).unwrap().query["includeTags"],
+            json!([to.0])
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn collection_heart_presets() {
     let tmp = tempfile::tempdir().unwrap();
     let db = LibraryDb::open(tmp.path()).unwrap();

@@ -1,3 +1,4 @@
+import { sampleQuery } from "../../mocks/desktop";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -126,10 +127,10 @@ test("默认三秒才预加载，按页序最多并发两张，失败继续，�
   requests[0].finish(false);
   await vi.advanceTimersByTimeAsync(0);
   expect(requests.map((image) => image.src.split("/thumb/")[1])).toEqual([
-    "1/0/128?v=1",
-    "1/1/128?v=1",
-    "1/2/128?v=1",
-    "1/3/128?v=1",
+    "1/0/128?v=1" + sampleQuery,
+    "1/1/128?v=1" + sampleQuery,
+    "1/2/128?v=1" + sampleQuery,
+    "1/3/128?v=1" + sampleQuery,
   ]);
   unmount();
   expect(requests[2].signal.aborted).toBe(true);

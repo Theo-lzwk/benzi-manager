@@ -7,6 +7,13 @@
   --text-dim: #626871;
   --raised: #edf1f6;
 }
+:root[data-theme="dark"] :is(.tag-settings-page, dialog.tag-settings-dialog) {
+  --panel: #30343c;
+  --surface: #393e48;
+  --raised: #454b56;
+  --border: #4d535f;
+  --text-dim: #bec5d0;
+}
 :is(.tag-settings-page, dialog.tag-settings-dialog) {
   --glass-surface: var(--panel);
   --glass-border: var(--border);
@@ -22,9 +29,17 @@ dialog.tag-settings-dialog {
   border-radius: var(--radius-lg);
   backdrop-filter: none;
 }
+/* 让表头停在滚动区顶边，避免顶端内距透出上一行。 */
+.tag-settings-page {
+  padding-block-start: 0;
+  scroll-padding-block-start: 44px;
+}
+.tag-settings-page > .page-heading {
+  padding-block-start: 24px;
+}
 .tag-settings-page :is(.tag-list-panel, .name-table) {
   gap: 0;
-  padding: 0 14px;
+  --table-inset: 14px;
 }
 .tag-settings-page .tag-list-panel {
   container-type: inline-size;
@@ -32,8 +47,7 @@ dialog.tag-settings-dialog {
 .tag-settings-page
   :is(.tag-list-panel, .name-table)
   > :is(.tag-settings-filters, .tag-settings-heading, .tag-results-tail) {
-  margin-inline: -14px;
-  padding: 12px 14px;
+  padding: 12px var(--table-inset);
   background: var(--surface);
 }
 .tag-settings-page
@@ -48,7 +62,38 @@ dialog.tag-settings-dialog {
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 .tag-settings-page .tag-list-panel > :is(p, h3, .online-tools) {
-  padding-block: 12px;
+  padding: 12px var(--table-inset);
+}
+.tag-settings-page .online-mappings > div {
+  padding-inline: var(--table-inset);
+}
+/* 表头、选中行和工具栏背景铺满面板，只在单元格内部留边。 */
+.tag-settings-page .tag-table :is(th, td):first-child {
+  padding-inline-start: var(--table-inset);
+}
+.tag-settings-page .tag-table :is(th, td):last-child {
+  padding-inline-end: var(--table-inset);
+}
+.tag-settings-page .tag-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.tag-settings-page .tag-table th:last-child {
+  text-align: right;
+}
+.tag-settings-page .name-table th:last-child {
+  text-align: center;
+}
+.tag-settings-page .name-table th button {
+  padding-inline: 2px;
+  margin-inline: -2px;
+}
+.tag-settings-page .name-table th:first-child {
+  width: 116px;
+}
+.tag-settings-page .name-table th:last-child {
+  width: 124px;
 }
 .tag-table :is(th, td):first-child {
   font-variant-numeric: tabular-nums;
@@ -68,30 +113,78 @@ dialog.tag-settings-dialog {
   gap: 4px;
   justify-content: flex-end;
 }
-.tag-list-panel .tag-table th:last-child {
-  text-align: right;
-  padding-inline-end: 18px;
-}
 .existing-tags th:last-child {
   width: 286px;
 }
-.existing-tags :is(.tag-settings-hint, .tag-merge-hint) {
+.existing-tags .tag-settings-hint {
   display: block;
   margin-top: 3px;
 }
-.tag-aliases th:last-child {
-  width: 178px;
+.name-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
 }
-.tag-aliases :is(td, th):nth-child(2) {
-  width: 56px;
+.name-switch button {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-dim);
+  padding-inline: 8px;
+  min-height: 32px;
+}
+.name-switch button[aria-pressed="true"] {
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--selected-border);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.name-switch .tag-settings-hint {
+  margin-inline-start: 6px;
+}
+.dictionary-hint {
+  max-width: 1200px;
+  margin-bottom: 12px;
+}
+.alias-choice,
+.tag-settings-form .alias-choice label,
+.alias-ignored {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.alias-choice {
+  gap: 8px 20px;
+}
+.alias-choice label {
+  cursor: pointer;
+}
+.alias-choice input {
+  min-height: 0;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+}
+.tag-aliases th:first-child {
+  width: 80px;
+}
+.tag-aliases th:last-child {
+  width: 106px;
+}
+.tag-aliases :is(td, th):nth-child(3) {
+  width: 44px;
   text-align: center;
 }
 @container (max-width: 620px) {
-  .existing-tags th:last-child,
-  .tag-aliases th:last-child {
+  .existing-tags th:last-child {
     width: 110px;
   }
-  .tag-aliases :is(td, th):nth-child(2) {
+  .tag-aliases th:first-child {
+    width: 64px;
+  }
+  .tag-aliases :is(td, th):nth-child(3) {
     width: 36px;
   }
 }
@@ -133,13 +226,423 @@ dialog.tag-settings-dialog > .modal-content > :is(h2, h3):first-child {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
-.tag-settings-page .import-tools {
-  margin-inline: -20px;
-  padding-inline: 20px;
+
+.tag-tabs .pending-count {
+  font-variant-numeric: tabular-nums;
+  margin-inline-start: 4px;
 }
-@media (max-width: 760px) {
-  .tag-settings-page .import-tools {
-    margin-inline: -12px;
-    padding-inline: 12px;
+
+.rule-tools {
+  display: flex;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.rule-tools button,
+.formal-heading > button:not(.formal-name),
+.tag-spellings dd button:not(.library-link),
+.tag-table .remove-formal {
+  border-color: transparent;
+  background: transparent;
+  min-height: 30px;
+  padding-inline: 6px;
+}
+.rule-tools button {
+  color: var(--text-dim);
+}
+
+.existing-tags td.formal-cell {
+  padding-block: 0;
+}
+.formal-heading {
+  position: relative;
+  display: flex;
+  align-items: start;
+  min-width: 0;
+}
+.formal-heading .formal-name::before {
+  content: "";
+  position: absolute;
+  inset: 0 -7px;
+}
+.tag-table .formal-heading .formal-name {
+  width: auto;
+  position: static;
+  flex: 0 1 auto;
+  max-width: calc(100% - 32px);
+  padding: 6px 0 24px;
+  align-items: center;
+}
+.formal-heading .tag-lines small {
+  position: absolute;
+  inset: 30px 0 auto 26px;
+}
+.formal-heading > button:not(.formal-name) {
+  position: relative;
+  z-index: 0;
+  margin-block: 4px;
+}
+.tag-table .formal-name {
+  text-align: start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  width: 100%;
+  padding: 7px 0;
+  min-height: 56px;
+  background: transparent;
+  border-color: transparent;
+  white-space: normal;
+  justify-content: flex-start;
+  position: relative;
+}
+.formal-name > svg {
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+  color: var(--text-dim);
+}
+.formal-name[aria-expanded="true"] > svg {
+  transform: none;
+}
+.tag-lines {
+  min-width: 0;
+  display: grid;
+  text-align: start;
+  gap: 2px;
+  line-height: 20px;
+}
+.tag-lines :is(strong, small),
+.tag-merge-hint,
+.tag-match-hint {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tag-lines strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+.tag-lines small {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.tag-lines small:empty {
+  display: none;
+}
+.formal-heading > button:not(.formal-name) {
+  align-self: flex-start;
+  color: var(--text-dim);
+}
+.existing-tags .tag-settings-buttons {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  row-gap: 0;
+}
+
+.existing-tags .formal-detail td,
+.existing-tags .formal-detail:hover td {
+  background: color-mix(in srgb, var(--text) 5%, var(--panel));
+}
+.tag-spellings {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 18px;
+  align-items: baseline;
+  margin: 0;
+  padding: 6px 0 6px 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tag-spellings dt,
+.tag-source small,
+.word-divider {
+  color: var(--text-dim);
+}
+.tag-spellings dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+  min-height: 30px;
+  min-width: 0;
+}
+.tag-source {
+  display: inline;
+  max-width: 100%;
+  margin-inline-end: 10px;
+}
+.tag-source small {
+  margin-inline-end: 6px;
+}
+.tag-spellings .library-link {
+  min-height: 26px;
+  padding: 2px 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+  max-width: 100%;
+}
+.tag-spellings .library-link small {
+  margin-inline-start: 4px;
+}
+.tag-spellings dd button:not(.library-link) {
+  color: var(--accent-icon);
+}
+.tag-table .formal-name:focus-visible,
+.tag-table .formal-name:hover:enabled {
+  background: transparent;
+}
+.tag-settings-page .combined-blocks .tag-table th:last-child {
+  text-align: start;
+}
+.restore-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.restore-item span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  color: var(--text-dim);
+}
+.restore-item button {
+  flex-shrink: 0;
+}
+.restore-item + .restore-item {
+  margin-top: 4px;
+}
+@container (max-width:760px) {
+  .restore-item {
+    flex-wrap: wrap;
+  }
+  .tag-settings-page .existing-tags th:first-child {
+    width: 86px;
+  }
+  .tag-settings-page .existing-tags th:nth-child(2) {
+    width: 64px;
+  }
+  .tag-spellings {
+    padding-inline: 0;
+    column-gap: 6px;
+  }
+}
+@container (max-width:560px) {
+  .tag-settings-page .existing-tags th:first-child {
+    width: 70px;
+  }
+  .tag-settings-page .existing-tags th:nth-child(2) {
+    width: 54px;
+  }
+}
+
+.formal-heading .formal-name:focus-visible::before {
+  outline: 2px solid var(--focus-ring);
+  border-radius: 6px;
+}
+.rule-tools button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.tag-settings-page .tag-list-panel .existing-tags .tag-settings-buttons {
+  gap: 4px;
+  align-items: center;
+}
+.tag-settings-page
+  .tag-list-panel
+  .existing-tags
+  .tag-settings-buttons
+  .remove-formal {
+  padding-inline: 7px;
+}
+
+.combined-blocks .tag-settings-filters input {
+  min-width: 116px;
+}
+.combined-blocks .tag-settings-filters small {
+  margin-inline-start: auto;
+}
+.combined-blocks .tag-table .tag-lines {
+  min-width: 0;
+}
+.tag-table button svg {
+  flex-shrink: 0;
+}
+
+.tag-settings-page .combined-blocks .tag-table th:nth-child(2) {
+  width: auto;
+}
+.tag-settings-page .combined-blocks .tag-table th:first-child {
+  width: 88px;
+}
+.tag-settings-page .combined-blocks .tag-table th:last-child {
+  width: 42%;
+}
+.tag-settings-page .combined-blocks .tag-table .formal-name {
+  justify-content: flex-start;
+}
+.tag-settings-page .existing-tags .tag-spellings button {
+  color: var(--text);
+  padding-inline: 4px;
+}
+.tag-settings-page .existing-tags .tag-spellings button:not(.library-link) {
+  background: var(--raised);
+  border-color: var(--border);
+  min-width: 26px;
+  min-height: 26px;
+  padding: 3px;
+  color: var(--text);
+  border-radius: 50%;
+}
+.tag-spellings dt {
+  font-weight: 600;
+}
+.tag-list-panel .tag-table .tag-source .library-link {
+  text-decoration: none;
+  margin: 0;
+}
+.tag-list-panel .tag-table .tag-spellings .library-link:hover {
+  text-decoration: underline;
+}
+.existing-tags td.formal-actions {
+  padding-block: 0;
+  text-align: end;
+}
+.formal-actions :is(.tag-merge-hint, .tag-match-hint) {
+  font-size: 12px;
+  line-height: 14px;
+}
+.tag-match-hint {
+  color: var(--text-dim);
+}
+.tag-settings-page .tag-list-panel .existing-tags .tag-settings-buttons button {
+  min-height: 28px;
+  box-sizing: border-box;
+  padding-inline: 5px;
+  min-width: 26px;
+  white-space: nowrap;
+}
+
+.tag-table .formal-heading {
+  min-height: 56px;
+}
+
+.tag-lines strong {
+  line-height: 20px;
+}
+
+.tag-settings-page .tag-list-panel .existing-tags th:last-child {
+  width: 212px;
+}
+@container (max-width:760px) {
+  .tag-settings-page .tag-list-panel .existing-tags th:last-child {
+    width: 188px;
+  }
+  .tag-settings-page .tag-list-panel.combined-blocks th:last-child {
+    width: 43%;
+  }
+  .tag-settings-page .tag-table .tag-settings-buttons button {
+    font-size: 13px;
+  }
+}
+@container (max-width:560px) {
+  .tag-settings-page .tag-list-panel .existing-tags th:last-child {
+    width: 158px;
+  }
+  .tag-settings-page .tag-list-panel.combined-blocks th:last-child {
+    width: 39%;
+  }
+  .tag-settings-page
+    .tag-list-panel
+    .existing-tags
+    .tag-settings-buttons
+    button {
+    gap: 2px;
+    padding-inline: 2px;
+  }
+  .tag-settings-page
+    .tag-list-panel
+    .existing-tags
+    .tag-settings-buttons
+    button[aria-label^="合并到"]
+    svg {
+    display: none;
+  }
+}
+
+.existing-tags .formal-heading .formal-name::before {
+  inset: 0 -7px;
+}
+.combined-blocks .restore-item :is(span, button) {
+  font-size: 13px;
+}
+.combined-blocks .restore-item button {
+  min-height: 30px;
+  padding-inline: 8px;
+}
+.tag-settings-page .combined-blocks .tag-settings-filters {
+  flex-wrap: wrap;
+}
+.tag-settings-page .combined-blocks .tag-settings-filters input[type="search"] {
+  min-width: min(160px, 100%);
+}
+.tag-settings-page .combined-blocks .formal-name {
+  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+}
+.combined-blocks .tag-table .tag-lines {
+  text-align: start;
+}
+.tag-settings-page .combined-blocks .tag-table .formal-cell {
+  padding-block: 0;
+}
+.tag-settings-page .combined-blocks .tag-table .formal-cell button {
+  height: 56px;
+}
+.tag-settings-page
+  .tag-list-panel
+  .tag-table
+  .formal-heading
+  .formal-name:hover:enabled {
+  background: transparent;
+}
+
+.formal-heading .tag-lines strong {
+  position: relative;
+}
+.tag-settings-page .tag-table .formal-name:focus-visible,
+.tag-settings-page .tag-table .formal-name:hover:enabled {
+  background: transparent;
+}
+.tag-settings-page .tag-table td.formal-cell:has(.formal-name:hover) {
+  background: var(--raised);
+}
+
+@container (max-width:700px) {
+  .combined-blocks .restore-item {
+    flex-wrap: nowrap;
+  }
+  .combined-blocks .restore-item button {
+    padding-inline: 5px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .combined-blocks .restore-item button svg {
+    display: none;
+  }
+  .combined-blocks .restore-item span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .combined-blocks .tag-settings-filters {
+    gap: 5px;
   }
 }

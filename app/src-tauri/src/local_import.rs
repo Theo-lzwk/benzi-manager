@@ -99,7 +99,9 @@ impl ImportSession {
 }
 
 // 规则、统计与批次在核心和 IPC 采用相同的 serde 契约。
-fn convert<T: serde::de::DeserializeOwned>(value: impl serde::Serialize) -> Result<T, IpcError> {
+pub(crate) fn convert<T: serde::de::DeserializeOwned>(
+    value: impl serde::Serialize,
+) -> Result<T, IpcError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|_| error(CoreCode::Internal))
@@ -132,6 +134,7 @@ impl Service {
         )
         .map_err(failure)?;
         self.wake();
+        self.events.suggestions_changed(&self.db);
         convert(saved)
     }
 

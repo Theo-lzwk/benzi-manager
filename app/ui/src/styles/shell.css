@@ -75,7 +75,7 @@
   padding: 10px 24px;
   background: var(--surface);
   border-bottom: 1px solid var(--warn);
-  color: var(--warn);
+  color: var(--warn-ink);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -110,8 +110,13 @@
 .sidebar nav button[aria-expanded="false"] svg {
   transform: rotate(-90deg);
 }
-.sidebar-children {
-  padding-inline-start: 12px;
+.sidebar[data-collapsed="false"] .sidebar-children {
+  margin-inline-start: 22px;
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 6px;
+}
+.sidebar[data-collapsed="false"] .sidebar-children button[aria-current="page"] {
+  padding-inline-start: 4px;
 }
 .sidebar .sidebar-children button {
   gap: var(--space-6);
@@ -661,23 +666,37 @@
   z-index: 100;
   left: 12px;
   bottom: 64px;
-  width: min(430px, calc(100vw - 24px));
-  max-height: calc(100vh - 94px);
+  width: min(450px, calc(100vw - 24px));
+  max-height: calc(100dvh - 80px);
+  scroll-padding-block-end: 68px;
   overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   display: grid;
-  gap: 14px;
-  padding: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: var(--space-12);
+  padding: 14px 16px 0;
+  font-size: 14px;
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--panel) 92%, transparent);
-  backdrop-filter: blur(22px);
-  box-shadow: 0 14px 46px #0003;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(var(--glass-blur));
+  box-shadow: var(--glass-shadow);
 }
 .remote-quick .settings-field {
-  display: grid;
-  gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
   min-width: 0;
+}
+.remote-quick .settings-field-copy {
+  flex: 1 1 175px;
+  min-width: 0;
+  font-weight: 600;
 }
 .remote-quick .settings-field-control {
   display: flex;
@@ -685,25 +704,123 @@
   gap: 8px;
   flex-wrap: wrap;
   min-width: 0;
+  max-width: 100%;
 }
 .remote-quick .settings-field-copy p {
   font-size: 12px;
-  margin: 4px 0;
+  font-weight: 400;
+  margin: 2px 0 0;
   color: var(--text-dim);
+}
+.remote-quick :is(select, button:not(.settings-switch)) {
+  min-height: 32px;
+  padding-inline: 10px;
+  font-size: 13px;
+}
+.remote-quick .settings-field:has(.remote-pair) {
+  padding-block: 10px;
+  border-block: 1px solid var(--glass-border);
+}
+.remote-quick .settings-field:has(.remote-pair) .settings-field-copy {
+  display: flex;
+  gap: var(--space-8);
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.remote-quick .settings-field:has(.remote-pair) .settings-field-control {
+  flex-basis: 100%;
+}
+.remote-code {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-4);
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.remote-pair-actions {
+  display: flex;
+  gap: var(--space-8);
+  justify-content: center;
+  flex-wrap: wrap;
 }
 .remote-quick .remote-pair {
   width: 100%;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: min(46%, 180px) minmax(0, 1fr);
+  grid-auto-flow: dense;
+  align-items: center;
+  gap: var(--space-8) var(--space-12);
+}
+.remote-quick .remote-code {
+  grid-column: 1;
+  grid-row: 1 / span 4;
+  align-content: center;
+  width: 100%;
+  min-height: 160px;
+}
+.remote-quick .remote-code svg {
+  width: 100%;
+  height: auto;
+}
+.remote-quick .remote-pair-actions {
+  width: 100%;
+  display: grid;
+  justify-content: stretch;
+}
+.remote-quick .remote-pair > [role="status"] {
+  font-size: 13px;
 }
 .remote-quick .remote-pair select {
   max-width: 100%;
   min-width: 0;
   width: 100%;
 }
+.remote-quick-footer {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  position: sticky;
+  bottom: 0;
+  margin-inline: -16px;
+  padding: 10px 16px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--glass-border);
+}
+.remote-quick > .remote-link {
+  margin-bottom: 12px;
+}
 .remote-quick button.remote-link {
   text-decoration: none;
   color: var(--text);
   background: transparent;
+}
+.devices-dialog :is(.close-remember, .device-card-main, .dialog-message) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.devices-dialog .dialog-message {
+  margin-block: var(--space-8);
+}
+@media (max-width: 380px) {
+  .remote-quick .remote-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .remote-quick .remote-code {
+    grid-row: 1;
+    width: min(180px, 100%);
+  }
+  .remote-quick-footer > button {
+    flex: auto;
+  }
+}
+@media (max-height: 620px) {
+  .remote-quick {
+    gap: var(--space-8);
+    padding-top: 10px;
+  }
+  .remote-quick .remote-code svg {
+    max-width: 156px;
+  }
 }
 .remote-quick button.remote-link:hover:enabled {
   background: var(--raised);

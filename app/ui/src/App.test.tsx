@@ -1,3 +1,4 @@
+import { samplePrefix } from "./mocks/desktop";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { StrictMode } from "react";
@@ -264,13 +265,13 @@ test("显示版本、数据与日志目录，深浅主题可切换", async () =>
   expect(theme.textContent).toBe("");
   fireEvent.click(theme);
   expect(document.documentElement.dataset.theme).toBe("light");
-  expect(localStorage.getItem("benzi.ui.theme")).toBe("light");
+  expect(localStorage.getItem(samplePrefix + "theme")).toBe("light");
   unmount();
   render(<App />);
   expect(document.documentElement.dataset.theme).toBe("light");
   fireEvent.click(screen.getByRole("button", { name: "切换到深色" }));
   expect(document.documentElement.dataset.theme).toBe("dark");
-  expect(localStorage.getItem("benzi.ui.theme")).toBe("dark");
+  expect(localStorage.getItem(samplePrefix + "theme")).toBe("dark");
   await screen.findByRole("heading", { name: heading });
 });
 
@@ -319,6 +320,7 @@ test("根目录区分磁盘未连接、根目录找不到和目录内的失效�
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   for (const [name, reason] of [
     ["示例磁盘", "磁盘未连接"],
@@ -367,6 +369,7 @@ test("占位命令显示功能未实现，app_info 的数据库错误有顶部�
     );
   const details = toast?.closest(".toast")?.querySelector("details");
   expect(details?.textContent).toContain(database.detail);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   expect(await screen.findByRole("heading", { name: "根目录" })).toBeTruthy();
 });
@@ -458,6 +461,7 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
   });
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   const offline = (
     await screen.findByRole("heading", { name: "示例归档" })
@@ -497,9 +501,13 @@ test("根目录浏览、添加失败与成功、删除确认和卷变更刷新�
   fireEvent.click(screen.getByRole("button", { name: "关闭添加提示" }));
   expect(screen.queryByText(/已添加「示例新增目录」/)).toBeNull();
   fireEvent.click(within(article).getByRole("button", { name: "删除" }));
-  let dialog = screen.getByRole("dialog");
+  let dialog = screen.getByRole("dialog", {
+    name: "删除根目录「示例新增目录」",
+  });
   expect(
-    within(dialog).getByText("只删除本程序里的记录，不会删除硬盘上的文件。"),
+    within(dialog).getByText(
+      "只删除本程序里的记录，不会删除硬盘上的文件。Z:\\示例新增目录",
+    ),
   ).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
   expect(
@@ -533,6 +541,7 @@ test("可提交扩展长度的 Unicode 路径，模拟根目录拒绝与数据�
   const invoke = vi.fn(mock);
   mockIPC(invoke, { shouldMockEvents: true });
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   const input = screen.getByRole("textbox", { name: "添加资料库文件夹" });
   const add = screen.getByRole("button", { name: "添加" });
@@ -596,10 +605,10 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   });
   fireEvent.change(input, { target: { value: "待" } });
   expect(
-    await within(drawer).findByRole("option", { name: "待读" }),
+    await within(drawer).findByRole("option", { name: /待读 · 个人/u }),
   ).toBeTruthy();
-  expect(invoke).toHaveBeenCalledWith("tags_list", {
-    args: { namespace: null, prefix: "待", limit: 8 },
+  expect(invoke).toHaveBeenCalledWith("tags_candidates", {
+    args: { namespace: null, query: "待", cursor: null, limit: 40 },
   });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Enter" });
@@ -607,8 +616,16 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
     await within(drawer).findByRole("button", { name: "删除 Tag 待读" }),
   ).toBeTruthy();
   await waitFor(() => expect(input).toHaveProperty("value", ""));
-  expect(invoke).toHaveBeenCalledWith("work_add_tag", {
-    args: { workId: 1, namespace: "personal", name: "待读" },
+  expect(invoke).toHaveBeenCalledWith("work_add_existing_tag", {
+    args: {
+      workId: 1,
+      selection: {
+        tagId: expect.any(Number),
+        namespace: "personal",
+        name: "待读",
+        token: expect.stringMatching(/.+/u),
+      },
+    },
   });
 
   fireEvent.click(
@@ -639,6 +656,83 @@ test("详情标签自动补全与回车添加，删除自动标签先确认，�
   expect(screen.getByRole("alert").textContent).toBe("标签写入失败");
   const detail = mock("work_get", { args: { workId: 1 } }) as WorkDetail;
   expect(detail.tags.some((tag) => tag.tag.name === "待读")).toBe(true);
+});
+
+test("两部作品关后同文失败，原号重试成功只移除本次失败提示", async () => {
+  const mock = createLibraryMock(3, lifetime.signal);
+  const timeout = {
+    code: "timeout",
+    retryable: true,
+    message: "写入超时",
+    detail: null,
+  };
+  let fail!: () => void;
+  const requests: unknown[] = [];
+  mockIPC(
+    (name, payload) => {
+      if (name === "reading_tags_submit") {
+        requests.push(structuredClone(payload));
+        if (requests.length <= 2)
+          return new Promise<never>((_, reject) => {
+            fail = () => reject(timeout);
+          });
+        if (requests.length === 3) throw timeout;
+      }
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  const status = await commands.localImportStatus();
+  await commands.localImportSave({
+    libraryUid: status.libraryUid,
+    enabled: true,
+    onScan: false,
+    rules: { ...status.rules, content: "pending" },
+    confirmAuto: false,
+  });
+  render(<App />);
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  const open = async (id: number) =>
+    fireEvent.click(await screen.findByText("サンプル作品 0000" + id));
+  const failures = () => screen.queryAllByText(/标签未能保存/u);
+  click("资料库");
+  for (const id of [1, 2]) {
+    await open(id);
+    const toggle = await screen.findByRole("button", { name: /作品自带标签/u });
+    if (toggle.getAttribute("aria-expanded") === "false")
+      fireEvent.click(toggle);
+    click("添加 旅行");
+    click("关闭摘要");
+    await act(async () => fail());
+    expect(failures()).toHaveLength(id);
+  }
+  await open(2);
+  fireEvent.click(await screen.findByRole("button", { name: "重试保存" }));
+  await screen.findByText("写入超时");
+  expect(failures()).toHaveLength(2);
+  click("重试保存");
+  await screen.findByText("已添加到本作");
+  expect(failures()).toHaveLength(1);
+  click("关闭摘要");
+  expect(failures()).toHaveLength(1);
+  // 第二部作品成功后，模拟库的共享修订已改变，第一部仍需核对。
+  await open(1);
+  await screen.findByText(/请重新读取后再选择/u);
+  expect(screen.queryByText("重试保存")).toBeNull();
+  expect(failures()).toHaveLength(1);
+  expect(requests).toEqual([
+    requests[0],
+    requests[1],
+    requests[1],
+    requests[1],
+  ]);
+  expect(requests[0]).toMatchObject({
+    args: { workId: 1, operationId: expect.any(String) },
+  });
+  expect(requests[1]).toMatchObject({
+    args: { workId: 2, operationId: expect.any(String) },
+  });
 });
 
 test.each(["封面墙", "文字列表"])(
@@ -1058,6 +1152,7 @@ test("扫描从排队转入运行时刷新根目录扫描标志", async () => {
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   const article = (
     await screen.findByRole("heading", { name: "示例资料库" })
@@ -1099,6 +1194,7 @@ test("漏收扫描结束事件时排队校验保留进度，空闲摘要清除�
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   const article = (
     await screen.findByRole("heading", { name: "示例资料库" })
@@ -1158,6 +1254,7 @@ test("根目录在初始校验结束后重新启用扫描按钮", async () => {
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   const article = (
     await screen.findByRole("heading", { name: "示例资料库" })
@@ -1278,6 +1375,7 @@ function folderPageMock(failure?: IpcError) {
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "文件夹含义" }));
   return setRule;
 }
@@ -1404,6 +1502,7 @@ test("展开时才读取子目录，全部采用会检查尚未展开的分支",
     { shouldMockEvents: true },
   );
   render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "文件夹" }));
   fireEvent.click(screen.getByRole("button", { name: "文件夹含义" }));
   const expand = await screen.findByRole("button", { name: "展开 C199" });
   expect(childPaths).toEqual([null]);
@@ -1626,7 +1725,7 @@ test("快捷跨端入口打开设置并平滑定位", async () => {
 test.each(["false", "true"] as const)(
   "作者筛选跳转后重新打开应用仍保留原全局 filterBarOpen=%s 偏好",
   async (initialPref) => {
-    localStorage.setItem("benzi.ui.filterBarOpen", initialPref);
+    localStorage.setItem(samplePrefix + "filterBarOpen", initialPref);
     mockIPC(createLibraryMock(3, lifetime.signal), { shouldMockEvents: true });
     const first = render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "资料库" }));
@@ -1639,7 +1738,9 @@ test.each(["false", "true"] as const)(
     expect(
       screen.getByRole("button", { name: "移除条件 包含 作者：示例作者" }),
     ).toBeTruthy();
-    expect(localStorage.getItem("benzi.ui.filterBarOpen")).toBe(initialPref);
+    expect(localStorage.getItem(samplePrefix + "filterBarOpen")).toBe(
+      initialPref,
+    );
 
     first.unmount();
     render(<App />);
@@ -1654,5 +1755,190 @@ test.each(["false", "true"] as const)(
     } else {
       expect(screen.queryByRole("region", { name: "筛选条件" })).toBeNull();
     }
+  },
+);
+
+test("同文断开各有详情，标签原号重试只替换本次错误，原词另行解除", async () => {
+  const mock = createLibraryMock(3, lifetime.signal);
+  const attempts: unknown[] = [];
+  let raw = 0;
+  const denied = {
+    code: "io",
+    retryable: true,
+    message: "合成断开",
+    detail: "同一个宿主错误",
+  };
+  mockIPC(
+    (name, payload) => {
+      if (name === "reading_tags_configure") {
+        attempts.push(structuredClone(payload));
+        if (attempts.length === 1) throw denied;
+      }
+      if (name === "local_mapping_save" && ++raw === 2) throw denied;
+      return mock(name, payload);
+    },
+    { shouldMockEvents: true },
+  );
+  const status = await commands.localImportStatus();
+  const libraryUid = status.libraryUid;
+  await commands.localImportSave({
+    libraryUid,
+    enabled: true,
+    onScan: false,
+    confirmAuto: true,
+    rules: { ...status.rules, content: "auto" },
+  });
+  const reading = await commands.readingTagsGet({ workId: 1 });
+  const target = reading.candidates.find((tag) => tag.name === "摄影")!;
+  await commands.readingTagsSubmit({
+    workId: 1,
+    revision: reading.revision,
+    operationId: "block",
+    action: { kind: "select", action: "block", ids: [target.id] },
+  });
+  await commands.localMappingSave({
+    libraryUid,
+    revision: 0,
+    cancelBatchIds: [],
+    changes: [
+      { rawTag: "other:摄影", name: null, namespace: null, action: "block" },
+    ],
+  });
+  render(<App />);
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  await click("Tag 管理");
+  await click("词库与规则");
+  await click("屏蔽管理");
+  await click("取消屏蔽 other:摄影");
+  await click("确认取消屏蔽");
+  await screen.findByText("合成断开");
+  await click("解除屏蔽 摄影");
+  await click("确认解除");
+  await screen.findByRole("button", { name: "重试提交" });
+  expect(screen.getAllByText("合成断开")).toHaveLength(2);
+  await click("重试提交");
+  await screen.findByText("已解除标签屏蔽。");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]).toEqual(attempts[1]);
+  expect(screen.getAllByText("合成断开")).toHaveLength(1);
+  await click("取消屏蔽 other:摄影");
+  await click("确认取消屏蔽");
+  await screen.findByText("暂无屏蔽记录。");
+  expect(screen.queryByText("合成断开")).toBeNull();
+  expect(raw).toBe(3);
+});
+
+test.each([
+  ["切库", "拒绝"],
+  ["切库", "成功"],
+  ["改选原库", "成功"],
+  ["再次切库", "拒绝"],
+  ["退出", "拒绝"],
+  ["退出", "成功"],
+] as const)(
+  "原词免确认未决时立即%s，%s 后核对离开顺序及错误归属",
+  async (action, outcome) => {
+    localStorage.setItem("benzi.ui.closeAction", "exit");
+    const mock = createLibraryMock(3, lifetime.signal);
+    mockIPC(mock, { shouldMockEvents: true });
+    const catalog = await commands.librariesList();
+    const first = catalog.libraries[0];
+    const libraryUid = first.libraryUid;
+    const other = {
+      ...first,
+      libraryUid: "b".repeat(32),
+      order: 1,
+      appearance: { ...first.appearance, displayName: "合成乙" },
+    };
+    await commands.localMappingSave({
+      libraryUid,
+      revision: 0,
+      cancelBatchIds: [],
+      changes: [
+        { action: "block", name: null, namespace: null, rawTag: "other:摄影" },
+      ],
+    });
+    localStorage.setItem(
+      "benzi.ui.ruleConfirm." + libraryUid + ".clear.取消屏蔽",
+      "true",
+    );
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const failure = {
+      code: "io",
+      retryable: true,
+      message: "规则暂未保存",
+      detail: "演示",
+    };
+    mockIPC(
+      async (name, payload) => {
+        if (name === "libraries_list")
+          return { ...catalog, libraries: [first, other] };
+        if (name === "local_mapping_save") {
+          order.push("提交");
+          await gate;
+          order.push(outcome);
+          if (outcome === "拒绝") throw failure;
+        }
+        if (name === "app_window_close") {
+          order.push((payload as { args: { action: string } }).args.action);
+          return null;
+        }
+        if (name === "library_prepare") {
+          order.push("切库");
+          throw { ...failure, message: "模拟取消切换" };
+        }
+        if (name === "app_log") order.push("日志");
+        return mock(name, payload);
+      },
+      { shouldMockEvents: true },
+    );
+    render(<App />);
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole("button", { name }));
+    await click("Tag 管理");
+    await click("词库与规则");
+    await click("屏蔽管理");
+    await click("取消屏蔽 other:摄影");
+    await waitFor(() => expect(order).toContain("提交"));
+    async function choose(name: string) {
+      await click("切换资料库");
+      fireEvent.click(await screen.findByRole("menuitemradio", { name }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    if (action === "退出")
+      await act(() => emitMockEvent(EVENTS.appCloseRequested, null));
+    else {
+      await choose("合成乙");
+      if (action === "再次切库") await choose("合成乙");
+      if (action === "改选原库") await choose("默认资料库");
+    }
+    const prior = [...order];
+    await act(async () => release());
+    await waitFor(() => expect(order).toContain(outcome));
+    expect(prior).toEqual(["提交"]);
+    const expected = ["提交", outcome];
+    if (outcome === "拒绝") {
+      expect(screen.getAllByText(failure.message)).toHaveLength(1);
+      expected.push("日志");
+    }
+    if (action === "退出")
+      expected.push(outcome === "成功" ? "exit" : "cancel");
+    if (action === "再次切库" || (action === "切库" && outcome === "成功")) {
+      await screen.findByText("模拟取消切换");
+      expected.push("切库", "日志");
+    }
+    expect(order).toEqual(expected);
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "原词屏蔽" }).textContent).toBe(
+        outcome === "成功" ? "0 条" : "1 条",
+      ),
+    );
   },
 );

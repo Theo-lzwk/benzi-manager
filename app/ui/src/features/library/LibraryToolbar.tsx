@@ -8,7 +8,7 @@ import { SortMenu, type SortOption } from "../../components/SortMenu";
 import { MoreMenu } from "../../components/ToolbarPopover";
 import type { LibraryQuery, SortKey } from "../../ipc";
 import { DisplayOptions } from "./DisplayOptions";
-import type { SearchAssist } from "../../ipc";
+import type { LibraryFilters } from "./useLibraryFilters";
 import { LibrarySearch } from "./LibrarySearch";
 
 export const sortLabels: Record<SortKey, string> = {
@@ -31,7 +31,10 @@ export function LibraryToolbar({
   toggleSelectMode,
   query,
   search,
-  assist,
+  refresh,
+  setTag,
+  defaultExpand,
+  aliasOverride,
   setSearch,
   update,
   view,
@@ -46,7 +49,10 @@ export function LibraryToolbar({
   toggleSelectMode: () => void;
   query: LibraryQuery;
   search: string;
-  assist?: SearchAssist;
+  refresh: number;
+  setTag: LibraryFilters["setTag"];
+  defaultExpand: boolean;
+  aliasOverride?: boolean;
   setSearch: (text: string) => void;
   update: (fields: Partial<LibraryQuery>) => void;
   view: LibraryView;
@@ -59,7 +65,15 @@ export function LibraryToolbar({
 }) {
   return (
     <BrowseToolbar label="资料库工具栏">
-      <LibrarySearch assist={assist} value={search} onChange={setSearch} />
+      <LibrarySearch
+        refresh={refresh}
+        setTag={setTag}
+        value={search}
+        onChange={setSearch}
+        defaultExpand={defaultExpand}
+        override={search === query.text ? aliasOverride : undefined}
+        setOverride={(expandAliases) => update({ text: search, expandAliases })}
+      />
       <MultiSelectButton active={selectMode} toggle={toggleSelectMode} />
       <button
         type="button"
@@ -101,7 +115,7 @@ export function LibraryToolbar({
       <MoreMenu
         items={
           onReset
-            ? [{ label: "重置搜索和筛选", icon: "reset", run: onReset }]
+            ? [{ label: "重置搜索和筛选", icon: "eraser", run: onReset }]
             : []
         }
       >

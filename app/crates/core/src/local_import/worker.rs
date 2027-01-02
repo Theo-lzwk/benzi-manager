@@ -24,7 +24,8 @@ impl Run {
         let Some((root, scan, total, scope)) = tx
             .query_row(
                 "UPDATE local_batches SET state='running' WHERE id=?1 AND job_id=?2 AND uid=?3 AND revision=?4
- AND state IN ('queued','running') RETURNING root_id,scope='scan',total,json_extract(rules,'$.selection')",
+ AND state IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM local_history h WHERE h.batch=?1)
+ RETURNING root_id,scope='scan',total,json_extract(rules,'$.selection')",
                 params![id, job, uid, options.revision],
                 |r| Ok((r.get(0)?, r.get::<_, bool>(1)?, r.get::<_, i64>(2)?,r.get::<_,Option<String>>(3)?)),
             )
@@ -53,7 +54,8 @@ impl Run {
    (s.dir='' OR e.rel_path=s.dir OR substr(e.rel_path,1,length(s.dir)+1)=s.dir||'/')) AND (
  e.id>(SELECT watermark FROM local_options) OR EXISTS(
  SELECT 1 FROM local_items i JOIN local_batches b ON i.batch=b.id
- WHERE i.work=e.work_id AND i.batch<?1 AND (b.root_id IS NULL OR b.root_id=?2) AND i.state IN ('done','failed')))
+ WHERE i.work=e.work_id AND i.batch<?1 AND (b.root_id IS NULL OR b.root_id=?2) AND i.state IN ('done','failed')
+ AND NOT EXISTS(SELECT 1 FROM local_history h WHERE h.batch=i.batch)))
  GROUP BY e.work_id",
                 params![id, root],
             )?;
@@ -73,7 +75,8 @@ impl Run {
     fn active(&self, c: &Connection) -> Result<bool> {
         Ok(c.query_row(
             "SELECT EXISTS(SELECT 1 FROM local_batches b JOIN local_options o ON o.uid=b.uid AND o.revision=b.revision
- WHERE b.id=?1 AND b.job_id=?2 AND b.uid=?3 AND b.state='running' AND o.enabled=1)",
+ WHERE b.id=?1 AND b.job_id=?2 AND b.uid=?3 AND b.state='running' AND o.enabled=1
+ AND NOT EXISTS(SELECT 1 FROM local_history h WHERE h.batch=b.id))",
             params![self.batch, self.job, self.options.uid],
             |r| r.get(0),
         )?)
@@ -188,7 +191,8 @@ impl Run {
             let unchanged = self.scan
                 && c.query_row(
                     "SELECT coalesce((SELECT i.stamp=?1 AND coalesce(json_array_length(b.rules,'$.selection.excludedRawTags'),0)=0 FROM local_items i JOIN local_batches b ON b.id=i.batch
- WHERE i.work=?2 AND i.batch<?3 AND i.state='done' AND b.revision=?4 ORDER BY i.batch DESC LIMIT 1),0)",
+ WHERE i.work=?2 AND i.batch<?3 AND i.state='done' AND b.revision=?4
+ AND NOT EXISTS(SELECT 1 FROM local_history h WHERE h.batch=i.batch) ORDER BY i.batch DESC LIMIT 1),0)",
                     params![stamp, work, self.batch, self.options.revision],
                     |r| r.get::<_, bool>(0),
                 )?;
@@ -229,9 +233,9 @@ impl Run {
             );
         }
         // 文件 I/O 已完成，事务内再查归属、别名、手工关系、否决与偏好。
-        let preview = self
-            .selection
-            .diff(tx, &input, &self.options, dict, &self.history)?;
+        let preview =
+            self.selection
+                .diff(tx, &input, &self.options, dict, &self.history, self.scan)?;
         let counts = ledger::apply(tx, self.batch, &preview, self.scan, &self.options.rules)?;
         let reason = preview
             .editions
@@ -302,4 +306,105 @@ pub fn run(
     }
     ctx.write_unless_cancelled(move |tx| run.finish(tx))?;
     Ok(JobOutcome::Done)
+}
+
+#[cfg(test)]
+#[test]
+fn history_partition_rechecks_learning_and_enrollment_until_new_explicit_import() {
+    use crate::{
+        db::{migrate, repo::TagId},
+        local_metadata::{mapping::HistoryIndex, Diff, Evidence},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut c = Connection::open_in_memory().unwrap();
+    migrate::apply_library(&mut c, temp.path(), migrate::library_migrations()).unwrap();
+    let tx = c.transaction().unwrap();
+    tx.execute_batch(
+        "INSERT INTO volumes(id,serial,last_seen_at) VALUES(1,1,1);
+         INSERT INTO roots(id,volume_id,rel_path,display_name,added_at) VALUES(1,1,'root','A',1);
+         INSERT INTO works(id,title,title_norm,created_at,updated_at) VALUES(1,'甲','甲',1,1),(2,'乙','乙',1,1);
+         INSERT INTO editions(id,work_id,root_id,rel_path,name,format,size_bytes,mtime_ns,page_count,added_at,updated_at,seen_scan_id)
+           VALUES(1,1,1,'a','a','folder',1,1,1,1,1,0),(2,2,1,'b','b','folder',1,1,1,1,1,0);
+         INSERT INTO tags(id,namespace,name,name_norm,created_at) VALUES(3,'author','current','current',1);
+         INSERT INTO work_tags(work_id,tag_id,source,created_at,confirmed) VALUES(1,3,'manual',1,1);
+         UPDATE local_options SET enabled=1,on_scan=1,watermark=1;
+         INSERT INTO local_batches(id,uid,revision,rules,scope,state,created_at,counts,total)
+           SELECT 1,uid,1,'{}','full','completed',1,'{}',1 FROM local_options;
+         INSERT INTO local_items(batch,work,state) VALUES(1,1,'done');
+         INSERT INTO local_evidence(batch,work,edition,revision,parser,source,raw,ns,norm)
+           VALUES(1,1,1,'r',1,'local','artist:prior','author','current');",
+    ).unwrap();
+    let key = ("artist".into(), "prior".into());
+    let index = HistoryIndex::load(&tx).unwrap();
+    assert_eq!(index.targets(&tx, &key).unwrap(), [TagId(3)]);
+    tx.execute("INSERT INTO local_history VALUES(1)", [])
+        .unwrap();
+    assert!(index.targets(&tx, &key).unwrap().is_empty());
+    assert!(HistoryIndex::load(&tx)
+        .unwrap()
+        .targets(&tx, &key)
+        .unwrap()
+        .is_empty());
+    // 开启自动检查后，已迁入的旧作品没有因上一库的检查记录被重新排入。
+    scanned(&tx, RootId(1), None).unwrap();
+    let (batch, job, uid): (i64, JobId, String) = tx
+        .query_row(
+            "SELECT id,job_id,uid FROM local_batches WHERE scope='scan'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let run = Run::begin(&tx, batch, job, &uid).unwrap().unwrap();
+    assert_eq!(run.next(&tx).unwrap(), Some((2, None)));
+    // 相同修订显式重新检查，已有手工标签不重复写，但新证据可供本库正常推断。
+    tx.execute_batch(
+        "INSERT INTO local_batches(id,uid,revision,rules,scope,state,created_at,counts,total)
+           SELECT 3,uid,1,'{}','full','completed',1,'{}',1 FROM local_options;
+         INSERT INTO local_items(batch,work,state) VALUES(3,1,'done');",
+    )
+    .unwrap();
+    let preview = Preview {
+        work_id: 1,
+        editions: vec![Evidence {
+            edition_id: 1,
+            revision: "r".into(),
+            source: "local".into(),
+            gallery_id: None,
+            status: "ok".into(),
+            reason: String::new(),
+            raw_tags: vec!["artist:prior".into()],
+        }],
+        tags: vec![Diff {
+            namespace: "author".into(),
+            key: "current".into(),
+            name: "current".into(),
+            raw_tag: "artist:prior".into(),
+            action: "existing".into(),
+            reason: String::new(),
+            edition_ids: vec![1],
+        }],
+    };
+    // 仅仅再次扫描旧版本不会把迁入的证据改记为本库的新判断。
+    ledger::apply(&tx, 3, &preview, true, &Rules::default()).unwrap();
+    assert!(HistoryIndex::load(&tx)
+        .unwrap()
+        .targets(&tx, &key)
+        .unwrap()
+        .is_empty());
+    let counts = ledger::apply(&tx, 3, &preview, false, &Rules::default()).unwrap();
+    assert_eq!((counts.added, counts.existing), (0, 1));
+    assert_eq!(
+        HistoryIndex::load(&tx).unwrap().targets(&tx, &key).unwrap(),
+        [TagId(3)]
+    );
+    assert!(tx
+        .prepare("SELECT 1 FROM local_evidence WHERE batch=3 AND active=1")
+        .unwrap()
+        .exists([])
+        .unwrap());
+    assert!(tx
+        .prepare("SELECT 1 FROM local_evidence WHERE batch=1 AND active=1")
+        .unwrap()
+        .exists([])
+        .unwrap());
 }

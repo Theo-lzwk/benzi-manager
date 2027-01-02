@@ -1,4 +1,10 @@
-import { useState, useEffect, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   SettingsGroup,
@@ -9,6 +15,7 @@ import { Icon } from "../components/Icon";
 import {
   commands,
   toIpcError,
+  type RemotePermissionsDto,
   type RemoteRole,
   type RemoteServerStatus,
   type RemoteSettingsArgs,
@@ -17,18 +24,35 @@ import {
   type QrMatrixDto,
 } from "../ipc";
 import { useResource } from "../state/useResource";
+import {
+  accessGeneration,
+  changeRemoteAccess,
+  useAccessGeneration,
+} from "./RemoteAccessChange";
+import {
+  PermissionDialog,
+  grantSummary,
+  type PermissionTarget,
+} from "./RemotePermissions";
 
 const tutorial = "跨端访问与远程部署教程";
+const permissionsSaved = "授权已保存，旧配对码已失效。";
 export function DevicesDialog({
   devices,
   busy,
   onRefresh,
+  permissions,
+  onEdit,
+  notice,
   onRevoke,
   close,
 }: {
   devices: RemoteSessionDto[];
   busy: boolean;
   onRefresh: () => void;
+  permissions?: RemotePermissionsDto;
+  onEdit: (device: RemoteSessionDto) => void;
+  notice: string;
   onRevoke: (sessionId: number | null) => void;
   close: () => void;
 }) {
@@ -66,6 +90,10 @@ export function DevicesDialog({
               : "暂无已记住设备"}
           </span>
         </div>
+        <p className="dialog-message">
+          设置授权会保留登录。移除会立即注销设备，重新登录时使用默认授权。
+        </p>
+        {notice && <p role="status">{notice}</p>}
         {devices.length === 0 ? (
           <p className="muted">尚未有设备连接到此服务器。</p>
         ) : (
@@ -88,19 +116,38 @@ export function DevicesDialog({
                     </span>
                   </div>
                   <div className="device-card-meta">
-                    最近活跃 {new Date(d.lastSeenAt).toLocaleString()}
+                    会话 #{d.id} · 最近活跃{" "}
+                    {new Date(d.lastSeenAt).toLocaleString()}
                     {!d.permanent &&
                       " · 过期 " + new Date(d.expiresAt).toLocaleString()}
                   </div>
+                  <div>
+                    {permissions
+                      ? grantSummary(permissions, d)
+                      : "授权不可用，请刷新"}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label={"移除 " + d.deviceName}
-                  onClick={() => onRevoke(d.id)}
-                >
-                  断开/移除
-                </button>
+                <div className="device-actions">
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      !permissions?.sessions.some((s) => s.sessionId === d.id)
+                    }
+                    aria-label={"设置授权 " + d.deviceName}
+                    onClick={() => onEdit(d)}
+                  >
+                    设置授权
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={"移除 " + d.deviceName}
+                    onClick={() => onRevoke(d.id)}
+                  >
+                    移除并注销
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -159,7 +206,7 @@ function Guide({ close }: { close: () => void }) {
         <h3>局域网扫码直连</h3>
         <p>
           电脑和手机连接同一
-          Wi-Fi，打开跨端访问，选择推荐的局域网地址。用手机相机或安卓客户端扫码配对。首次开启时若
+          Wi-Fi，先设置默认授权，再打开跨端访问，选择推荐的局域网地址。用手机相机或安卓客户端扫码配对。首次开启时若
           Windows 防火墙询问，请勾选「专用网络」并允许访问。
         </p>
         <h3>外出远程访问</h3>
@@ -204,10 +251,14 @@ function Matrix({ qr }: { qr: QrMatrixDto }) {
 }
 function Pair({
   status,
+  generation,
+  paused,
   role,
   setRole,
 }: {
   status: RemoteServerStatus;
+  generation: number;
+  paused: boolean;
   role: RemoteRole;
   setRole: (v: RemoteRole) => void;
 }) {
@@ -235,11 +286,12 @@ function Pair({
   const [now, setNow] = useState(Date.now);
   const [message, setMessage] = useState("");
   useEffect(() => {
-    if (!url) return;
+    if (!url || paused) return;
     let active = true;
+    const current = () => active && generation === accessGeneration();
     // 后端只保留最新配对码，串行请求以免较旧请求最后到达并作废正在显示的码。
     pairingRequests = pairingRequests.then(async () => {
-      if (!active) return;
+      if (!current()) return;
       try {
         const forceRefresh = force.current;
         force.current = false;
@@ -248,12 +300,15 @@ function Pair({
           role,
           forceRefresh,
         });
-        if (active) {
+        if (current()) {
           setPair(p);
           setNow(Date.now());
         }
-      } catch (e) {
-        if (active) setMessage(toIpcError(e).message);
+      } catch {
+        if (current()) {
+          setPair(undefined);
+          setMessage("未能生成配对码，请刷新二维码重试。");
+        }
       }
     });
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -261,7 +316,17 @@ function Pair({
       active = false;
       clearInterval(timer);
     };
-  }, [url, refresh, role]);
+  }, [url, refresh, role, generation, paused]);
+  useEffect(() => {
+    if (!pair) return;
+    const expire = () => setNow(Date.now());
+    const timer = setTimeout(expire, Math.max(0, pair.expiresAt - Date.now()));
+    document.addEventListener("visibilitychange", expire);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+    };
+  }, [pair]);
   const left = pair ? Math.max(0, Math.ceil((pair.expiresAt - now) / 1000)) : 0;
   function reset(manual = false) {
     force.current = manual;
@@ -269,25 +334,39 @@ function Pair({
     setMessage("");
     setRefresh((x) => x + 1);
   }
+  const roleSelect = (
+    <select
+      aria-label="配对角色"
+      value={role}
+      onChange={(e) => {
+        const next = e.target.value;
+        if (next !== "admin" && next !== "reader") return;
+        setRole(next);
+        reset();
+      }}
+    >
+      <option value="admin">管理员码</option>
+      <option value="reader" disabled={paused}>
+        只读访客码
+      </option>
+    </select>
+  );
+  if (paused)
+    return (
+      <SettingsRow
+        title="扫码配对已暂停"
+        description="请在完整设置中开启只读访客访问，或改选管理员码。"
+      >
+        {roleSelect}
+      </SettingsRow>
+    );
   return (
     <SettingsRow
       title="扫码配对"
-      description="链接仅可使用一次，5 分钟内有效。请勿转发给他人。"
+      description="5 分钟内有效，仅限一次，请勿转发。"
     >
       <div className="remote-pair">
-        {status.guestEnabled && (
-          <select
-            aria-label="配对角色"
-            value={role}
-            onChange={(e) => {
-              setRole(e.target.value === "reader" ? "reader" : "admin");
-              reset();
-            }}
-          >
-            <option value="admin">管理员码</option>
-            <option value="reader">只读访客码</option>
-          </select>
-        )}
+        {status.guestEnabled && roleSelect}
         <select
           aria-label="配对地址"
           value={url}
@@ -314,28 +393,47 @@ function Pair({
             </option>
           ))}
         </select>
-        {pair &&
-          (left ? (
-            <>
-              <Matrix qr={pair.qr} />
-              <span>
-                剩余 {Math.floor(left / 60)}:
-                {String(left % 60).padStart(2, "0")}
-              </span>
-            </>
+        <div className="remote-code">
+          {pair ? (
+            left ? (
+              <>
+                <Matrix qr={pair.qr} />
+                <span>
+                  剩余 {Math.floor(left / 60)}:
+                  {String(left % 60).padStart(2, "0")}
+                </span>
+              </>
+            ) : (
+              <span>配对码已过期</span>
+            )
           ) : (
-            <span>配对码已过期</span>
-          ))}
-        <div>
+            <span>
+              {!url
+                ? "暂无可用地址"
+                : message
+                  ? "配对码不可用"
+                  : "正在生成配对码…"}
+            </span>
+          )}
+        </div>
+        <div className="remote-pair-actions">
           <button disabled={!url} onClick={() => reset(true)}>
+            <Icon name="refresh" width={16} height={16} />
             刷新二维码
-          </button>{" "}
+          </button>
           <button
             disabled={!pair || !left}
             onClick={() => {
-              if (pair) void copy(pair.pairUrl, setMessage);
+              if (
+                pair &&
+                pair.expiresAt > Date.now() &&
+                generation === accessGeneration()
+              )
+                void copy(pair.pairUrl, setMessage);
+              else setNow(Date.now());
             }}
           >
+            <Icon name="copy" width={16} height={16} />
             复制配对链接
           </button>
         </div>
@@ -365,25 +463,51 @@ function fields(s: RemoteServerStatus): RemoteSettingsArgs {
     revokeSessionsOnPasswordChange: true,
   };
 }
-export function RemotePanel({
-  quick = false,
-  status,
-  update,
-}: {
-  status: RemoteServerStatus;
+interface RemotePanelOptions {
   quick?: boolean;
-  update: (s: RemoteServerStatus) => void;
+  settingsLink?: ReactNode;
+  generation: number | null;
+}
+
+export function RemotePanel({
+  status,
+  retry,
+  ...options
+}: RemotePanelOptions & { status?: RemoteServerStatus; retry?: () => void }) {
+  // 角色只属于本次打开的入口。重读失败时保留选择，销毁下层的码和敏感内容。
+  const [pairRole, setPairRole] = useState<RemoteRole>("admin");
+  if (!status)
+    return retry ? (
+      <button onClick={retry}>重新读取跨端设置</button>
+    ) : options.quick ? (
+      <span>正在读取…</span>
+    ) : null;
+  return (
+    <RemoteControls
+      {...options}
+      status={status}
+      pairRole={pairRole}
+      setPairRole={setPairRole}
+    />
+  );
+}
+
+function RemoteControls({
+  quick = false,
+  settingsLink,
+  status,
+  generation,
+  pairRole,
+  setPairRole,
+}: RemotePanelOptions & {
+  status: RemoteServerStatus;
+  pairRole: RemoteRole;
+  setPairRole: (role: RemoteRole) => void;
 }) {
   // 快捷浮层操作同一份一次性配对码，关闭后重新获取，避免设置页展示已作废的码。
-  const [covered, setCovered] = useState(false);
-  useEffect(() => {
-    if (quick) return;
-    function changed(event: Event) {
-      setCovered((event as CustomEvent<boolean>).detail);
-    }
-    window.addEventListener("remote-quick", changed);
-    return () => window.removeEventListener("remote-quick", changed);
-  }, [quick]);
+  const [covered, setCovered] = useState(
+    () => !quick && !!document.querySelector(".remote-quick"),
+  );
   const [guide, setGuide] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [draft, setDraft] = useState(() => fields(status));
@@ -395,38 +519,87 @@ export function RemotePanel({
   if (draft.enabled !== status.enabled)
     setDraft({ ...draft, enabled: status.enabled });
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [pairRole, setPairRole] = useState<RemoteRole>("admin");
-  const [version, setVersion] = useState(0);
+  const [pending, setPending] = useState(false);
   const [devices, setDevices] = useState<RemoteSessionDto[]>([]);
+  const [verified, setVerified] = useState<{
+    generation: number;
+    snapshot: RemotePermissionsDto;
+  }>();
+  const permissions =
+    verified?.generation === generation ? verified?.snapshot : undefined;
+  const busy = pending || generation === null || (!!verified && !permissions);
+  const [target, setTarget] = useState<PermissionTarget>();
+  const [loadFailed, setLoadFailed] = useState(false);
   const listVersion = useRef(0);
-  async function list() {
-    const id = ++listVersion.current;
-    try {
-      const items = await commands.remoteSessionsList();
-      if (id === listVersion.current) setDevices(items);
-    } catch (e) {
-      setMessage(toIpcError(e).message);
-    }
+  const invalidateList = useCallback(() => ++listVersion.current, []);
+  function openPermissions(device?: RemoteSessionDto) {
+    if (!permissions) return;
+    setMessage("");
+    setTarget({ snapshot: permissions, device });
   }
+  const list = useCallback(async () => {
+    if (generation === null || generation !== accessGeneration()) return;
+    const id = invalidateList();
+    const current = () =>
+      id === listVersion.current && generation === accessGeneration();
+    try {
+      const [items, snapshot] = await Promise.all([
+        commands.remoteSessionsList(),
+        commands.remotePermissionsGet(),
+      ]);
+      if (!current()) return;
+      setDevices(items);
+      setVerified({ generation, snapshot });
+      setLoadFailed(false);
+    } catch {
+      if (!current()) return;
+      setLoadFailed(true);
+      setVerified(undefined);
+      setDevices([]);
+    }
+  }, [generation, invalidateList]);
   useEffect(() => {
-    void Promise.resolve().then(list);
-    if (!status.running) return;
-    const timer = setInterval(() => void list(), 15000);
-    return () => clearInterval(timer);
-  }, [status.running]);
+    if (quick) return;
+    function changed(event: Event) {
+      const open = (event as CustomEvent<boolean>).detail;
+      setCovered(open);
+      if (!open) {
+        // 快捷窗期间可能已换码、撤权或注销。核实最新修订前不恢复设置页的码。
+        setVerified(undefined);
+        void list();
+      }
+    }
+    window.addEventListener("remote-quick", changed);
+    return () => window.removeEventListener("remote-quick", changed);
+  }, [quick, list]);
+  useEffect(() => {
+    if (generation === null) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void list();
+    });
+    const timer = status.running
+      ? setInterval(() => void list(), 15000)
+      : undefined;
+    return () => {
+      active = false;
+      invalidateList();
+      clearInterval(timer);
+    };
+  }, [generation, status.running, list, invalidateList]);
   function edit(p: Partial<RemoteSettingsArgs>) {
     setDraft({ ...draft, ...p });
   }
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
+  async function run(action: () => Promise<void>, changesAccess = true) {
+    setPending(true);
     setMessage("");
     try {
-      await action();
+      if (changesAccess) await changeRemoteAccess(action);
+      else await action();
     } catch (e) {
       setMessage(toIpcError(e).message);
     } finally {
-      setBusy(false);
+      setPending(false);
     }
   }
   function save(enabled?: boolean) {
@@ -460,18 +633,15 @@ export function RemotePanel({
     }
     void run(async () => {
       const r = await commands.remoteSettingsSet(args);
-      update(r.status);
       setDraft(
         enabled === false ? { ...draft, enabled: false } : fields(r.status),
       );
-      setVersion((v) => v + 1);
       setGuestPin(null);
       if (!r.status.running && !r.generatedPin) setPin(null);
       else if (r.generatedPin)
         setPin({ value: r.generatedPin, regenerated: false });
       else if (args.newPassword) setPin(null);
       if (!r.status.lastError) setMessage("跨端设置已保存");
-      await list();
     });
   }
   function regenerate(role: RemoteRole) {
@@ -480,7 +650,6 @@ export function RemotePanel({
         ...(role === "reader" ? { role } : {}),
         revokeSessions: draft.revokeSessionsOnPasswordChange,
       });
-      update(r.status);
       if (role === "reader") {
         setGuestPin(r.generatedPin);
         edit({ guestPassword: undefined });
@@ -490,13 +659,11 @@ export function RemotePanel({
         );
         edit({ newPassword: null });
       }
-      setVersion((v) => v + 1);
-      await list();
     });
   }
   function pinControls(role: RemoteRole) {
     const reader = role === "reader";
-    const value = reader ? guestPin : pin?.value;
+    const value = busy ? null : reader ? guestPin : pin?.value;
     const label = reader ? "访客" : "当前";
     return (
       <SettingsRow
@@ -529,7 +696,7 @@ export function RemotePanel({
               }
               if (reader) setGuestPin(result.pin);
               else setPin({ value: result.pin, regenerated: false });
-            });
+            }, false);
           }}
         >
           <Icon name={value ? "eyeOff" : "eye"} />
@@ -540,7 +707,7 @@ export function RemotePanel({
             复制 PIN
           </button>
         )}
-        {!reader && pin && !pin.regenerated && (
+        {!reader && value && pin && !pin.regenerated && (
           <button onClick={() => setPin(null)}>我已记住</button>
         )}
         <button disabled={busy} onClick={() => regenerate(role)}>
@@ -552,23 +719,45 @@ export function RemotePanel({
   }
   function toggleGuest(guestEnabled: boolean) {
     void run(async () => {
-      const r = await commands.remoteSettingsSet({
+      await commands.remoteSettingsSet({
         ...fields(status),
         guestEnabled,
       });
       setGuestPin(null);
       edit({ guestPassword: undefined });
-      update(r.status);
-      setVersion((v) => v + 1);
-      await list();
     });
   }
   function revoke(sessionId: number | null) {
     void run(async () => {
       await commands.remoteSessionsRevoke({ sessionId });
-      await list();
+      setMessage(sessionId === null ? "已注销所有设备。" : "已注销该设备。");
     });
   }
+  // 同一时刻只有一个入口持有二维码。授权修订改变时连同在途响应一起丢弃。
+  const paused = pairRole === "reader" && !status.guestEnabled;
+  const pairing = status.running &&
+    !covered &&
+    permissions &&
+    generation !== null && (
+      <Pair
+        generation={generation}
+        paused={paused}
+        role={pairRole}
+        setRole={setPairRole}
+        key={
+          generation +
+          ":" +
+          permissions.revision +
+          ":" +
+          String(status.guestEnabled)
+        }
+        status={status}
+      />
+    );
+  const notice =
+    message === permissionsSaved && pairing && !paused
+      ? message + "新码生成后请重新扫码。"
+      : message;
   return (
     <>
       <SettingsRow
@@ -587,31 +776,77 @@ export function RemotePanel({
             )}
           </span>
         }
-        description="仅在可信网络中开启。外出访问请使用加密连接。"
+        description={
+          quick
+            ? "仅在可信网络中开启。"
+            : "仅在可信网络中开启。外出访问请使用加密连接。"
+        }
       >
         <span className="remote-badge" data-running={status.running}>
           {status.running ? "运行中" : "已停止"}
         </span>
-        <SettingsSwitch
-          label="启用跨端访问"
-          checked={status.enabled}
-          disabled={busy}
-          onChange={save}
-        />
+        {(status.enabled || verified || loadFailed) && (
+          <SettingsSwitch
+            label="启用跨端访问"
+            checked={status.enabled}
+            disabled={busy || (!status.enabled && !permissions)}
+            onChange={save}
+          />
+        )}
+      </SettingsRow>
+      {quick && pairing}
+      <SettingsRow
+        title="新登录默认授权"
+        description={
+          permissions ? (
+            <>
+              {grantSummary(permissions)}。访客始终只读，已登录设备的权限不变。
+            </>
+          ) : loadFailed ? (
+            "无法读取授权，请重试。"
+          ) : (
+            "正在读取授权…"
+          )
+        }
+      >
+        {loadFailed ? (
+          <button onClick={() => void list()}>刷新授权</button>
+        ) : (
+          <button
+            disabled={busy || !permissions}
+            onClick={() => openPermissions()}
+          >
+            设置默认授权
+          </button>
+        )}
       </SettingsRow>
       {guide && <Guide close={() => setGuide(false)} />}
       {devicesOpen && (
         <DevicesDialog
           devices={devices}
+          notice={loadFailed ? "无法读取设备与授权，请刷新状态。" : notice}
+          permissions={permissions}
+          onEdit={openPermissions}
           busy={busy}
           onRefresh={() => void list()}
           onRevoke={revoke}
           close={() => setDevicesOpen(false)}
         />
       )}
+      {target && (
+        <PermissionDialog
+          target={target}
+          current={permissions}
+          close={() => setTarget(undefined)}
+          saved={() => {
+            setTarget(undefined);
+            setMessage(status.running ? permissionsSaved : "授权已保存。");
+          }}
+        />
+      )}
       {status.lastError && <p role="alert">{status.lastError}</p>}
-      {message && <p role="status">{message}</p>}
-      {quick && pin && (
+      {notice && !devicesOpen && !busy && <p role="status">{notice}</p>}
+      {quick && !busy && pin && (
         <SettingsRow
           title={pin.regenerated ? "新访问 PIN" : "首次访问 PIN"}
           description="请妥善记录，也可在完整设置中查看。"
@@ -623,33 +858,24 @@ export function RemotePanel({
           <button onClick={() => setPin(null)}>我已记住</button>
         </SettingsRow>
       )}
-      {status.running && !covered && (
-        <Pair
-          role={status.guestEnabled ? pairRole : "admin"}
-          setRole={setPairRole}
-          key={version + ":" + String(status.guestEnabled)}
-          status={status}
-        />
-      )}
+      {!quick && pairing}
       {quick ? (
-        <SettingsRow
-          title="设备连接管理"
-          description={
-            devices.length
-              ? `在线 ${devices.filter((d) => d.online).length} / ${devices.length} 台`
-              : "暂无已记住设备"
-          }
-        >
+        <div className="remote-quick-footer">
           <button
             type="button"
+            aria-label="设备连接管理"
             onClick={() => {
               void list();
               setDevicesOpen(true);
             }}
           >
+            <Icon name="phone" />
             设备连接管理
+            {devices.length > 0 &&
+              `（${devices.filter((d) => d.online).length}/${devices.length}）`}
           </button>
-        </SettingsRow>
+          {settingsLink}
+        </div>
       ) : (
         <>
           <SettingsRow
@@ -807,34 +1033,36 @@ export function RemotePanel({
     </>
   );
 }
+// 变更期间保留面板与本地草稿，暂停读状态，等变更结束再让两个入口各自确认地址和角色。
+function pauseStatusRead() {}
 export function useRemoteStatus() {
-  const resource = useResource(commands.remoteStatus);
+  const generation = useAccessGeneration();
+  const load = useCallback(
+    async () => ({ status: await commands.remoteStatus(), generation }),
+    [generation],
+  );
+  const { value, error, reload } = useResource(
+    load,
+    0,
+    generation === null ? pauseStatusRead : undefined,
+  );
+  const status = value?.status;
+  const confirmed = value?.generation === generation ? generation : null;
   const retryStatus =
-    resource.value?.enabled &&
-    !resource.value.running &&
-    !resource.value.lastError;
-  const { reload } = resource;
+    confirmed !== null &&
+    status?.enabled &&
+    !status.running &&
+    !status.lastError;
   useEffect(() => {
     if (!retryStatus) return;
     const timer = setInterval(reload, 1000);
     return () => clearInterval(timer);
   }, [retryStatus, reload]);
-  const { update } = resource;
-  useEffect(() => {
-    function changed(event: Event) {
-      update(() => (event as CustomEvent<RemoteServerStatus>).detail);
-      // 使尚未返回的旧状态请求失效，也让尚未加载的入口重新读取。
-      reload();
-    }
-    window.addEventListener("remote-status", changed);
-    return () => window.removeEventListener("remote-status", changed);
-  }, [update, reload]);
   return {
-    ...resource,
-    publish: (status: RemoteServerStatus) =>
-      window.dispatchEvent(
-        new CustomEvent("remote-status", { detail: status }),
-      ),
+    value: status,
+    generation: confirmed,
+    error,
+    reload,
   };
 }
 export function RemoteSettingsGroup() {
@@ -846,11 +1074,11 @@ export function RemoteSettingsGroup() {
       title="跨端访问"
       description="手机扫码阅读、远程部署与设备管理"
     >
-      {resource.value ? (
-        <RemotePanel status={resource.value} update={resource.publish} />
-      ) : resource.error ? (
-        <button onClick={resource.reload}>重新读取跨端设置</button>
-      ) : null}
+      <RemotePanel
+        status={resource.value}
+        generation={resource.generation}
+        retry={resource.error ? resource.reload : undefined}
+      />
     </SettingsGroup>
   );
 }

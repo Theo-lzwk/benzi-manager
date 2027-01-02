@@ -14,11 +14,21 @@ use std::{
 use tempfile::tempdir;
 
 const LIBRARY_TABLES: &[(&str, &str)] = &[
+    ("reading_policy","singleton:INTEGER mode:TEXT authorized:TEXT revision:INTEGER"),
+    ("reading_targets","tag_id:INTEGER identity:TEXT favorite:INTEGER silenced:INTEGER next_prompt:INTEGER"),
+    ("reading_choices","work_id:INTEGER tag_id:INTEGER active:INTEGER"),
+    ("reading_keys","work_id:INTEGER tag_id:INTEGER namespace:TEXT key:TEXT"),
+    ("reading_denials","work_id:INTEGER namespace:TEXT key:TEXT tag_id:INTEGER decision:TEXT"),
+    ("reading_blocks","id:INTEGER tag_id:INTEGER namespace:TEXT key:TEXT"),
+    ("reading_block_keys","block_id:INTEGER namespace:TEXT key:TEXT"),
+    ("reading_receipts","operation:TEXT generation:INTEGER selection:TEXT work_id:INTEGER request:TEXT evidence:TEXT result:TEXT created_at:INTEGER"),
+    ("local_history","batch:INTEGER"),
+    ("local_history_targets","batch:INTEGER work:INTEGER edition:INTEGER ns:TEXT norm:TEXT target_ns:TEXT target_norm:TEXT archived_batch:INTEGER"),
     ("local_scopes","batch:INTEGER dir:TEXT"),
     ("local_options","singleton:INTEGER uid:TEXT enabled:INTEGER on_scan:INTEGER auto_confirmed:INTEGER rules:TEXT revision:INTEGER watermark:INTEGER"),
     ("local_batches","id:INTEGER uid:TEXT revision:INTEGER rules:TEXT root_id:INTEGER scope:TEXT state:TEXT created_at:INTEGER total:INTEGER counts:TEXT job_id:INTEGER"),
     ("local_items","batch:INTEGER work:INTEGER state:TEXT stamp:TEXT counts:TEXT reason:TEXT attempts:INTEGER"),
-    ("local_evidence","batch:INTEGER work:INTEGER edition:INTEGER revision:TEXT parser:INTEGER source:TEXT gallery:INTEGER raw:TEXT ns:TEXT norm:TEXT active:INTEGER"),
+    ("local_evidence","batch:INTEGER work:INTEGER edition:INTEGER revision:TEXT parser:INTEGER source:TEXT gallery:INTEGER raw:TEXT ns:TEXT norm:TEXT active:INTEGER raw_ns:TEXT raw_norm:TEXT"),
     ("local_changes","batch:INTEGER work:INTEGER ns:TEXT norm:TEXT kind:TEXT target:INTEGER stamp:INTEGER protected:INTEGER"),
     ("ad_signatures","id:INTEGER hash:INTEGER group_tag_id:INTEGER sample_edition_id:INTEGER sample_page:INTEGER created_at:INTEGER"),
     ("page_marks","edition_id:INTEGER page_index:INTEGER kind:TEXT source:TEXT created_at:INTEGER signature_id:INTEGER reason:TEXT page_name:TEXT page_hash:TEXT"),
@@ -60,6 +70,97 @@ const THUMBS_TABLES: &[(&str, &str)] = &[
 ];
 
 const INDEXES: &[(&str, &str, &str, bool, bool)] = &[
+    (
+        "local_evidence",
+        "local_raw_key",
+        "raw_ns raw_norm",
+        false,
+        true,
+    ),
+    (
+        "reading_targets",
+        "sqlite_autoindex_reading_targets_1",
+        "identity",
+        true,
+        false,
+    ),
+    (
+        "reading_choices",
+        "sqlite_autoindex_reading_choices_1",
+        "work_id tag_id",
+        true,
+        false,
+    ),
+    (
+        "reading_choices",
+        "reading_counts",
+        "tag_id active",
+        false,
+        false,
+    ),
+    (
+        "reading_keys",
+        "sqlite_autoindex_reading_keys_1",
+        "work_id tag_id namespace key",
+        true,
+        false,
+    ),
+    (
+        "reading_denials",
+        "reading_denial_target",
+        "tag_id",
+        false,
+        false,
+    ),
+    (
+        "reading_denials",
+        "sqlite_autoindex_reading_denials_1",
+        "work_id namespace key",
+        true,
+        false,
+    ),
+    (
+        "reading_blocks",
+        "reading_block_targets",
+        "tag_id",
+        false,
+        false,
+    ),
+    (
+        "reading_block_keys",
+        "sqlite_autoindex_reading_block_keys_1",
+        "block_id namespace key",
+        true,
+        false,
+    ),
+    (
+        "reading_block_keys",
+        "reading_block_names",
+        "namespace key",
+        false,
+        false,
+    ),
+    (
+        "reading_receipts",
+        "sqlite_autoindex_reading_receipts_1",
+        "operation",
+        true,
+        false,
+    ),
+    (
+        "reading_receipts",
+        "reading_receipts_work",
+        "work_id generation",
+        false,
+        false,
+    ),
+    (
+        "local_history_targets",
+        "sqlite_autoindex_local_history_targets_1",
+        "batch work edition ns norm",
+        true,
+        false,
+    ),
     (
         "local_scopes",
         "sqlite_autoindex_local_scopes_1",
@@ -405,6 +506,11 @@ fn check_schema(
                     | "work_online_refs"
                     | "duplicate_ignores"
                     | "local_scopes"
+                    | "reading_choices"
+                    | "reading_keys"
+                    | "reading_denials"
+                    | "reading_block_keys"
+                    | "local_history_targets"
                     | "local_items"
                     | "local_evidence"
                     | "local_changes"
@@ -474,7 +580,7 @@ fn current_schemas_match_tables_and_indexes() {
         )?;
         assert!(roots_ddl.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
         assert_eq!(integer_pragma(conn, "application_id"), 1_113_214_001);
-        assert_eq!(integer_pragma(conn, "user_version"), 22);
+        assert_eq!(integer_pragma(conn, "user_version"), 24);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(integer_pragma(conn, "foreign_keys"), 1);
         assert_eq!(integer_pragma(conn, "query_only"), 1);
@@ -603,7 +709,7 @@ fn search_migration_backs_up_and_backfills_without_changing_identity() {
     assert_eq!(integer_pragma(&backup, "user_version"), 1);
     assert!(backup.prepare("SELECT search_key FROM works").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 22);
+        assert_eq!(integer_pragma(conn, "user_version"), 24);
         for sql in [
             "SELECT count(*) FROM works",
             "SELECT count(*) FROM tags",
@@ -702,7 +808,7 @@ fn tag_suggestions_migration_leaves_v3_library_empty() {
     drop(conn);
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 22);
+        assert_eq!(integer_pragma(conn, "user_version"), 24);
         assert_eq!(benzi_core::db::repo::suggestions::total(conn)?, 0);
         assert_eq!(
             conn.query_row("SELECT id FROM works", [], |row| row.get::<_, i64>(0))?,
@@ -738,7 +844,7 @@ fn tag_aliases_migration_leaves_v4_library_empty() {
 
     let db = LibraryDb::open(dir.path()).unwrap();
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 22);
+        assert_eq!(integer_pragma(conn, "user_version"), 24);
         assert!(benzi_core::db::repo::tag_aliases::list(conn)?.is_empty());
         Ok(())
     })
@@ -773,7 +879,7 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
     assert_eq!(integer_pragma(&snapshot, "user_version"), 2);
     assert!(snapshot.prepare("SELECT id FROM reading_sessions").is_err());
     db.read(|conn| {
-        assert_eq!(integer_pragma(conn, "user_version"), 22);
+        assert_eq!(integer_pragma(conn, "user_version"), 24);
         for &(table, _) in LIBRARY_TABLES {
             let sql = format!("SELECT count(*) FROM {table}");
             let count = |db: &Connection| db.query_row(&sql, [], |r| r.get::<_, i64>(0));
@@ -784,12 +890,18 @@ fn reading_sessions_migration_preserves_v2_data_and_backs_up_before_ddl() {
                 | "page_favorites" | "reading_sessions" | "tag_suggestions" | "tag_aliases" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "local_options" => assert_eq!(count(conn)?, 1),
-                "local_scopes" => assert_eq!(count(conn)?, 0),
+                "reading_policy" | "local_options" => assert_eq!(count(conn)?, 1),
+                "reading_choices" | "reading_keys" | "reading_denials" | "reading_block_keys"
+                | "reading_blocks" | "reading_targets" | "reading_receipts" => {
+                    assert_eq!(count(conn)?, 0)
+                }
+                "local_scopes" | "local_history" | "local_history_targets" => {
+                    assert_eq!(count(conn)?, 0)
+                }
                 "local_items" | "local_batches" | "local_evidence" | "local_changes" => {
                     assert_eq!(count(conn)?, 0)
                 }
-                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 20),
+                "schema_migrations" => assert_eq!(count(conn)?, count(&snapshot)? + 22),
                 _ => assert_eq!(count(conn)?, count(&snapshot)?, "{table}"),
             }
         }
@@ -969,7 +1081,7 @@ fn page_identity_upgrade_keeps_unverified_marks() -> Result<(), Box<dyn std::err
          INSERT INTO page_marks VALUES(1,2,'ad','manual',7,NULL,NULL);",
     )?;
     apply_library(&mut conn, dir.path(), library_migrations())?;
-    assert_eq!(integer_pragma(&conn, "user_version"), 22);
+    assert_eq!(integer_pragma(&conn, "user_version"), 24);
     assert!(conn.query_row(
         "SELECT page_name IS NULL AND page_hash IS NULL FROM page_marks
         WHERE edition_id=1 AND page_index=2 AND kind='ad' AND source='manual' AND created_at=7",
@@ -1105,7 +1217,7 @@ fn long_unicode_data_paths_support_both_databases_and_backups() {
     let mut conn = Connection::open(&library).unwrap();
     apply_library(&mut conn, &data_dir, &library_migrations()[..1]).unwrap();
     drop(LibraryDb::open(&data_dir).unwrap());
-    assert_eq!(integer_pragma(&conn, "user_version"), 22);
+    assert_eq!(integer_pragma(&conn, "user_version"), 24);
     assert_eq!(backup_files(&data_dir).len(), 1);
 }
 
@@ -1206,7 +1318,7 @@ fn migrate_work_notes_from_v15_twice() {
     .unwrap();
     for _ in 0..2 {
         apply_library(&mut db, dir.path(), library_migrations()).unwrap();
-        assert_eq!(integer_pragma(&db, "user_version"), 22);
+        assert_eq!(integer_pragma(&db, "user_version"), 24);
         assert!(db.query_row("SELECT title='合成' AND notes IS NULL AND notes_updated_at IS NULL FROM works WHERE id=1", [], |r| r.get::<_,bool>(0)).unwrap());
     }
 }
@@ -1223,7 +1335,7 @@ fn migrate_remote_device_id_from_v17_twice_preserves_sessions() {
     .unwrap();
     for _ in 0..2 {
         apply_library(&mut db, dir.path(), library_migrations()).unwrap();
-        assert_eq!(integer_pragma(&db, "user_version"), 22);
+        assert_eq!(integer_pragma(&db, "user_version"), 24);
         assert!(db
             .query_row(
                 "SELECT role='admin' AND user_id=1 AND device_id IS NULL AND token_hash=zeroblob(32) AND device_name='phone'
@@ -1246,7 +1358,7 @@ fn series_cover_and_presets_once() {
     )
     .unwrap();
     apply_library(&mut db, dir.path(), library_migrations()).unwrap();
-    assert_eq!(integer_pragma(&db, "user_version"), 22);
+    assert_eq!(integer_pragma(&db, "user_version"), 24);
     assert!(db.query_row("SELECT count(*)=3 AND sum(json_extract(query,'$.ratingMin') IS NULL)=1 AND sum(json_extract(query,'$.ratingMin') IN (8,10))=2 FROM smart_collections",[],|r|r.get::<_,bool>(0)).unwrap());
     let positions = db
         .prepare("SELECT position FROM smart_collections ORDER BY position")

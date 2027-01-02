@@ -17,6 +17,7 @@ import {
   type RootDto,
   type ScanMode,
 } from "../../ipc";
+import { trackWrite } from "../../state/pendingWrites";
 import { useFeedback } from "../../state/feedback";
 
 const scanActions: { mode: ScanMode; label: string }[] = [
@@ -43,7 +44,9 @@ export function PruneMissingButton({
     setConfirmCount(undefined);
     setBusy(true);
     try {
-      const { editionsRemoved } = await commands.rootsPruneMissing({ rootId });
+      const { editionsRemoved } = await trackWrite(
+        commands.rootsPruneMissing({ rootId }),
+      );
       reload();
       notify(
         editionsRemoved
@@ -123,14 +126,17 @@ export function RootsPage({
     if (!candidate.trim() || adding) return;
     setPath(candidate);
     setAddError(undefined);
+    setAddedName(undefined);
     setAdding(true);
     try {
-      const root = await commands.rootsAdd({ path: candidate });
+      const root = await trackWrite(commands.rootsAdd({ path: candidate }));
       setAddedName(root.displayName);
       setPath("");
       reload();
     } catch (error) {
-      reportFailure(error, setAddError);
+      reportFailure(error, (message, problem) =>
+        setAddError(problem.detail || message),
+      );
     } finally {
       setAdding(false);
     }
@@ -139,7 +145,7 @@ export function RootsPage({
   async function rescan(rootId: RootDto["id"], mode: ScanMode) {
     setPending(rootId);
     try {
-      await commands.rootsRescan({ rootId, mode });
+      await trackWrite(commands.rootsRescan({ rootId, mode }));
       reload();
       notify("扫描任务已排队");
     } catch (error) {
@@ -153,7 +159,7 @@ export function RootsPage({
     setConfirm(undefined);
     setPending(rootId);
     try {
-      await commands.rootsRemove({ rootId });
+      await trackWrite(commands.rootsRemove({ rootId }));
       reload();
       removed();
       notify("根目录记录已删除");
@@ -341,7 +347,13 @@ export function RootsPage({
       {confirm && (
         <ConfirmDialog
           title={"删除根目录「" + confirm.displayName + "」"}
-          message="只删除本程序里的记录，不会删除硬盘上的文件。"
+          message={
+            <>
+              只删除本程序里的记录，不会删除硬盘上的文件。
+              <br />
+              {displayPath(confirm.path ?? confirm.lastKnownPath)}
+            </>
+          }
           action="删除记录"
           onCancel={() => setConfirm(undefined)}
           onConfirm={() => void remove(confirm.id)}

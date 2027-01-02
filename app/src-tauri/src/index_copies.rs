@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, OnceLock, RwLock, RwLockReadGuard,
+        mpsc, Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, TryLockError,
     },
     thread,
     time::{Duration, Instant},
@@ -28,6 +28,7 @@ pub(crate) struct Copies {
     notes: OnceLock<mpsc::Sender<Note>>,
     deadline: OnceLock<Instant>,
     enabled: AtomicBool,
+    ownership: Mutex<()>,
     publish_gate: RwLock<()>,
     #[cfg(test)]
     pub(crate) publish_hook: OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
@@ -123,7 +124,8 @@ impl Copies {
         if let Some(hook) = self.publish_hook.get() {
             hook(true);
         }
-        Some(gate)
+        // 已通过第一次检查后也可能被挂起至退出超时。此时只能清理临时文件。
+        (!self.expired()).then_some(gate)
     }
 
     pub(crate) fn set_enabled(&self, enabled: bool) {
@@ -156,6 +158,26 @@ fn cutoff(flush: bool) -> i64 {
 }
 
 impl Service {
+    /// 移除等待已经开始的副本发布。停服先排空写请求，再限时刷盘，若在这里无限
+    /// 等待，阻塞的副本会让停服永远无法进入限时刷盘。当前还未标记移除，可直接取消。
+    pub(crate) fn wait_for_copy(&self, deadline: Instant) -> Result<MutexGuard<'_, ()>, ErrorCode> {
+        loop {
+            match self.copies.ownership.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(_)) => return Err(ErrorCode::Internal),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if self.is_stopping() {
+                return Err(ErrorCode::Cancelled);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorCode::Busy);
+            }
+            thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+
     pub(crate) fn copy_root(&self, id: RootId) -> Result<PathBuf, ErrorCode> {
         let root = self
             .db
@@ -165,11 +187,29 @@ impl Service {
         benzi_platform::volume_path(&mount, &root.rel_path).map_err(|_| ErrorCode::PathNotAllowed)
     }
     fn save_copy(&self, id: RootId, flush: bool) -> Result<(), ErrorCode> {
+        // 先固定本库归属，再取本库清单和登记锁。长时间压缩与落盘只持有副本锁，
+        // remove_root 必须等文件发布或临时文件清理完毕才能把目录交给别的库。
+        let _ownership = self
+            .copies
+            .ownership
+            .lock()
+            .map_err(|_| ErrorCode::Internal)?;
+        let gate = self.roots_gate.lock().map_err(|_| ErrorCode::Internal)?;
+        if self.copies.expired() || (!flush && self.is_stopping()) {
+            return Ok(());
+        }
         let path = self.copy_root(id);
+        if let Ok(path) = &path {
+            self.catalog
+                .guard()
+                .and_then(|registry| registry.verify_copy_root(&self.record, path, flush))
+                .map_err(|e| crate::error::core_code(e.code))?;
+        }
         let claimed = self
             .db
             .write(move |tx| index_copy::tracking::claim_due(tx, id, cutoff(flush)))
             .map_err(|e| e.code())?;
+        drop(gate);
         if claimed {
             let result =
                 index_copy::save_guarded(&self.db, id, &path?, || self.copies.enter_publish());

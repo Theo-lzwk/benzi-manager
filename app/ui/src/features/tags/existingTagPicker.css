@@ -1,0 +1,78 @@
+.existing-tag-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+}
+.existing-tag-filters,
+.existing-tag-filters label,
+.existing-tag-options li,
+.existing-tag-label,
+.existing-tag-scroll .tag-results-tail {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.existing-tag-filters input {
+  flex: 1;
+}
+.existing-tag-scroll {
+  overflow: auto;
+  height: clamp(120px, 30vh, 244px);
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  scroll-padding-block: 5px;
+}
+.existing-tag-scroll > p,
+.existing-tag-scroll .tag-results-tail {
+  justify-content: center;
+  text-align: center;
+  padding: 12px;
+}
+.existing-tag-options {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.existing-tag-options li {
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+}
+.existing-tag-options button {
+  border: none;
+  border-radius: 0;
+  padding: 7px 10px;
+  min-height: 42px;
+  font-size: max(14px, 0.94em);
+}
+.existing-tag-options button:focus-visible {
+  outline-offset: -2px;
+  background: var(--surface);
+}
+.existing-tag-option {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+}
+.existing-tag-label {
+  text-align: left;
+  min-width: 0;
+}
+.existing-tag-label strong {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.existing-tag-label span {
+  color: var(--text-dim);
+  font-size: max(13px, 0.94em);
+}
+.existing-tag-options .existing-tag-option:not(:last-child) > span:last-child {
+  color: var(--accent-icon);
+  font-weight: 600;
+}
+.existing-tag-options
+  .existing-tag-option:not(:last-child):hover:enabled
+  > span:last-child {
+  color: var(--accent-text);
+}
