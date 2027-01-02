@@ -1,9 +1,9 @@
-feat: 合入 v0.4.5 候选的多库管理、桌面搜索与标签改进
+chore(release): 发布 v0.4.5，支持多资料库和桌面笔记检索
 
-Task: T-P3-104
-变更：压缩合入 c4826454，保留主线独有的 13 份审查与任务记录，沿用已验收的应用源码。
-变更：隔离各库状态，改进桌面检索与笔记、跨端权限、Tag 管理和智能合集保护。
-检查：node review/tools/identity.cjs audit main HEAD 在合线前通过，git diff --cached --check 通过。
-检查：git diff --cached 566130af -- app android 为空，保留硬链接与首次写入前主库、WAL、实际资料根检查。
-检查：已有五项试用通过，Windows 及移动网页验证边界见交接。最终 L4 在本提交上单独执行。
-观察：仅本地合线，保留原正式包号和试用标识，未授权推送、打标签或发布。
+Task: T-P3-105
+变更：统一桌面、前端、工作区和内部依赖为 0.4.5，移除试用标识，Android 继承版本码 405。
+变更：更新 README、更新日志与交接，说明标签合并保护及访客笔记可见范围。
+检查：cargo metadata --locked --offline、pnpm -C ui lint、typecheck 通过。
+检查：pnpm -C ui test --maxWorkers=2 src/App.test.tsx 通过 49 项，build 与 build:mobile 通过。
+检查：沿用 ca33f745 的主线验收，业务代码未改，正式提交由远端工作流复验。
+观察：桌面构建有大分块提示。发布后核验正式资产和旧版客户端更新签名。
